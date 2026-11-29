@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { motion } from "framer-motion";
 import {
   ArrowLeft,
   CalendarDays,
@@ -12,6 +13,7 @@ import {
   GitPullRequest,
   Image as ImageIcon,
   ListTodo,
+  Loader2,
   Receipt,
   RotateCcw,
   ShieldCheck,
@@ -90,15 +92,56 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { TRANSITION_FAST } from "@/lib/motion";
+import { cn } from "@/lib/utils";
 import { DailyProgressReportsTab } from "./execution/DailyProgressReportsTab";
 import { DelaysTab } from "./execution/DelaysTab";
 import { ExpensesTab } from "./execution/ExpensesTab";
 import { MilestonesTasksTab } from "./execution/MilestonesTasksTab";
 import { VariationsTab } from "./execution/VariationsTab";
-import { InspectionsTab } from "./quality/InspectionsTab";
-import { TestReportsTab } from "./quality/TestReportsTab";
-import { PunchItemsTab } from "./quality/PunchItemsTab";
 import { HandoverTab } from "./quality/HandoverTab";
+import { InspectionsTab } from "./quality/InspectionsTab";
+import { PunchItemsTab } from "./quality/PunchItemsTab";
+import { TestReportsTab } from "./quality/TestReportsTab";
+
+const PROJECT_TABS = [
+  { value: "overview", label: "Overview", icon: FileCheck2 },
+  { value: "materials", label: "Materials", icon: Truck },
+  { value: "tasks", label: "Tasks", icon: ListTodo },
+  { value: "dpr", label: "DPR", icon: FileText },
+  { value: "delays", label: "Delays", icon: Clock },
+  { value: "variations", label: "Variations", icon: GitPullRequest },
+  { value: "expenses", label: "Expenses", icon: Receipt },
+  { value: "inspections", label: "Inspections", icon: ClipboardCheck },
+  { value: "tests", label: "Tests", icon: Gauge },
+  { value: "snags", label: "Punch List", icon: Wrench },
+  { value: "handover", label: "Handover", icon: ShieldCheck },
+] as const;
+
+const dcToneClasses: Record<string, string> = {
+  verified:
+    "border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+  dispatched:
+    "border-blue-500/20 bg-blue-500/10 text-blue-600 dark:text-blue-400",
+  discrepancy_pending:
+    "border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400",
+};
+
+const returnToneClasses: Record<string, string> = {
+  accepted:
+    "border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+  pending:
+    "border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400",
+  submitted:
+    "border-blue-500/20 bg-blue-500/10 text-blue-600 dark:text-blue-400",
+  rejected:
+    "border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400",
+};
 
 export function ProjectPage() {
   const { projectId } = useParams();
@@ -110,6 +153,10 @@ export function ProjectPage() {
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [selectedUserId, setSelectedUserId] = useState("");
   const [selectedRole, setSelectedRole] = useState("member");
+  const [memberToRemove, setMemberToRemove] = useState<{
+    userId: string;
+    name: string;
+  } | null>(null);
 
   // Materials / POD states
   const [podSheetOpen, setPodSheetOpen] = useState(false);
@@ -135,20 +182,36 @@ export function ProjectPage() {
 
   const { data: currentUser } = useQuery(currentUserQuery);
   const query = useQuery(projectQuery(projectId));
-  const eligibleQuery = useQuery(eligibleProjectMembersQuery(projectId));
+  const eligibleQuery = useQuery(
+    eligibleProjectMembersQuery(projectId, addMemberOpen),
+  );
   const challansQuery = useQuery({
     ...deliveryChallansQuery({ projectId }),
-    enabled: Boolean(projectId),
+    enabled: Boolean(projectId) && currentTab === "materials",
   });
   const returnsQuery = useQuery({
     ...siteReturnsQuery({ projectId }),
-    enabled: Boolean(projectId),
+    enabled: Boolean(projectId) && currentTab === "materials",
   });
-  const warehouses = useQuery(warehousesQuery(false));
+  const warehouses = useQuery({
+    ...warehousesQuery(false),
+    enabled: returnSheetOpen,
+  });
   const siteBalancesQuery = useQuery({
     ...stockBalancesQuery({ warehouseId: returnWarehouseId || undefined }),
     enabled: Boolean(returnSheetOpen && returnWarehouseId),
   });
+
+  useEffect(() => {
+    if (returnSheetOpen && !returnWarehouseId && warehouses.data?.length) {
+      const defaultWh =
+        warehouses.data.find((w) => w.warehouseType === "central_warehouse")
+          ?.id ?? warehouses.data[0]?.id;
+      if (defaultWh) {
+        setReturnWarehouseId(defaultWh);
+      }
+    }
+  }, [returnSheetOpen, returnWarehouseId, warehouses.data]);
 
   const verifyPodMutation = useMutation({
     mutationFn: ({ dcId, formData }: { dcId: string; formData: FormData }) =>
@@ -215,6 +278,7 @@ export function ProjectPage() {
     mutationFn: (userId: string) => removeProjectMember(projectId!, userId),
     onSuccess: () => {
       toast.success("Team member removed");
+      setMemberToRemove(null);
       queryClient.invalidateQueries({
         queryKey: projectQuery(projectId).queryKey,
       });
@@ -240,7 +304,7 @@ export function ProjectPage() {
   if (query.isError) {
     return (
       <main className="mx-auto max-w-4xl p-6">
-        <Button asChild variant="ghost">
+        <Button asChild variant="ghost" size="sm">
           <Link to="/projects">
             <ArrowLeft className="mr-2 size-4" />
             Projects
@@ -273,28 +337,28 @@ export function ProjectPage() {
   };
 
   return (
-    <main className="mx-auto max-w-6xl p-4 sm:p-6 lg:p-8 space-y-6">
+    <main className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6 lg:p-8">
       {/* Back button and Header */}
       <div>
-        <Button asChild className="-ml-2" variant="ghost">
+        <Button asChild className="-ml-2 h-8 text-xs" variant="ghost" size="sm">
           <Link to="/projects">
-            <ArrowLeft className="mr-2 size-4" />
+            <ArrowLeft className="mr-1.5 size-3.5" />
             Projects
           </Link>
         </Button>
-        <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
+        <div className="mt-2 flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-sm font-semibold text-primary">
+            <p className="font-mono text-xs font-semibold text-primary tabular-nums">
               {project.projectNumber}
             </p>
-            <h1 className="mt-1 text-3xl font-semibold tracking-tight">
+            <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
               {project.title}
             </h1>
-            <p className="mt-1 text-sm text-muted-foreground">
+            <p className="mt-1 text-xs text-muted-foreground sm:text-sm">
               {project.customerName} · {project.siteName}
             </p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <StatusBadge status={project.status} />
             <StatusBadge status={project.commercialState} />
           </div>
@@ -304,8 +368,10 @@ export function ProjectPage() {
       {/* Commercial State Notice */}
       {project.commercialState !== "awarded" && (
         <Alert>
-          <AlertTitle>Project started before commercial award</AlertTitle>
-          <AlertDescription>
+          <AlertTitle className="text-xs font-semibold">
+            Project started before commercial award
+          </AlertTitle>
+          <AlertDescription className="text-xs">
             Quotation acceptance or customer PO is not a project-start
             requirement. The commercial state remains {project.commercialState};
             procurement and execution proceed independently.
@@ -313,265 +379,286 @@ export function ProjectPage() {
         </Alert>
       )}
 
-      {/* Execution Workspace Tabs */}
+      {/* Execution Workspace Tabs (Single-Row Scrollable Underline Bar) */}
       <Tabs
         value={currentTab}
         onValueChange={handleTabChange}
-        className="space-y-6"
+        className="space-y-5"
       >
-        <TabsList className="grid w-full grid-cols-2 sm:grid-cols-6 lg:grid-cols-11 h-auto gap-1 p-1">
-          <TabsTrigger
-            value="overview"
-            className="flex items-center gap-1.5 py-1.5 text-xs sm:text-sm"
-          >
-            <FileCheck2 className="size-4" />
-            <span>Overview</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="materials"
-            className="flex items-center gap-1.5 py-1.5 text-xs sm:text-sm"
-          >
-            <Truck className="size-4" />
-            <span>Materials</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="tasks"
-            className="flex items-center gap-1.5 py-1.5 text-xs sm:text-sm"
-          >
-            <ListTodo className="size-4" />
-            <span>Tasks</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="dpr"
-            className="flex items-center gap-1.5 py-1.5 text-xs sm:text-sm"
-          >
-            <FileText className="size-4" />
-            <span>DPR</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="delays"
-            className="flex items-center gap-1.5 py-1.5 text-xs sm:text-sm"
-          >
-            <Clock className="size-4" />
-            <span>Delays</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="variations"
-            className="flex items-center gap-1.5 py-1.5 text-xs sm:text-sm"
-          >
-            <GitPullRequest className="size-4" />
-            <span>Variations</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="expenses"
-            className="flex items-center gap-1.5 py-1.5 text-xs sm:text-sm"
-          >
-            <Receipt className="size-4" />
-            <span>Expenses</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="inspections"
-            className="flex items-center gap-1.5 py-1.5 text-xs sm:text-sm"
-          >
-            <ClipboardCheck className="size-4" />
-            <span>Inspections</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="tests"
-            className="flex items-center gap-1.5 py-1.5 text-xs sm:text-sm"
-          >
-            <Gauge className="size-4" />
-            <span>Tests</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="snags"
-            className="flex items-center gap-1.5 py-1.5 text-xs sm:text-sm"
-          >
-            <Wrench className="size-4" />
-            <span>Punch List</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="handover"
-            className="flex items-center gap-1.5 py-1.5 text-xs sm:text-sm"
-          >
-            <ShieldCheck className="size-4" />
-            <span>Handover</span>
-          </TabsTrigger>
-        </TabsList>
+        <div className="overflow-x-auto border-b">
+          <TabsList className="h-10 w-max justify-start gap-1 rounded-none bg-transparent p-0">
+            {PROJECT_TABS.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = currentTab === tab.value;
+              return (
+                <TabsTrigger
+                  key={tab.value}
+                  value={tab.value}
+                  className="relative h-10 rounded-none border-b-2 border-transparent bg-transparent px-3 py-2 text-xs font-medium text-muted-foreground shadow-none transition-colors hover:text-foreground data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
+                >
+                  <Icon className="size-3.5" />
+                  <span>{tab.label}</span>
+                  {isActive && (
+                    <motion.span
+                      layoutId="project-active-tab-indicator"
+                      transition={TRANSITION_FAST}
+                      className="absolute inset-x-0 -bottom-0.5 h-0.5 bg-primary"
+                    />
+                  )}
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+        </div>
 
         {/* Tab 1: Overview */}
         <TabsContent value="overview" className="space-y-6">
-          <div className="grid gap-4 md:grid-cols-3">
-            <Card>
-              <CardHeader>
-                <CardDescription>Started</CardDescription>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <CalendarDays className="size-4" />
-                  {new Date(
-                    `${project.startDate}T00:00:00`,
-                  ).toLocaleDateString()}
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="text-sm text-muted-foreground">
-                {project.startReason}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardDescription>Target completion</CardDescription>
-                <CardTitle className="text-base">
-                  {new Date(
-                    `${project.targetCompletionDate}T00:00:00`,
-                  ).toLocaleDateString()}
-                </CardTitle>
-              </CardHeader>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardDescription>Commercial baseline</CardDescription>
-                <CardTitle className="text-base">
-                  {commercialBaseline
-                    ? `Quotation R${commercialBaseline.quotationRevisionNumber}`
-                    : "Not yet accepted"}
-                </CardTitle>
-              </CardHeader>
-              {commercialBaseline && (
-                <CardContent className="space-y-2 text-sm text-muted-foreground">
-                  <p>
-                    Accepted{" "}
-                    {new Date(commercialBaseline.acceptedAt).toLocaleString()}
-                  </p>
-                  {(currentUser?.permissions.includes("system.access.all") ||
-                    currentUser?.permissions.includes(
-                      "procurement.sourcing.read",
-                    ) ||
-                    currentUser?.permissions.includes(
-                      "inventory.request.create",
-                    )) && (
-                    <Button
-                      asChild
-                      size="sm"
-                      variant="outline"
-                      className="h-7 text-xs"
-                    >
-                      <Link
-                        to={`/procurement/fulfillment?quotationRevisionId=${commercialBaseline.quotationRevisionId}`}
-                      >
-                        Open Fulfillment Plan
-                      </Link>
-                    </Button>
-                  )}
+          <motion.div
+            key="tab-overview"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={TRANSITION_FAST}
+            className="space-y-6"
+          >
+            <div className="grid gap-4 md:grid-cols-3">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardDescription className="text-xs">Started</CardDescription>
+                  <CardTitle className="flex items-center gap-2 font-mono text-base tabular-nums">
+                    <CalendarDays className="size-4 text-muted-foreground" />
+                    {new Date(
+                      `${project.startDate}T00:00:00`,
+                    ).toLocaleDateString()}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="text-xs text-muted-foreground">
+                  {project.startReason}
                 </CardContent>
-              )}
-            </Card>
-          </div>
+              </Card>
 
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <FileCheck2 className="size-5" />
-                  Design baseline
-                </CardTitle>
-                <CardDescription>
-                  Immutable technical authority used to start this project.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {designBaseline ? (
-                  <div className="space-y-2 text-sm">
-                    <p className="font-medium">
-                      R{designBaseline.designRevisionNumber} ·{" "}
-                      {designBaseline.designTitle}
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardDescription className="text-xs">
+                    Target completion
+                  </CardDescription>
+                  <CardTitle className="font-mono text-base tabular-nums">
+                    {new Date(
+                      `${project.targetCompletionDate}T00:00:00`,
+                    ).toLocaleDateString()}
+                  </CardTitle>
+                </CardHeader>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardDescription className="text-xs">
+                    Commercial baseline
+                  </CardDescription>
+                  <CardTitle className="font-mono text-base tabular-nums">
+                    {commercialBaseline
+                      ? `Quotation R${commercialBaseline.quotationRevisionNumber}`
+                      : "Not yet accepted"}
+                  </CardTitle>
+                </CardHeader>
+                {commercialBaseline && (
+                  <CardContent className="space-y-2 text-xs text-muted-foreground">
+                    <p className="tabular-nums">
+                      Accepted{" "}
+                      {new Date(commercialBaseline.acceptedAt).toLocaleString()}
                     </p>
-                    <p className="text-muted-foreground">
-                      Customer evidence: {designBaseline.customerEvidence}
-                    </p>
-                    <p>
-                      <Badge variant="secondary">
+                    <div className="space-y-1 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span>Original Contract</span>
+                        <span className="font-mono font-medium text-foreground tabular-nums">
+                          ₹
+                          {Number(
+                            commercialBaseline.originalContractValue ||
+                              commercialBaseline.quotationGrandTotal ||
+                              0,
+                          ).toLocaleString("en-IN", {
+                            minimumFractionDigits: 2,
+                          })}
+                        </span>
+                      </div>
+                      {Number(commercialBaseline.variationCostDelta || 0) !==
+                        0 && (
+                        <>
+                          <div className="flex items-center justify-between text-amber-600 dark:text-amber-400">
+                            <span>Variation Delta</span>
+                            <span className="font-mono font-medium tabular-nums">
+                              {Number(
+                                commercialBaseline.variationCostDelta,
+                              ) >= 0
+                                ? "+"
+                                : ""}
+                              ₹
+                              {Number(
+                                commercialBaseline.variationCostDelta,
+                              ).toLocaleString("en-IN", {
+                                minimumFractionDigits: 2,
+                              })}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between border-t pt-1 font-semibold text-foreground">
+                            <span>Revised Value</span>
+                            <span className="font-mono tabular-nums">
+                              ₹
+                              {Number(
+                                commercialBaseline.revisedContractValue ||
+                                  commercialBaseline.originalContractValue ||
+                                  0,
+                              ).toLocaleString("en-IN", {
+                                minimumFractionDigits: 2,
+                              })}
+                            </span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                    {(currentUser?.permissions.includes("system.access.all") ||
+                      currentUser?.permissions.includes(
+                        "procurement.sourcing.read",
+                      ) ||
+                      currentUser?.permissions.includes(
+                        "inventory.request.create",
+                      )) && (
+                      <Button
+                        asChild
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                      >
+                        <Link
+                          to={`/procurement/fulfillment?quotationRevisionId=${commercialBaseline.quotationRevisionId}`}
+                        >
+                          Open Fulfillment Plan
+                        </Link>
+                      </Button>
+                    )}
+                  </CardContent>
+                )}
+              </Card>
+            </div>
+
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <FileCheck2 className="size-4 text-primary" />
+                    Design baseline
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Immutable technical authority used to start this project.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {designBaseline ? (
+                    <div className="space-y-2 text-xs sm:text-sm">
+                      <p className="font-medium">
+                        <span className="font-mono">
+                          R{designBaseline.designRevisionNumber}
+                        </span>{" "}
+                        · {designBaseline.designTitle}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        Customer evidence: {designBaseline.customerEvidence}
+                      </p>
+                      <Badge
+                        variant="outline"
+                        className={
+                          designBaseline.boqRevisionId
+                            ? "border-emerald-500/20 bg-emerald-500/10 text-[11px] text-emerald-600 dark:text-emerald-400"
+                            : "border-zinc-500/20 bg-zinc-500/10 text-[11px] text-zinc-600 dark:text-zinc-400"
+                        }
+                      >
                         {designBaseline.boqRevisionId
                           ? "Approved BOQ linked"
                           : "No BOQ required at start"}
                       </Badge>
-                    </p>
-                  </div>
-                ) : (
-                  <Alert variant="destructive">
-                    <AlertDescription>
-                      Design baseline is unavailable.
-                    </AlertDescription>
-                  </Alert>
-                )}
-              </CardContent>
-            </Card>
+                    </div>
+                  ) : (
+                    <Alert variant="destructive">
+                      <AlertDescription className="text-xs">
+                        Design baseline is unavailable.
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                </CardContent>
+              </Card>
 
-            <Card>
-              <CardHeader>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <CardTitle className="flex items-center gap-2">
-                      <Users className="size-5" />
-                      Assigned team
-                    </CardTitle>
-                    <CardDescription>
-                      Only explicit members can open this project.
-                    </CardDescription>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-8 gap-1.5"
-                    onClick={() => setAddMemberOpen(true)}
-                  >
-                    <UserPlus className="size-3.5" />
-                    Add Member
-                  </Button>
-                </div>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {members.map((member) => (
-                  <div
-                    className="flex items-center justify-between gap-3 rounded-lg border p-3"
-                    key={member.userId}
-                  >
+              <Card>
+                <CardHeader className="pb-3">
+                  <div className="flex items-start justify-between gap-2">
                     <div>
-                      <p className="text-sm font-medium">{member.name}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {member.email}
-                      </p>
+                      <CardTitle className="flex items-center gap-2 text-base">
+                        <Users className="size-4 text-primary" />
+                        Assigned team
+                      </CardTitle>
+                      <CardDescription className="text-xs">
+                        Only explicit members can open this project.
+                      </CardDescription>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <Badge variant="outline">
-                        {member.role.replaceAll("_", " ")}
-                      </Badge>
-                      {members.length > 1 && (
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="size-7 text-muted-foreground hover:text-destructive"
-                          title={`Remove ${member.name}`}
-                          disabled={removeMemberMutation.isPending}
-                          onClick={() => {
-                            if (
-                              window.confirm(
-                                `Remove ${member.name} from this project?`,
-                              )
-                            ) {
-                              removeMemberMutation.mutate(member.userId);
-                            }
-                          }}
-                        >
-                          <Trash2 className="size-3.5" />
-                        </Button>
-                      )}
-                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 gap-1.5 text-xs"
+                      onClick={() => setAddMemberOpen(true)}
+                    >
+                      <UserPlus className="size-3.5" />
+                      Add Member
+                    </Button>
                   </div>
-                ))}
-              </CardContent>
-            </Card>
-          </div>
+                </CardHeader>
+                <CardContent className="space-y-2.5">
+                  {members.map((member) => (
+                    <div
+                      className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5"
+                      key={member.userId}
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-medium sm:text-sm">
+                          {member.name}
+                        </p>
+                        <p className="truncate text-[11px] text-muted-foreground">
+                          {member.email}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <Badge
+                          variant="outline"
+                          className="border-zinc-500/20 bg-zinc-500/10 text-[11px] capitalize text-zinc-600 dark:text-zinc-400"
+                        >
+                          {member.role.replaceAll("_", " ")}
+                        </Badge>
+                        {members.length > 1 && (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="size-7 text-muted-foreground hover:text-destructive"
+                                aria-label={`Remove ${member.name}`}
+                                disabled={removeMemberMutation.isPending}
+                                onClick={() =>
+                                  setMemberToRemove({
+                                    userId: member.userId,
+                                    name: member.name,
+                                  })
+                                }
+                              >
+                                <Trash2 className="size-3.5" />
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>Remove {member.name}</TooltipContent>
+                          </Tooltip>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            </div>
+          </motion.div>
         </TabsContent>
 
         {/* Tab 2: Milestones & Tasks */}
@@ -621,277 +708,318 @@ export function ProjectPage() {
 
         {/* Tab 11: Materials & Deliveries (Site POD & Returns) */}
         <TabsContent value="materials" className="space-y-6">
-          <Card>
-            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-              <div>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <Truck className="size-4" />
-                  Incoming Delivery Challans (POD)
-                </CardTitle>
-                <CardDescription className="text-xs">
-                  Verify material delivered from Store against physical signed
-                  Delivery Challans.
-                </CardDescription>
-              </div>
-              {(currentUser?.permissions.includes("system.access.all") ||
-                currentUser?.permissions.includes(
-                  "inventory.site_return.create",
-                ) ||
-                currentUser?.permissions.includes("inventory.pod.verify")) && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="gap-1.5"
-                  onClick={() => {
-                    const defaultWh =
-                      warehouses.data?.find(
-                        (w) => w.warehouseType === "central_warehouse",
-                      )?.id ??
-                      warehouses.data?.[0]?.id ??
-                      "";
-                    setReturnWarehouseId(defaultWh);
-                    setReturnSheetOpen(true);
-                  }}
-                >
-                  <RotateCcw className="size-3.5" />
-                  Return Leftover Stock to Store
-                </Button>
-              )}
-            </CardHeader>
-            <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>DC #</TableHead>
-                    <TableHead>MIR #</TableHead>
-                    <TableHead>Warehouse</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Dispatched By</TableHead>
-                    <TableHead>Dispatched At</TableHead>
-                    <TableHead>Verified At</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {(challansQuery.data ?? []).length === 0 ? (
-                    <TableRow>
-                      <TableCell
-                        colSpan={8}
-                        className="text-center py-8 text-muted-foreground"
-                      >
-                        No delivery challans dispatched for this project yet.
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    (challansQuery.data ?? []).map((dc) => (
-                      <TableRow key={dc.id}>
-                        <TableCell className="font-mono text-xs font-semibold">
-                          {dc.dcNumber}
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">
-                          {dc.mirNumber}
-                        </TableCell>
-                        <TableCell className="text-xs">
-                          {dc.warehouseName}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant={
-                              dc.status === "verified"
-                                ? "default"
-                                : dc.status === "discrepancy_pending"
-                                  ? "destructive"
-                                  : "secondary"
-                            }
-                          >
-                            {dc.status.replace(/_/g, " ")}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {dc.dispatchedByUserName}
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {new Date(dc.dispatchedAt).toLocaleDateString(
-                            "en-IN",
-                          )}
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {dc.verifiedAt
-                            ? new Date(dc.verifiedAt).toLocaleDateString(
-                                "en-IN",
-                              )
-                            : "—"}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            {dc.hasPdf && (
-                              <Button
-                                asChild
-                                size="sm"
-                                variant="outline"
-                                className="h-7 text-xs px-2"
-                              >
-                                <a
-                                  href={deliveryChallanPdfUrl(dc.id)}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  <FileText className="h-3 w-3 mr-1" />
-                                  PDF
-                                </a>
-                              </Button>
-                            )}
-                            {dc.hasPodPhoto && (
-                              <Button
-                                asChild
-                                size="sm"
-                                variant="outline"
-                                className="h-7 text-xs px-2"
-                              >
-                                <a
-                                  href={deliveryChallanPodPhotoUrl(dc.id)}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  <ImageIcon className="h-3 w-3 mr-1" />
-                                  POD
-                                </a>
-                              </Button>
-                            )}
-                            {dc.status === "dispatched" &&
-                              (currentUser?.permissions.includes(
-                                "system.access.all",
-                              ) ||
-                                currentUser?.permissions.includes(
-                                  "inventory.pod.verify",
-                                )) && (
-                                <Button
-                                  size="sm"
-                                  className="h-7 text-xs gap-1"
-                                  onClick={() => {
-                                    setSelectedDc(dc);
-                                    setPodPhotoFile(null);
-                                    setPodNotes("");
-                                    setPodLines(
-                                      dc.lines.map((l) => ({
-                                        dcLineId: l.id,
-                                        verifiedReceivedQty: l.dispatchedQty,
-                                        damagedOrShortQty: "0",
-                                        lineRemarks: "",
-                                      })),
-                                    );
-                                    setPodSheetOpen(true);
-                                  }}
-                                >
-                                  <CheckCircle2 className="h-3 w-3" />
-                                  Verify POD
-                                </Button>
-                              )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-
-          {(returnsQuery.data ?? []).length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base flex items-center gap-2">
-                  <RotateCcw className="size-4" />
-                  Site-to-Store Return Challans
-                </CardTitle>
+          <motion.div
+            key="tab-materials"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={TRANSITION_FAST}
+            className="space-y-6"
+          >
+            <Card className="overflow-hidden">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-4 py-3">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+                    <Truck className="size-4 text-primary" />
+                    Incoming Delivery Challans (POD)
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Verify material delivered from Store against physical signed
+                    Delivery Challans.
+                  </CardDescription>
+                </div>
+                {(currentUser?.permissions.includes("system.access.all") ||
+                  currentUser?.permissions.includes(
+                    "inventory.site_return.create",
+                  ) ||
+                  currentUser?.permissions.includes("inventory.pod.verify")) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 gap-1.5 text-xs"
+                    onClick={() => {
+                      const defaultWh =
+                        warehouses.data?.find(
+                          (w) => w.warehouseType === "central_warehouse",
+                        )?.id ??
+                        warehouses.data?.[0]?.id ??
+                        "";
+                      if (defaultWh) setReturnWarehouseId(defaultWh);
+                      setReturnSheetOpen(true);
+                    }}
+                  >
+                    <RotateCcw className="size-3.5" />
+                    Return Leftover Stock to Store
+                  </Button>
+                )}
               </CardHeader>
               <CardContent className="p-0">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Return #</TableHead>
-                      <TableHead>Warehouse</TableHead>
-                      <TableHead>Reason</TableHead>
-                      <TableHead>Lines</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead>Date</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {(returnsQuery.data ?? []).map((ret) => (
-                      <TableRow key={ret.id}>
-                        <TableCell className="font-mono text-xs font-semibold">
-                          {ret.returnNumber}
-                        </TableCell>
-                        <TableCell className="text-xs">
-                          {ret.warehouseName}
-                        </TableCell>
-                        <TableCell className="text-xs">{ret.reason}</TableCell>
-                        <TableCell className="text-xs">
-                          {ret.lines
-                            .map(
-                              (l) =>
-                                `${l.itemCode}: ${Number(l.quantity).toFixed(2)} ${l.unitSymbol}`,
-                            )
-                            .join(", ")}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant={
-                              ret.status === "accepted"
-                                ? "default"
-                                : "secondary"
-                            }
-                          >
-                            {ret.status}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {new Date(ret.submittedAt).toLocaleDateString(
-                            "en-IN",
-                          )}
-                        </TableCell>
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader className="bg-muted/40">
+                      <TableRow>
+                        <TableHead className="text-xs">DC #</TableHead>
+                        <TableHead className="text-xs">MIR #</TableHead>
+                        <TableHead className="text-xs">Warehouse</TableHead>
+                        <TableHead className="text-xs">Status</TableHead>
+                        <TableHead className="text-xs">Dispatched By</TableHead>
+                        <TableHead className="text-xs">Dispatched At</TableHead>
+                        <TableHead className="text-xs">Verified At</TableHead>
+                        <TableHead className="text-right text-xs">
+                          Action
+                        </TableHead>
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                    </TableHeader>
+                    <TableBody>
+                      {challansQuery.isPending ? (
+                        Array.from({ length: 3 }, (_, idx) => (
+                          <TableRow key={idx}>
+                            <TableCell colSpan={8} className="py-2.5">
+                              <Skeleton className="h-5 w-full" />
+                            </TableCell>
+                          </TableRow>
+                        ))
+                      ) : (challansQuery.data ?? []).length === 0 ? (
+                        <TableRow>
+                          <TableCell
+                            colSpan={8}
+                            className="py-10 text-center text-xs text-muted-foreground"
+                          >
+                            <Truck className="mx-auto mb-2 size-6 opacity-40" />
+                            No delivery challans dispatched for this project yet.
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        (challansQuery.data ?? []).map((dc) => (
+                          <TableRow
+                            key={dc.id}
+                            className="transition-colors duration-150 hover:bg-muted/30"
+                          >
+                            <TableCell className="py-2.5 font-mono text-xs font-semibold tabular-nums">
+                              {dc.dcNumber}
+                            </TableCell>
+                            <TableCell className="py-2.5 font-mono text-xs tabular-nums">
+                              {dc.mirNumber}
+                            </TableCell>
+                            <TableCell className="py-2.5 text-xs">
+                              {dc.warehouseName}
+                            </TableCell>
+                            <TableCell className="py-2.5">
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  "px-2 py-0.5 text-[11px] font-medium capitalize shadow-none",
+                                  dcToneClasses[dc.status] ??
+                                    "border-zinc-500/20 bg-zinc-500/10 text-zinc-600 dark:text-zinc-400",
+                                )}
+                              >
+                                {dc.status.replace(/_/g, " ")}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="py-2.5 text-xs text-muted-foreground">
+                              {dc.dispatchedByUserName}
+                            </TableCell>
+                            <TableCell className="py-2.5 font-mono text-xs text-muted-foreground tabular-nums">
+                              {new Date(dc.dispatchedAt).toLocaleDateString(
+                                "en-IN",
+                              )}
+                            </TableCell>
+                            <TableCell className="py-2.5 font-mono text-xs text-muted-foreground tabular-nums">
+                              {dc.verifiedAt
+                                ? new Date(dc.verifiedAt).toLocaleDateString(
+                                    "en-IN",
+                                  )
+                                : "—"}
+                            </TableCell>
+                            <TableCell className="py-2.5 text-right">
+                              <div className="flex items-center justify-end gap-1.5">
+                                {dc.hasPdf && (
+                                  <Button
+                                    asChild
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 px-2 text-xs"
+                                  >
+                                    <a
+                                      href={deliveryChallanPdfUrl(dc.id)}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                    >
+                                      <FileText className="mr-1 size-3" />
+                                      PDF
+                                    </a>
+                                  </Button>
+                                )}
+                                {dc.hasPodPhoto && (
+                                  <Button
+                                    asChild
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 px-2 text-xs"
+                                  >
+                                    <a
+                                      href={deliveryChallanPodPhotoUrl(dc.id)}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                    >
+                                      <ImageIcon className="mr-1 size-3" />
+                                      POD
+                                    </a>
+                                  </Button>
+                                )}
+                                {dc.status === "dispatched" &&
+                                  (currentUser?.permissions.includes(
+                                    "system.access.all",
+                                  ) ||
+                                    currentUser?.permissions.includes(
+                                      "inventory.pod.verify",
+                                    )) && (
+                                    <Button
+                                      size="sm"
+                                      className="h-7 gap-1 text-xs"
+                                      onClick={() => {
+                                        setSelectedDc(dc);
+                                        setPodPhotoFile(null);
+                                        setPodNotes("");
+                                        setPodLines(
+                                          dc.lines.map((l) => ({
+                                            dcLineId: l.id,
+                                            verifiedReceivedQty: l.dispatchedQty,
+                                            damagedOrShortQty: "0",
+                                            lineRemarks: "",
+                                          })),
+                                        );
+                                        setPodSheetOpen(true);
+                                      }}
+                                    >
+                                      <CheckCircle2 className="size-3" />
+                                      Verify POD
+                                    </Button>
+                                  )}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ))
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
               </CardContent>
             </Card>
-          )}
+
+            {(returnsQuery.data ?? []).length > 0 && (
+              <Card className="overflow-hidden">
+                <CardHeader className="border-b bg-muted/20 px-4 py-3">
+                  <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+                    <RotateCcw className="size-4 text-primary" />
+                    Site-to-Store Return Challans
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="p-0">
+                  <div className="overflow-x-auto">
+                    <Table>
+                      <TableHeader className="bg-muted/40">
+                        <TableRow>
+                          <TableHead className="text-xs">Return #</TableHead>
+                          <TableHead className="text-xs">Warehouse</TableHead>
+                          <TableHead className="text-xs">Reason</TableHead>
+                          <TableHead className="text-xs">Lines</TableHead>
+                          <TableHead className="text-xs">Status</TableHead>
+                          <TableHead className="text-xs">Date</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {(returnsQuery.data ?? []).map((ret) => (
+                          <TableRow
+                            key={ret.id}
+                            className="transition-colors duration-150 hover:bg-muted/30"
+                          >
+                            <TableCell className="py-2.5 font-mono text-xs font-semibold tabular-nums">
+                              {ret.returnNumber}
+                            </TableCell>
+                            <TableCell className="py-2.5 text-xs">
+                              {ret.warehouseName}
+                            </TableCell>
+                            <TableCell className="py-2.5 text-xs">
+                              {ret.reason}
+                            </TableCell>
+                            <TableCell className="py-2.5 font-mono text-xs tabular-nums">
+                              {ret.lines
+                                .map(
+                                  (l) =>
+                                    `${l.itemCode}: ${Number(l.quantity).toFixed(2)} ${l.unitSymbol}`,
+                                )
+                                .join(", ")}
+                            </TableCell>
+                            <TableCell className="py-2.5">
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  "px-2 py-0.5 text-[11px] font-medium capitalize shadow-none",
+                                  returnToneClasses[ret.status] ??
+                                    "border-zinc-500/20 bg-zinc-500/10 text-zinc-600 dark:text-zinc-400",
+                                )}
+                              >
+                                {ret.status.replace(/_/g, " ")}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="py-2.5 font-mono text-xs text-muted-foreground tabular-nums">
+                              {new Date(ret.submittedAt).toLocaleDateString(
+                                "en-IN",
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+          </motion.div>
         </TabsContent>
       </Tabs>
 
       {/* Verify POD Sheet */}
       <Sheet open={podSheetOpen} onOpenChange={setPodSheetOpen}>
-        <SheetContent className="sm:max-w-xl overflow-y-auto">
-          <SheetHeader>
-            <SheetTitle>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl"
+        >
+          <SheetHeader className="shrink-0 border-b bg-card px-6 py-4 pr-12">
+            <SheetTitle className="font-mono text-base font-semibold">
               Verify Delivery (POD) — {selectedDc?.dcNumber}
             </SheetTitle>
-            <SheetDescription>
+            <SheetDescription className="text-xs">
               Upload the signed physical Delivery Challan photo and confirm
               quantities received at site.
             </SheetDescription>
           </SheetHeader>
-          <div className="space-y-5 py-4">
+
+          <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
-              <Label>Signed DC Photo * (PDF, JPEG, or PNG up to 20 MiB)</Label>
+              <Label className="text-xs font-semibold">
+                Signed DC Photo * (PDF, JPEG, or PNG up to 20 MiB)
+              </Label>
               <Input
                 type="file"
+                className="h-9 text-xs"
                 accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
                 onChange={(e) => setPodPhotoFile(e.target.files?.[0] ?? null)}
               />
               {!podPhotoFile && (
-                <p className="text-xs text-destructive">
+                <p className="text-[11px] text-destructive">
                   Required: attach photo/scan of signed Delivery Challan
                 </p>
               )}
             </div>
 
             <div className="space-y-1.5">
-              <Label>Verification Notes (Optional)</Label>
+              <Label className="text-xs font-semibold">
+                Verification Notes (Optional)
+              </Label>
               <Textarea
                 rows={2}
+                className="text-sm"
                 placeholder="Site condition remarks or receiver notes..."
                 value={podNotes}
                 onChange={(e) => setPodNotes(e.target.value)}
@@ -914,7 +1042,7 @@ export function ProjectPage() {
                 return (
                   <div
                     key={line.dcLineId}
-                    className="rounded-lg border p-3 space-y-2"
+                    className="space-y-2.5 rounded-lg border p-3"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -925,25 +1053,27 @@ export function ProjectPage() {
                           {dcLine?.itemName}
                         </p>
                         {dcLine?.brandName && (
-                          <p className="text-xs text-muted-foreground">
+                          <p className="text-[11px] text-muted-foreground">
                             {dcLine.brandName}
                           </p>
                         )}
                       </div>
-                      <span className="text-xs font-mono text-muted-foreground">
+                      <span className="font-mono text-xs text-muted-foreground tabular-nums">
                         Dispatched: {dispatchedQty.toFixed(2)}{" "}
                         {dcLine?.unitSymbol}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div className="space-y-1">
-                        <Label className="text-xs">Verified Received Qty</Label>
+                        <Label className="text-xs font-semibold">
+                          Verified Received Qty
+                        </Label>
                         <Input
                           type="number"
                           min="0"
                           max={dispatchedQty}
                           step="0.0001"
-                          className="h-8"
+                          className="h-8 font-mono text-xs tabular-nums"
                           value={line.verifiedReceivedQty}
                           onChange={(e) =>
                             setPodLines((prev) =>
@@ -960,13 +1090,15 @@ export function ProjectPage() {
                         />
                       </div>
                       <div className="space-y-1">
-                        <Label className="text-xs">Damaged / Short Qty</Label>
+                        <Label className="text-xs font-semibold">
+                          Damaged / Short Qty
+                        </Label>
                         <Input
                           type="number"
                           min="0"
                           max={dispatchedQty}
                           step="0.0001"
-                          className="h-8"
+                          className="h-8 font-mono text-xs tabular-nums"
                           value={line.damagedOrShortQty}
                           onChange={(e) =>
                             setPodLines((prev) =>
@@ -995,7 +1127,7 @@ export function ProjectPage() {
                       }
                     />
                     {!isValid && (
-                      <p className="text-xs text-destructive">
+                      <p className="text-[11px] text-destructive">
                         Verified + Damaged must equal Dispatched (
                         {dispatchedQty.toFixed(2)})
                       </p>
@@ -1005,11 +1137,19 @@ export function ProjectPage() {
               })}
             </div>
           </div>
-          <SheetFooter>
-            <Button variant="outline" onClick={() => setPodSheetOpen(false)}>
+
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t bg-card px-6 py-3">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setPodSheetOpen(false)}
+            >
               Cancel
             </Button>
             <Button
+              size="sm"
+              className="h-9 text-xs"
               disabled={
                 !podPhotoFile ||
                 verifyPodMutation.isPending ||
@@ -1046,6 +1186,9 @@ export function ProjectPage() {
                 verifyPodMutation.mutate({ dcId: selectedDc.id, formData });
               }}
             >
+              {verifyPodMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
               {verifyPodMutation.isPending
                 ? "Submitting..."
                 : "Submit POD Verification"}
@@ -1056,45 +1199,57 @@ export function ProjectPage() {
 
       {/* Return Leftover Stock Sheet */}
       <Sheet open={returnSheetOpen} onOpenChange={setReturnSheetOpen}>
-        <SheetContent className="sm:max-w-lg overflow-y-auto">
-          <SheetHeader>
-            <SheetTitle>Return Leftover Stock to Store</SheetTitle>
-            <SheetDescription>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl"
+        >
+          <SheetHeader className="shrink-0 border-b bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
+              Return Leftover Stock to Store
+            </SheetTitle>
+            <SheetDescription className="text-xs">
               Submit a Site-to-Store Return Challan for unused material
               currently at this project site.
             </SheetDescription>
           </SheetHeader>
-          <div className="space-y-4 py-4">
+
+          <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
-              <Label>Destination Store Warehouse *</Label>
+              <Label className="text-xs font-semibold">
+                Destination Store Warehouse *
+              </Label>
               <Select
                 value={returnWarehouseId}
                 onValueChange={setReturnWarehouseId}
               >
-                <SelectTrigger>
+                <SelectTrigger className="h-9 text-xs">
                   <SelectValue placeholder="Select warehouse..." />
                 </SelectTrigger>
                 <SelectContent>
                   {(warehouses.data ?? []).map((wh) => (
-                    <SelectItem key={wh.id} value={wh.id}>
+                    <SelectItem key={wh.id} value={wh.id} className="text-xs">
                       {wh.code} - {wh.name}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
+
             <div className="space-y-1.5">
-              <Label>Return Reason *</Label>
+              <Label className="text-xs font-semibold">Return Reason *</Label>
               <Textarea
                 rows={2}
+                className="text-sm"
                 placeholder="e.g. Excess pipe length remaining after completion"
                 value={returnReason}
                 onChange={(e) => setReturnReason(e.target.value)}
               />
             </div>
+
             <Separator />
-            <div className="space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+
+            <div className="space-y-2.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 Site Stock Available to Return
               </p>
               {(siteBalancesQuery.data ?? []).filter(
@@ -1103,7 +1258,7 @@ export function ProjectPage() {
                   b.projectId === projectId &&
                   Number(b.quantityOnHand) > 0,
               ).length === 0 ? (
-                <p className="text-xs text-muted-foreground py-3">
+                <p className="py-3 text-xs text-muted-foreground">
                   No verified material currently held at this project site
                   location.
                 </p>
@@ -1120,16 +1275,19 @@ export function ProjectPage() {
                     return (
                       <div
                         key={b.id}
-                        className="rounded-lg border p-3 flex items-center justify-between gap-3"
+                        className="flex items-center justify-between gap-3 rounded-lg border p-3"
                       >
                         <div>
                           <p className="font-mono text-xs font-semibold">
                             {b.itemCode}
                           </p>
-                          <p className="text-xs">{b.itemName}</p>
-                          <p className="text-[11px] text-muted-foreground">
+                          <p className="text-xs font-medium">{b.itemName}</p>
+                          <p className="text-[11px] text-muted-foreground tabular-nums">
                             {b.brandName ?? "Generic"} · At site:{" "}
-                            {Number(b.quantityOnHand).toFixed(2)} {b.unitSymbol}
+                            <span className="font-mono">
+                              {Number(b.quantityOnHand).toFixed(2)}{" "}
+                              {b.unitSymbol}
+                            </span>
                           </p>
                         </div>
                         <Input
@@ -1138,7 +1296,7 @@ export function ProjectPage() {
                           max={b.quantityOnHand}
                           step="0.0001"
                           placeholder="0"
-                          className="w-28 h-8 text-right font-mono text-xs"
+                          className="h-8 w-28 text-right font-mono text-xs tabular-nums"
                           value={returnQtyByKey[key] ?? ""}
                           onChange={(e) =>
                             setReturnQtyByKey((prev) => ({
@@ -1153,11 +1311,19 @@ export function ProjectPage() {
               )}
             </div>
           </div>
-          <SheetFooter>
-            <Button variant="outline" onClick={() => setReturnSheetOpen(false)}>
+
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t bg-card px-6 py-3">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setReturnSheetOpen(false)}
+            >
               Cancel
             </Button>
             <Button
+              size="sm"
+              className="h-9 text-xs"
               disabled={
                 !returnWarehouseId ||
                 returnReason.trim().length < 3 ||
@@ -1197,6 +1363,9 @@ export function ProjectPage() {
                 });
               }}
             >
+              {siteReturnMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
               {siteReturnMutation.isPending
                 ? "Submitting..."
                 : "Submit Return Challan"}
@@ -1207,29 +1376,35 @@ export function ProjectPage() {
 
       {/* Add Team Member Dialog */}
       <Dialog open={addMemberOpen} onOpenChange={setAddMemberOpen}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Add Team Member</DialogTitle>
-            <DialogDescription>
+            <DialogTitle className="text-base font-semibold">
+              Add Team Member
+            </DialogTitle>
+            <DialogDescription className="text-xs">
               Select an active company employee to add to this project.
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <Label>Employee *</Label>
+              <Label className="text-xs font-semibold">Employee *</Label>
               <Select value={selectedUserId} onValueChange={setSelectedUserId}>
-                <SelectTrigger>
+                <SelectTrigger className="h-9 text-xs">
                   <SelectValue placeholder="Select active employee" />
                 </SelectTrigger>
                 <SelectContent>
                   {!eligibleQuery.data || eligibleQuery.data.length === 0 ? (
-                    <SelectItem value="none" disabled>
+                    <SelectItem value="none" disabled className="text-xs">
                       No other eligible employees found
                     </SelectItem>
                   ) : (
                     eligibleQuery.data.map((emp) => (
-                      <SelectItem key={emp.id} value={emp.id}>
+                      <SelectItem
+                        key={emp.id}
+                        value={emp.id}
+                        className="text-xs"
+                      >
                         {emp.name} ({emp.email})
                       </SelectItem>
                     ))
@@ -1239,31 +1414,50 @@ export function ProjectPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label>Project Role</Label>
+              <Label className="text-xs font-semibold">Project Role</Label>
               <Select value={selectedRole} onValueChange={setSelectedRole}>
-                <SelectTrigger>
+                <SelectTrigger className="h-9 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="member">Team Member</SelectItem>
-                  <SelectItem value="project_manager">
+                  <SelectItem value="member" className="text-xs">
+                    Team Member
+                  </SelectItem>
+                  <SelectItem value="project_manager" className="text-xs">
                     Project Manager
                   </SelectItem>
-                  <SelectItem value="site_engineer">Site Engineer</SelectItem>
-                  <SelectItem value="design">Design Engineer</SelectItem>
-                  <SelectItem value="purchase">Purchase Executive</SelectItem>
-                  <SelectItem value="sales">Sales Liaison</SelectItem>
-                  <SelectItem value="viewer">Viewer (Read-Only)</SelectItem>
+                  <SelectItem value="site_engineer" className="text-xs">
+                    Site Engineer
+                  </SelectItem>
+                  <SelectItem value="design" className="text-xs">
+                    Design Engineer
+                  </SelectItem>
+                  <SelectItem value="purchase" className="text-xs">
+                    Purchase Executive
+                  </SelectItem>
+                  <SelectItem value="sales" className="text-xs">
+                    Sales Liaison
+                  </SelectItem>
+                  <SelectItem value="viewer" className="text-xs">
+                    Viewer (Read-Only)
+                  </SelectItem>
                 </SelectContent>
               </Select>
             </div>
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setAddMemberOpen(false)}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setAddMemberOpen(false)}
+            >
               Cancel
             </Button>
             <Button
+              size="sm"
+              className="h-9 text-xs"
               disabled={
                 !selectedUserId ||
                 selectedUserId === "none" ||
@@ -1276,7 +1470,58 @@ export function ProjectPage() {
                 });
               }}
             >
+              {addMemberMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
               {addMemberMutation.isPending ? "Adding..." : "Add to Team"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirm Remove Member Dialog */}
+      <Dialog
+        open={Boolean(memberToRemove)}
+        onOpenChange={(open) => !open && setMemberToRemove(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">
+              Remove Team Member
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Remove {memberToRemove?.name} from this project? They will
+              immediately lose assigned access to this project workspace.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setMemberToRemove(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              className="h-9 text-xs"
+              disabled={removeMemberMutation.isPending}
+              onClick={() => {
+                if (memberToRemove) {
+                  removeMemberMutation.mutate(memberToRemove.userId);
+                }
+              }}
+            >
+              {removeMemberMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
+              {removeMemberMutation.isPending
+                ? "Removing..."
+                : "Remove Member"}
             </Button>
           </DialogFooter>
         </DialogContent>

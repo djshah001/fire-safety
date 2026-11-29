@@ -194,6 +194,9 @@ REST `/api/v1` remains the default; no new query protocol is necessary. Represen
 | POST /purchase-order-revisions/:id/submit, /issue | Purchase review and immutable issue |
 | POST /purchase-orders/:id/goods-receipts | Partial delivery with PO-line references |
 | POST /goods-receipts/:id/inspect | Acceptance/rejection by assigned reviewer |
+| POST /execution/projects/:projectId/variations/:variationId/trigger-material-plan | Allocate Store stock MIR and/or supplementary procurement requisition for customer-approved variation extras |
+| GET /quality/projects/:projectId/handover/closure-readiness | Live commercial closure reconciliation of open POs, unverified DCs, and leftover project site stock |
+| POST /quality/projects/:projectId/punch-items/from-quality-failure | Spawn a punch item linked to a failed quality inspection or rejected protocol test report |
 | GET /search | Scope and field-filtered metadata search |
 | GET /crm/imports/:type/template; POST /crm/imports/:type/stage | Controlled customer/open-lead workbook and server-side staging |
 | GET /crm/imports/:id; POST /crm/imports/:id/commit | Creator-scoped preview and restart-safe row-result commit |

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, date, index, integer, jsonb, pgTable, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
+import { boolean, check, date, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 import { companies } from './organizations.js';
 import { projects } from './projects.js';
 import { users } from './identity.js';
@@ -81,6 +81,10 @@ export const projectPunchItems = pgTable('project_punch_items', {
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
   inspectionId: uuid('inspection_id').references(() => qualityInspections.id, { onDelete: 'set null' }),
+  sourceInspectionId: uuid('source_inspection_id').references(() => qualityInspections.id, { onDelete: 'set null' }),
+  sourceTestReportId: uuid('source_test_report_id').references(() => qualityTestReports.id, { onDelete: 'set null' }),
+  retestInspectionId: uuid('retest_inspection_id').references(() => qualityInspections.id, { onDelete: 'set null' }),
+  retestTestReportId: uuid('retest_test_report_id').references(() => qualityTestReports.id, { onDelete: 'set null' }),
   itemNumber: varchar('item_number', { length: 50 }).notNull(),
   title: varchar('title', { length: 200 }).notNull(),
   description: varchar('description', { length: 1_000 }).notNull(),
@@ -129,6 +133,8 @@ export const projectHandoverRecords = pgTable('project_handover_records', {
   nocExpiryDate: date('noc_expiry_date'),
   nocFileUrl: varchar('noc_file_url', { length: 500 }),
   nocStatus: varchar('noc_status', { length: 30 }).notNull().default('pending'),
+  nocExpiryAlert60dSentAt: timestamp('noc_expiry_alert_60d_sent_at', { withTimezone: true }),
+  nocExpiryAlert30dSentAt: timestamp('noc_expiry_alert_30d_sent_at', { withTimezone: true }),
 
   // Document 3: Practical Project Completion Document signed by client (Mandatory)
   completionDocumentNumber: varchar('completion_document_number', { length: 100 }),
@@ -145,6 +151,9 @@ export const projectHandoverRecords = pgTable('project_handover_records', {
   // Commercial Settlement / Closure (Independent)
   commercialClosureDate: timestamp('commercial_closure_date', { withTimezone: true }),
   commercialClosureNotes: varchar('commercial_closure_notes', { length: 2_000 }),
+  closureExceptionReason: text('closure_exception_reason'),
+  closureExceptionApprovedByUserId: uuid('closure_exception_approved_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
+  closureReconciliationSnapshot: jsonb('closure_reconciliation_snapshot').$type<Record<string, unknown> | null>(),
 
   rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

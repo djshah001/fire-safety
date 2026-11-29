@@ -174,6 +174,8 @@ export class InventoryService {
     principal: AuthenticatedPrincipal,
     params?: {
       warehouseId?: string;
+      locationType?: "main" | "in_transit" | "site" | "staging";
+      projectId?: string;
       search?: string;
       categoryId?: string;
       limit?: number;

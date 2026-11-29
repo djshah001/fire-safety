@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, date, index, integer, pgTable, primaryKey, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
+import { check, date, index, integer, numeric, pgTable, primaryKey, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 import { customers, opportunities, sites } from './crm.js';
 import { boqRevisions, designCustomerDecisions, designJobs, designPackageRevisions, quotationCustomerDecisions, quotationRevisions } from './engineering.js';
 import { users } from './identity.js';
@@ -68,9 +68,13 @@ export const projectCommercialBaselines = pgTable('project_commercial_baselines'
   quotationCustomerDecisionId: uuid('quotation_customer_decision_id').notNull().references(() => quotationCustomerDecisions.id, { onDelete: 'restrict' }),
   customerEvidenceSnapshot: varchar('customer_evidence_snapshot', { length: 1_000 }).notNull(),
   customerOrderReference: varchar('customer_order_reference', { length: 500 }),
+  originalContractValue: numeric('original_contract_value', { precision: 18, scale: 2 }),
+  variationCostDelta: numeric('variation_cost_delta', { precision: 18, scale: 2 }).notNull().default('0.00'),
+  revisedContractValue: numeric('revised_contract_value', { precision: 18, scale: 2 }),
   acceptedAt: timestamp('accepted_at', { withTimezone: true }).notNull(),
   createdByUserId: uuid('created_by_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }),
 }, (table) => [
   uniqueIndex('project_commercial_baselines_project_uidx').on(table.projectId),
   uniqueIndex('project_commercial_baselines_quotation_uidx').on(table.quotationRevisionId),

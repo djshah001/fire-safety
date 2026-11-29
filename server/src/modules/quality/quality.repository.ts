@@ -1,16 +1,28 @@
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { administratorScope } from "../../core/security/administrator.js";
 import {
+  auditEvents,
+  deliveryChallans,
   documentCounters,
+  items,
+  notifications,
+  outboxJobs,
   projectHandoverRecords,
   projectMembers,
   projectPunchItems,
   projects,
+  purchaseOrders,
   qualityChecklistTemplates,
   qualityInspections,
   qualityTestReports,
+  roles,
+  stockBalances,
+  stockLocations,
+  units,
+  userRoleAssignments,
   users,
+  warehouses,
 } from "../../infrastructure/database/schema/index.js";
 
 export type TxOrDb = NodePgDatabase<Record<string, unknown>>;
@@ -445,6 +457,10 @@ export class QualityRepository {
         itemNumber: projectPunchItems.itemNumber,
         projectId: projectPunchItems.projectId,
         inspectionId: projectPunchItems.inspectionId,
+        sourceInspectionId: projectPunchItems.sourceInspectionId,
+        sourceTestReportId: projectPunchItems.sourceTestReportId,
+        retestInspectionId: projectPunchItems.retestInspectionId,
+        retestTestReportId: projectPunchItems.retestTestReportId,
         title: projectPunchItems.title,
         description: projectPunchItems.description,
         location: projectPunchItems.location,
@@ -477,6 +493,10 @@ export class QualityRepository {
         companyId: projectPunchItems.companyId,
         projectId: projectPunchItems.projectId,
         inspectionId: projectPunchItems.inspectionId,
+        sourceInspectionId: projectPunchItems.sourceInspectionId,
+        sourceTestReportId: projectPunchItems.sourceTestReportId,
+        retestInspectionId: projectPunchItems.retestInspectionId,
+        retestTestReportId: projectPunchItems.retestTestReportId,
         title: projectPunchItems.title,
         description: projectPunchItems.description,
         location: projectPunchItems.location,
@@ -635,4 +655,249 @@ export class QualityRepository {
       .returning();
     return row ?? null;
   }
+
+  async getClosureReadiness(companyId: string, projectId: string) {
+    const [openPurchaseOrders, unverifiedDeliveryChallans, leftoverSiteStock] =
+      await Promise.all([
+        this.db
+          .select({
+            id: purchaseOrders.id,
+            poNumber: purchaseOrders.poNumber,
+            title: purchaseOrders.title,
+            status: purchaseOrders.status,
+            grandTotal: purchaseOrders.grandTotal,
+          })
+          .from(purchaseOrders)
+          .where(
+            and(
+              eq(purchaseOrders.companyId, companyId),
+              eq(purchaseOrders.projectId, projectId),
+              inArray(purchaseOrders.status, [
+                "draft",
+                "pending_approval",
+                "approved",
+                "issued",
+                "partially_delivered",
+              ]),
+            ),
+          )
+          .orderBy(asc(purchaseOrders.poNumber)),
+        this.db
+          .select({
+            id: deliveryChallans.id,
+            dcNumber: deliveryChallans.dcNumber,
+            status: deliveryChallans.status,
+            warehouseId: deliveryChallans.warehouseId,
+            dispatchedAt: deliveryChallans.dispatchedAt,
+          })
+          .from(deliveryChallans)
+          .where(
+            and(
+              eq(deliveryChallans.companyId, companyId),
+              eq(deliveryChallans.projectId, projectId),
+              inArray(deliveryChallans.status, [
+                "dispatched",
+                "discrepancy_pending",
+              ]),
+            ),
+          )
+          .orderBy(asc(deliveryChallans.dcNumber)),
+        this.db
+          .select({
+            balanceId: stockBalances.id,
+            warehouseId: stockBalances.warehouseId,
+            warehouseName: warehouses.name,
+            itemId: stockBalances.itemId,
+            itemCode: items.code,
+            itemName: items.name,
+            unitSymbol: units.symbol,
+            quantityOnHand: stockBalances.quantityOnHand,
+          })
+          .from(stockBalances)
+          .innerJoin(
+            stockLocations,
+            eq(stockLocations.id, stockBalances.locationId),
+          )
+          .innerJoin(warehouses, eq(warehouses.id, stockBalances.warehouseId))
+          .innerJoin(items, eq(items.id, stockBalances.itemId))
+          .innerJoin(units, eq(units.id, items.unitId))
+          .where(
+            and(
+              eq(stockBalances.companyId, companyId),
+              eq(stockLocations.projectId, projectId),
+              eq(stockLocations.locationType, "site"),
+              gt(stockBalances.quantityOnHand, "0.0000"),
+            ),
+          )
+          .orderBy(asc(items.code)),
+      ]);
+
+    return {
+      openPurchaseOrders,
+      unverifiedDeliveryChallans,
+      leftoverSiteStock,
+    };
+  }
+
+  async appendAuditEvent(
+    data: {
+      companyId: string;
+      actorUserId: string;
+      action: string;
+      targetType: string;
+      targetId: string;
+      requestId: string;
+      metadata: Record<string, unknown>;
+    },
+    executor: TxOrDb = this.db,
+  ) {
+    await executor.insert(auditEvents).values(data);
+  }
+}
+
+export async function processNocExpiryAlerts(
+  database: TxOrDb,
+  now: Date = new Date(),
+): Promise<number> {
+  const candidates = await database
+    .select({
+      handoverId: projectHandoverRecords.id,
+      companyId: projectHandoverRecords.companyId,
+      projectId: projectHandoverRecords.projectId,
+      projectNumber: projects.projectNumber,
+      projectTitle: projects.title,
+      nocNumber: projectHandoverRecords.nocNumber,
+      nocExpiryDate: projectHandoverRecords.nocExpiryDate,
+      alert60dSentAt: projectHandoverRecords.nocExpiryAlert60dSentAt,
+      alert30dSentAt: projectHandoverRecords.nocExpiryAlert30dSentAt,
+    })
+    .from(projectHandoverRecords)
+    .innerJoin(projects, eq(projects.id, projectHandoverRecords.projectId))
+    .where(
+      and(
+        eq(projectHandoverRecords.nocStatus, "accepted"),
+        isNotNull(projectHandoverRecords.nocExpiryDate),
+      ),
+    );
+
+  const todayUtcMs = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate(),
+  );
+  let alertCount = 0;
+
+  for (const row of candidates) {
+    if (!row.nocExpiryDate || !row.nocNumber) continue;
+    const [y, m, d] = row.nocExpiryDate.split("-").map(Number);
+    if (!y || !m || !d) continue;
+    const expiryUtcMs = Date.UTC(y, m - 1, d);
+    const daysUntil = Math.ceil((expiryUtcMs - todayUtcMs) / 86_400_000);
+    if (daysUntil > 60) continue;
+
+    let windowDays: 60 | 30 | null = null;
+    if (daysUntil <= 30 && !row.alert30dSentAt) {
+      windowDays = 30;
+    } else if (daysUntil > 30 && daysUntil <= 60 && !row.alert60dSentAt) {
+      windowDays = 60;
+    }
+    if (!windowDays) continue;
+
+    const pmMembers = await database
+      .select({ userId: projectMembers.userId, email: users.email })
+      .from(projectMembers)
+      .innerJoin(users, eq(users.id, projectMembers.userId))
+      .where(
+        and(
+          eq(projectMembers.companyId, row.companyId),
+          eq(projectMembers.projectId, row.projectId),
+          eq(projectMembers.role, "project_manager"),
+          eq(users.status, "active"),
+        ),
+      );
+    const mgmtUsers = await database
+      .select({ userId: userRoleAssignments.userId, email: users.email })
+      .from(userRoleAssignments)
+      .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
+      .innerJoin(users, eq(users.id, userRoleAssignments.userId))
+      .where(
+        and(
+          eq(userRoleAssignments.companyId, row.companyId),
+          inArray(roles.code, ["management", "system_admin"]),
+          eq(users.status, "active"),
+        ),
+      );
+
+    const recipients = new Map<string, string>();
+    for (const r of [...pmMembers, ...mgmtUsers]) {
+      recipients.set(r.userId, r.email);
+    }
+    if (recipients.size === 0) continue;
+
+    await database.transaction(async (tx) => {
+      const dedupBase = `noc-expiry-${windowDays}d:${row.handoverId}:${row.nocExpiryDate}`;
+      const title =
+        windowDays === 30
+          ? `Urgent: Fire NOC expiring within ${Math.max(0, daysUntil)} days`
+          : `Fire NOC expiring within ${daysUntil} days`;
+      const message = `NOC ${row.nocNumber} for ${row.projectNumber} (${row.projectTitle}) expires on ${row.nocExpiryDate}. Initiate renewal.`;
+
+      await tx
+        .insert(notifications)
+        .values(
+          Array.from(recipients.keys()).map((recipientUserId) => ({
+            companyId: row.companyId,
+            recipientUserId,
+            type: "quality.noc_expiry_alert",
+            severity: windowDays === 30 ? ("warning" as const) : ("info" as const),
+            title: title.slice(0, 160),
+            message: message.slice(0, 500),
+            link: `/projects/${row.projectId}?tab=handover`,
+            targetType: "project_handover",
+            targetId: row.handoverId,
+            dedupKey: dedupBase,
+          })),
+        )
+        .onConflictDoNothing();
+
+      await tx
+        .insert(outboxJobs)
+        .values({
+          companyId: row.companyId,
+          type: "quality.noc_expiry_alert",
+          payload: {
+            handoverId: row.handoverId,
+            projectId: row.projectId,
+            projectNumber: row.projectNumber,
+            projectTitle: row.projectTitle,
+            nocNumber: row.nocNumber,
+            nocExpiryDate: row.nocExpiryDate,
+            windowDays,
+            recipientEmails: Array.from(new Set(recipients.values())),
+          },
+          dedupKey: dedupBase,
+          dueAt: now,
+        })
+        .onConflictDoNothing();
+
+      await tx
+        .update(projectHandoverRecords)
+        .set(
+          windowDays === 30
+            ? {
+                nocExpiryAlert30dSentAt: now,
+                nocExpiryAlert60dSentAt: row.alert60dSentAt ?? now,
+                updatedAt: now,
+              }
+            : {
+                nocExpiryAlert60dSentAt: now,
+                updatedAt: now,
+              },
+        )
+        .where(eq(projectHandoverRecords.id, row.handoverId));
+    });
+    alertCount++;
+  }
+
+  return alertCount;
 }

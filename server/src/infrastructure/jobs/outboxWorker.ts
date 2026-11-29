@@ -36,6 +36,16 @@ const lowStockAlertPayloadSchema = z.object({
   minStock: z.string(),
   maxStock: z.string(),
 });
+const nocExpiryAlertPayloadSchema = z.object({
+  handoverId: z.uuid(),
+  projectId: z.uuid(),
+  projectNumber: z.string().min(1),
+  projectTitle: z.string().min(1),
+  nocNumber: z.string().min(1),
+  nocExpiryDate: z.string().min(1),
+  windowDays: z.union([z.literal(60), z.literal(30)]),
+  recipientEmails: z.array(z.email()).optional().default([]),
+});
 
 export type OutboxHandlerOptions = Omit<MailDeliveryOptions, 'mode'> & {
   mailDeliveryMode?: MailDeliveryMode;
@@ -88,6 +98,25 @@ export async function handleOutboxJob(job: ClaimedJob, options: OutboxHandlerOpt
   }
   if (job.type === 'inventory.low_stock_alert') {
     lowStockAlertPayloadSchema.parse(job.payload);
+    return;
+  }
+  if (job.type === 'quality.noc_expiry_alert') {
+    const payload = nocExpiryAlertPayloadSchema.parse(job.payload);
+    const mode = options.mailDeliveryMode ?? env.MAIL_DELIVERY_MODE;
+    if (mode !== 'disabled' && payload.recipientEmails.length > 0) {
+      await Promise.all(
+        payload.recipientEmails.map((email, idx) =>
+          deliverMail(`${job.id}-${idx}`, {
+            to: email,
+            subject: `NOC Expiry Alert (${payload.windowDays}d): ${payload.projectNumber}`,
+            text: [
+              `Fire Department NOC ${payload.nocNumber} for ${payload.projectNumber} (${payload.projectTitle}) expires on ${payload.nocExpiryDate}.`,
+              `Please initiate renewal before expiry (${payload.windowDays}-day threshold).`,
+            ].join('\n'),
+          }, { ...options, mode }),
+        ),
+      );
+    }
     return;
   }
   if (job.type === 'identity.password_reset_requested') {

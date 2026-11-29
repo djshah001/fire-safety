@@ -1,23 +1,27 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion } from 'framer-motion';
 import {
-  AlertCircle,
   CalendarDays,
   CheckCircle2,
   ExternalLink,
   Filter,
+  Loader2,
   MapPin,
   Plus,
   ShieldCheck,
   User,
   Wrench,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiErrorMessage } from '@/api/client';
 import {
   closePunchItem,
   createPunchItem,
+  projectInspectionsQueryOptions,
   projectPunchItemsQueryOptions,
+  projectTestReportsQueryOptions,
   rectifyPunchItem,
   type ProjectPunchItem,
   type PunchSeverity,
@@ -50,25 +54,31 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { TRANSITION_FAST } from '@/lib/motion';
+import { cn } from '@/lib/utils';
+import {
+  SEMANTIC_BADGE_CLASSES,
+  type SemanticTone,
+} from '../projectBadgeStyles';
 
 const severityBadges: Record<
   PunchSeverity,
-  { label: string; variant: 'default' | 'secondary' | 'outline' | 'destructive' }
+  { label: string; tone: SemanticTone }
 > = {
-  critical: { label: 'Critical', variant: 'destructive' },
-  major: { label: 'Major', variant: 'secondary' },
-  minor: { label: 'Minor', variant: 'outline' },
+  critical: { label: 'Critical', tone: 'danger' },
+  major: { label: 'Major', tone: 'attention' },
+  minor: { label: 'Minor', tone: 'neutral' },
 };
 
 const statusBadges: Record<
   PunchStatus,
-  { label: string; variant: 'default' | 'secondary' | 'outline' | 'destructive' }
+  { label: string; tone: SemanticTone }
 > = {
-  open: { label: 'Open', variant: 'destructive' },
-  assigned: { label: 'Assigned', variant: 'secondary' },
-  rectified: { label: 'Rectified (Pending Review)', variant: 'outline' },
-  verified_closed: { label: 'Closed', variant: 'default' },
-  cancelled: { label: 'Cancelled', variant: 'outline' },
+  open: { label: 'Open', tone: 'danger' },
+  assigned: { label: 'Assigned', tone: 'attention' },
+  rectified: { label: 'Rectified (Pending Review)', tone: 'progress' },
+  verified_closed: { label: 'Closed', tone: 'success' },
+  cancelled: { label: 'Cancelled', tone: 'neutral' },
 };
 
 export function PunchItemsTab({
@@ -84,7 +94,8 @@ export function PunchItemsTab({
 
   // Dialog states
   const [isLogOpen, setIsLogOpen] = useState(false);
-  const [rectifyingItem, setRectifyingItem] = useState<ProjectPunchItem | null>(null);
+  const [rectifyingItem, setRectifyingItem] =
+    useState<ProjectPunchItem | null>(null);
   const [closingItem, setClosingItem] = useState<ProjectPunchItem | null>(null);
 
   // Form states for creating punch item
@@ -101,15 +112,30 @@ export function PunchItemsTab({
   const [rectificationPhotoUrl, setRectificationPhotoUrl] = useState('');
 
   // Form states for closing
-  const [closureStatus, setClosureStatus] = useState<'verified_closed' | 'assigned'>('verified_closed');
+  const [closureStatus, setClosureStatus] = useState<
+    'verified_closed' | 'assigned'
+  >('verified_closed');
   const [closureRemarks, setClosureRemarks] = useState('');
+  const [retestInspectionId, setRetestInspectionId] = useState<string>('none');
+  const [retestTestReportId, setRetestTestReportId] = useState<string>('none');
 
   const punchItemsQuery = useQuery(
     projectPunchItemsQueryOptions(projectId, {
-      severity: severityFilter === 'all' ? undefined : (severityFilter as PunchSeverity),
+      severity:
+        severityFilter === 'all'
+          ? undefined
+          : (severityFilter as PunchSeverity),
       status: statusFilter === 'all' ? undefined : (statusFilter as PunchStatus),
     }),
   );
+  const inspectionsQuery = useQuery({
+    ...projectInspectionsQueryOptions(projectId),
+    enabled: Boolean(closingItem),
+  });
+  const testReportsQuery = useQuery({
+    ...projectTestReportsQueryOptions(projectId),
+    enabled: Boolean(closingItem),
+  });
 
   const createMutation = useMutation({
     mutationFn: (payload: {
@@ -128,8 +154,12 @@ export function PunchItemsTab({
       setDescription('');
       setLocation('');
       setPhotoUrl('');
-      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'punch-items'] });
-      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'handover'] });
+      queryClient.invalidateQueries({
+        queryKey: ['projects', projectId, 'punch-items'],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ['projects', projectId, 'handover'],
+      });
     },
     onError: (err) => {
       toast.error(getApiErrorMessage(err, 'Failed to log punch item'));
@@ -146,7 +176,9 @@ export function PunchItemsTab({
       setRectifyingItem(null);
       setRectificationNotes('');
       setRectificationPhotoUrl('');
-      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'punch-items'] });
+      queryClient.invalidateQueries({
+        queryKey: ['projects', projectId, 'punch-items'],
+      });
     },
     onError: (err) => {
       toast.error(getApiErrorMessage(err, 'Failed to record rectification'));
@@ -156,14 +188,25 @@ export function PunchItemsTab({
   const closeMutation = useMutation({
     mutationFn: (payload: {
       itemId: string;
-      data: { closureRemarks: string; status: 'verified_closed' | 'assigned' };
+      data: {
+        closureRemarks: string;
+        status: 'verified_closed' | 'assigned';
+        retestInspectionId?: string | null;
+        retestTestReportId?: string | null;
+      };
     }) => closePunchItem(projectId, payload.itemId, payload.data),
     onSuccess: () => {
       toast.success('Punch item closure recorded');
       setClosingItem(null);
       setClosureRemarks('');
-      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'punch-items'] });
-      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'handover'] });
+      setRetestInspectionId('none');
+      setRetestTestReportId('none');
+      queryClient.invalidateQueries({
+        queryKey: ['projects', projectId, 'punch-items'],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ['projects', projectId, 'handover'],
+      });
     },
     onError: (err) => {
       toast.error(getApiErrorMessage(err, 'Failed to close punch item'));
@@ -171,88 +214,182 @@ export function PunchItemsTab({
   });
 
   const punchItems = punchItemsQuery.data ?? [];
+  const hasFilters = severityFilter !== 'all' || statusFilter !== 'all';
 
   return (
-    <div className="space-y-6">
+    <motion.div
+      initial={{ opacity: 0, y: 4 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={TRANSITION_FAST}
+      className="space-y-6"
+    >
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold tracking-tight">Snag List & Punch Items</h2>
-          <p className="text-sm text-muted-foreground">
-            Track site defects, rectification assignments, and independent closure sign-offs.
+          <h2 className="text-base font-semibold tracking-tight">
+            Snag List & Punch Items
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            Track site defects, rectification assignments, and independent
+            re-test verification sign-offs.
           </p>
         </div>
-        <Button onClick={() => setIsLogOpen(true)} className="flex items-center gap-1.5">
-          <Plus className="size-4" />
+        <Button
+          size="sm"
+          className="h-8 gap-1.5 text-xs"
+          onClick={() => setIsLogOpen(true)}
+        >
+          <Plus className="size-3.5" />
           Log Punch Item
         </Button>
       </div>
 
       {/* Filters */}
-      <div className="flex flex-wrap items-center gap-3 bg-muted/30 p-3 rounded-lg border">
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/30 p-3">
         <Filter className="size-4 text-muted-foreground" />
-        <span className="text-xs font-medium text-muted-foreground">Filters:</span>
+        <span className="text-xs font-semibold text-muted-foreground">
+          Filters:
+        </span>
         <Select value={severityFilter} onValueChange={setSeverityFilter}>
-          <SelectTrigger className="w-[140px] h-8 text-xs">
+          <SelectTrigger className="h-8 w-[140px] text-xs">
             <SelectValue placeholder="Severity" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All Severities</SelectItem>
-            <SelectItem value="critical">Critical</SelectItem>
-            <SelectItem value="major">Major</SelectItem>
-            <SelectItem value="minor">Minor</SelectItem>
+            <SelectItem value="all" className="text-xs">
+              All Severities
+            </SelectItem>
+            <SelectItem value="critical" className="text-xs">
+              Critical
+            </SelectItem>
+            <SelectItem value="major" className="text-xs">
+              Major
+            </SelectItem>
+            <SelectItem value="minor" className="text-xs">
+              Minor
+            </SelectItem>
           </SelectContent>
         </Select>
 
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-[150px] h-8 text-xs">
+          <SelectTrigger className="h-8 w-[160px] text-xs">
             <SelectValue placeholder="Status" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All Statuses</SelectItem>
-            <SelectItem value="open">Open</SelectItem>
-            <SelectItem value="assigned">Assigned</SelectItem>
-            <SelectItem value="rectified">Rectified</SelectItem>
-            <SelectItem value="verified_closed">Closed</SelectItem>
+            <SelectItem value="all" className="text-xs">
+              All Statuses
+            </SelectItem>
+            <SelectItem value="open" className="text-xs">
+              Open
+            </SelectItem>
+            <SelectItem value="assigned" className="text-xs">
+              Assigned
+            </SelectItem>
+            <SelectItem value="rectified" className="text-xs">
+              Rectified
+            </SelectItem>
+            <SelectItem value="verified_closed" className="text-xs">
+              Closed
+            </SelectItem>
           </SelectContent>
         </Select>
+
+        {hasFilters && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8 text-xs text-muted-foreground"
+            onClick={() => {
+              setSeverityFilter('all');
+              setStatusFilter('all');
+            }}
+          >
+            <X className="mr-1 size-3.5" />
+            Clear
+          </Button>
+        )}
       </div>
 
       {punchItems.length === 0 ? (
-        <Card className="border-dashed">
-          <CardHeader className="text-center">
-            <CheckCircle2 className="mx-auto size-10 text-muted-foreground" />
-            <CardTitle>No punch items found</CardTitle>
-            <CardDescription>
-              All installation snags and defects are resolved, or none have been logged yet.
-            </CardDescription>
-          </CardHeader>
-        </Card>
+        <div className="rounded-xl border-2 border-dashed p-8 text-center">
+          <CheckCircle2 className="mx-auto mb-2.5 size-8 text-muted-foreground/50" />
+          <p className="text-sm font-semibold text-foreground">
+            No punch items found
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {hasFilters
+              ? 'No snags match your active severity or status filter.'
+              : 'All installation snags and defects are resolved, or none have been logged yet.'}
+          </p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            {hasFilters && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs"
+                onClick={() => {
+                  setSeverityFilter('all');
+                  setStatusFilter('all');
+                }}
+              >
+                Clear Filters
+              </Button>
+            )}
+            <Button
+              size="sm"
+              className="h-8 text-xs"
+              onClick={() => setIsLogOpen(true)}
+            >
+              <Plus className="mr-1.5 size-3.5" />
+              Log Punch Item
+            </Button>
+          </div>
+        </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
           {punchItems.map((item) => {
             const sevBadge = severityBadges[item.severity] ?? {
               label: item.severity,
-              variant: 'outline',
+              tone: 'neutral' as SemanticTone,
             };
             const statBadge = statusBadges[item.status] ?? {
               label: item.status,
-              variant: 'outline',
+              tone: 'neutral' as SemanticTone,
             };
 
             return (
               <Card key={item.id} className="flex flex-col justify-between">
-                <CardHeader>
+                <CardHeader className="pb-3">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <p className="text-xs font-semibold text-primary">{item.itemNumber}</p>
-                      <CardTitle className="text-base mt-0.5">{item.title}</CardTitle>
+                      <p className="font-mono text-xs font-semibold text-primary tabular-nums">
+                        {item.itemNumber}
+                      </p>
+                      <CardTitle className="mt-0.5 text-sm font-semibold">
+                        {item.title}
+                      </CardTitle>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <Badge variant={sevBadge.variant}>{sevBadge.label}</Badge>
-                      <Badge variant={statBadge.variant}>{statBadge.label}</Badge>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'px-2 py-0.5 text-[11px] font-medium',
+                          SEMANTIC_BADGE_CLASSES[sevBadge.tone],
+                        )}
+                      >
+                        {sevBadge.label}
+                      </Badge>
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'px-2 py-0.5 text-[11px] font-medium',
+                          SEMANTIC_BADGE_CLASSES[statBadge.tone],
+                        )}
+                      >
+                        {statBadge.label}
+                      </Badge>
                     </div>
                   </div>
-                  <CardDescription className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs pt-1">
+                  <CardDescription className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs">
                     <span className="flex items-center gap-1">
                       <MapPin className="size-3" />
                       {item.location}
@@ -264,7 +401,7 @@ export function PunchItemsTab({
                       </span>
                     )}
                     {item.dueDate && (
-                      <span className="flex items-center gap-1">
+                      <span className="flex items-center gap-1 font-mono tabular-nums">
                         <CalendarDays className="size-3" />
                         Due: {item.dueDate}
                       </span>
@@ -273,12 +410,58 @@ export function PunchItemsTab({
                 </CardHeader>
 
                 <CardContent className="space-y-3">
-                  <p className="text-xs text-muted-foreground">{item.description}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {item.description}
+                  </p>
+                  {(item.sourceInspectionId ||
+                    item.sourceTestReportId ||
+                    item.retestInspectionId ||
+                    item.retestTestReportId) && (
+                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                      {item.sourceInspectionId && (
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            'px-1.5 py-0 text-[10px]',
+                            SEMANTIC_BADGE_CLASSES.attention,
+                          )}
+                        >
+                          Linked to Failed Inspection
+                        </Badge>
+                      )}
+                      {item.sourceTestReportId && (
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            'px-1.5 py-0 text-[10px]',
+                            SEMANTIC_BADGE_CLASSES.attention,
+                          )}
+                        >
+                          Linked to Failed Test Report
+                        </Badge>
+                      )}
+                      {(item.retestInspectionId || item.retestTestReportId) && (
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            'px-1.5 py-0 text-[10px]',
+                            SEMANTIC_BADGE_CLASSES.success,
+                          )}
+                        >
+                          Re-Test Verified
+                        </Badge>
+                      )}
+                    </div>
+                  )}
 
                   {item.rectificationNotes && (
-                    <div className="rounded-md border p-2 text-xs bg-muted/40 space-y-1">
-                      <p className="font-medium text-foreground">Rectification Details:</p>
-                      <p className="text-muted-foreground">{item.rectificationNotes}</p>
+                    <div className="space-y-1 rounded-md border bg-muted/40 p-2.5 text-xs">
+                      <p className="font-medium text-foreground">
+                        Rectification Details:
+                      </p>
+                      <p className="text-muted-foreground">
+                        {item.rectificationNotes}
+                      </p>
                       {item.rectificationPhotoUrl && (
                         <a
                           href={item.rectificationPhotoUrl}
@@ -294,37 +477,43 @@ export function PunchItemsTab({
                   )}
 
                   {item.closureRemarks && (
-                    <div className="rounded-md border p-2 text-xs bg-emerald-50 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-200">
+                    <div className="rounded-md border border-emerald-500/20 bg-emerald-500/5 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
                       <p className="font-medium">Closure Verification:</p>
-                      <p className="text-xs">{item.closureRemarks}</p>
+                      <p className="mt-0.5 text-xs">{item.closureRemarks}</p>
                     </div>
                   )}
 
-                  <div className="flex items-center justify-end gap-2 pt-2">
+                  <div className="flex items-center justify-end gap-2 pt-1">
                     {item.status !== 'verified_closed' && (
                       <Button
                         variant="outline"
                         size="sm"
+                        className="h-8 text-xs"
                         onClick={() => {
                           setRectifyingItem(item);
                           setRectificationNotes(item.rectificationNotes ?? '');
-                          setRectificationPhotoUrl(item.rectificationPhotoUrl ?? '');
+                          setRectificationPhotoUrl(
+                            item.rectificationPhotoUrl ?? '',
+                          );
                         }}
                       >
-                        <Wrench className="size-3.5 mr-1" />
+                        <Wrench className="mr-1 size-3.5" />
                         Rectify
                       </Button>
                     )}
                     {item.status !== 'verified_closed' && (
                       <Button
-                        variant="secondary"
+                        variant="default"
                         size="sm"
+                        className="h-8 text-xs"
                         onClick={() => {
                           setClosingItem(item);
                           setClosureRemarks(item.closureRemarks ?? '');
+                          setRetestInspectionId('none');
+                          setRetestTestReportId('none');
                         }}
                       >
-                        <ShieldCheck className="size-3.5 mr-1" />
+                        <ShieldCheck className="mr-1 size-3.5" />
                         Verify & Close
                       </Button>
                     )}
@@ -338,67 +527,91 @@ export function PunchItemsTab({
 
       {/* Log Punch Item Dialog */}
       <Dialog open={isLogOpen} onOpenChange={setIsLogOpen}>
-        <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Log Punch Item / Snag</DialogTitle>
-            <DialogDescription>
+        <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
+          <DialogHeader className="shrink-0 border-b px-6 py-4 pr-12">
+            <DialogTitle className="text-base font-semibold">
+              Log Punch Item / Snag
+            </DialogTitle>
+            <DialogDescription className="text-xs">
               Record an installation defect or snag requiring rectification.
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-4 py-2">
-            <div className="space-y-1">
-              <Label>Title</Label>
+          <div className="flex-1 space-y-3.5 overflow-y-auto px-6 py-5">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Title *</Label>
               <Input
+                className="h-9 text-sm"
                 placeholder="e.g. Loose flange bolts on 3rd floor riser"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
               />
             </div>
 
-            <div className="space-y-1">
-              <Label>Description</Label>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Description *</Label>
               <Textarea
+                rows={2}
+                className="text-sm"
                 placeholder="Detailed description of defect and required corrective action..."
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
               />
             </div>
 
-            <div className="space-y-1">
-              <Label>Location</Label>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Location *</Label>
               <Input
+                className="h-9 text-sm"
                 placeholder="e.g. Block B, Shaft 2, Level 3"
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1">
-                <Label>Severity</Label>
-                <Select value={severity} onValueChange={(val: any) => setSeverity(val)}>
-                  <SelectTrigger>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">Severity</Label>
+                <Select
+                  value={severity}
+                  onValueChange={(val) => setSeverity(val as PunchSeverity)}
+                >
+                  <SelectTrigger className="h-9 text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="critical">Critical (Blocks Handover)</SelectItem>
-                    <SelectItem value="major">Major (Blocks Handover)</SelectItem>
-                    <SelectItem value="minor">Minor</SelectItem>
+                    <SelectItem value="critical" className="text-xs">
+                      Critical (Blocks Handover)
+                    </SelectItem>
+                    <SelectItem value="major" className="text-xs">
+                      Major (Blocks Handover)
+                    </SelectItem>
+                    <SelectItem value="minor" className="text-xs">
+                      Minor
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
 
-              <div className="space-y-1">
-                <Label>Assignee</Label>
-                <Select value={assignedUserId} onValueChange={setAssignedUserId}>
-                  <SelectTrigger>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">Assignee</Label>
+                <Select
+                  value={assignedUserId}
+                  onValueChange={setAssignedUserId}
+                >
+                  <SelectTrigger className="h-9 text-xs">
                     <SelectValue placeholder="Unassigned" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="none">Unassigned</SelectItem>
+                    <SelectItem value="none" className="text-xs">
+                      Unassigned
+                    </SelectItem>
                     {members.map((m) => (
-                      <SelectItem key={m.userId} value={m.userId}>
+                      <SelectItem
+                        key={m.userId}
+                        value={m.userId}
+                        className="text-xs"
+                      >
                         {m.name}
                       </SelectItem>
                     ))}
@@ -407,43 +620,64 @@ export function PunchItemsTab({
               </div>
             </div>
 
-            <div className="space-y-1">
-              <Label>Due Date</Label>
-              <Input
-                type="date"
-                value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label>Defect Photo URL (Optional)</Label>
-              <Input
-                placeholder="https://..."
-                value={photoUrl}
-                onChange={(e) => setPhotoUrl(e.target.value)}
-              />
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">Due Date</Label>
+                <Input
+                  type="date"
+                  className="h-9 font-mono text-xs tabular-nums"
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Defect Photo URL
+                </Label>
+                <Input
+                  className="h-9 text-sm"
+                  placeholder="https://..."
+                  value={photoUrl}
+                  onChange={(e) => setPhotoUrl(e.target.value)}
+                />
+              </div>
             </div>
           </div>
 
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setIsLogOpen(false)}>
+          <DialogFooter className="shrink-0 border-t bg-card px-6 py-3">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setIsLogOpen(false)}
+            >
               Cancel
             </Button>
             <Button
-              disabled={!title.trim() || !description.trim() || !location.trim() || createMutation.isPending}
+              size="sm"
+              className="h-9 text-xs"
+              disabled={
+                !title.trim() ||
+                !description.trim() ||
+                !location.trim() ||
+                createMutation.isPending
+              }
               onClick={() => {
                 createMutation.mutate({
                   title: title.trim(),
                   description: description.trim(),
                   location: location.trim(),
                   severity,
-                  assignedToUserId: assignedUserId === 'none' ? null : assignedUserId,
+                  assignedToUserId:
+                    assignedUserId === 'none' ? null : assignedUserId,
                   dueDate: dueDate || null,
                   photoUrl: photoUrl.trim() || null,
                 });
               }}
             >
+              {createMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
               {createMutation.isPending ? 'Logging...' : 'Log Punch Item'}
             </Button>
           </DialogFooter>
@@ -455,27 +689,37 @@ export function PunchItemsTab({
         open={Boolean(rectifyingItem)}
         onOpenChange={(open) => !open && setRectifyingItem(null)}
       >
-        <DialogContent className="max-w-md">
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Mark as Rectified</DialogTitle>
-            <DialogDescription>
-              Record corrective work completed for {rectifyingItem?.itemNumber}.
+            <DialogTitle className="text-base font-semibold">
+              Mark as Rectified
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Record corrective work completed for{' '}
+              <span className="font-mono">{rectifyingItem?.itemNumber}</span>.
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
-            <div className="space-y-1">
-              <Label>Rectification Notes</Label>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">
+                Rectification Notes
+              </Label>
               <Textarea
+                rows={3}
+                className="text-sm"
                 placeholder="Describe corrective actions taken (e.g. tightened bolts to 85 Nm torque)..."
                 value={rectificationNotes}
                 onChange={(e) => setRectificationNotes(e.target.value)}
               />
             </div>
 
-            <div className="space-y-1">
-              <Label>Rectification Photo URL (Optional)</Label>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">
+                Rectification Photo URL (Optional)
+              </Label>
               <Input
+                className="h-9 text-sm"
                 placeholder="https://..."
                 value={rectificationPhotoUrl}
                 onChange={(e) => setRectificationPhotoUrl(e.target.value)}
@@ -484,10 +728,17 @@ export function PunchItemsTab({
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setRectifyingItem(null)}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setRectifyingItem(null)}
+            >
               Cancel
             </Button>
             <Button
+              size="sm"
+              className="h-9 text-xs"
               disabled={!rectificationNotes.trim() || rectifyMutation.isPending}
               onClick={() => {
                 if (!rectifyingItem) return;
@@ -495,12 +746,18 @@ export function PunchItemsTab({
                   itemId: rectifyingItem.id,
                   data: {
                     rectificationNotes: rectificationNotes.trim(),
-                    rectificationPhotoUrl: rectificationPhotoUrl.trim() || null,
+                    rectificationPhotoUrl:
+                      rectificationPhotoUrl.trim() || null,
                   },
                 });
               }}
             >
-              {rectifyMutation.isPending ? 'Saving...' : 'Submit Rectification'}
+              {rectifyMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
+              {rectifyMutation.isPending
+                ? 'Saving...'
+                : 'Submit Rectification'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -511,38 +768,138 @@ export function PunchItemsTab({
         open={Boolean(closingItem)}
         onOpenChange={(open) => !open && setClosingItem(null)}
       >
-        <DialogContent className="max-w-md">
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Verify & Sign Off Punch Item</DialogTitle>
-            <DialogDescription>
-              Independent verification for {closingItem?.itemNumber}.
+            <DialogTitle className="text-base font-semibold">
+              Verify & Sign Off Punch Item
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Independent verification for{' '}
+              <span className="font-mono">{closingItem?.itemNumber}</span>.
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
-            <div className="space-y-1">
-              <Label>Verification Outcome</Label>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">
+                Verification Outcome
+              </Label>
               <Select
                 value={closureStatus}
-                onValueChange={(val: any) => setClosureStatus(val)}
+                onValueChange={(val) =>
+                  setClosureStatus(val as typeof closureStatus)
+                }
               >
-                <SelectTrigger>
+                <SelectTrigger className="h-9 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="verified_closed">
+                  <SelectItem value="verified_closed" className="text-xs">
                     Verified & Closed (Satisfactory)
                   </SelectItem>
-                  <SelectItem value="assigned">
+                  <SelectItem value="assigned" className="text-xs">
                     Rejected Rectification (Re-assign)
                   </SelectItem>
                 </SelectContent>
               </Select>
             </div>
 
-            <div className="space-y-1">
-              <Label>Closure Remarks</Label>
+            {closingItem &&
+              (closingItem.sourceInspectionId ||
+                closingItem.sourceTestReportId) &&
+              (closingItem.severity === 'critical' ||
+                closingItem.severity === 'major') &&
+              closureStatus === 'verified_closed' && (
+                <div className="space-y-2.5 rounded-md border bg-muted/30 p-3">
+                  <p className="text-xs font-semibold text-foreground">
+                    Verified Retest Required *
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    This {closingItem.severity} punch item originated from a
+                    failed quality record. Link a passed re-inspection or
+                    verified passing re-test report before closing.
+                  </p>
+                  {closingItem.sourceInspectionId && (
+                    <div className="space-y-1">
+                      <Label className="text-xs font-semibold">
+                        Passed Re-Inspection
+                      </Label>
+                      <Select
+                        value={retestInspectionId}
+                        onValueChange={setRetestInspectionId}
+                      >
+                        <SelectTrigger className="h-8 text-xs">
+                          <SelectValue placeholder="Select passed re-inspection" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none" className="text-xs">
+                            Select passed re-inspection...
+                          </SelectItem>
+                          {(inspectionsQuery.data ?? [])
+                            .filter(
+                              (ins) =>
+                                ins.status === 'passed' &&
+                                ins.id !== closingItem.sourceInspectionId,
+                            )
+                            .map((ins) => (
+                              <SelectItem
+                                key={ins.id}
+                                value={ins.id}
+                                className="text-xs"
+                              >
+                                {ins.inspectionNumber} - {ins.title} (
+                                {ins.inspectionDate})
+                              </SelectItem>
+                            ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                  {closingItem.sourceTestReportId && (
+                    <div className="space-y-1">
+                      <Label className="text-xs font-semibold">
+                        Verified Passing Re-Test Report
+                      </Label>
+                      <Select
+                        value={retestTestReportId}
+                        onValueChange={setRetestTestReportId}
+                      >
+                        <SelectTrigger className="h-8 text-xs">
+                          <SelectValue placeholder="Select verified passing test report" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none" className="text-xs">
+                            Select verified passing test...
+                          </SelectItem>
+                          {(testReportsQuery.data ?? [])
+                            .filter(
+                              (tr) =>
+                                tr.status === 'verified' &&
+                                tr.parameters?.result !== 'fail' &&
+                                tr.id !== closingItem.sourceTestReportId,
+                            )
+                            .map((tr) => (
+                              <SelectItem
+                                key={tr.id}
+                                value={tr.id}
+                                className="text-xs"
+                              >
+                                {tr.reportNumber} - {tr.testLocation} (
+                                {tr.testDate})
+                              </SelectItem>
+                            ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                </div>
+              )}
+
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Closure Remarks</Label>
               <Textarea
+                rows={3}
+                className="text-sm"
                 placeholder="Verification notes or reasons for re-assignment..."
                 value={closureRemarks}
                 onChange={(e) => setClosureRemarks(e.target.value)}
@@ -551,11 +908,31 @@ export function PunchItemsTab({
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setClosingItem(null)}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setClosingItem(null)}
+            >
               Cancel
             </Button>
             <Button
-              disabled={!closureRemarks.trim() || closeMutation.isPending}
+              size="sm"
+              className="h-9 text-xs"
+              disabled={
+                !closureRemarks.trim() ||
+                closeMutation.isPending ||
+                Boolean(
+                  closingItem &&
+                    (closingItem.sourceInspectionId ||
+                      closingItem.sourceTestReportId) &&
+                    (closingItem.severity === 'critical' ||
+                      closingItem.severity === 'major') &&
+                    closureStatus === 'verified_closed' &&
+                    retestInspectionId === 'none' &&
+                    retestTestReportId === 'none',
+                )
+              }
               onClick={() => {
                 if (!closingItem) return;
                 closeMutation.mutate({
@@ -563,15 +940,22 @@ export function PunchItemsTab({
                   data: {
                     closureRemarks: closureRemarks.trim(),
                     status: closureStatus,
+                    retestInspectionId:
+                      retestInspectionId !== 'none' ? retestInspectionId : null,
+                    retestTestReportId:
+                      retestTestReportId !== 'none' ? retestTestReportId : null,
                   },
                 });
               }}
             >
+              {closeMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
               {closeMutation.isPending ? 'Saving...' : 'Confirm Sign Off'}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </motion.div>
   );
 }

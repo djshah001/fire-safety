@@ -201,7 +201,13 @@ export const warehousesQuery = (includeInactive = false) =>
       ).data.data.warehouses,
   });
 
-export const stockBalancesQuery = (filters?: { warehouseId?: string; search?: string; categoryId?: string }) =>
+export const stockBalancesQuery = (filters?: {
+  warehouseId?: string;
+  locationType?: 'main' | 'in_transit' | 'site' | 'staging';
+  projectId?: string;
+  search?: string;
+  categoryId?: string;
+}) =>
   queryOptions({
     queryKey: inventoryQueryKeys.balances(filters),
     queryFn: async ({ signal }) =>

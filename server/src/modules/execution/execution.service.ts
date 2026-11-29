@@ -16,6 +16,7 @@ import {
   reviewExpenseSchema,
   reviewVariationSchema,
   submitDailyReportRevisionSchema,
+  triggerVariationMaterialPlanSchema,
   updateMilestoneSchema,
   updateTaskSchema,
 } from './execution.schemas.js';
@@ -72,6 +73,7 @@ export class ExecutionService {
       description: parsed.description ?? null,
       targetDate: parsed.targetDate,
       billingPercentage: new Decimal(parsed.billingPercentage).toFixed(2),
+      billingStatus: parsed.billingPercentage > 0 ? 'pending' : 'not_applicable',
       orderIndex: parsed.orderIndex,
     });
   }
@@ -93,6 +95,17 @@ export class ExecutionService {
       throw err;
     }
 
+    const nextStatus = parsed.status ?? existing.status;
+    const nextBillingPct = new Decimal(parsed.billingPercentage ?? existing.billingPercentage);
+    const nextBillingStatus =
+      existing.billingStatus === 'invoiced'
+        ? 'invoiced'
+        : nextStatus === 'completed' && nextBillingPct.gt(0)
+          ? 'ready_for_invoicing'
+          : nextBillingPct.gt(0)
+            ? 'pending'
+            : 'not_applicable';
+
     return this.repo.updateMilestone(principal.companyId, milestoneId, {
       ...(parsed.name ? { name: parsed.name } : {}),
       ...(parsed.description !== undefined ? { description: parsed.description } : {}),
@@ -100,7 +113,16 @@ export class ExecutionService {
       ...(parsed.actualDate !== undefined ? { actualDate: parsed.actualDate } : {}),
       ...(parsed.status ? { status: parsed.status } : {}),
       ...(parsed.billingPercentage !== undefined
-        ? { billingPercentage: new Decimal(parsed.billingPercentage).toFixed(2) }
+        ? { billingPercentage: nextBillingPct.toFixed(2) }
+        : {}),
+      ...(parsed.status !== undefined || parsed.billingPercentage !== undefined
+        ? {
+            billingStatus: nextBillingStatus,
+            billingReadyAt:
+              nextBillingStatus === 'ready_for_invoicing'
+                ? (existing.billingReadyAt ?? new Date())
+                : existing.billingReadyAt,
+          }
         : {}),
       ...(parsed.orderIndex !== undefined ? { orderIndex: parsed.orderIndex } : {}),
     });
@@ -127,6 +149,15 @@ export class ExecutionService {
     await this.assertProjectAccess(principal, projectId);
     const parsed = createTaskSchema.parse(payload);
 
+    if (parsed.dependsOnTaskId && typeof this.repo.findTask === 'function') {
+      const pred = await this.repo.findTask(principal.companyId, parsed.dependsOnTaskId);
+      if (!pred || pred.projectId !== projectId) {
+        const err: any = new Error('Predecessor dependency task not found in this project.');
+        err.statusCode = 422;
+        throw err;
+      }
+    }
+
     const taskNumber = await this.repo.allocateDocumentNumber(
       principal.companyId,
       'project_task',
@@ -137,6 +168,7 @@ export class ExecutionService {
       companyId: principal.companyId,
       projectId,
       milestoneId: parsed.milestoneId ?? null,
+      dependsOnTaskId: parsed.dependsOnTaskId ?? null,
       taskNumber,
       title: parsed.title,
       description: parsed.description ?? null,
@@ -168,6 +200,20 @@ export class ExecutionService {
       throw err;
     }
 
+    if (parsed.dependsOnTaskId) {
+      if (parsed.dependsOnTaskId === taskId) {
+        const err: any = new Error('A task cannot depend on itself.');
+        err.statusCode = 422;
+        throw err;
+      }
+      const pred = await this.repo.findTask(principal.companyId, parsed.dependsOnTaskId);
+      if (!pred || pred.projectId !== projectId) {
+        const err: any = new Error('Predecessor dependency task not found in this project.');
+        err.statusCode = 422;
+        throw err;
+      }
+    }
+
     let status = parsed.status ?? existing.status;
     let actualStartDate: string | null = parsed.actualStartDate !== undefined ? (parsed.actualStartDate ?? null) : existing.actualStartDate;
     let actualEndDate: string | null = parsed.actualEndDate !== undefined ? (parsed.actualEndDate ?? null) : existing.actualEndDate;
@@ -187,8 +233,9 @@ export class ExecutionService {
       }
     }
 
-    return this.repo.updateTask(principal.companyId, taskId, {
+    const updated = await this.repo.updateTask(principal.companyId, taskId, {
       ...(parsed.milestoneId !== undefined ? { milestoneId: parsed.milestoneId } : {}),
+      ...(parsed.dependsOnTaskId !== undefined ? { dependsOnTaskId: parsed.dependsOnTaskId } : {}),
       ...(parsed.title ? { title: parsed.title } : {}),
       ...(parsed.description !== undefined ? { description: parsed.description } : {}),
       ...(parsed.assignedUserId !== undefined ? { assignedUserId: parsed.assignedUserId } : {}),
@@ -208,6 +255,18 @@ export class ExecutionService {
       ...(parsed.unitSymbol !== undefined ? { unitSymbol: parsed.unitSymbol } : {}),
       ...(parsed.blockedReason !== undefined ? { blockedReason: parsed.blockedReason } : {}),
     });
+
+    const effectiveMilestoneId = parsed.milestoneId !== undefined ? parsed.milestoneId : existing.milestoneId;
+    if (status === 'completed' && effectiveMilestoneId && typeof this.repo.syncMilestoneBillingReadiness === 'function') {
+      await this.repo.syncMilestoneBillingReadiness(
+        principal.companyId,
+        projectId,
+        effectiveMilestoneId,
+        principal.userId,
+      );
+    }
+
+    return updated;
   }
 
   // --- Daily Progress Reports ---
@@ -301,15 +360,17 @@ export class ExecutionService {
         })),
         parsed.materialConsumption.map((m) => ({
           itemId: m.itemId,
+          brandOfferingId: m.brandOfferingId ?? null,
           quantityConsumed: new Decimal(m.quantityConsumed).toFixed(4),
           notes: m.notes ?? null,
         })),
         tx,
       );
 
-      // Automatically update task progress on reported tasks
+      // Automatically update task progress on reported tasks & sync milestone billing readiness
+      const completedMilestoneIds = new Set<string>();
       for (const tp of parsed.taskProgress) {
-        await this.repo.updateTask(
+        const updatedTask = await this.repo.updateTask(
           principal.companyId,
           tp.taskId,
           {
@@ -318,6 +379,14 @@ export class ExecutionService {
           },
           tx,
         );
+        if (tp.progressPercentage === 100 && updatedTask?.milestoneId) {
+          completedMilestoneIds.add(updatedTask.milestoneId);
+        }
+      }
+      if (typeof this.repo.syncMilestoneBillingReadiness === 'function') {
+        for (const msId of completedMilestoneIds) {
+          await this.repo.syncMilestoneBillingReadiness(principal.companyId, projectId, msId, principal.userId, tx);
+        }
       }
 
       return report;
@@ -379,14 +448,16 @@ export class ExecutionService {
         })),
         parsed.materialConsumption.map((m) => ({
           itemId: m.itemId,
+          brandOfferingId: m.brandOfferingId ?? null,
           quantityConsumed: new Decimal(m.quantityConsumed).toFixed(4),
           notes: m.notes ?? null,
         })),
         tx,
       );
 
+      const completedMilestoneIds = new Set<string>();
       for (const tp of parsed.taskProgress) {
-        await this.repo.updateTask(
+        const updatedTask = await this.repo.updateTask(
           principal.companyId,
           tp.taskId,
           {
@@ -395,6 +466,14 @@ export class ExecutionService {
           },
           tx,
         );
+        if (tp.progressPercentage === 100 && updatedTask?.milestoneId) {
+          completedMilestoneIds.add(updatedTask.milestoneId);
+        }
+      }
+      if (typeof this.repo.syncMilestoneBillingReadiness === 'function') {
+        for (const msId of completedMilestoneIds) {
+          await this.repo.syncMilestoneBillingReadiness(principal.companyId, projectId, msId, principal.userId, tx);
+        }
       }
 
       return report;
@@ -418,8 +497,17 @@ export class ExecutionService {
       throw err;
     }
 
-    if (existing.report.status !== 'submitted') {
+    if (parsed.action === 'approve' && existing.report.status !== 'submitted') {
       const err: any = new Error(`Only submitted daily reports can be reviewed. Current status is ${existing.report.status}.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (
+      parsed.action === 'return' &&
+      existing.report.status !== 'submitted' &&
+      existing.report.status !== 'approved'
+    ) {
+      const err: any = new Error(`Only submitted or approved daily reports can be returned. Current status is ${existing.report.status}.`);
       err.statusCode = 400;
       throw err;
     }
@@ -433,13 +521,51 @@ export class ExecutionService {
 
     const newStatus = parsed.action === 'approve' ? 'approved' : 'returned';
 
-    return this.repo.reviewDailyReport(
-      principal.companyId,
-      reportId,
-      newStatus,
-      principal.userId,
-      parsed.reviewNotes,
-    );
+    if (typeof this.repo.withTransaction !== 'function') {
+      return this.repo.reviewDailyReport(
+        principal.companyId,
+        reportId,
+        newStatus,
+        principal.userId,
+        parsed.reviewNotes,
+      );
+    }
+
+    return this.repo.withTransaction(async (tx) => {
+      if (parsed.action === 'approve' && existing.latestRevision && typeof this.repo.postDprSiteStockConsumption === 'function') {
+        await this.repo.postDprSiteStockConsumption(
+          principal.companyId,
+          projectId,
+          reportId,
+          existing.latestRevision.id,
+          existing.report.reportNumber,
+          principal.userId,
+          tx,
+        );
+      } else if (
+        parsed.action === 'return' &&
+        existing.report.status === 'approved' &&
+        typeof this.repo.reverseDprConsumptionRows === 'function'
+      ) {
+        await this.repo.reverseDprConsumptionRows(
+          principal.companyId,
+          reportId,
+          existing.report.reportNumber,
+          principal.userId,
+          null,
+          tx,
+        );
+      }
+
+      return this.repo.reviewDailyReport(
+        principal.companyId,
+        reportId,
+        newStatus,
+        principal.userId,
+        parsed.reviewNotes,
+        tx,
+      );
+    });
   }
 
   // --- Delays ---
@@ -465,6 +591,7 @@ export class ExecutionService {
       companyId: principal.companyId,
       projectId,
       taskId: parsed.taskId ?? null,
+      affectedMilestoneId: parsed.affectedMilestoneId ?? null,
       delayNumber,
       reasonCategory: parsed.reasonCategory,
       responsibleParty: parsed.responsibleParty,
@@ -502,30 +629,42 @@ export class ExecutionService {
     }
 
     const status = parsed.action === 'approve' ? 'approved' : 'rejected';
+    const shouldCascade =
+      status === 'approved' &&
+      parsed.cascadeSchedule !== false &&
+      existing.delayDays > 0 &&
+      Boolean(existing.affectedMilestoneId || existing.taskId);
 
     return this.repo.withTransaction(async (tx) => {
-      const result = await this.repo.reviewDelay(
+      if (shouldCascade && typeof this.repo.cascadeDelaySchedule === 'function') {
+        await this.repo.cascadeDelaySchedule(
+          principal.companyId,
+          projectId,
+          delayId,
+          existing.delayDays,
+          existing.taskId,
+          existing.affectedMilestoneId,
+          principal.userId,
+          tx,
+        );
+      } else if (status === 'approved' && existing.taskId) {
+        await this.repo.updateTask(
+          principal.companyId,
+          existing.taskId,
+          { plannedEndDate: existing.revisedTargetDate },
+          tx,
+        );
+      }
+
+      return this.repo.reviewDelay(
         principal.companyId,
         delayId,
         status,
         principal.userId,
         parsed.reviewNotes,
         tx,
+        shouldCascade,
       );
-
-      // If approved and linked to a task, optionally update the task planned end date
-      if (status === 'approved' && existing.taskId) {
-        await this.repo.updateTask(
-          principal.companyId,
-          existing.taskId,
-          {
-            plannedEndDate: existing.revisedTargetDate,
-          },
-          tx,
-        );
-      }
-
-      return result;
     });
   }
 
@@ -559,6 +698,7 @@ export class ExecutionService {
       scheduleImpactDays: parsed.scheduleImpactDays,
       costImpactAmount: new Decimal(parsed.costImpactAmount).toFixed(2),
       initiatorUserId: principal.userId,
+      extraMaterialItems: parsed.extraMaterialItems,
     });
   }
 
@@ -622,10 +762,57 @@ export class ExecutionService {
       throw err;
     }
 
-    return this.repo.recordVariationCustomerApproval(principal.companyId, variationId, {
-      customerEvidenceSnapshot: parsed.customerEvidenceSnapshot,
-      customerApprovedAt: parsed.customerApprovedAt ? new Date(parsed.customerApprovedAt) : new Date(),
-    });
+    if (typeof this.repo.withTransaction !== 'function') {
+      return this.repo.recordVariationCustomerApproval(principal.companyId, variationId, {
+        customerEvidenceSnapshot: parsed.customerEvidenceSnapshot,
+        customerApprovedAt: parsed.customerApprovedAt ? new Date(parsed.customerApprovedAt) : new Date(),
+        actorUserId: principal.userId,
+      });
+    }
+
+    return this.repo.withTransaction(async (tx) =>
+      this.repo.recordVariationCustomerApproval(
+        principal.companyId,
+        variationId,
+        {
+          customerEvidenceSnapshot: parsed.customerEvidenceSnapshot,
+          customerApprovedAt: parsed.customerApprovedAt ? new Date(parsed.customerApprovedAt) : new Date(),
+          actorUserId: principal.userId,
+        },
+        tx,
+      ),
+    );
+  }
+
+  async triggerVariationMaterialPlan(
+    principal: AuthenticatedPrincipal,
+    projectId: string,
+    variationId: string,
+    payload: unknown,
+  ) {
+    if (
+      !isAdministrator(principal) &&
+      !hasPermission(principal, 'project.variation.approve') &&
+      !hasPermission(principal, 'procurement.requisition.create') &&
+      !hasPermission(principal, 'inventory.request.create')
+    ) {
+      const err: any = new Error('Forbidden: variation approval, requisition, or MIR permission required.');
+      err.statusCode = 403;
+      throw err;
+    }
+    await this.assertProjectAccess(principal, projectId);
+    const parsed = triggerVariationMaterialPlanSchema.parse(payload ?? {});
+    return this.repo.withTransaction(async (tx) =>
+      this.repo.triggerVariationMaterialPlan(
+        principal.companyId,
+        projectId,
+        variationId,
+        principal.userId,
+        isAdministrator(principal),
+        parsed,
+        tx,
+      ),
+    );
   }
 
   // --- Expenses ---

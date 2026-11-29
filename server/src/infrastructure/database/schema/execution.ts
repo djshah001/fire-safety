@@ -1,7 +1,21 @@
 import { sql } from 'drizzle-orm';
-import { check, date, index, integer, jsonb, numeric, pgTable, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
+import {
+  boolean,
+  check,
+  date,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgTable,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  varchar,
+  type AnyPgColumn,
+} from 'drizzle-orm/pg-core';
 import { boqRevisions, designPackageRevisions } from './engineering.js';
-import { items } from './masters.js';
+import { itemBrandOfferings, items } from './masters.js';
 import { users } from './identity.js';
 import { stockLedgerEntries } from './inventory.js';
 import { companies } from './organizations.js';
@@ -18,6 +32,8 @@ export const projectMilestones = pgTable('project_milestones', {
   actualDate: date('actual_date'),
   status: varchar('status', { length: 30 }).notNull().default('pending'),
   billingPercentage: numeric('billing_percentage', { precision: 5, scale: 2 }).notNull().default('0.00'),
+  billingStatus: varchar('billing_status', { length: 30 }).notNull().default('not_applicable'),
+  billingReadyAt: timestamp('billing_ready_at', { withTimezone: true }),
   orderIndex: integer('order_index').notNull().default(1),
   rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -27,6 +43,7 @@ export const projectMilestones = pgTable('project_milestones', {
   index('project_milestones_project_status_idx').on(table.companyId, table.projectId, table.status),
   check('project_milestones_status_valid', sql`${table.status} in ('pending', 'in_progress', 'completed', 'delayed')`),
   check('project_milestones_billing_pct_valid', sql`${table.billingPercentage} >= 0 and ${table.billingPercentage} <= 100`),
+  check('project_milestones_billing_status_valid', sql`${table.billingStatus} in ('not_applicable', 'pending', 'ready_for_invoicing', 'invoiced')`),
   check('project_milestones_row_version_positive', sql`${table.rowVersion} > 0`),
 ]);
 
@@ -35,6 +52,7 @@ export const projectTasks = pgTable('project_tasks', {
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
   milestoneId: uuid('milestone_id').references(() => projectMilestones.id, { onDelete: 'set null' }),
+  dependsOnTaskId: uuid('depends_on_task_id').references((): AnyPgColumn => projectTasks.id, { onDelete: 'set null' }),
   taskNumber: varchar('task_number', { length: 40 }).notNull(),
   title: varchar('title', { length: 200 }).notNull(),
   description: varchar('description', { length: 1_000 }),
@@ -134,9 +152,11 @@ export const dailyReportMaterialConsumption = pgTable('daily_report_material_con
   dailyReportRevisionId: uuid('daily_report_revision_id').notNull().references(() => dailyReportRevisions.id, { onDelete: 'cascade' }),
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
   itemId: uuid('item_id').notNull().references(() => items.id, { onDelete: 'restrict' }),
+  brandOfferingId: uuid('brand_offering_id').references(() => itemBrandOfferings.id, { onDelete: 'restrict' }),
   quantityConsumed: numeric('quantity_consumed', { precision: 14, scale: 4 }).notNull(),
   notes: varchar('notes', { length: 500 }),
   stockLedgerEntryId: uuid('stock_ledger_entry_id').references(() => stockLedgerEntries.id, { onDelete: 'set null' }),
+  isReversed: boolean('is_reversed').notNull().default(false),
   uniqueConsumptionKey: varchar('unique_consumption_key', { length: 150 }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
@@ -150,6 +170,8 @@ export const projectDelays = pgTable('project_delays', {
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
   taskId: uuid('task_id').references(() => projectTasks.id, { onDelete: 'set null' }),
+  affectedMilestoneId: uuid('affected_milestone_id').references(() => projectMilestones.id, { onDelete: 'set null' }),
+  cascadeApplied: boolean('cascade_applied').notNull().default(false),
   delayNumber: varchar('delay_number', { length: 50 }).notNull(),
   reasonCategory: varchar('reason_category', { length: 40 }).notNull(),
   responsibleParty: varchar('responsible_party', { length: 30 }).notNull(),
@@ -197,6 +219,13 @@ export const projectVariations = pgTable('project_variations', {
   customerApprovedAt: timestamp('customer_approved_at', { withTimezone: true }),
   revisedBoqRevisionId: uuid('revised_boq_revision_id').references(() => boqRevisions.id, { onDelete: 'set null' }),
   revisedDesignRevisionId: uuid('revised_design_revision_id').references(() => designPackageRevisions.id, { onDelete: 'set null' }),
+  baselineUpdatedAt: timestamp('baseline_updated_at', { withTimezone: true }),
+  extraMaterialItems: jsonb('extra_material_items')
+    .$type<Array<{ itemId: string; brandOfferingId?: string | null; unitId?: string | null; deltaQty: string; notes?: string }>>()
+    .notNull()
+    .default([]),
+  materialPlanTriggeredAt: timestamp('material_plan_triggered_at', { withTimezone: true }),
+  linkedRequisitionId: uuid('linked_requisition_id'),
   rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

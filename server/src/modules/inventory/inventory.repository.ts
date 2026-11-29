@@ -42,7 +42,9 @@ export type StockLedgerSourceType =
   | "dc_discrepancy_writeoff"
   | "dc_discrepancy_restock"
   | "site_return_out"
-  | "site_return_in";
+  | "site_return_in"
+  | "site_consumption"
+  | "site_consumption_reversal";
 
 export class InventoryRepository {
   constructor(private readonly db: NodePgDatabase<Record<string, unknown>>) {}
@@ -316,6 +318,7 @@ export class InventoryRepository {
       warehouseId?: string;
       locationId?: string;
       locationType?: "main" | "in_transit" | "site" | "staging";
+      projectId?: string;
       brandOfferingId?: string | null;
       search?: string;
       categoryId?: string;
@@ -332,6 +335,9 @@ export class InventoryRepository {
     }
     if (params?.locationType) {
       conditions.push(eq(stockLocations.locationType, params.locationType));
+    }
+    if (params?.projectId) {
+      conditions.push(eq(stockLocations.projectId, params.projectId));
     }
     if (params && "brandOfferingId" in params) {
       conditions.push(

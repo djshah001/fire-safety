@@ -239,6 +239,20 @@
       "when": 1795837557447,
       "tag": "0033_concerned_multiple_man",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1795872397582,
+      "tag": "0034_lazy_squadron_supreme",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1795873341801,
+      "tag": "0035_daily_captain_cross",
+      "breakpoints": true
     }
   ]
 }

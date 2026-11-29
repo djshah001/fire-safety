@@ -55,9 +55,11 @@ export function createInventoryRouter() {
   // Stock balances
   router.get('/balances', requirePermission('inventory.stock.read'), async (req, res, next) => {
     try {
-      const { warehouseId, search, categoryId, limit, offset } = req.query;
+      const { warehouseId, locationType, projectId, search, categoryId, limit, offset } = req.query;
       const data = await inventoryService.listStockBalances(getPrincipal(req), {
         warehouseId: warehouseId as string | undefined,
+        locationType: locationType as 'main' | 'in_transit' | 'site' | 'staging' | undefined,
+        projectId: projectId as string | undefined,
         search: search as string | undefined,
         categoryId: categoryId as string | undefined,
         limit: limit ? Number(limit) : undefined,

@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion } from 'framer-motion';
 import {
   CalendarDays,
-  CheckCircle2,
   Clock,
   Flag,
   ListTodo,
+  Loader2,
   Plus,
   Sliders,
   User,
@@ -50,20 +51,34 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { TRANSITION_FAST } from '@/lib/motion';
+import { cn } from '@/lib/utils';
+import {
+  SEMANTIC_BADGE_CLASSES,
+  type SemanticTone,
+} from '../projectBadgeStyles';
 
-const milestoneStatusBadges: Record<MilestoneStatus, { label: string; variant: 'default' | 'secondary' | 'outline' | 'destructive' }> = {
-  pending: { label: 'Pending', variant: 'outline' },
-  in_progress: { label: 'In Progress', variant: 'secondary' },
-  completed: { label: 'Completed', variant: 'default' },
-  delayed: { label: 'Delayed', variant: 'destructive' },
+const milestoneStatusBadges: Record<
+  MilestoneStatus,
+  { label: string; tone: SemanticTone }
+> = {
+  pending: { label: 'Pending', tone: 'neutral' },
+  in_progress: { label: 'In Progress', tone: 'progress' },
+  completed: { label: 'Completed', tone: 'success' },
+  delayed: { label: 'Delayed', tone: 'danger' },
 };
 
-const taskStatusBadges: Record<TaskStatus, { label: string; variant: 'default' | 'secondary' | 'outline' | 'destructive' }> = {
-  not_started: { label: 'Not Started', variant: 'outline' },
-  in_progress: { label: 'In Progress', variant: 'secondary' },
-  completed: { label: 'Completed', variant: 'default' },
-  blocked: { label: 'Blocked', variant: 'destructive' },
+const taskStatusBadges: Record<
+  TaskStatus,
+  { label: string; tone: SemanticTone }
+> = {
+  not_started: { label: 'Not Started', tone: 'neutral' },
+  in_progress: { label: 'In Progress', tone: 'progress' },
+  completed: { label: 'Completed', tone: 'success' },
+  blocked: { label: 'Blocked', tone: 'danger' },
 };
+
+const PROGRESS_PRESETS = [0, 25, 50, 75, 100] as const;
 
 export function MilestonesTasksTab({
   projectId,
@@ -90,6 +105,7 @@ export function MilestonesTasksTab({
 
   // Form states - Task
   const [taskMilestoneId, setTaskMilestoneId] = useState<string>('none');
+  const [taskDependsOnId, setTaskDependsOnId] = useState<string>('none');
   const [taskTitle, setTaskTitle] = useState('');
   const [taskDescription, setTaskDescription] = useState('');
   const [taskAssigneeId, setTaskAssigneeId] = useState<string>('none');
@@ -119,7 +135,9 @@ export function MilestonesTasksTab({
       setMsDescription('');
       setMsTargetDate('');
       setMsBillingPercentage('0');
-      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'milestones'] });
+      queryClient.invalidateQueries({
+        queryKey: ['projects', projectId, 'milestones'],
+      });
     },
     onError: (err) => {
       toast.error(getApiErrorMessage(err, 'Failed to create milestone'));
@@ -129,6 +147,7 @@ export function MilestonesTasksTab({
   const createTaskMutation = useMutation({
     mutationFn: (input: {
       milestoneId?: string | null;
+      dependsOnTaskId?: string | null;
       title: string;
       description?: string;
       assignedUserId?: string | null;
@@ -141,6 +160,7 @@ export function MilestonesTasksTab({
     onSuccess: () => {
       toast.success('Task created successfully');
       setTaskDialogOpen(false);
+      setTaskDependsOnId('none');
       setTaskTitle('');
       setTaskDescription('');
       setTaskPlannedStart('');
@@ -148,7 +168,9 @@ export function MilestonesTasksTab({
       setTaskWeightage('1.0');
       setTaskPlannedQty('');
       setTaskUnit('');
-      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'tasks'] });
+      queryClient.invalidateQueries({
+        queryKey: ['projects', projectId, 'tasks'],
+      });
     },
     onError: (err) => {
       toast.error(getApiErrorMessage(err, 'Failed to create task'));
@@ -172,7 +194,12 @@ export function MilestonesTasksTab({
     onSuccess: () => {
       toast.success('Task progress updated');
       setProgressDialogOpen(false);
-      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'tasks'] });
+      queryClient.invalidateQueries({
+        queryKey: ['projects', projectId, 'tasks'],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ['projects', projectId, 'milestones'],
+      });
     },
     onError: (err) => {
       toast.error(getApiErrorMessage(err, 'Failed to update task progress'));
@@ -194,30 +221,42 @@ export function MilestonesTasksTab({
   const overallProgress = tasksData?.overallProgress ?? 0;
 
   return (
-    <div className="space-y-6">
+    <motion.div
+      initial={{ opacity: 0, y: 4 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={TRANSITION_FAST}
+      className="space-y-6"
+    >
       {/* Overall Progress Banner */}
       <Card>
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <CardTitle className="text-lg">Project Execution Progress</CardTitle>
-              <CardDescription>
-                Weighted completion calculated across all authorized execution tasks.
+              <CardTitle className="text-base font-semibold">
+                Project Execution Progress
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Weighted completion calculated across all authorized execution
+                tasks.
               </CardDescription>
             </div>
             <div className="text-right">
-              <span className="text-3xl font-bold tracking-tight text-primary">
+              <span className="font-mono text-2xl font-bold tracking-tight text-primary tabular-nums sm:text-3xl">
                 {overallProgress}%
               </span>
-              <p className="text-xs text-muted-foreground">Overall Weighted Completion</p>
+              <p className="text-[11px] text-muted-foreground">
+                Overall Weighted Completion
+              </p>
             </div>
           </div>
         </CardHeader>
         <CardContent>
-          <div className="h-3 w-full overflow-hidden rounded-full bg-secondary">
+          <div className="h-2.5 w-full overflow-hidden rounded-full bg-secondary">
             <div
               className="h-full bg-primary transition-all duration-300"
-              style={{ width: `${Math.min(100, Math.max(0, overallProgress))}%` }}
+              style={{
+                width: `${Math.min(100, Math.max(0, overallProgress))}%`,
+              }}
             />
           </div>
         </CardContent>
@@ -225,56 +264,109 @@ export function MilestonesTasksTab({
 
       {/* Milestones Section */}
       <div className="space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Flag className="size-5 text-primary" />
-            <h2 className="text-lg font-semibold">Key Milestones</h2>
+            <Flag className="size-4 text-primary" />
+            <h2 className="text-base font-semibold">Key Milestones</h2>
           </div>
-          <Button onClick={() => setMilestoneDialogOpen(true)} size="sm">
-            <Plus className="mr-1.5 size-4" />
+          <Button
+            onClick={() => setMilestoneDialogOpen(true)}
+            size="sm"
+            className="h-8 text-xs"
+          >
+            <Plus className="mr-1.5 size-3.5" />
             Add Milestone
           </Button>
         </div>
 
         {milestones.length === 0 ? (
-          <Card className="border-dashed py-8 text-center text-muted-foreground">
-            <Flag className="mx-auto mb-2 size-8 opacity-40" />
-            <p>No milestones created yet.</p>
-            <p className="text-xs">Define stages like Rough-in, Equipment Mounting, or Commissioning.</p>
-          </Card>
+          <div className="rounded-xl border-2 border-dashed p-8 text-center">
+            <Flag className="mx-auto mb-2.5 size-8 text-muted-foreground/50" />
+            <p className="text-sm font-semibold text-foreground">
+              No milestones created yet
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Define delivery checkpoints such as Rough-in, Equipment Mounting,
+              or Commissioning.
+            </p>
+            <Button
+              size="sm"
+              className="mt-4 h-8 text-xs"
+              onClick={() => setMilestoneDialogOpen(true)}
+            >
+              <Plus className="mr-1.5 size-3.5" />
+              Add Milestone
+            </Button>
+          </div>
         ) : (
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             {milestones.map((ms) => {
               const badge = milestoneStatusBadges[ms.status] || {
                 label: ms.status,
-                variant: 'outline',
+                tone: 'neutral' as SemanticTone,
               };
               return (
                 <Card key={ms.id}>
                   <CardHeader className="pb-2">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <span className="text-xs font-semibold text-primary">
+                        <span className="font-mono text-xs font-semibold text-primary tabular-nums">
                           {ms.milestoneNumber}
                         </span>
-                        <CardTitle className="text-base">{ms.name}</CardTitle>
+                        <CardTitle className="mt-0.5 text-sm font-semibold">
+                          {ms.name}
+                        </CardTitle>
                       </div>
-                      <Badge variant={badge.variant}>{badge.label}</Badge>
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'px-2 py-0.5 text-[11px] font-medium',
+                          SEMANTIC_BADGE_CLASSES[badge.tone],
+                        )}
+                      >
+                        {badge.label}
+                      </Badge>
                     </div>
                   </CardHeader>
-                  <CardContent className="space-y-2 text-sm">
+                  <CardContent className="space-y-2 text-xs">
                     {ms.description && (
-                      <p className="text-xs text-muted-foreground">{ms.description}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {ms.description}
+                      </p>
                     )}
-                    <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="flex items-center gap-1 font-mono tabular-nums">
                         <CalendarDays className="size-3.5" />
                         Target: {ms.targetDate}
                       </span>
                       {Number(ms.billingPercentage) > 0 && (
-                        <span className="font-medium text-foreground">
-                          Billing: {ms.billingPercentage}%
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-medium text-foreground tabular-nums">
+                            Billing: {ms.billingPercentage}%
+                          </span>
+                          {ms.billingStatus === 'ready_for_invoicing' && (
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'px-1.5 py-0 text-[10px]',
+                                SEMANTIC_BADGE_CLASSES.success,
+                              )}
+                            >
+                              Ready for Invoicing
+                            </Badge>
+                          )}
+                          {ms.billingStatus === 'invoiced' && (
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'px-1.5 py-0 text-[10px]',
+                                SEMANTIC_BADGE_CLASSES.progress,
+                              )}
+                            >
+                              Invoiced
+                            </Badge>
+                          )}
+                        </div>
                       )}
                     </div>
                   </CardContent>
@@ -287,49 +379,98 @@ export function MilestonesTasksTab({
 
       {/* Tasks Section */}
       <div className="space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <ListTodo className="size-5 text-primary" />
-            <h2 className="text-lg font-semibold">Execution Tasks</h2>
+            <ListTodo className="size-4 text-primary" />
+            <h2 className="text-base font-semibold">Execution Tasks</h2>
           </div>
-          <Button onClick={() => setTaskDialogOpen(true)} size="sm">
-            <Plus className="mr-1.5 size-4" />
+          <Button
+            onClick={() => setTaskDialogOpen(true)}
+            size="sm"
+            className="h-8 text-xs"
+          >
+            <Plus className="mr-1.5 size-3.5" />
             Add Task
           </Button>
         </div>
 
         {tasks.length === 0 ? (
-          <Card className="border-dashed py-8 text-center text-muted-foreground">
-            <ListTodo className="mx-auto mb-2 size-8 opacity-40" />
-            <p>No tasks planned yet.</p>
-            <p className="text-xs">Break down project work into measurable site tasks.</p>
-          </Card>
+          <div className="rounded-xl border-2 border-dashed p-8 text-center">
+            <ListTodo className="mx-auto mb-2.5 size-8 text-muted-foreground/50" />
+            <p className="text-sm font-semibold text-foreground">
+              No execution tasks planned yet
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Break down project scope into measurable work packages with planned
+              dates and assignees.
+            </p>
+            <Button
+              size="sm"
+              className="mt-4 h-8 text-xs"
+              onClick={() => setTaskDialogOpen(true)}
+            >
+              <Plus className="mr-1.5 size-3.5" />
+              Add Task
+            </Button>
+          </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {tasks.map((task) => {
               const badge = taskStatusBadges[task.status] || {
                 label: task.status,
-                variant: 'outline',
+                tone: 'neutral' as SemanticTone,
               };
               return (
-                <Card key={task.id} className="transition-colors hover:bg-muted/20">
-                  <CardContent className="p-4">
+                <Card
+                  key={task.id}
+                  className="transition-colors duration-150 hover:bg-muted/20"
+                >
+                  <CardContent className="p-3.5">
                     <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                       <div className="space-y-1 md:max-w-md">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs font-semibold text-primary">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-xs font-semibold text-primary tabular-nums">
                             {task.taskNumber}
                           </span>
                           {task.milestoneName && (
-                            <Badge variant="outline" className="text-[10px]">
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'px-1.5 py-0 text-[10px]',
+                                SEMANTIC_BADGE_CLASSES.neutral,
+                              )}
+                            >
                               {task.milestoneName}
                             </Badge>
                           )}
-                          <Badge variant={badge.variant}>{badge.label}</Badge>
+                          {task.dependsOnTaskId && (
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'px-1.5 py-0 font-mono text-[10px]',
+                                SEMANTIC_BADGE_CLASSES.attention,
+                              )}
+                            >
+                              Depends on:{' '}
+                              {tasks.find((t) => t.id === task.dependsOnTaskId)
+                                ?.taskNumber ?? 'Task'}
+                            </Badge>
+                          )}
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              'px-2 py-0.5 text-[11px] font-medium',
+                              SEMANTIC_BADGE_CLASSES[badge.tone],
+                            )}
+                          >
+                            {badge.label}
+                          </Badge>
                         </div>
-                        <h4 className="font-medium">{task.title}</h4>
+                        <h4 className="text-sm font-medium">{task.title}</h4>
                         {task.description && (
-                          <p className="text-xs text-muted-foreground">{task.description}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {task.description}
+                          </p>
                         )}
                         {task.blockedReason && (
                           <p className="text-xs font-medium text-destructive">
@@ -343,7 +484,7 @@ export function MilestonesTasksTab({
                           <User className="size-3.5" />
                           <span>{task.assignedUserName || 'Unassigned'}</span>
                         </div>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1 font-mono tabular-nums">
                           <Clock className="size-3.5" />
                           <span>
                             {task.plannedStartDate} → {task.plannedEndDate}
@@ -351,9 +492,9 @@ export function MilestonesTasksTab({
                         </div>
                         <div className="flex items-center gap-2">
                           <div className="w-24">
-                            <div className="flex justify-between text-[10px]">
+                            <div className="flex justify-between text-[10px] tabular-nums">
                               <span>Progress</span>
-                              <span className="font-semibold text-foreground">
+                              <span className="font-mono font-semibold text-foreground">
                                 {task.progressPercentage}%
                               </span>
                             </div>
@@ -367,7 +508,7 @@ export function MilestonesTasksTab({
                           <Button
                             size="sm"
                             variant="outline"
-                            className="h-8"
+                            className="h-8 text-xs"
                             onClick={() => openProgressDialog(task)}
                           >
                             <Sliders className="mr-1 size-3.5" />
@@ -386,49 +527,69 @@ export function MilestonesTasksTab({
 
       {/* Dialog: Add Milestone */}
       <Dialog open={milestoneDialogOpen} onOpenChange={setMilestoneDialogOpen}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Add Project Milestone</DialogTitle>
-            <DialogDescription>
+            <DialogTitle className="text-base font-semibold">
+              Add Project Milestone
+            </DialogTitle>
+            <DialogDescription className="text-xs">
               Create a critical delivery checkpoint or milestone stage.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-2">
+          <div className="space-y-3.5 py-2">
             <div className="space-y-1.5">
-              <Label htmlFor="ms-name">Milestone Name *</Label>
+              <Label htmlFor="ms-name" className="text-xs font-semibold">
+                Milestone Name *
+              </Label>
               <Input
                 id="ms-name"
+                className="h-9 text-sm"
                 placeholder="e.g. Piping & Conduit Installation"
                 value={msName}
                 onChange={(e) => setMsName(e.target.value)}
               />
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="ms-target-date">Target Date *</Label>
-              <Input
-                id="ms-target-date"
-                type="date"
-                value={msTargetDate}
-                onChange={(e) => setMsTargetDate(e.target.value)}
-              />
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label
+                  htmlFor="ms-target-date"
+                  className="text-xs font-semibold"
+                >
+                  Target Date *
+                </Label>
+                <Input
+                  id="ms-target-date"
+                  type="date"
+                  className="h-9 font-mono text-xs tabular-nums"
+                  value={msTargetDate}
+                  onChange={(e) => setMsTargetDate(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="ms-billing" className="text-xs font-semibold">
+                  Billing Milestone %
+                </Label>
+                <Input
+                  id="ms-billing"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="5"
+                  placeholder="0"
+                  className="h-9 font-mono text-xs tabular-nums"
+                  value={msBillingPercentage}
+                  onChange={(e) => setMsBillingPercentage(e.target.value)}
+                />
+              </div>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="ms-billing">Billing Milestone % (Optional)</Label>
-              <Input
-                id="ms-billing"
-                type="number"
-                min="0"
-                max="100"
-                step="5"
-                placeholder="0"
-                value={msBillingPercentage}
-                onChange={(e) => setMsBillingPercentage(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="ms-desc">Description</Label>
+              <Label htmlFor="ms-desc" className="text-xs font-semibold">
+                Description
+              </Label>
               <Textarea
                 id="ms-desc"
+                rows={2}
+                className="text-sm"
                 placeholder="Scope and acceptance criteria for this milestone..."
                 value={msDescription}
                 onChange={(e) => setMsDescription(e.target.value)}
@@ -436,11 +597,22 @@ export function MilestonesTasksTab({
             </div>
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setMilestoneDialogOpen(false)}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setMilestoneDialogOpen(false)}
+            >
               Cancel
             </Button>
             <Button
-              disabled={!msName.trim() || !msTargetDate || createMilestoneMutation.isPending}
+              size="sm"
+              className="h-9 text-xs"
+              disabled={
+                !msName.trim() ||
+                !msTargetDate ||
+                createMilestoneMutation.isPending
+              }
               onClick={() =>
                 createMilestoneMutation.mutate({
                   name: msName.trim(),
@@ -450,7 +622,12 @@ export function MilestonesTasksTab({
                 })
               }
             >
-              {createMilestoneMutation.isPending ? 'Saving...' : 'Create Milestone'}
+              {createMilestoneMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
+              {createMilestoneMutation.isPending
+                ? 'Saving...'
+                : 'Create Milestone'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -458,49 +635,94 @@ export function MilestonesTasksTab({
 
       {/* Dialog: Add Task */}
       <Dialog open={taskDialogOpen} onOpenChange={setTaskDialogOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Add Execution Task</DialogTitle>
-            <DialogDescription>
+        <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+          <DialogHeader className="shrink-0 border-b px-6 py-4 pr-12">
+            <DialogTitle className="text-base font-semibold">
+              Add Execution Task
+            </DialogTitle>
+            <DialogDescription className="text-xs">
               Assign a work package with planned dates and progress weighting.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-2">
+          <div className="flex-1 space-y-3.5 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
-              <Label htmlFor="task-title">Task Title *</Label>
+              <Label htmlFor="task-title" className="text-xs font-semibold">
+                Task Title *
+              </Label>
               <Input
                 id="task-title"
+                className="h-9 text-sm"
                 placeholder="e.g. Lay 65mm MS riser pipe in Shaft B"
                 value={taskTitle}
                 onChange={(e) => setTaskTitle(e.target.value)}
               />
             </div>
-            <div className="space-y-1.5">
-              <Label>Milestone (Optional)</Label>
-              <Select value={taskMilestoneId} onValueChange={setTaskMilestoneId}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Select milestone" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No Milestone</SelectItem>
-                  {milestones.map((ms) => (
-                    <SelectItem key={ms.id} value={ms.id}>
-                      {ms.milestoneNumber} - {ms.name}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Milestone (Optional)
+                </Label>
+                <Select
+                  value={taskMilestoneId}
+                  onValueChange={setTaskMilestoneId}
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="Select milestone" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none" className="text-xs">
+                      No Milestone
                     </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                    {milestones.map((ms) => (
+                      <SelectItem key={ms.id} value={ms.id} className="text-xs">
+                        {ms.milestoneNumber} - {ms.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Predecessor Task (Optional)
+                </Label>
+                <Select
+                  value={taskDependsOnId}
+                  onValueChange={setTaskDependsOnId}
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="Select predecessor task" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none" className="text-xs">
+                      No Dependency
+                    </SelectItem>
+                    {tasks.map((t) => (
+                      <SelectItem key={t.id} value={t.id} className="text-xs">
+                        {t.taskNumber} - {t.title}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
             <div className="space-y-1.5">
-              <Label>Assigned Engineer / Member</Label>
+              <Label className="text-xs font-semibold">
+                Assigned Engineer / Member
+              </Label>
               <Select value={taskAssigneeId} onValueChange={setTaskAssigneeId}>
-                <SelectTrigger>
+                <SelectTrigger className="h-9 text-xs">
                   <SelectValue placeholder="Select assignee" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">Unassigned</SelectItem>
+                  <SelectItem value="none" className="text-xs">
+                    Unassigned
+                  </SelectItem>
                   {members.map((m) => (
-                    <SelectItem key={m.userId} value={m.userId}>
+                    <SelectItem
+                      key={m.userId}
+                      value={m.userId}
+                      className="text-xs"
+                    >
                       {m.name}
                     </SelectItem>
                   ))}
@@ -509,19 +731,25 @@ export function MilestonesTasksTab({
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label htmlFor="task-start">Start Date *</Label>
+                <Label htmlFor="task-start" className="text-xs font-semibold">
+                  Start Date *
+                </Label>
                 <Input
                   id="task-start"
                   type="date"
+                  className="h-9 font-mono text-xs tabular-nums"
                   value={taskPlannedStart}
                   onChange={(e) => setTaskPlannedStart(e.target.value)}
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="task-end">End Date *</Label>
+                <Label htmlFor="task-end" className="text-xs font-semibold">
+                  End Date *
+                </Label>
                 <Input
                   id="task-end"
                   type="date"
+                  className="h-9 font-mono text-xs tabular-nums"
                   value={taskPlannedEnd}
                   onChange={(e) => setTaskPlannedEnd(e.target.value)}
                 />
@@ -529,52 +757,72 @@ export function MilestonesTasksTab({
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div className="space-y-1.5">
-                <Label htmlFor="task-weight">Weightage</Label>
+                <Label htmlFor="task-weight" className="text-xs font-semibold">
+                  Weightage
+                </Label>
                 <Input
                   id="task-weight"
                   type="number"
                   step="0.5"
                   min="0.1"
+                  className="h-9 font-mono text-xs tabular-nums"
                   value={taskWeightage}
                   onChange={(e) => setTaskWeightage(e.target.value)}
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="task-qty">Planned Qty</Label>
+                <Label htmlFor="task-qty" className="text-xs font-semibold">
+                  Planned Qty
+                </Label>
                 <Input
                   id="task-qty"
                   type="number"
                   step="1"
                   placeholder="e.g. 50"
+                  className="h-9 font-mono text-xs tabular-nums"
                   value={taskPlannedQty}
                   onChange={(e) => setTaskPlannedQty(e.target.value)}
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="task-unit">Unit</Label>
+                <Label htmlFor="task-unit" className="text-xs font-semibold">
+                  Unit
+                </Label>
                 <Input
                   id="task-unit"
                   placeholder="m / Nos"
+                  className="h-9 text-xs"
                   value={taskUnit}
                   onChange={(e) => setTaskUnit(e.target.value)}
                 />
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="task-desc">Description</Label>
+              <Label htmlFor="task-desc" className="text-xs font-semibold">
+                Description
+              </Label>
               <Textarea
                 id="task-desc"
+                rows={2}
+                className="text-sm"
                 placeholder="Details of the work package..."
                 value={taskDescription}
                 onChange={(e) => setTaskDescription(e.target.value)}
               />
             </div>
           </div>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setTaskDialogOpen(false)}>
+          <DialogFooter className="shrink-0 border-t bg-card px-6 py-3">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setTaskDialogOpen(false)}
+            >
               Cancel
             </Button>
             <Button
+              size="sm"
+              className="h-9 text-xs"
               disabled={
                 !taskTitle.trim() ||
                 !taskPlannedStart ||
@@ -583,18 +831,27 @@ export function MilestonesTasksTab({
               }
               onClick={() =>
                 createTaskMutation.mutate({
-                  milestoneId: taskMilestoneId !== 'none' ? taskMilestoneId : null,
+                  milestoneId:
+                    taskMilestoneId !== 'none' ? taskMilestoneId : null,
+                  dependsOnTaskId:
+                    taskDependsOnId !== 'none' ? taskDependsOnId : null,
                   title: taskTitle.trim(),
                   description: taskDescription.trim() || undefined,
-                  assignedUserId: taskAssigneeId !== 'none' ? taskAssigneeId : null,
+                  assignedUserId:
+                    taskAssigneeId !== 'none' ? taskAssigneeId : null,
                   plannedStartDate: taskPlannedStart,
                   plannedEndDate: taskPlannedEnd,
                   weightage: Number(taskWeightage) || 1.0,
-                  plannedQuantity: taskPlannedQty ? Number(taskPlannedQty) : null,
+                  plannedQuantity: taskPlannedQty
+                    ? Number(taskPlannedQty)
+                    : null,
                   unitSymbol: taskUnit.trim() || null,
                 })
               }
             >
+              {createTaskMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
               {createTaskMutation.isPending ? 'Saving...' : 'Create Task'}
             </Button>
           </DialogFooter>
@@ -603,64 +860,110 @@ export function MilestonesTasksTab({
 
       {/* Dialog: Update Progress */}
       <Dialog open={progressDialogOpen} onOpenChange={setProgressDialogOpen}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Update Task Progress</DialogTitle>
-            <DialogDescription>
+            <DialogTitle className="text-base font-semibold">
+              Update Task Progress
+            </DialogTitle>
+            <DialogDescription className="font-mono text-xs">
               {selectedTask?.taskNumber}: {selectedTask?.title}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
-            <div className="space-y-1.5">
-              <div className="flex justify-between text-sm">
-                <Label>Completion Percentage</Label>
-                <span className="font-semibold text-primary">{updateProgressPct}%</span>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="task-progress-pct" className="text-xs font-semibold">
+                  Completion Percentage
+                </Label>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    id="task-progress-pct"
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={5}
+                    className="h-8 w-20 text-right font-mono text-xs font-semibold tabular-nums"
+                    value={updateProgressPct}
+                    onChange={(e) =>
+                      setUpdateProgressPct(
+                        Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                      )
+                    }
+                  />
+                  <span className="font-mono text-xs text-muted-foreground">
+                    %
+                  </span>
+                </div>
               </div>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                className="w-full accent-primary"
-                value={updateProgressPct}
-                onChange={(e) => setUpdateProgressPct(Number(e.target.value))}
-              />
+              <div className="flex flex-wrap gap-1.5">
+                {PROGRESS_PRESETS.map((preset) => (
+                  <Button
+                    key={preset}
+                    type="button"
+                    size="sm"
+                    variant={updateProgressPct === preset ? 'default' : 'outline'}
+                    className="h-7 flex-1 font-mono text-xs tabular-nums"
+                    onClick={() => {
+                      setUpdateProgressPct(preset);
+                      if (preset === 100) setUpdateStatus('completed');
+                      else if (preset > 0 && updateStatus === 'not_started') {
+                        setUpdateStatus('in_progress');
+                      }
+                    }}
+                  >
+                    {preset}%
+                  </Button>
+                ))}
+              </div>
             </div>
             <div className="space-y-1.5">
-              <Label>Task Status</Label>
+              <Label className="text-xs font-semibold">Task Status</Label>
               <Select
                 value={updateStatus}
                 onValueChange={(val) => setUpdateStatus(val as TaskStatus)}
               >
-                <SelectTrigger>
+                <SelectTrigger className="h-9 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="not_started">Not Started</SelectItem>
-                  <SelectItem value="in_progress">In Progress</SelectItem>
-                  <SelectItem value="completed">Completed</SelectItem>
-                  <SelectItem value="blocked">Blocked</SelectItem>
+                  <SelectItem value="not_started" className="text-xs">
+                    Not Started
+                  </SelectItem>
+                  <SelectItem value="in_progress" className="text-xs">
+                    In Progress
+                  </SelectItem>
+                  <SelectItem value="completed" className="text-xs">
+                    Completed
+                  </SelectItem>
+                  <SelectItem value="blocked" className="text-xs">
+                    Blocked
+                  </SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="actual-qty">Actual Installed Quantity</Label>
+              <Label htmlFor="actual-qty" className="text-xs font-semibold">
+                Actual Installed Quantity
+              </Label>
               <Input
                 id="actual-qty"
                 type="number"
                 step="0.1"
+                className="h-9 font-mono text-xs tabular-nums"
                 value={updateActualQty}
                 onChange={(e) => setUpdateActualQty(e.target.value)}
               />
             </div>
             {updateStatus === 'blocked' && (
               <div className="space-y-1.5">
-                <Label htmlFor="blocked-reason" className="text-destructive">
+                <Label htmlFor="blocked-reason" className="text-xs font-semibold">
                   Obstacle / Blocked Reason *
                 </Label>
-                <Input
+                <Textarea
                   id="blocked-reason"
-                  placeholder="e.g. Waiting for site ceiling clearance from builder"
+                  rows={2}
+                  className="text-sm"
+                  placeholder="Describe why this task is paused (e.g. awaiting client clearance or fittings)..."
                   value={updateBlockedReason}
                   onChange={(e) => setUpdateBlockedReason(e.target.value)}
                 />
@@ -668,28 +971,39 @@ export function MilestonesTasksTab({
             )}
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setProgressDialogOpen(false)}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setProgressDialogOpen(false)}
+            >
               Cancel
             </Button>
             <Button
+              size="sm"
+              className="h-9 text-xs"
               disabled={updateTaskMutation.isPending}
-              onClick={() => {
-                if (!selectedTask) return;
+              onClick={() =>
                 updateTaskMutation.mutate({
-                  taskId: selectedTask.id,
+                  taskId: selectedTask!.id,
                   progressPercentage: updateProgressPct,
                   actualQuantity: Number(updateActualQty) || 0,
                   status: updateStatus,
-                  blockedReason: updateStatus === 'blocked' ? updateBlockedReason : null,
-                });
-              }}
+                  blockedReason:
+                    updateStatus === 'blocked'
+                      ? updateBlockedReason.trim()
+                      : null,
+                })
+              }
             >
+              {updateTaskMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
               {updateTaskMutation.isPending ? 'Updating...' : 'Save Progress'}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </motion.div>
   );
 }
-

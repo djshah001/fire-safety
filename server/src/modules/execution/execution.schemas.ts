@@ -20,6 +20,7 @@ export const updateMilestoneSchema = z.object({
 
 export const createTaskSchema = z.object({
   milestoneId: z.string().uuid().optional().nullable(),
+  dependsOnTaskId: z.string().uuid().optional().nullable(),
   title: z.string().trim().min(2).max(200),
   description: z.string().trim().max(1000).optional(),
   assignedUserId: z.string().uuid().optional().nullable(),
@@ -32,6 +33,7 @@ export const createTaskSchema = z.object({
 
 export const updateTaskSchema = z.object({
   milestoneId: z.string().uuid().optional().nullable(),
+  dependsOnTaskId: z.string().uuid().optional().nullable(),
   title: z.string().trim().min(2).max(200).optional(),
   description: z.string().trim().max(1000).optional().nullable(),
   assignedUserId: z.string().uuid().optional().nullable(),
@@ -81,6 +83,7 @@ export const createDailyReportSchema = z.object({
   })).default([]),
   materialConsumption: z.array(z.object({
     itemId: z.string().uuid(),
+    brandOfferingId: z.string().uuid().optional().nullable(),
     quantityConsumed: z.number().positive(),
     notes: z.string().trim().max(500).optional().nullable(),
   })).default([]),
@@ -118,6 +121,7 @@ export const submitDailyReportRevisionSchema = z.object({
   })).default([]),
   materialConsumption: z.array(z.object({
     itemId: z.string().uuid(),
+    brandOfferingId: z.string().uuid().optional().nullable(),
     quantityConsumed: z.number().positive(),
     notes: z.string().trim().max(500).optional().nullable(),
   })).default([]),
@@ -130,6 +134,7 @@ export const reviewDailyReportSchema = z.object({
 
 export const createDelaySchema = z.object({
   taskId: z.string().uuid().optional().nullable(),
+  affectedMilestoneId: z.string().uuid().optional().nullable(),
   reasonCategory: z.enum([
     'client_delay',
     'site_access',
@@ -150,6 +155,18 @@ export const createDelaySchema = z.object({
 export const reviewDelaySchema = z.object({
   action: z.enum(['approve', 'reject']),
   reviewNotes: z.string().trim().min(2).max(1000),
+  cascadeSchedule: z.boolean().default(true),
+});
+
+export const variationExtraMaterialItemSchema = z.object({
+  itemId: z.string().uuid(),
+  brandOfferingId: z.string().uuid().optional().nullable(),
+  unitId: z.string().uuid().optional().nullable(),
+  deltaQty: z.union([
+    z.number().positive(),
+    z.string().trim().regex(/^\d{1,14}(?:\.\d{1,4})?$/, 'Enter a positive quantity.'),
+  ]).transform((val) => Number(val).toFixed(4)),
+  notes: z.string().trim().max(300).optional(),
 });
 
 export const createVariationSchema = z.object({
@@ -166,6 +183,15 @@ export const createVariationSchema = z.object({
   scopeDeltaSummary: z.string().trim().min(5).max(2000),
   scheduleImpactDays: z.number().int().min(0).default(0),
   costImpactAmount: z.number().min(0).default(0),
+  extraMaterialItems: z.array(variationExtraMaterialItemSchema).max(100).default([]),
+});
+
+export const triggerVariationMaterialPlanSchema = z.object({
+  mode: z.enum(['mir', 'requisition', 'auto']).default('auto'),
+  warehouseId: z.string().uuid().optional(),
+  purchaseManagerUserId: z.string().uuid().optional(),
+  deliveryLocation: z.string().trim().min(2).max(500).optional(),
+  notes: z.string().trim().max(1000).optional(),
 });
 
 export const reviewVariationSchema = z.object({

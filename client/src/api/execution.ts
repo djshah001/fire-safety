@@ -25,6 +25,8 @@ export type ProjectMilestone = {
   actualDate: string | null;
   status: MilestoneStatus;
   billingPercentage: string;
+  billingStatus: 'not_applicable' | 'pending' | 'ready_for_invoicing' | 'invoiced';
+  billingReadyAt: string | null;
   orderIndex: number;
   rowVersion: number;
   createdAt: string;
@@ -36,6 +38,7 @@ export type ProjectTask = {
   projectId: string;
   milestoneId: string | null;
   milestoneName: string | null;
+  dependsOnTaskId: string | null;
   taskNumber: string;
   title: string;
   description: string | null;
@@ -117,11 +120,16 @@ export type DailyReportDetail = {
     notes: string | null;
   }>;
   materialConsumption: Array<{
+    id?: string;
     itemId: string;
     itemCode: string;
     itemName: string;
+    brandOfferingId: string | null;
+    brandName: string | null;
     quantityConsumed: string;
     notes: string | null;
+    stockLedgerEntryId: string | null;
+    isReversed: boolean;
   }>;
 };
 
@@ -130,6 +138,9 @@ export type ProjectDelay = {
   projectId: string;
   taskId: string | null;
   taskTitle: string | null;
+  affectedMilestoneId: string | null;
+  affectedMilestoneName: string | null;
+  cascadeApplied: boolean;
   delayNumber: string;
   reasonCategory: string;
   responsibleParty: string;
@@ -145,6 +156,14 @@ export type ProjectDelay = {
   reviewedAt: string | null;
   reviewNotes: string | null;
   createdAt: string;
+};
+
+export type VariationExtraMaterialItem = {
+  itemId: string;
+  brandOfferingId?: string | null;
+  unitId?: string | null;
+  deltaQty: string;
+  notes?: string;
 };
 
 export type ProjectVariation = {
@@ -166,6 +185,10 @@ export type ProjectVariation = {
   customerApprovedAt: string | null;
   revisedBoqRevisionId: string | null;
   revisedDesignRevisionId: string | null;
+  baselineUpdatedAt: string | null;
+  extraMaterialItems: VariationExtraMaterialItem[];
+  materialPlanTriggeredAt: string | null;
+  linkedRequisitionId: string | null;
   createdAt: string;
 };
 
@@ -327,6 +350,7 @@ export async function createProjectTask(
   projectId: string,
   input: {
     milestoneId?: string | null;
+    dependsOnTaskId?: string | null;
     title: string;
     description?: string;
     assignedUserId?: string | null;
@@ -350,6 +374,7 @@ export async function updateProjectTask(
   taskId: string,
   input: Partial<{
     milestoneId: string | null;
+    dependsOnTaskId: string | null;
     title: string;
     description: string | null;
     assignedUserId: string | null;
@@ -397,6 +422,7 @@ export async function createDailyReport(
     }>;
     materialConsumption?: Array<{
       itemId: string;
+      brandOfferingId?: string | null;
       quantityConsumed: number;
       notes?: string | null;
     }>;
@@ -449,6 +475,7 @@ export async function submitDailyReportRevision(
     }>;
     materialConsumption?: Array<{
       itemId: string;
+      brandOfferingId?: string | null;
       quantityConsumed: number;
       notes?: string | null;
     }>;
@@ -466,6 +493,7 @@ export async function createProjectDelay(
   projectId: string,
   input: {
     taskId?: string | null;
+    affectedMilestoneId?: string | null;
     reasonCategory: string;
     responsibleParty: string;
     delayDays: number;
@@ -489,6 +517,7 @@ export async function reviewProjectDelay(
   input: {
     action: 'approve' | 'reject';
     reviewNotes: string;
+    cascadeSchedule?: boolean;
   },
 ) {
   return (
@@ -508,6 +537,7 @@ export async function createProjectVariation(
     scopeDeltaSummary: string;
     scheduleImpactDays?: number;
     costImpactAmount?: number;
+    extraMaterialItems?: VariationExtraMaterialItem[];
   },
 ) {
   return (
@@ -516,6 +546,22 @@ export async function createProjectVariation(
       input,
     )
   ).data.data.variation;
+}
+
+export async function triggerVariationMaterialPlan(
+  projectId: string,
+  variationId: string,
+  input: { mode?: 'mir' | 'requisition' | 'auto'; notes?: string } = {},
+) {
+  return (
+    await apiClient.post<
+      ApiEnvelope<{
+        variationId: string;
+        mir: { id: string; mirNumber: string } | null;
+        requisition: { id: string; requisitionNumber: string } | null;
+      }>
+    >(`/execution/projects/${projectId}/variations/${variationId}/trigger-material-plan`, input)
+  ).data.data;
 }
 
 export async function reviewProjectVariationInternal(

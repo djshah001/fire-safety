@@ -232,6 +232,19 @@ export function createQualityRouter() {
     }
   });
 
+  router.post('/projects/:projectId/punch-items/from-quality-failure', requireCsrf, requirePermission('project.punch_item.manage'), async (req, res, next) => {
+    try {
+      const punchItem = await qualityService.createPunchItemFromQualityFailure(
+        getPrincipal(req),
+        req.params.projectId as string,
+        req.body,
+      );
+      sendData(req, res, { punchItem }, 201);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.put('/projects/:projectId/punch-items/:itemId', requireCsrf, requirePermission('project.punch_item.manage'), async (req, res, next) => {
     try {
       const punchItem = await qualityService.updatePunchItem(
@@ -284,6 +297,18 @@ export function createQualityRouter() {
         req.params.projectId as string,
       );
       sendData(req, res, { handover });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/projects/:projectId/handover/closure-readiness', requirePermission('project.quality.read'), async (req, res, next) => {
+    try {
+      const readiness = await qualityService.getClosureReadiness(
+        getPrincipal(req),
+        req.params.projectId as string,
+      );
+      sendData(req, res, { readiness });
     } catch (err) {
       next(err);
     }

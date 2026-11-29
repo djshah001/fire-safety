@@ -226,6 +226,20 @@ export function createExecutionRouter() {
     }
   });
 
+  router.post('/projects/:projectId/variations/:variationId/trigger-material-plan', requireCsrf, async (req, res, next) => {
+    try {
+      const result = await executionService.triggerVariationMaterialPlan(
+        getPrincipal(req),
+        req.params.projectId as string,
+        req.params.variationId as string,
+        req.body,
+      );
+      sendData(req, res, result, 201);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // --- Expenses ---
   router.get('/projects/:projectId/expenses', requirePermission('project.execution.read'), async (req, res, next) => {
     try {

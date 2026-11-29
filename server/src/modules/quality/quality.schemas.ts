@@ -170,6 +170,8 @@ export const updateTestReportSchema = z.object({
 export const createPunchItemSchema = z.object({
   projectId: z.string().uuid(),
   inspectionId: z.string().uuid().optional().nullable(),
+  sourceInspectionId: z.string().uuid().optional().nullable(),
+  sourceTestReportId: z.string().uuid().optional().nullable(),
   title: z.string().trim().min(3).max(200),
   description: z.string().trim().min(5).max(1000),
   location: z.string().trim().min(2).max(200),
@@ -182,6 +184,26 @@ export const createPunchItemSchema = z.object({
     .nullable(),
   photoUrl: z.string().trim().max(500).optional().nullable(),
 });
+
+export const createPunchItemFromFailureSchema = z
+  .object({
+    sourceInspectionId: z.string().uuid().optional().nullable(),
+    sourceTestReportId: z.string().uuid().optional().nullable(),
+    title: z.string().trim().min(3).max(200),
+    description: z.string().trim().min(5).max(1000),
+    location: z.string().trim().min(2).max(200).optional(),
+    severity: punchItemSeverityEnum.default("major"),
+    assignedToUserId: z.string().uuid().optional().nullable(),
+    dueDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD required")
+      .optional()
+      .nullable(),
+  })
+  .refine(
+    (value) => Boolean(value.sourceInspectionId || value.sourceTestReportId),
+    "Either sourceInspectionId or sourceTestReportId is required.",
+  );
 
 export const updatePunchItemSchema = z.object({
   title: z.string().trim().min(3).max(200).optional(),
@@ -205,6 +227,8 @@ export const rectifyPunchItemSchema = z.object({
 export const closePunchItemSchema = z.object({
   closureRemarks: z.string().trim().min(3).max(1000),
   status: z.enum(["verified_closed", "assigned"]), // re-assign if rectification failed
+  retestInspectionId: z.string().uuid().optional().nullable(),
+  retestTestReportId: z.string().uuid().optional().nullable(),
 });
 
 // --- Handover & Statutory Documents ---
@@ -248,4 +272,11 @@ export const certifyOperationalCompletionSchema = z.object({
 
 export const executeCommercialClosureSchema = z.object({
   commercialClosureNotes: z.string().trim().max(2000).optional().nullable(),
+  closureExceptionReason: z
+    .string()
+    .trim()
+    .min(10, "Closure exception reason must be at least 10 characters.")
+    .max(2000)
+    .optional()
+    .nullable(),
 });

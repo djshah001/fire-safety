@@ -164,7 +164,7 @@
     1. Fire Department Clearance Certificate (number, issuer, date, file URL, status: `pending`, `uploaded`, `accepted`, `rejected`)
     2. Fire Department NOC (number, issuer, date, expiry date, file URL, status)
     3. Practical Project Completion Document (number, client signatory name, date, file URL, status)
-    Plus operational completion gate (`operational_completion_date`, certifier, notes) and independent commercial closure gate (`commercial_closure_date`, settlement notes).
+       Plus operational completion gate (`operational_completion_date`, certifier, notes) and independent commercial closure gate (`commercial_closure_date`, settlement notes).
   - Applied migration `0028_smart_morg.sql` to PostgreSQL.
 - **Backend Architecture & Security (`server/src/modules/quality/`)**:
   - Permissions added to `permissionCatalog`:
@@ -358,7 +358,7 @@
 
 - **Context & Requirement**:
   - Previously, brand/make in RFQ offer recording and vendor price inquiries required raw, free-form text input (`brandOffered: string`), even though item brands/makes (`brands`, `item_brands`, `item_brand_offerings`) were already systematically defined in Master Data.
-  - *User Requirement*: "since we have defined brand/make of an item previously in items, why dont we just use them in PO for vendors to select".
+  - _User Requirement_: "since we have defined brand/make of an item previously in items, why dont we just use them in PO for vendors to select".
 - **Backend Architecture & Domain Enrichment**:
   - `server/src/modules/procurement/procurement.repository.ts`:
     - Added `listBrandsForItems(companyId, itemIds)` querying approved brands associated with catalogue items via `item_brands` and `brands`, joined with `item_brand_offerings` to extract `name`, `code`, `model` (`manufacturerModel`), `sku` (`manufacturerSku`), and `isPreferred`.
@@ -396,21 +396,21 @@
 ## Removal of Technical Reviews Requirement & PO / Price Inquiry Data Seeding — 2026-11-03
 
 - **Technical Reviews Requirement Removed**:
-  - *User Decision*: "we dont require technical reviews".
-  - *Backend Service (`server/src/modules/procurement/procurement.service.ts`)*: In `selectOffer()`, removed the blocking requirement that technical deviations or unknown equivalence lines must await engineering design-head approval before offer selection. Purchase managers can now directly select compliant offers with full commercial discretion without being blocked by technical substitution review queues.
-  - *Frontend Navigation (`client/src/app/AppShell.tsx`)*: Removed the "Technical reviews" (`/procurement/substitution-reviews`) link from the procurement navigation group in the sidebar.
-  - *Requisition Workspace (`client/src/features/procurement/RequisitionWorkspacePage.tsx`)*:
+  - _User Decision_: "we dont require technical reviews".
+  - _Backend Service (`server/src/modules/procurement/procurement.service.ts`)_: In `selectOffer()`, removed the blocking requirement that technical deviations or unknown equivalence lines must await engineering design-head approval before offer selection. Purchase managers can now directly select compliant offers with full commercial discretion without being blocked by technical substitution review queues.
+  - _Frontend Navigation (`client/src/app/AppShell.tsx`)_: Removed the "Technical reviews" (`/procurement/substitution-reviews`) link from the procurement navigation group in the sidebar.
+  - _Requisition Workspace (`client/src/features/procurement/RequisitionWorkspacePage.tsx`)_:
     - Removed the "Technical review pending" destructive badge on vendor offer cards, replacing it with an informational `<Badge variant="outline">Alternative offered</Badge>` when substitutions exist.
     - Removed `" · technical review pending"` from the select offer dropdown list, allowing immediate selection.
     - Updated modal guidance text to reflect that lowest price is not mandatory without claiming technical deviations remain blocked.
     - Cleaned up unused variable declarations (`pendingTechnical`, `rejectedTechnical`) to maintain 0 linter warnings.
-  - *Test Suite (`server/src/p4-procurement.integration.test.ts`)*: Updated integration test assertion to reflect the removal of the 409 Conflict check on offer selection with technical substitutions.
+  - _Test Suite (`server/src/p4-procurement.integration.test.ts`)_: Updated integration test assertion to reflect the removal of the 409 Conflict check on offer selection with technical substitutions.
 - **Seeded Complete PO Data & Price Inquiry Matrix**:
-  - *Awarded PO Scenario (`server/src/scripts/seedDemo.ts`)*:
+  - _Awarded PO Scenario (`server/src/scripts/seedDemo.ts`)_:
     - Requisition `DEMO-REQ-PO-001` ("Demo awarded purchase order (PO)") seeded with status `'selected'`.
     - RFQ `DEMO-RFQ-PO-001` seeded with status `'selected'` and closed comparisons.
     - Decision recorded in `procurement_selection_decisions` awarding the PO to Sentinel Fire Solutions (`DEMO-VEN-001`) with formal purchase manager selection reason ("Awarded PO: Lowest compliant commercial proposal with 24-month warranty and immediate site delivery.") and signature.
-  - *Vendor Price Inquiry Scenario (`DEMO-PRI-001`)*:
+  - _Vendor Price Inquiry Scenario (`DEMO-PRI-001`)_:
     - Seeded `DEMO-PRI-001` ("Q4 Detector & Extinguisher Rate Comparison Inquiry") with 3 equipment demand lines (Addressable Smoke Detectors, 6kg ABC Extinguishers, 65mm MS Fire Pipe).
     - Seeded baseline historical rates in `vendor_price_lists` for both Sentinel (`DEMO-VEN-001`) and FlameTech (`DEMO-VEN-002`).
     - Seeded two invitations in `vendor_price_inquiry_invitations` with status `'responded'`, active tokens, and verified phone numbers.
@@ -424,7 +424,6 @@
   - `oxlint src` on client: 0 errors, 0 warnings across 91 files.
   - `vite build` on client: 2,750 modules transformed cleanly into `/dist`.
   - Server procurement tests (`vitest run src/modules/procurement/`): 2 suites, 10 tests passed.
-
 
 ## Alignment of All Operational Sheets with Updated Sheet Primitive — 2026-11-03
 
@@ -458,8 +457,8 @@
   - Maintained 100% backward compatibility via `PriceInquiryDialog.tsx` re-exporting `PriceInquirySheet`.
 - **Two-Tier Item Rows**:
   - Redesigned the line item row layout from a cramped 6-column single line to a spacious two-tier card:
-    - *Tier 1 (Top)*: Item Name (`flex-1`), Quantity (`w-24`), Unit (`w-24`), and accessible Delete action button wrapped in a Radix `<Tooltip>`.
-    - *Tier 2 (Bottom)*: Full-width "Specification / Brand / Model Requirement (optional)" subtly layered underneath with muted styling and placeholder guidance.
+    - _Tier 1 (Top)_: Item Name (`flex-1`), Quantity (`w-24`), Unit (`w-24`), and accessible Delete action button wrapped in a Radix `<Tooltip>`.
+    - _Tier 2 (Bottom)_: Full-width "Specification / Brand / Model Requirement (optional)" subtly layered underneath with muted styling and placeholder guidance.
 - **Framer Motion Micro-Interactions**:
   - Installed `framer-motion@14.9.0` (with `motion-dom` dependencies resolved).
   - Wrapped dynamic line items in `<AnimatePresence initial={false}>` with smooth slide & fade height transitions (`initial={{ opacity: 0, height: 0, y: -8 }}`, `animate={{ opacity: 1, height: "auto", y: 0 }}`, `exit={{ opacity: 0, height: 0, y: -8 }}`) when adding or removing items.
@@ -535,6 +534,7 @@
 Implemented full vendor registration, dual onboarding (internal employee entry + external WhatsApp self-registration link), masked bank accounts, document vault, and vendor-specific price lists.
 
 ### Database & Schema (Migration `0022_sour_owl.sql`)
+
 - Enriched `vendors` with: `tradeName`, `vendorType` (`material_supplier`, `manufacturer`, `distributor_dealer`, `service_provider`, `installation_contractor`, `labour_contractor`, `transport_logistics`, `other`), `supplierCategories` (jsonb array), `website`, `companyDescription`, `gstStatus` (`registered`/`unregistered`), `gstin`, `pan`, `brandsSupplied` (jsonb array), `deliveryLocations`, `typicalLeadTimeDays`, `minimumOrderValue`, `paymentTerms`, `creditPeriodDays`, `creditLimit`, `preferredCurrency`, `assignedBuyerUserId`, `internalNotes`, `approvalStatus` (`draft`, `pending_approval`, `active`, `rejected`), `isArchived`, `approvedByUserId`, `approvedAt`.
 - Added child tables:
   - `vendorAddresses`: Supports multiple office/warehouse addresses with type and one default flag.
@@ -545,6 +545,7 @@ Implemented full vendor registration, dual onboarding (internal employee entry +
 - Added `alternatePhone` to `vendorContacts`.
 
 ### Backend API & Services
+
 - Sequential vendor code generation: `VEN-000001` auto-generated sequentially per company.
 - Duplicate detection: Checks GSTIN uniqueness (blocks on duplicate registered GSTIN) and flags matching company names or phone numbers with warnings.
 - Public Onboarding API (`/api/v1/vendor-onboarding`): Public token-secured endpoints for external vendors (`GET /:token`, `POST /:token/submit`, `POST /:token/documents`) allowing complete form submission and document uploads without credentials.
@@ -552,6 +553,7 @@ Implemented full vendor registration, dual onboarding (internal employee entry +
 - Formatting and validation: Strict Zod schemas enforcing 15-char GSTIN, 10-char PAN, 11-char IFSC, E.164 phone normalization, and bank account number confirmation matching.
 
 ### Frontend UI (Shadcn + Radix)
+
 - `VendorFormDialog.tsx`: Multi-section tabbed dialog for internal vendor registration (Basic Details, Primary Contact, Address, Tax & Legal, Supply Details, Commercial & Bank Details). Includes PAN extraction from GSTIN, debounced duplicate checks with warnings, and account confirmation.
 - `VendorInvitationDialog.tsx`: WhatsApp registration modal with WhatsApp direct chat link (`https://wa.me/...`) and copyable self-registration URL.
 - `PublicVendorRegistrationPage.tsx`: Standalone, mobile-friendly registration portal mounted at `/vendor-registration/:token` for vendors to self-register and upload documents.
@@ -559,6 +561,7 @@ Implemented full vendor registration, dual onboarding (internal employee entry +
 - `MasterDataPage.tsx`: Enhanced vendor directory with dedicated columns (Vendor Code, Company Name & Trade Name, Vendor Type badge, Primary Contact, GSTIN status, Approval/Archived status badges, and quick actions: View Details, Edit, Deactivate). Header provides "Invite via WhatsApp" and "+ Add vendor" actions.
 
 ### Verification
+
 - Database migrations: `drizzle/0022_sour_owl.sql` applied cleanly to Postgres; `npm run db:check` reports "Everything's fine 🐶🔥".
 - Seed check: `npm run seed:demo --workspace @fire-safety/server` passed cleanly.
 - Unit & Integration tests: All 85 server tests across 20 suites passed (`vitest run`).
@@ -688,32 +691,32 @@ Dependency audit: `npm audit` reports four moderate development-only transitive 
 
 ## 2. Confirmed decisions
 
-| ID  | Decision                                                                                                                                                    | Source / date                                                         |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| D01 | One company, internal employees only; existing work uses paper and Tally                                                                                    | Answers 2, 4, 6 / 2026-10-08                                          |
-| D02 | Assigned-project access; employees may belong to several branches/projects                                                                                  | Answer 10                                                             |
-| D03 | Admin-created accounts, password reset and immediate removal when employee leaves                                                                           | Answer 14                                                             |
-| D04 | No self-approval                                                                                                                                            | Answer 13                                                             |
-| D05 | CRM, engineering, procurement are initial scope; solo developer                                                                                             | Answers 5, 7                                                          |
-| D06 | Leads additionally need lead source and attachments; recurring reminders with in-app/email/WhatsApp/SMS requested                                           | Answers 15, 18                                                        |
-| D07 | Free CAD design starts after lead confirmation; survey optional                                                                                             | Answer 19                                                             |
-| D08 | Sales head assigns design head; design head assigns engineer; designer package → design-head review → sales/customer evidence. Multiple CAD/PDF files are allowed. | Superseded by explicit user update 2026-10-21 |
-| D09 | Preserve original CAD plus PDF previews; no initial browser CAD editor requirement                                                                          | Answer 21                                                             |
-| D10 | Compare multiple vendor offers; lowest-price supplier need not win                                                                                          | Answer 26                                                             |
-| D11 | Support partial/excess delivery requests, substitutions, rejection, returns and direct-to-site cases                                                        | Answer 28; approval restrictions are delegated defaults               |
-| D12 | Tasks/milestones/dependencies/manpower and equipment tracking desired later                                                                                 | Answer 35                                                             |
-| D13 | Daily report fields: completed work, installed quantities, manpower, hours, consumption, photos, expenses, blockers, next-day plan; not mandatory every day | Answers 36, 37                                                        |
-| D14 | Delay reason, responsible party, revised date, approval and escalation                                                                                      | Answer 37                                                             |
-| D15 | Three completion documents mandatory: clearance certificate, NOC, completion document; exact details unknown                                                | Answer 40                                                             |
-| D16 | Desktop and mobile, dark mode, exact supplied shadcn preset/theme                                                                                           | Answer 46                                                             |
-| D17 | Global search, bulk actions, Excel imports, printable documents and approval queues                                                                         | Answer 47                                                             |
-| D18 | Fresh repo using improved Prem starter; React 19/current query APIs when useful                                                                             | Answers 50, 52                                                        |
-| D19 | Implement modules one by one; concise memory updated after each phase with contributor instructions                                                         | Answers 53, 54                                                        |
-| D20 | **Full technical BOQ + cash/non-cash payment split against full commercial value**                                                                          | Follow-up selection `cash_boq`: Full BOQ + payment split              |
-| D21 | **Project can start after design approval alone; no mandatory commercial award gate**                                                                       | Answer 38 and follow-up `project_start`: Design approval only         |
-| D22 | **Diwali means core pilot, not complete ERP**                                                                                                               | Follow-up `launch_deadline`: Core pilot; no date given                |
-| D23 | **Use Multer with private files stored on the application server**                                                                                          | User / 2026-10-08; durable production mount and backup still required |
-| D24 | **Use repository-local, Radix-backed shadcn components for every applicable current and future UI surface**                                                 | User / 2026-10-10                                                   |
+| ID  | Decision                                                                                                                                                           | Source / date                                                         |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| D01 | One company, internal employees only; existing work uses paper and Tally                                                                                           | Answers 2, 4, 6 / 2026-10-08                                          |
+| D02 | Assigned-project access; employees may belong to several branches/projects                                                                                         | Answer 10                                                             |
+| D03 | Admin-created accounts, password reset and immediate removal when employee leaves                                                                                  | Answer 14                                                             |
+| D04 | No self-approval                                                                                                                                                   | Answer 13                                                             |
+| D05 | CRM, engineering, procurement are initial scope; solo developer                                                                                                    | Answers 5, 7                                                          |
+| D06 | Leads additionally need lead source and attachments; recurring reminders with in-app/email/WhatsApp/SMS requested                                                  | Answers 15, 18                                                        |
+| D07 | Free CAD design starts after lead confirmation; survey optional                                                                                                    | Answer 19                                                             |
+| D08 | Sales head assigns design head; design head assigns engineer; designer package → design-head review → sales/customer evidence. Multiple CAD/PDF files are allowed. | Superseded by explicit user update 2026-10-21                         |
+| D09 | Preserve original CAD plus PDF previews; no initial browser CAD editor requirement                                                                                 | Answer 21                                                             |
+| D10 | Compare multiple vendor offers; lowest-price supplier need not win                                                                                                 | Answer 26                                                             |
+| D11 | Support partial/excess delivery requests, substitutions, rejection, returns and direct-to-site cases                                                               | Answer 28; approval restrictions are delegated defaults               |
+| D12 | Tasks/milestones/dependencies/manpower and equipment tracking desired later                                                                                        | Answer 35                                                             |
+| D13 | Daily report fields: completed work, installed quantities, manpower, hours, consumption, photos, expenses, blockers, next-day plan; not mandatory every day        | Answers 36, 37                                                        |
+| D14 | Delay reason, responsible party, revised date, approval and escalation                                                                                             | Answer 37                                                             |
+| D15 | Three completion documents mandatory: clearance certificate, NOC, completion document; exact details unknown                                                       | Answer 40                                                             |
+| D16 | Desktop and mobile, dark mode, exact supplied shadcn preset/theme                                                                                                  | Answer 46                                                             |
+| D17 | Global search, bulk actions, Excel imports, printable documents and approval queues                                                                                | Answer 47                                                             |
+| D18 | Fresh repo using improved Prem starter; React 19/current query APIs when useful                                                                                    | Answers 50, 52                                                        |
+| D19 | Implement modules one by one; concise memory updated after each phase with contributor instructions                                                                | Answers 53, 54                                                        |
+| D20 | **Full technical BOQ + cash/non-cash payment split against full commercial value**                                                                                 | Follow-up selection `cash_boq`: Full BOQ + payment split              |
+| D21 | **Project can start after design approval alone; no mandatory commercial award gate**                                                                              | Answer 38 and follow-up `project_start`: Design approval only         |
+| D22 | **Diwali means core pilot, not complete ERP**                                                                                                                      | Follow-up `launch_deadline`: Core pilot; no date given                |
+| D23 | **Use Multer with private files stored on the application server**                                                                                                 | User / 2026-10-08; durable production mount and backup still required |
+| D24 | **Use repository-local, Radix-backed shadcn components for every applicable current and future UI surface**                                                        | User / 2026-10-10                                                     |
 
 ## 3. Superseded interpretations
 
@@ -756,19 +759,19 @@ Do not repeat the entire questionnaire. Proceed with delegated defaults and ask 
 
 ## 6. Phase status
 
-| Phase                 | Status                                                                   | Evidence                                                                                                                                                                                                                                      |
-| --------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P0 planning           | Technical planning and source audit prepared; company validation pending | Eight planning/handoff artifacts; Prem source audit completed read-only                                                                                                                                                                       |
-| P1 foundation         | Complete locally (2026-10-09); role administration and shadcn follow-ups 2026-10-10 | Empty migration/bootstrap; revocable cookie sessions/CSRF/reset/admin lifecycle; audited role/permission/employee-role UI; scoped roles; Radix-backed shadcn shell/auth/admin UI; durable worker/local mailbox; DB integration and Edge checks; builds and three-process smoke pass |
-| P2 CRM                | In progress; checkpoints 1–5 complete locally (2026-10-11)               | Scoped CRM; activities/reminders/private attachments; staged imports and bulk actions; vendor/item/category/unit masters; free-design handoff; scoped dashboard; SMTP adapter; database + focused Edge assertions |
-| P3 engineering        | Complete locally (2026-10-26) | Migrations 0008–0015; classified leads; head-led assignment; clocks/buffers; optional immutable survey revisions; private notifications; multi-file packages; sector BOQ templates; split BOQ review; quotation revisions/makes; project start before award; immutable design/commercial baselines; local migrations and seed |
-| P4 procurement        | Complete locally (2026-11-11; lifecycle completion 2026-11-28)           | Migrations `0016`, `0024`, `0025`, `0033`; approved-BOQ & SRR requisitions; RFQs; vendor price inquiries & idempotent offer conversion; whole-offer & split-line vendor awards; multi-PO generation; PO revisions (R00/R01), PDF issuance & Email/WhatsApp vendor dispatch; PO short-close; GRNs with manager overdelivery exceptions; RTV supplier returns with Challan PDF & replacement/credit settlement; Excel bulk import |
-| P5 pilot              | Complete locally (2026-11-11)                                           | Overhauled operations & executive dashboard (`DashboardPage.tsx`) covering CRM, CAD design, commercial quotations, projects, PO approvals, and in-transit shipments; PM2 ecosystem configuration (`ecosystem.config.cjs`) |
-| P6 inventory          | Complete locally (2026-11-11; expanded M1–M6 2026-11-27)                 | Migrations `0026_glossy_flatman.sql` & `0032_glorious_stone_men.sql`; brand/make-exact balances & ledger; `MAIN`/`IN_TRANSIT`/`SITE` locations; Min/Max thresholds & deduplicated low-stock outbox alerts; `SRR-*` replenishment requests; `MIR-*` -> `DC-*` PDF dispatch -> mandatory photo POD & discrepancy resolution; `RTN-*` site returns; Split-PO & direct-to-site GRN posting; `/procurement/fulfillment` planner & `InventoryStockPage.tsx`/`ProjectPage.tsx` UI |
-| P7 execution          | Not started                                                              | —                                                                                                                                                                                                                                             |
-| P8 handover           | Not started                                                              | —                                                                                                                                                                                                                                             |
-| P9 finance/accounting | Not started; scope partly open                                           | —                                                                                                                                                                                                                                             |
-| P10 expansion         | Optional / not committed                                                 | —                                                                                                                                                                                                                                             |
+| Phase                 | Status                                                                              | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P0 planning           | Technical planning and source audit prepared; company validation pending            | Eight planning/handoff artifacts; Prem source audit completed read-only                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| P1 foundation         | Complete locally (2026-10-09); role administration and shadcn follow-ups 2026-10-10 | Empty migration/bootstrap; revocable cookie sessions/CSRF/reset/admin lifecycle; audited role/permission/employee-role UI; scoped roles; Radix-backed shadcn shell/auth/admin UI; durable worker/local mailbox; DB integration and Edge checks; builds and three-process smoke pass                                                                                                                                                                                                                                 |
+| P2 CRM                | In progress; checkpoints 1–5 complete locally (2026-10-11)                          | Scoped CRM; activities/reminders/private attachments; staged imports and bulk actions; vendor/item/category/unit masters; free-design handoff; scoped dashboard; SMTP adapter; database + focused Edge assertions                                                                                                                                                                                                                                                                                                   |
+| P3 engineering        | Complete locally (2026-10-26)                                                       | Migrations 0008–0015; classified leads; head-led assignment; clocks/buffers; optional immutable survey revisions; private notifications; multi-file packages; sector BOQ templates; split BOQ review; quotation revisions/makes; project start before award; immutable design/commercial baselines; local migrations and seed                                                                                                                                                                                       |
+| P4 procurement        | Complete locally (2026-11-11; lifecycle completion 2026-11-28)                      | Migrations `0016`, `0024`, `0025`, `0033`; approved-BOQ & SRR requisitions; RFQs; vendor price inquiries & idempotent offer conversion; whole-offer & split-line vendor awards; multi-PO generation; PO revisions (R00/R01), PDF issuance & Email/WhatsApp vendor dispatch; PO short-close; GRNs with manager overdelivery exceptions; RTV supplier returns with Challan PDF & replacement/credit settlement; Excel bulk import                                                                                     |
+| P5 pilot              | Complete locally (2026-11-11)                                                       | Overhauled operations & executive dashboard (`DashboardPage.tsx`) covering CRM, CAD design, commercial quotations, projects, PO approvals, and in-transit shipments; PM2 ecosystem configuration (`ecosystem.config.cjs`)                                                                                                                                                                                                                                                                                           |
+| P6 inventory          | Complete locally (2026-11-11; expanded M1–M6 2026-11-27)                            | Migrations `0026_glossy_flatman.sql` & `0032_glorious_stone_men.sql`; brand/make-exact balances & ledger; `MAIN`/`IN_TRANSIT`/`SITE` locations; Min/Max thresholds & deduplicated low-stock outbox alerts; `SRR-*` replenishment requests; `MIR-*` -> `DC-*` PDF dispatch -> mandatory photo POD & discrepancy resolution; `RTN-*` site returns; Split-PO & direct-to-site GRN posting; `/procurement/fulfillment` planner & `InventoryStockPage.tsx`/`ProjectPage.tsx` UI                                          |
+| P7 execution          | Complete locally (2026-11-11; ERP integration completed 2026-11-28)                 | Migrations `0027`, `0034`, `0035`; milestones with billing readiness (`ready_for_invoicing`); dependent tasks (`depends_on_task_id`); DPR atomic site-stock deduction (`site_consumption`) & return reversals (`site_consumption_reversal`); delay schedule cascading; customer-approved variations updating `project_commercial_baselines.revised_contract_value` & triggering Store MIR + Procurement Requisition splits; Project Execution UI tabs; `execution.service.test.ts` & `executionIntegration.test.ts` |
+| P8 handover           | Complete locally (2026-11-28)                                                       | Migrations `0028`, `0034`; inspections & protocol test reports; failure-to-punch snag linkage & mandatory independent re-inspection/re-test verification for critical/major closure; mandatory 3-doc operational completion gate (Invariant 10); worker `processNocExpiryAlerts` & `quality.noc_expiry_alert` outbox 60d/30d alerts; pre-closure PO/DC/site-stock reconciliation & audited exception closure; Project Quality/Handover UI tabs; `quality.service.test.ts` & `qualityIntegration.test.ts`            |
+| P9 finance/accounting | Not started; scope partly open                                                      | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| P10 expansion         | Optional / not committed                                                            | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 ## 7. Update instructions for Darshan/Codex
 

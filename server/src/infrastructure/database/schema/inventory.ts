@@ -84,6 +84,8 @@ export const stockLedgerSourceTypeEnum = pgEnum('stock_ledger_source_type', [
   'dc_discrepancy_restock',
   'site_return_out',
   'site_return_in',
+  'site_consumption',
+  'site_consumption_reversal',
 ]);
 
 export const replenishmentRequestStatusEnum = pgEnum('replenishment_request_status', [
@@ -401,7 +403,7 @@ export const materialIssueRequests = pgTable('material_issue_requests', {
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   mirNumber: varchar('mir_number', { length: 50 }).notNull(),
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'restrict' }),
-  quotationRevisionId: uuid('quotation_revision_id').notNull().references(() => quotationRevisions.id, { onDelete: 'restrict' }),
+  quotationRevisionId: uuid('quotation_revision_id').references(() => quotationRevisions.id, { onDelete: 'restrict' }),
   warehouseId: uuid('warehouse_id').notNull().references(() => warehouses.id, { onDelete: 'restrict' }),
   status: materialIssueRequestStatusEnum('status').notNull().default('open'),
   requestedByUserId: uuid('requested_by_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
@@ -421,7 +423,7 @@ export const materialIssueRequestLines = pgTable('material_issue_request_lines',
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   mirId: uuid('mir_id').notNull().references(() => materialIssueRequests.id, { onDelete: 'restrict' }),
   lineNumber: integer('line_number').notNull(),
-  quotationLineId: uuid('quotation_line_id').notNull().references(() => quotationLines.id, { onDelete: 'restrict' }),
+  quotationLineId: uuid('quotation_line_id').references(() => quotationLines.id, { onDelete: 'restrict' }),
   itemId: uuid('item_id').notNull().references(() => items.id, { onDelete: 'restrict' }),
   brandOfferingId: uuid('brand_offering_id').references(() => itemBrandOfferings.id, { onDelete: 'restrict' }),
   unitId: uuid('unit_id').notNull().references(() => units.id, { onDelete: 'restrict' }),

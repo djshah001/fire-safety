@@ -52,7 +52,18 @@ export function createProjectRepository(executor: DatabaseExecutor) {
           .from(projectMembers).innerJoin(users, eq(users.id, projectMembers.userId)).where(and(eq(projectMembers.companyId, companyId), eq(projectMembers.projectId, projectId))).orderBy(asc(users.name)),
         executor.select({ id: projectDesignBaselines.id, designJobId: projectDesignBaselines.designJobId, designRevisionId: projectDesignBaselines.designRevisionId, designRevisionNumber: designPackageRevisions.revisionNumber, designTitle: designPackageRevisions.title, boqRevisionId: projectDesignBaselines.boqRevisionId, customerEvidence: projectDesignBaselines.customerEvidenceSnapshot, createdAt: projectDesignBaselines.createdAt })
           .from(projectDesignBaselines).innerJoin(designPackageRevisions, eq(designPackageRevisions.id, projectDesignBaselines.designRevisionId)).where(and(eq(projectDesignBaselines.companyId, companyId), eq(projectDesignBaselines.projectId, projectId))).limit(1),
-        executor.select({ id: projectCommercialBaselines.id, quotationRevisionId: projectCommercialBaselines.quotationRevisionId, quotationRevisionNumber: quotationRevisions.revisionNumber, customerEvidence: projectCommercialBaselines.customerEvidenceSnapshot, customerOrderReference: projectCommercialBaselines.customerOrderReference, acceptedAt: projectCommercialBaselines.acceptedAt })
+        executor.select({
+          id: projectCommercialBaselines.id,
+          quotationRevisionId: projectCommercialBaselines.quotationRevisionId,
+          quotationRevisionNumber: quotationRevisions.revisionNumber,
+          customerEvidence: projectCommercialBaselines.customerEvidenceSnapshot,
+          customerOrderReference: projectCommercialBaselines.customerOrderReference,
+          originalContractValue: projectCommercialBaselines.originalContractValue,
+          variationCostDelta: projectCommercialBaselines.variationCostDelta,
+          revisedContractValue: projectCommercialBaselines.revisedContractValue,
+          quotationGrandTotal: quotationRevisions.grandTotal,
+          acceptedAt: projectCommercialBaselines.acceptedAt,
+        })
           .from(projectCommercialBaselines).innerJoin(quotationRevisions, eq(quotationRevisions.id, projectCommercialBaselines.quotationRevisionId)).where(and(eq(projectCommercialBaselines.companyId, companyId), eq(projectCommercialBaselines.projectId, projectId))).limit(1),
       ]);
       return { members, designBaseline: baseline[0] ?? null, commercialBaseline: commercial[0] ?? null };

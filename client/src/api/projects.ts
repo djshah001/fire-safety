@@ -4,7 +4,7 @@ import { apiClient, type ApiEnvelope } from '@/api/client';
 export type ProjectStatus = 'started' | 'on_hold' | 'completed' | 'cancelled';
 export type CommercialState = 'unawarded' | 'quoted' | 'awarded' | 'lost' | 'on_hold';
 export type Project = { id: string; projectNumber: string; title: string; status: ProjectStatus; startDate: string; targetCompletionDate: string; rowVersion: number; commercialState: CommercialState; customerName: string; siteName: string; updatedAt: string };
-export type ProjectDetail = { project: Project & { opportunityId: string; customerId: string; siteId: string; startReason: string; startedByUserId: string; createdAt: string }; members: Array<{ userId: string; role: string; name: string; email: string; createdAt: string }>; designBaseline: null | { id: string; designJobId: string; designRevisionId: string; designRevisionNumber: number; designTitle: string; boqRevisionId: string | null; customerEvidence: string; createdAt: string }; commercialBaseline: null | { id: string; quotationRevisionId: string; quotationRevisionNumber: number; customerEvidence: string; customerOrderReference: string | null; acceptedAt: string } };
+export type ProjectDetail = { project: Project & { opportunityId: string; customerId: string; siteId: string; startReason: string; startedByUserId: string; createdAt: string }; members: Array<{ userId: string; role: string; name: string; email: string; createdAt: string }>; designBaseline: null | { id: string; designJobId: string; designRevisionId: string; designRevisionNumber: number; designTitle: string; boqRevisionId: string | null; customerEvidence: string; createdAt: string }; commercialBaseline: null | { id: string; quotationRevisionId: string; quotationRevisionNumber: number; customerEvidence: string; customerOrderReference: string | null; originalContractValue: string | null; variationCostDelta: string; revisedContractValue: string | null; quotationGrandTotal: string | null; acceptedAt: string } };
 type Page<T> = { items: T[]; total: number; page: number; pageSize: number };
 
 export const projectsQuery = (filters: { search?: string; status?: ProjectStatus; commercialState?: CommercialState; page: number; pageSize: number; sort: 'projectNumber' | 'title' | 'status' | 'startDate' | 'targetCompletionDate'; direction: 'asc' | 'desc' }) => queryOptions({ queryKey: ['projects', 'list', filters] as const, queryFn: async ({ signal }) => (await apiClient.get<ApiEnvelope<Page<Project>>>('/projects', { params: filters, signal })).data.data });
@@ -34,10 +34,10 @@ export const projectStartOptionsQuery = (jobId?: string, enabled = true) => quer
 export async function startProject(jobId: string, input: { title: string; designRevisionId: string; boqRevisionId?: string; projectManagerUserId: string; memberUserIds: string[]; startDate: string; targetCompletionDate: string; startReason: string; idempotencyKey: string }) { return (await apiClient.post<ApiEnvelope<ProjectDetail>>(`/projects/from-design/${jobId}`, input)).data.data; }
 
 export type EligibleMember = { id: string; name: string; email: string };
-export const eligibleProjectMembersQuery = (projectId?: string) =>
+export const eligibleProjectMembersQuery = (projectId?: string, enabled = true) =>
   queryOptions({
     queryKey: ['projects', 'eligible-members', projectId] as const,
-    enabled: Boolean(projectId),
+    enabled: Boolean(projectId) && enabled,
     queryFn: async ({ signal }) =>
       (await apiClient.get<ApiEnvelope<EligibleMember[]>>(`/projects/${projectId}/eligible-members`, { signal })).data.data,
   });

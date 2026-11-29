@@ -109,6 +109,10 @@ export type ProjectPunchItem = {
   itemNumber: string;
   projectId: string;
   inspectionId: string | null;
+  sourceInspectionId: string | null;
+  sourceTestReportId: string | null;
+  retestInspectionId: string | null;
+  retestTestReportId: string | null;
   title: string;
   description: string;
   location: string;
@@ -154,8 +158,43 @@ export type ProjectHandoverRecord = {
   completionNotes: string | null;
   commercialClosureDate: string | null;
   commercialClosureNotes: string | null;
+  nocExpiryAlert60dSentAt: string | null;
+  nocExpiryAlert30dSentAt: string | null;
+  closureExceptionReason: string | null;
+  closureExceptionApprovedByUserId: string | null;
+  closureReconciliationSnapshot: Record<string, unknown> | null;
   unresolvedCriticalMajorCount: number;
   isReadyForOperationalCompletion: boolean;
+};
+
+export type ClosureReadiness = {
+  operationalCompletionCertified: boolean;
+  openPurchaseOrders: Array<{
+    id: string;
+    poNumber: string;
+    title: string;
+    status: string;
+    grandTotal: string;
+  }>;
+  unverifiedDeliveryChallans: Array<{
+    id: string;
+    dcNumber: string;
+    status: string;
+    warehouseId: string;
+    dispatchedAt: string | null;
+  }>;
+  leftoverSiteStock: Array<{
+    balanceId: string;
+    warehouseId: string;
+    warehouseName: string;
+    itemId: string;
+    itemCode: string;
+    itemName: string;
+    unitSymbol: string;
+    quantityOnHand: string;
+  }>;
+  hasBlockers: boolean;
+  isReadyForCleanClosure: boolean;
 };
 
 // ==========================================
@@ -228,6 +267,19 @@ export function projectHandoverQueryOptions(projectId: string) {
         `/quality/projects/${projectId}/handover`,
       );
       return response.data.data.handover;
+    },
+    enabled: Boolean(projectId),
+  });
+}
+
+export function closureReadinessQueryOptions(projectId: string) {
+  return queryOptions({
+    queryKey: ['projects', projectId, 'closure-readiness'],
+    queryFn: async () => {
+      const response = await apiClient.get<ApiEnvelope<{ readiness: ClosureReadiness }>>(
+        `/quality/projects/${projectId}/handover/closure-readiness`,
+      );
+      return response.data.data.readiness;
     },
     enabled: Boolean(projectId),
   });
@@ -333,6 +385,26 @@ export async function createPunchItem(
   return response.data.data.punchItem;
 }
 
+export async function createPunchItemFromQualityFailure(
+  projectId: string,
+  payload: {
+    sourceInspectionId?: string | null;
+    sourceTestReportId?: string | null;
+    title: string;
+    description: string;
+    location?: string;
+    severity: PunchSeverity;
+    assignedToUserId?: string | null;
+    dueDate?: string | null;
+  },
+) {
+  const response = await apiClient.post<ApiEnvelope<{ punchItem: ProjectPunchItem }>>(
+    `/quality/projects/${projectId}/punch-items/from-quality-failure`,
+    payload,
+  );
+  return response.data.data.punchItem;
+}
+
 export async function rectifyPunchItem(
   projectId: string,
   itemId: string,
@@ -354,6 +426,8 @@ export async function closePunchItem(
   payload: {
     closureRemarks: string;
     status: 'verified_closed' | 'assigned';
+    retestInspectionId?: string | null;
+    retestTestReportId?: string | null;
   },
 ) {
   const response = await apiClient.post<ApiEnvelope<{ punchItem: ProjectPunchItem }>>(
@@ -432,6 +506,7 @@ export async function executeCommercialClosure(
   projectId: string,
   payload: {
     commercialClosureNotes?: string | null;
+    closureExceptionReason?: string | null;
   },
 ) {
   const response = await apiClient.post<ApiEnvelope<{ handover: ProjectHandoverRecord }>>(

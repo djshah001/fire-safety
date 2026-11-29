@@ -7,6 +7,7 @@ import {
   closePunchItemSchema,
   createChecklistTemplateSchema,
   createInspectionSchema,
+  createPunchItemFromFailureSchema,
   createPunchItemSchema,
   createTestReportSchema,
   executeCommercialClosureSchema,
@@ -359,7 +360,9 @@ export class QualityService {
     return this.repo.createPunchItem({
       companyId: principal.companyId,
       projectId,
-      inspectionId: parsed.inspectionId ?? null,
+      inspectionId: parsed.inspectionId ?? parsed.sourceInspectionId ?? null,
+      sourceInspectionId: parsed.sourceInspectionId ?? null,
+      sourceTestReportId: parsed.sourceTestReportId ?? null,
       itemNumber,
       title: parsed.title,
       description: parsed.description,
@@ -369,6 +372,93 @@ export class QualityService {
       assignedToUserId: parsed.assignedToUserId ?? null,
       dueDate: parsed.dueDate ?? null,
       photoUrl: parsed.photoUrl ?? null,
+      reportedByUserId: principal.userId,
+    });
+  }
+
+  async createPunchItemFromQualityFailure(
+    principal: AuthenticatedPrincipal,
+    projectId: string,
+    payload: unknown,
+  ) {
+    this.assertPermission(principal, 'project.punch_item.manage');
+    await this.assertProjectAccess(principal, projectId);
+    const parsed = createPunchItemFromFailureSchema.parse(payload);
+
+    let derivedLocation = parsed.location?.trim() ?? '';
+
+    if (parsed.sourceInspectionId) {
+      const inspection = await this.repo.findInspectionById(
+        principal.companyId,
+        parsed.sourceInspectionId,
+      );
+      if (!inspection || inspection.projectId !== projectId) {
+        const err: any = new Error('Source inspection not found on this project.');
+        err.statusCode = 404;
+        throw err;
+      }
+      const hasFailedChecklistItem =
+        Array.isArray(inspection.results) &&
+        (inspection.results as Array<{ status?: string }>).some((r) => r.status === 'fail');
+      if (
+        inspection.status !== 'failed_with_punch_items' &&
+        inspection.status !== 'rejected' &&
+        !hasFailedChecklistItem
+      ) {
+        const err: any = new Error(
+          'Punch items can only be auto-linked from inspections with a failed checklist item or failed/rejected status.',
+        );
+        err.statusCode = 422;
+        throw err;
+      }
+      if (!derivedLocation) {
+        derivedLocation = `Inspection ${inspection.inspectionNumber}`;
+      }
+    }
+
+    if (parsed.sourceTestReportId) {
+      const report = await this.repo.findTestReportById(
+        principal.companyId,
+        parsed.sourceTestReportId,
+      );
+      if (!report || report.projectId !== projectId) {
+        const err: any = new Error('Source test report not found on this project.');
+        err.statusCode = 404;
+        throw err;
+      }
+      const paramResult = (report.parameters as { result?: string } | null)?.result;
+      if (report.status !== 'rejected' && paramResult !== 'fail') {
+        const err: any = new Error(
+          'Punch items from protocol tests require a rejected or failed test report.',
+        );
+        err.statusCode = 422;
+        throw err;
+      }
+      if (!derivedLocation) {
+        derivedLocation = report.testLocation;
+      }
+    }
+
+    const itemNumber = await this.repo.allocateDocumentNumber(
+      principal.companyId,
+      'punch_item',
+      'PCH',
+    );
+
+    return this.repo.createPunchItem({
+      companyId: principal.companyId,
+      projectId,
+      inspectionId: parsed.sourceInspectionId ?? null,
+      sourceInspectionId: parsed.sourceInspectionId ?? null,
+      sourceTestReportId: parsed.sourceTestReportId ?? null,
+      itemNumber,
+      title: parsed.title,
+      description: parsed.description,
+      location: derivedLocation || 'Site Defect',
+      severity: parsed.severity,
+      status: parsed.assignedToUserId ? 'assigned' : 'open',
+      assignedToUserId: parsed.assignedToUserId ?? null,
+      dueDate: parsed.dueDate ?? null,
       reportedByUserId: principal.userId,
     });
   }
@@ -461,11 +551,99 @@ export class QualityService {
       throw err;
     }
 
+    // Retest Loop Enforcement: critical/major defects linked to a failed inspection or test require a passed/verified retest
+    const requiresRetest =
+      parsed.status === 'verified_closed' &&
+      (existing.severity === 'critical' || existing.severity === 'major') &&
+      Boolean(existing.sourceInspectionId || existing.sourceTestReportId);
+
+    if (requiresRetest) {
+      if (!parsed.retestInspectionId && !parsed.retestTestReportId) {
+        const err: any = new Error(
+          'Retest verification required: link a passed re-inspection or verified passing protocol test report before closing this critical/major snag.',
+        );
+        err.statusCode = 422;
+        throw err;
+      }
+
+      if (parsed.retestInspectionId) {
+        if (parsed.retestInspectionId === existing.sourceInspectionId) {
+          const err: any = new Error('Retest inspection cannot be the same failed source inspection.');
+          err.statusCode = 422;
+          throw err;
+        }
+        const retestIns = await this.repo.findInspectionById(
+          principal.companyId,
+          parsed.retestInspectionId,
+        );
+        if (!retestIns || retestIns.projectId !== projectId) {
+          const err: any = new Error('Linked re-inspection not found on this project.');
+          err.statusCode = 404;
+          throw err;
+        }
+        if (retestIns.status !== 'passed') {
+          const err: any = new Error(
+            `Linked re-inspection (${retestIns.inspectionNumber}) must have status "passed" (current: ${retestIns.status}).`,
+          );
+          err.statusCode = 422;
+          throw err;
+        }
+        if (!retestIns.reviewedByUserId && !isAdministrator(principal)) {
+          const err: any = new Error(
+            `Linked re-inspection (${retestIns.inspectionNumber}) must be independently signed off by a reviewer first.`,
+          );
+          err.statusCode = 422;
+          throw err;
+        }
+      }
+
+      if (parsed.retestTestReportId) {
+        if (parsed.retestTestReportId === existing.sourceTestReportId) {
+          const err: any = new Error('Retest report cannot be the same failed source test report.');
+          err.statusCode = 422;
+          throw err;
+        }
+        const retestTr = await this.repo.findTestReportById(
+          principal.companyId,
+          parsed.retestTestReportId,
+        );
+        if (!retestTr || retestTr.projectId !== projectId) {
+          const err: any = new Error('Linked re-test report not found on this project.');
+          err.statusCode = 404;
+          throw err;
+        }
+        const retestParamResult = (retestTr.parameters as { result?: string } | null)?.result;
+        if (retestTr.status !== 'verified' || retestParamResult === 'fail') {
+          const err: any = new Error(
+            `Linked re-test report (${retestTr.reportNumber}) must be verified and passing.`,
+          );
+          err.statusCode = 422;
+          throw err;
+        }
+        if (
+          !isAdministrator(principal) &&
+          retestTr.conductedByUserId === existing.assignedToUserId
+        ) {
+          const err: any = new Error(
+            'Independent verification required: the engineer assigned to rectify the snag cannot also conduct the sole passing re-test.',
+          );
+          err.statusCode = 403;
+          throw err;
+        }
+      }
+    }
+
     return this.repo.updatePunchItem(principal.companyId, itemId, {
       status: parsed.status,
       closedByUserId: parsed.status === 'verified_closed' ? principal.userId : null,
       closedAt: parsed.status === 'verified_closed' ? new Date() : null,
       closureRemarks: parsed.closureRemarks,
+      ...(parsed.retestInspectionId !== undefined
+        ? { retestInspectionId: parsed.retestInspectionId }
+        : {}),
+      ...(parsed.retestTestReportId !== undefined
+        ? { retestTestReportId: parsed.retestTestReportId }
+        : {}),
     });
   }
 
@@ -647,6 +825,38 @@ export class QualityService {
     });
   }
 
+  async getClosureReadiness(principal: AuthenticatedPrincipal, projectId: string) {
+    this.assertPermission(principal, 'project.quality.read');
+    await this.assertProjectAccess(principal, projectId);
+
+    const [handover, checks] = await Promise.all([
+      this.getHandoverRecord(principal, projectId),
+      typeof this.repo.getClosureReadiness === 'function'
+        ? this.repo.getClosureReadiness(principal.companyId, projectId)
+        : Promise.resolve({
+            openPurchaseOrders: [],
+            unverifiedDeliveryChallans: [],
+            leftoverSiteStock: [],
+          }),
+    ]);
+
+    const operationalCompletionCertified =
+      handover.status === 'operationally_complete' || handover.status === 'closed';
+    const hasBlockers =
+      checks.openPurchaseOrders.length > 0 ||
+      checks.unverifiedDeliveryChallans.length > 0 ||
+      checks.leftoverSiteStock.length > 0;
+
+    return {
+      operationalCompletionCertified,
+      openPurchaseOrders: checks.openPurchaseOrders,
+      unverifiedDeliveryChallans: checks.unverifiedDeliveryChallans,
+      leftoverSiteStock: checks.leftoverSiteStock,
+      hasBlockers,
+      isReadyForCleanClosure: operationalCompletionCertified && !hasBlockers,
+    };
+  }
+
   async executeCommercialClosure(
     principal: AuthenticatedPrincipal,
     projectId: string,
@@ -666,10 +876,81 @@ export class QualityService {
       throw err;
     }
 
-    return this.repo.updateHandoverRecord(principal.companyId, projectId, {
+    const checks =
+      typeof this.repo.getClosureReadiness === 'function'
+        ? await this.repo.getClosureReadiness(principal.companyId, projectId)
+        : {
+            openPurchaseOrders: [],
+            unverifiedDeliveryChallans: [],
+            leftoverSiteStock: [],
+          };
+
+    const hasBlockers =
+      checks.openPurchaseOrders.length > 0 ||
+      checks.unverifiedDeliveryChallans.length > 0 ||
+      checks.leftoverSiteStock.length > 0;
+
+    if (hasBlockers && !parsed.closureExceptionReason) {
+      const parts: string[] = [];
+      if (checks.openPurchaseOrders.length > 0) {
+        parts.push(`${checks.openPurchaseOrders.length} open PO(s)`);
+      }
+      if (checks.unverifiedDeliveryChallans.length > 0) {
+        parts.push(`${checks.unverifiedDeliveryChallans.length} unverified/discrepant DC(s)`);
+      }
+      if (checks.leftoverSiteStock.length > 0) {
+        parts.push(`${checks.leftoverSiteStock.length} leftover site stock line(s)`);
+      }
+      const err: any = new Error(
+        `Commercial closure blocked: unresolved reconciliation items remain (${parts.join(', ')}). Resolve them or provide an audited exception reason.`,
+      );
+      err.statusCode = 409;
+      err.details = checks;
+      throw err;
+    }
+
+    const snapshot = {
+      checkedAt: new Date().toISOString(),
+      openPurchaseOrdersCount: checks.openPurchaseOrders.length,
+      unverifiedDeliveryChallansCount: checks.unverifiedDeliveryChallans.length,
+      leftoverSiteStockCount: checks.leftoverSiteStock.length,
+      usedException: hasBlockers,
+      openPurchaseOrders: checks.openPurchaseOrders.map((p) => p.poNumber),
+      unverifiedDeliveryChallans: checks.unverifiedDeliveryChallans.map((d) => d.dcNumber),
+      leftoverSiteItems: checks.leftoverSiteStock.map((s) => ({
+        itemCode: s.itemCode,
+        quantityOnHand: s.quantityOnHand,
+      })),
+    };
+
+    const updated = await this.repo.updateHandoverRecord(principal.companyId, projectId, {
       status: 'closed',
       commercialClosureDate: new Date(),
       commercialClosureNotes: parsed.commercialClosureNotes ?? null,
+      closureExceptionReason: hasBlockers ? (parsed.closureExceptionReason ?? null) : null,
+      closureExceptionApprovedByUserId: hasBlockers ? principal.userId : null,
+      closureReconciliationSnapshot: snapshot,
     });
+
+    if (typeof this.repo.appendAuditEvent === 'function') {
+      await this.repo.appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: hasBlockers
+          ? 'quality.commercial_closure_with_exception'
+          : 'quality.commercial_closure_completed',
+        targetType: 'project_handover',
+        targetId: handover.id,
+        requestId: `closure-${projectId}`,
+        metadata: {
+          projectId,
+          usedException: hasBlockers,
+          closureExceptionReason: hasBlockers ? parsed.closureExceptionReason : null,
+          snapshot,
+        },
+      });
+    }
+
+    return updated;
   }
 }
