@@ -37,6 +37,12 @@ import {
 } from "@/api/crm";
 import { designJobsQuery } from "@/api/engineering";
 import { projectsQuery } from "@/api/projects";
+import { dashboardSummaryQuery } from "@/api/platform";
+import {
+  DashboardAlertsStrip,
+  DashboardP6ToP10KpiRow,
+  DashboardP6ToP10TabsContent,
+} from "./DashboardOperationsTabs";
 import { purchaseOrdersQuery } from "@/api/purchaseOrders";
 import { quotationQueueQuery } from "@/api/quotations";
 import { StatusBadge } from "@/components/data-table/StatusBadge";
@@ -171,6 +177,7 @@ export function DashboardPage() {
   });
 
   // Project Queries
+  const dashboardSummary = useQuery(dashboardSummaryQuery());
   const activeProjects = useQuery({
     ...projectsQuery({
       status: "started",
@@ -286,6 +293,21 @@ export function DashboardPage() {
                 </Link>
               </Button>
             )}
+            <Button
+              asChild
+              size="sm"
+              variant="secondary"
+              className="h-8 text-xs"
+            >
+              <Link to="/approvals">
+                Approvals Inbox
+                {(dashboardSummary.data?.core.pendingApprovalsCount ?? 0) > 0 && (
+                  <Badge variant="destructive" className="ml-1.5 h-4 px-1 text-[10px]">
+                    {dashboardSummary.data?.core.pendingApprovalsCount}
+                  </Badge>
+                )}
+              </Link>
+            </Button>
           </div>
         </div>
 
@@ -303,7 +325,13 @@ export function DashboardPage() {
           </Alert>
         )}
 
-        {hasAnyWorkspace ? (
+        {hasAnyWorkspace ||
+        Boolean(
+          dashboardSummary.data?.store ||
+            dashboardSummary.data?.executionQuality ||
+            dashboardSummary.data?.finance ||
+            dashboardSummary.data?.amc,
+        ) ? (
           <>
             {/* KPI Metric Strip */}
             <section
@@ -406,6 +434,9 @@ export function DashboardPage() {
               )}
             </section>
 
+            <DashboardP6ToP10KpiRow summary={dashboardSummary.data} />
+            <DashboardAlertsStrip summary={dashboardSummary.data} />
+
             {/* Operational Tabs */}
             <Tabs
               value={activeTab}
@@ -457,6 +488,38 @@ export function DashboardPage() {
                     className="text-xs font-medium data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-2xs"
                   >
                     Projects Register
+                  </TabsTrigger>
+                )}
+                {dashboardSummary.data?.store && (
+                  <TabsTrigger
+                    value="store"
+                    className="text-xs font-medium data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-2xs"
+                  >
+                    Store &amp; Logistics
+                  </TabsTrigger>
+                )}
+                {dashboardSummary.data?.executionQuality && (
+                  <TabsTrigger
+                    value="execution"
+                    className="text-xs font-medium data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-2xs"
+                  >
+                    Execution &amp; Quality
+                  </TabsTrigger>
+                )}
+                {dashboardSummary.data?.finance && (
+                  <TabsTrigger
+                    value="finance"
+                    className="text-xs font-medium data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-2xs"
+                  >
+                    Finance
+                  </TabsTrigger>
+                )}
+                {dashboardSummary.data?.amc && (
+                  <TabsTrigger
+                    value="amc"
+                    className="text-xs font-medium data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-2xs"
+                  >
+                    AMC &amp; Service
                   </TabsTrigger>
                 )}
               </TabsList>
@@ -1281,6 +1344,7 @@ export function DashboardPage() {
                   </Card>
                 </TabsContent>
               )}
+              <DashboardP6ToP10TabsContent summary={dashboardSummary.data} />
             </Tabs>
           </>
         ) : (

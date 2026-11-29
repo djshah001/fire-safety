@@ -1,18 +1,20 @@
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import {
   Bell,
   Boxes,
   BriefcaseBusiness,
   Building2,
+  ClipboardCheck,
   ClipboardList,
   DraftingCompass,
   FileCheck2,
   FileText,
   FolderKanban,
+  IndianRupee,
   LayoutDashboard,
-  Loader2,
+  MapPin,
   Plus,
   Search,
   ShieldCheck,
@@ -26,8 +28,11 @@ import type { CurrentUser } from "@/api/auth";
 import {
   canAccessBoqs,
   canAccessDesignJobs,
-  searchGlobalMetadata,
+  searchErpRecords,
+  type SearchEntityType,
 } from "@/api/search";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   CommandDialog,
   CommandEmpty,
@@ -38,189 +43,159 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from "@/components/ui/command";
-import { Button } from "@/components/ui/button";
 
-function useDebouncedValue<T>(value: T, delay = 250): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), delay);
-    return () => clearTimeout(timer);
-  }, [value, delay]);
-  return debounced;
+type CommandPaletteProps = {
+  user: CurrentUser;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+};
+
+function entityIcon(entityType: SearchEntityType) {
+  switch (entityType) {
+    case "leads":
+      return Target;
+    case "customers":
+      return Building2;
+    case "sites":
+      return MapPin;
+    case "design_jobs":
+      return DraftingCompass;
+    case "projects":
+      return FolderKanban;
+    case "vendors":
+      return Truck;
+    case "purchase_orders":
+      return FileCheck2;
+    case "delivery_challans":
+      return Boxes;
+    case "invoices":
+      return IndianRupee;
+    case "amc_contracts":
+      return ShieldCheck;
+  }
 }
 
 export function CommandPalette({
   user,
   open,
   onOpenChange,
-}: {
-  user: CurrentUser;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
+}: CommandPaletteProps) {
   const navigate = useNavigate();
-  const [query, setQuery] = useState("");
-  const debouncedQuery = useDebouncedValue(query.trim(), 250);
+  const [query, setQuery] = React.useState("");
+  const [debouncedQuery, setDebouncedQuery] = React.useState("");
+
+  React.useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        onOpenChange(!open);
+      }
+    };
+    document.addEventListener("keydown", down);
+    return () => document.removeEventListener("keydown", down);
+  }, [open, onOpenChange]);
+
+  React.useEffect(() => {
+    const handle = setTimeout(() => setDebouncedQuery(query.trim()), 200);
+    return () => clearTimeout(handle);
+  }, [query]);
+
+  React.useEffect(() => {
+    if (!open) {
+      setQuery("");
+      setDebouncedQuery("");
+    }
+  }, [open]);
+
+  const { data: results, isFetching } = useQuery({
+    queryKey: ["platform", "search", debouncedQuery] as const,
+    queryFn: ({ signal }) => searchErpRecords(debouncedQuery, signal),
+    enabled: open && debouncedQuery.length >= 2,
+    staleTime: 10_000,
+  });
 
   const hasPerm = (perm: string) =>
     user.permissions.includes("system.access.all") ||
     user.permissions.includes(perm);
 
-  // Global Cmd+K / Ctrl+K listener
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        onOpenChange(!open);
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onOpenChange]);
-
-  const searchQuery = useQuery({
-    queryKey: ["global-search", user.id, debouncedQuery],
-    queryFn: ({ signal }) =>
-      searchGlobalMetadata(debouncedQuery, user.permissions, signal),
-    enabled: open && debouncedQuery.length >= 2,
-    staleTime: 30_000,
-  });
-
-  const runAction = (fn: () => void) => {
+  const runAction = (action: () => void) => {
     onOpenChange(false);
-    setQuery("");
-    fn();
+    action();
   };
 
-  const results = searchQuery.data;
-  const hasResults =
-    (results?.leads.length ?? 0) > 0 ||
-    (results?.designJobs.length ?? 0) > 0 ||
-    (results?.projects.length ?? 0) > 0 ||
-    (results?.vendors.length ?? 0) > 0;
+  const groups = results?.groups ?? [];
+  const hasResults = groups.some((g) => g.items.length > 0);
 
   return (
     <CommandDialog
       open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) setQuery("");
-        onOpenChange(nextOpen);
-      }}
+      onOpenChange={onOpenChange}
+      title="Search ERP"
+      description="Search across leads, customers, sites, design jobs, projects, vendors, POs, challans, invoices, and AMC contracts."
     >
       <CommandInput
+        placeholder="Search leads, customers, POs, challans, invoices, AMC contracts…"
         value={query}
         onValueChange={setQuery}
-        placeholder="Search leads, design jobs, projects, or jump to a screen…"
       />
-      <CommandList className="max-h-[380px]">
-        {searchQuery.isFetching && (
-          <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" />
-            Searching permitted records…
+      <CommandList className="max-h-[420px]">
+        {isFetching && debouncedQuery.length >= 2 && (
+          <div className="px-4 py-2 text-xs text-muted-foreground">
+            Searching scoped ERP records…
           </div>
         )}
 
         <CommandEmpty>No matching commands or records found.</CommandEmpty>
 
-        {/* GROUP 1: LIVE PERMITTED SERVER SEARCH RESULTS */}
         {debouncedQuery.length >= 2 && hasResults && (
           <>
-            {(results?.leads.length ?? 0) > 0 && (
-              <CommandGroup heading="Leads">
-                {results!.leads.map((lead) => (
-                  <CommandItem
-                    key={lead.id}
-                    value={`lead ${lead.leadNumber} ${lead.inquiryName}`}
-                    keywords={[debouncedQuery]}
-                    onSelect={() =>
-                      runAction(() =>
-                        navigate(`/crm/leads?selectedId=${lead.id}`),
-                      )
-                    }
-                  >
-                    <Target className="mr-2 size-3.5 text-primary" />
-                    <span className="mr-2 font-mono text-xs text-muted-foreground">
-                      {lead.leadNumber}
-                    </span>
-                    <span className="truncate text-xs">{lead.inquiryName}</span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-
-            {(results?.designJobs.length ?? 0) > 0 && (
-              <CommandGroup heading="Design Jobs">
-                {results!.designJobs.map((job) => (
-                  <CommandItem
-                    key={job.id}
-                    value={`design ${job.leadNumber} ${job.title}`}
-                    keywords={[debouncedQuery]}
-                    onSelect={() =>
-                      runAction(() =>
-                        navigate(`/engineering/design-jobs/${job.id}`),
-                      )
-                    }
-                  >
-                    <DraftingCompass className="mr-2 size-3.5 text-primary" />
-                    <span className="mr-2 font-mono text-xs text-muted-foreground">
-                      {job.leadNumber}
-                    </span>
-                    <span className="truncate text-xs">{job.title}</span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-
-            {(results?.projects.length ?? 0) > 0 && (
-              <CommandGroup heading="Projects">
-                {results!.projects.map((project) => (
-                  <CommandItem
-                    key={project.id}
-                    value={`project ${project.code} ${project.name}`}
-                    keywords={[debouncedQuery]}
-                    onSelect={() =>
-                      runAction(() => navigate(`/projects/${project.id}`))
-                    }
-                  >
-                    <FolderKanban className="mr-2 size-3.5 text-primary" />
-                    <span className="mr-2 font-mono text-xs text-muted-foreground">
-                      {project.code}
-                    </span>
-                    <span className="truncate text-xs">{project.name}</span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-
-            {(results?.vendors.length ?? 0) > 0 && (
-              <CommandGroup heading="Vendors">
-                {results!.vendors.map((vendor) => (
-                  <CommandItem
-                    key={vendor.id}
-                    value={`vendor ${vendor.code} ${vendor.name}`}
-                    keywords={[debouncedQuery]}
-                    onSelect={() =>
-                      runAction(() =>
-                        navigate(`/masters/vendors?selectedId=${vendor.id}`),
-                      )
-                    }
-                  >
-                    <Truck className="mr-2 size-3.5 text-primary" />
-                    <span className="mr-2 font-mono text-xs text-muted-foreground">
-                      {vendor.code}
-                    </span>
-                    <span className="truncate text-xs">{vendor.name}</span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-
+            {groups.map((group) => {
+              const Icon = entityIcon(group.entityType);
+              return (
+                <CommandGroup key={group.entityType} heading={group.label}>
+                  {group.items.map((item) => (
+                    <CommandItem
+                      key={`${item.entityType}-${item.id}`}
+                      value={`${group.entityType} ${item.title} ${item.subtitle}`}
+                      keywords={[debouncedQuery]}
+                      onSelect={() => runAction(() => navigate(item.href))}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Icon className="size-3.5 shrink-0 text-primary" />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium">
+                            {item.title}
+                          </div>
+                          {item.subtitle && (
+                            <div className="truncate text-[11px] text-muted-foreground">
+                              {item.subtitle}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      {item.badge && (
+                        <Badge
+                          variant="secondary"
+                          className="shrink-0 text-[10px] capitalize"
+                        >
+                          {item.badge}
+                        </Badge>
+                      )}
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              );
+            })}
             <CommandSeparator />
           </>
         )}
 
-        {/* GROUP 2: PERMISSION-GATED QUICK ACTIONS */}
         <CommandGroup heading="Quick Actions">
+          <CommandItem onSelect={() => runAction(() => navigate("/approvals"))}>
+            <ClipboardCheck className="mr-2 size-3.5 text-primary" />
+            <span className="text-xs">Open Approvals Inbox</span>
+          </CommandItem>
           {hasPerm("crm.lead.write") && (
             <CommandItem
               onSelect={() =>
@@ -242,17 +217,14 @@ export function CommandPalette({
 
         <CommandSeparator />
 
-        {/* GROUP 3: PERMISSION-GATED NAVIGATION */}
         <CommandGroup heading="Navigation">
           <CommandItem onSelect={() => runAction(() => navigate("/"))}>
             <LayoutDashboard className="mr-2 size-3.5" />
-            <span className="text-xs">My Work Dashboard</span>
+            <span className="text-xs">Operational Dashboard</span>
           </CommandItem>
 
           {hasPerm("crm.lead.read") && (
-            <CommandItem
-              onSelect={() => runAction(() => navigate("/crm/leads"))}
-            >
+            <CommandItem onSelect={() => runAction(() => navigate("/crm/leads"))}>
               <Target className="mr-2 size-3.5" />
               <span className="text-xs">CRM · Leads</span>
             </CommandItem>
@@ -289,7 +261,9 @@ export function CommandPalette({
 
           {canAccessBoqs(user.permissions) && (
             <CommandItem
-              onSelect={() => runAction(() => navigate("/engineering/boqs"))}
+              onSelect={() =>
+                runAction(() => navigate("/engineering/boqs"))
+              }
             >
               <ClipboardList className="mr-2 size-3.5" />
               <span className="text-xs">Engineering · BOQ &amp; Estimates</span>
@@ -308,9 +282,7 @@ export function CommandPalette({
           )}
 
           {hasPerm("project.read") && (
-            <CommandItem
-              onSelect={() => runAction(() => navigate("/projects"))}
-            >
+            <CommandItem onSelect={() => runAction(() => navigate("/projects"))}>
               <FolderKanban className="mr-2 size-3.5" />
               <span className="text-xs">Projects</span>
             </CommandItem>
@@ -338,21 +310,28 @@ export function CommandPalette({
             </CommandItem>
           )}
 
-          {hasPerm("procurement.vendor.read") && (
-            <CommandItem
-              onSelect={() => runAction(() => navigate("/masters/vendors"))}
-            >
-              <Truck className="mr-2 size-3.5" />
-              <span className="text-xs">Masters · Vendors</span>
+          {hasPerm("inventory.stock.read") && (
+            <CommandItem onSelect={() => runAction(() => navigate("/inventory"))}>
+              <Boxes className="mr-2 size-3.5" />
+              <span className="text-xs">Inventory &amp; Warehouses</span>
             </CommandItem>
           )}
 
-          {hasPerm("procurement.item.read") && (
+          {hasPerm("finance.invoice.read") && (
             <CommandItem
-              onSelect={() => runAction(() => navigate("/masters/items"))}
+              onSelect={() => runAction(() => navigate("/finance/invoices"))}
             >
-              <Boxes className="mr-2 size-3.5" />
-              <span className="text-xs">Masters · Items</span>
+              <IndianRupee className="mr-2 size-3.5" />
+              <span className="text-xs">Finance · Customer Invoices</span>
+            </CommandItem>
+          )}
+
+          {hasPerm("amc.contract.read") && (
+            <CommandItem
+              onSelect={() => runAction(() => navigate("/amc/contracts"))}
+            >
+              <ShieldCheck className="mr-2 size-3.5" />
+              <span className="text-xs">AMC · Service Contracts</span>
             </CommandItem>
           )}
 
@@ -362,15 +341,6 @@ export function CommandPalette({
             >
               <Users className="mr-2 size-3.5" />
               <span className="text-xs">Administration · Employees</span>
-            </CommandItem>
-          )}
-
-          {hasPerm("identity.roles.manage") && (
-            <CommandItem
-              onSelect={() => runAction(() => navigate("/admin/roles"))}
-            >
-              <ShieldCheck className="mr-2 size-3.5" />
-              <span className="text-xs">Administration · Roles</span>
             </CommandItem>
           )}
         </CommandGroup>
@@ -391,7 +361,7 @@ export function CommandPaletteTrigger({ onClick }: { onClick: () => void }) {
     >
       <span className="flex items-center gap-1.5 truncate">
         <Search className="size-3.5 shrink-0" />
-        <span className="truncate">Search or jump to…</span>
+        <span className="truncate">Search ERP...</span>
       </span>
       <kbd className="pointer-events-none hidden h-5 select-none items-center gap-0.5 rounded border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground sm:inline-flex">
         <span>⌘</span>K

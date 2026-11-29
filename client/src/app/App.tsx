@@ -19,6 +19,31 @@ const RolesPage = lazy(() =>
     default: module.RolesPage,
   })),
 );
+const BranchesPage = lazy(() =>
+  import("@/features/admin/BranchesPage").then((module) => ({
+    default: module.BranchesPage,
+  })),
+);
+const AuditLogsPage = lazy(() =>
+  import("@/features/admin/AuditLogsPage").then((module) => ({
+    default: module.AuditLogsPage,
+  })),
+);
+const BackgroundJobsPage = lazy(() =>
+  import("@/features/admin/BackgroundJobsPage").then((module) => ({
+    default: module.BackgroundJobsPage,
+  })),
+);
+const CompanySettingsPage = lazy(() =>
+  import("@/features/admin/CompanySettingsPage").then((module) => ({
+    default: module.CompanySettingsPage,
+  })),
+);
+const ApprovalsInboxPage = lazy(() =>
+  import("@/features/platform/ApprovalsInboxPage").then((module) => ({
+    default: module.ApprovalsInboxPage,
+  })),
+);
 const LoginPage = lazy(() =>
   import("@/features/auth/LoginPage").then((module) => ({
     default: module.LoginPage,
@@ -126,8 +151,13 @@ const router = createBrowserRouter([
         errorElement: <RouteErrorPage />,
         children: [
           { path: "/", element: <DashboardPage /> },
+          { path: "/approvals", element: <ApprovalsInboxPage /> },
           { path: "/admin/employees", element: <EmployeesPage /> },
           { path: "/admin/roles", element: <RolesPage /> },
+          { path: "/admin/branches", element: <BranchesPage /> },
+          { path: "/admin/audit-logs", element: <AuditLogsPage /> },
+          { path: "/admin/jobs", element: <BackgroundJobsPage /> },
+          { path: "/admin/company-settings", element: <CompanySettingsPage /> },
           { path: "/crm/customers", element: <CustomersPage /> },
           { path: "/crm/customers/:id", element: <CustomerDetailPage /> },
           { path: "/crm/leads", element: <LeadsPage /> },

@@ -15,6 +15,7 @@ import {
   classificationInputSchema,
   classificationTypeParamsSchema,
   contactInputSchema,
+  createCustomerOpportunityInputSchema,
   customerChildParamsSchema,
   customerInputSchema,
   customerListQuerySchema,
@@ -27,17 +28,21 @@ import {
   leadChildParamsSchema,
   leadListQuerySchema,
   leadStageInputSchema,
+  mergeCustomerInputSchema,
+  mergeCustomerPreviewInputSchema,
   opportunityAttachmentParamsSchema,
   opportunityChildParamsSchema,
   opportunityListQuerySchema,
   qualifyLeadInputSchema,
   reminderInputSchema,
   reminderListQuerySchema,
+  reopenLeadInputSchema,
   serviceCategoryInputSchema,
   siteInputSchema,
   versionedReasonSchema,
 } from './crm.schemas.js';
 import { crmService } from './crm.service.js';
+import { crmLifecycleService } from './crmLifecycle.service.js';
 import { buildImportTemplate } from './crm.imports.js';
 
 function serviceCategoryDto(category: {
@@ -336,6 +341,27 @@ export function createCrmRouter() {
     const hints = await crmService.checkDuplicateHints(principal, duplicateHintsInputSchema.parse(request.body));
     sendData(request, response, { hints });
   });
+  router.post('/customers/merge/preview', requireCsrf, requirePermission('crm.customer.merge'), async (request, response) => {
+    const input = mergeCustomerPreviewInputSchema.parse(request.body);
+    const preview = await crmLifecycleService.previewCustomerMerge(
+      getPrincipal(request),
+      input.sourceCustomerId,
+      input.targetCustomerId,
+    );
+    sendData(request, response, { preview });
+  });
+  router.post('/customers/merge', requireCsrf, requirePermission('crm.customer.merge'), async (request, response) => {
+    const input = mergeCustomerInputSchema.parse(request.body);
+    const result = await crmLifecycleService.mergeCustomers(
+      getPrincipal(request),
+      input,
+      getRequestId(request),
+    );
+    sendData(request, response, {
+      customer: customerSummaryDto(result.target),
+      transferCounts: result.transferCounts,
+    });
+  });
   router.get('/customers/:id', requirePermission('crm.customer.read'), async (request, response) => {
     const { id } = idParamsSchema.parse(request.params);
     sendData(request, response, { customer: customerDetailDto(await crmService.getCustomer(getPrincipal(request), id)) });
@@ -353,6 +379,26 @@ export function createCrmRouter() {
       getPrincipal(request), customerId, siteInputSchema.parse(request.body), getRequestId(request),
     );
     sendData(request, response, { site: siteDto(site) }, 201);
+  });
+  router.post('/customers/:customerId/opportunities', requireCsrf, requirePermission('crm.lead.qualify'), async (request, response) => {
+    const { customerId } = customerChildParamsSchema.parse(request.params);
+    const input = createCustomerOpportunityInputSchema.parse(request.body);
+    const result = await crmLifecycleService.createCustomerOpportunity(
+      getPrincipal(request),
+      customerId,
+      input,
+      getRequestId(request),
+    );
+    sendData(
+      request,
+      response,
+      {
+        lead: leadDto(result.lead),
+        opportunity: opportunityDto(result.opportunity),
+        designJob: result.designJob ? designJobDto(result.designJob) : null,
+      },
+      201,
+    );
   });
   router.post('/customers/:id/deactivate', requireCsrf, requirePermission('crm.customer_master.manage'), async (request, response) => {
     const { id } = idParamsSchema.parse(request.params);
@@ -518,6 +564,17 @@ export function createCrmRouter() {
     const { id } = idParamsSchema.parse(request.params);
     const lead = await crmService.changeLeadStage(
       getPrincipal(request), id, leadStageInputSchema.parse(request.body), getRequestId(request),
+    );
+    sendData(request, response, { lead: leadDto(lead) });
+  });
+  router.post('/leads/:id/reopen', requireCsrf, requirePermission('crm.lead.write'), async (request, response) => {
+    const { id } = idParamsSchema.parse(request.params);
+    const input = reopenLeadInputSchema.parse(request.body);
+    const lead = await crmLifecycleService.reopenLead(
+      getPrincipal(request),
+      id,
+      input,
+      getRequestId(request),
     );
     sendData(request, response, { lead: leadDto(lead) });
   });

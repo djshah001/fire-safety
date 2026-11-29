@@ -946,7 +946,7 @@ export class PurchaseOrderService {
         taxAmount: l.taxAmount,
         lineTotal: l.lineTotal,
       })),
-    });
+    }, undefined, principal.companyId);
 
     const storageName = `${randomUUID()}.pdf`;
     await ensureUploadRoot();

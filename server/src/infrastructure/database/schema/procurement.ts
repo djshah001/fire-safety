@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, date, index, integer, numeric, pgEnum, pgTable, primaryKey, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
+import { check, date, index, integer, jsonb, numeric, pgEnum, pgTable, primaryKey, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 import { boqLines, boqRevisions, quotationLines, quotationRevisions } from './engineering.js';
 import { itemBrandOfferings, items, units, vendorPriceInquiryResponses, vendors } from './masters.js';
 import { users } from './identity.js';
@@ -32,6 +32,7 @@ export const purchaseOrderDispatchChannelEnum = pgEnum('purchase_order_dispatch_
 export const purchaseOrderDispatchStatusEnum = pgEnum('purchase_order_dispatch_status', [
   'queued',
   'sent',
+  'delivered',
   'failed',
   'manual_opened',
 ]);
@@ -489,7 +490,9 @@ export const purchaseOrderDispatches = pgTable('purchase_order_dispatches', {
   providerMessageId: varchar('provider_message_id', { length: 200 }),
   sentByUserId: uuid('sent_by_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
   sentAt: timestamp('sent_at', { withTimezone: true }),
+  deliveredAt: timestamp('delivered_at', { withTimezone: true }),
   errorMessage: varchar('error_message', { length: 1_000 }),
+  providerWebhookPayloadJson: jsonb('provider_webhook_payload_json').$type<Record<string, unknown> | null>(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   index('purchase_order_dispatches_po_idx').on(table.companyId, table.purchaseOrderId, table.createdAt),

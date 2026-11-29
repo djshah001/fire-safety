@@ -12,6 +12,7 @@ import {
   uniqueIndex,
   uuid,
   varchar,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { users } from './identity.js';
 import { companies } from './organizations.js';
@@ -107,6 +108,8 @@ export const customers = pgTable('customers', {
   gstin: varchar('gstin', { length: 15 }),
   pan: varchar('pan', { length: 10 }),
   status: masterStatusEnum('status').notNull().default('active'),
+  mergedIntoCustomerId: uuid('merged_into_customer_id').references((): AnyPgColumn => customers.id, { onDelete: 'set null' }),
+  mergedAt: timestamp('merged_at', { withTimezone: true }),
   rowVersion: integer('row_version').notNull().default(1),
   createdByUserId: uuid('created_by_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -115,6 +118,7 @@ export const customers = pgTable('customers', {
   index('customers_company_name_idx').on(table.companyId, table.displayNameNormalized),
   uniqueIndex('customers_company_gstin_uidx').on(table.companyId, table.gstin).where(sql`${table.gstin} is not null`),
   index('customers_company_status_idx').on(table.companyId, table.status),
+  index('customers_merged_into_idx').on(table.companyId, table.mergedIntoCustomerId),
   check('customers_type_valid', sql`${table.customerType} in ('business', 'individual', 'government', 'other')`),
   check('customers_gstin_valid', sql`${table.gstin} is null or ${table.gstin} ~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'`),
   check('customers_pan_valid', sql`${table.pan} is null or ${table.pan} ~ '^[A-Z]{5}[0-9]{4}[A-Z]$'`),

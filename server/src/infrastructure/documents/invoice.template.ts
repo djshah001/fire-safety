@@ -7,6 +7,12 @@ export type PdfInvoice = {
   dueDate: string;
   currency: string;
   companyName: string;
+  companyGstin?: string | null;
+  companyAddress?: string | null;
+  companyContact?: string | null;
+  bankDetails?: string | null;
+  logoDataUrl?: string;
+  isProductionCommercialEnabled?: boolean;
   projectNumber: string;
   projectTitle: string;
   customer: {
@@ -48,6 +54,10 @@ export type PdfCreditNote = {
   creditDate: string;
   invoiceNumber: string;
   companyName: string;
+  companyGstin?: string | null;
+  companyAddress?: string | null;
+  logoDataUrl?: string;
+  isProductionCommercialEnabled?: boolean;
   projectNumber: string;
   projectTitle: string;
   customerName: string;
@@ -67,8 +77,11 @@ function formatAmount(value: string) {
 }
 
 export function invoiceFooter(invoice: PdfInvoice) {
+  const rightTag = invoice.isProductionCommercialEnabled
+    ? `${escapeHtml(invoice.companyName)}${invoice.companyGstin ? ` · GSTIN: ${escapeHtml(invoice.companyGstin)}` : ''}`
+    : 'PROVISIONAL DEMO COMMERCIAL OUTPUT';
   return `<div style="width: 100%; font-size: 8pt; color: #64748b; display: flex; justify-content: space-between; padding: 0 14mm;">
-    <span>${escapeHtml(invoice.invoiceNumber)} · PROVISIONAL DEMO COMMERCIAL OUTPUT</span>
+    <span>${escapeHtml(invoice.invoiceNumber)} · ${rightTag}</span>
     <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
   </div>`;
 }
@@ -118,11 +131,17 @@ export function buildInvoiceHtml(invoice: PdfInvoice) {
 </style>
 </head>
 <body>
-  <div class="banner">Provisional / Demo Invoice — Official company statutory series &amp; tax template settings pending</div>
+  ${invoice.isProductionCommercialEnabled ? '' : '<div class="banner">Provisional / Demo Invoice — Official company statutory series &amp; tax template settings pending</div>'}
   <div class="header">
-    <div>
-      <div style="font-size:18px;font-weight:700;color:#be123c;">${escapeHtml(invoice.companyName)}</div>
-      <div style="color:#475569;margin-top:2px;">Customer Tax Invoice / Commercial Demand</div>
+    <div style="display:flex;align-items:flex-start;gap:10px;">
+      ${invoice.logoDataUrl ? `<img src="${invoice.logoDataUrl}" alt="Logo" style="max-height:48px;max-width:120px;object-fit:contain;" />` : ''}
+      <div>
+        <div style="font-size:18px;font-weight:700;color:#be123c;">${escapeHtml(invoice.companyName)}</div>
+        <div style="color:#475569;margin-top:2px;">Customer Tax Invoice / Commercial Demand</div>
+        ${invoice.companyGstin ? `<div style="font-size:10px;color:#475569;font-family:monospace;">GSTIN: ${escapeHtml(invoice.companyGstin)}</div>` : ''}
+        ${invoice.companyAddress ? `<div style="font-size:10px;color:#64748b;">${escapeHtml(invoice.companyAddress)}</div>` : ''}
+        ${invoice.companyContact ? `<div style="font-size:10px;color:#64748b;">${escapeHtml(invoice.companyContact)}</div>` : ''}
+      </div>
     </div>
     <div style="text-align:right;">
       <div style="font-size:16px;font-weight:700;font-family:monospace;">${escapeHtml(invoice.invoiceNumber)}</div>
@@ -167,14 +186,18 @@ export function buildInvoiceHtml(invoice: PdfInvoice) {
     ${Number(invoice.roundingAdjustment) !== 0 ? `<tr><td style="color:#475569;">Rounding</td><td style="text-align:right;font-family:monospace;">${escapeHtml(invoice.currency)} ${formatAmount(invoice.roundingAdjustment)}</td></tr>` : ''}
     <tr class="grand"><td>Grand Total</td><td style="text-align:right;font-family:monospace;">${escapeHtml(invoice.currency)} ${formatAmount(invoice.grandTotal)}</td></tr>
   </table>
+  ${invoice.bankDetails ? `<div style="margin-top:12px;padding:8px 10px;border:1px solid #cbd5e1;border-radius:4px;font-size:11px;background:#f8fafc;"><strong>Bank Details:</strong> ${escapeHtml(invoice.bankDetails)}</div>` : ''}
   ${invoice.notes ? `<div style="margin-top:16px;padding:8px 10px;border:1px solid #e2e8f0;border-radius:4px;font-size:11px;"><strong>Notes:</strong> ${escapeHtml(invoice.notes)}</div>` : ''}
 </body>
 </html>`;
 }
 
 export function creditNoteFooter(cn: PdfCreditNote) {
+  const rightTag = cn.isProductionCommercialEnabled
+    ? `${escapeHtml(cn.companyName)}${cn.companyGstin ? ` · GSTIN: ${escapeHtml(cn.companyGstin)}` : ''}`
+    : 'PROVISIONAL DEMO CREDIT NOTE';
   return `<div style="width: 100%; font-size: 8pt; color: #64748b; display: flex; justify-content: space-between; padding: 0 14mm;">
-    <span>${escapeHtml(cn.creditNoteNumber)} · PROVISIONAL DEMO CREDIT NOTE</span>
+    <span>${escapeHtml(cn.creditNoteNumber)} · ${rightTag}</span>
     <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
   </div>`;
 }
@@ -196,11 +219,16 @@ export function buildCreditNoteHtml(cn: PdfCreditNote) {
 </style>
 </head>
 <body>
-  <div class="banner">Provisional / Demo Credit Note — Immutable adjustment against issued invoice</div>
+  ${cn.isProductionCommercialEnabled ? '' : '<div class="banner">Provisional / Demo Credit Note — Immutable adjustment against issued invoice</div>'}
   <div class="header">
-    <div>
-      <div style="font-size:18px;font-weight:700;color:#be123c;">${escapeHtml(cn.companyName)}</div>
-      <div style="color:#475569;margin-top:2px;">Customer Credit Note</div>
+    <div style="display:flex;align-items:flex-start;gap:10px;">
+      ${cn.logoDataUrl ? `<img src="${cn.logoDataUrl}" alt="Logo" style="max-height:48px;max-width:120px;object-fit:contain;" />` : ''}
+      <div>
+        <div style="font-size:18px;font-weight:700;color:#be123c;">${escapeHtml(cn.companyName)}</div>
+        <div style="color:#475569;margin-top:2px;">Customer Credit Note</div>
+        ${cn.companyGstin ? `<div style="font-size:10px;color:#475569;font-family:monospace;">GSTIN: ${escapeHtml(cn.companyGstin)}</div>` : ''}
+        ${cn.companyAddress ? `<div style="font-size:10px;color:#64748b;">${escapeHtml(cn.companyAddress)}</div>` : ''}
+      </div>
     </div>
     <div style="text-align:right;">
       <div style="font-size:16px;font-weight:700;font-family:monospace;">${escapeHtml(cn.creditNoteNumber)}</div>

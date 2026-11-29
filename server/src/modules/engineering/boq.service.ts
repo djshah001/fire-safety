@@ -128,7 +128,7 @@ export class BoqService {
       customerName: context.customerName, title: boq.title, currency: boq.estimateCurrency,
       ...quotationDefaults, subtotal: total, grandTotal: total, lineDiscountTotal: '0', additionalDiscount: '0',
       taxLabel: null, taxAmount: '0', roundingAdjustment: '0', lines,
-    });
+    }, principal.companyId);
   }
 
   private async job(principal: AuthenticatedPrincipal, jobId: string) {

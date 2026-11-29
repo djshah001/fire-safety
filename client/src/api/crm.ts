@@ -524,3 +524,73 @@ export async function downloadLeadAttachment(leadId: string, attachment: LeadAtt
   link.click();
   URL.revokeObjectURL(url);
 }
+
+export type CustomerMergePreview = {
+  source: { id: string; displayName: string; legalName: string | null; gstin: string | null; status: MasterStatus; rowVersion: number };
+  target: { id: string; displayName: string; legalName: string | null; gstin: string | null; status: MasterStatus; rowVersion: number };
+  countsToTransfer: {
+    leads: number;
+    opportunities: number;
+    contacts: number;
+    addresses: number;
+    sites: number;
+    projects: number;
+    invoices: number;
+    receipts: number;
+    creditNotes: number;
+    amcContracts: number;
+  };
+};
+
+export async function previewCustomerMerge(input: { sourceCustomerId: string; targetCustomerId: string }) {
+  const response = await apiClient.post<ApiEnvelope<{ preview: CustomerMergePreview }>>(
+    '/crm/customers/merge/preview',
+    input,
+  );
+  return response.data.data.preview;
+}
+
+export async function mergeCustomers(input: {
+  sourceCustomerId: string;
+  targetCustomerId: string;
+  expectedTargetVersion: number;
+  reason: string;
+}) {
+  const response = await apiClient.post<ApiEnvelope<{
+    customer: CustomerSummary;
+    transferCounts: CustomerMergePreview['countsToTransfer'];
+  }>>('/crm/customers/merge', input);
+  return response.data.data;
+}
+
+export async function reopenLead(input: { leadId: string; expectedVersion: number; reason: string }) {
+  const response = await apiClient.post<ApiEnvelope<{ lead: Lead }>>(
+    `/crm/leads/${input.leadId}/reopen`,
+    { expectedVersion: input.expectedVersion, reason: input.reason },
+  );
+  return response.data.data.lead;
+}
+
+export async function createCustomerOpportunity(
+  customerId: string,
+  input: {
+    title: string;
+    siteId?: string;
+    primaryContactId?: string;
+    serviceCategoryId?: string;
+    purposeId?: string;
+    sectorId?: string;
+    notes?: string;
+    authorizeDesign?: boolean;
+    designHeadUserId?: string;
+    surveyRequested?: boolean;
+    authorizationNotes?: string;
+  },
+) {
+  const response = await apiClient.post<ApiEnvelope<{
+    lead: Lead;
+    opportunity: Opportunity;
+    designJob: DesignJob | null;
+  }>>(`/crm/customers/${customerId}/opportunities`, input);
+  return response.data.data;
+}

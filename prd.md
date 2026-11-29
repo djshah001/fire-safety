@@ -1,5 +1,11 @@
 # Fire Safety — Product Requirements Document
 
+## Platform Finalization — 2026-11-29
+
+- **Scoped Global Search (`Cmd+K`) & Unified Approvals Inbox (`/approvals`)**: Authorized staff search across leads, customers, sites, design jobs, projects, vendors, purchase orders, delivery challans, invoices, and AMC contracts within their role scope and field-level redaction rules (`invoices` and commercial PO/AMC amounts omitted when lacking corresponding read grants). Eligible approvals across Engineering, Procurement, Execution, Finance, and AMC appear in one queue enforcing non-admin self-approval exclusions, business-day aging, and 1-day/2-day supervisor escalation alerts.
+- **P6–P10 Operational Dashboard (`DashboardPage.tsx`)**: Surfaces real-time KPIs, alerts, and permission-gated tabs for Store & Logistics, Execution & Quality, Finance, and AMC & Service alongside P1–P4 workflows.
+- **CRM & Identity Lifecycle Completeness**: Supports audited customer duplicate merge (`crm.customer.merge` with `merged_into_customer_id`), lead reopening (`Lost` / `On Hold` back to active pipeline), fast repeat-customer opportunity creation, permanent employee offboarding handover cascade (requiring active replacement assignment before disabling accounts and revoking sessions), Admin Branches CRUD, Audit Logs viewer, Outbox Job retry console, Company Commercial & PDF Production Mode settings, messaging delivery webhooks, and persistent draft preservation with explicit Retry Submit controls on site forms.
+
 ## Store Management, Min/Max Alerts, Delivery Challans & Fulfillment POs — 2026-11-27
 
 - **Shared Inventory & Strict Role Separation**: Store and Purchase share one live PostgreSQL inventory model. Storekeepers and Site Engineers cannot create requisitions or POs (`403`); Storekeepers submit **Store Replenishment Requests (`SRR-YYYY-XXXXX`)** to the Purchase queue, while Purchase roles read live Store stock (`inventory.stock.read`) and raise **Material Issue Requests (`MIR-YYYY-XXXXX`)** (`inventory.request.create`).

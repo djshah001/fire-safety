@@ -1,5 +1,9 @@
 # Fire Safety — Architecture
 
+## Platform Finalization & Company Commercial Branding — 2026-11-29
+
+`server/src/modules/platform/` exposes `/api/v1/search`, `/api/v1/approvals/pending`, `/api/v1/dashboard/summary`, and `/api/v1/webhooks/messaging/:provider`. Background worker (`server/src/worker.ts`) runs `processApprovalEscalations` (1-business-day reminder + 2-business-day supervisor escalation recorded in `approval_escalation_logs`) and `cleanupAbandonedStagingFiles` (7-day purge cross-checking all DB storage references). `infrastructure/documents/commercialBranding.ts` resolves `company_commercial_settings` (corporate tax details, bank JSONB, uploaded private logo, and `is_production_commercial_enabled`) into Puppeteer PDF generators (`quotation.pdf.ts`, `invoice.pdf.ts`, `purchaseOrder.pdf.ts`, `deliveryChallan.pdf.ts`, `amcReport.pdf.ts`) while leaving immutable stored historical PDFs untouched.
+
 ## Puppeteer PDF rendering — 2026-10-31
 
 `quotation.template.ts` builds escaped, CSP-restricted HTML from explicit authorized DTOs; `quotation.pdf.ts` loads an optional bounded PNG/JPEG from trusted server configuration and invokes `infrastructure/documents/pdfBrowser.ts`. Quotation preview/issue and BOQ exports are asynchronous. A per-process browser is reused with a fresh browser context for each document, JavaScript disabled and all network/local-file fetches blocked. Configuration bounds concurrent pages (default 2, maximum 4), eight queued requests and render/wait timeouts; idle/shutdown cleanup closes Chrome. Queue waits are request-local resource controls, not persisted worker jobs or a claim of durable document delivery. Browser work remains outside database locks; optimistic issue, audit and checksum/private-file metadata commit afterward, with failed issue storage cleanup preserved.

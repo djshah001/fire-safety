@@ -219,3 +219,230 @@ export async function returnEmployeeFromLeave(
   );
   return response.data.data.user;
 }
+
+export type FullEmployeeWorkload = EmployeeWorkload['workload'] & {
+  amcContractsManaged: Array<{ id: string; amcNumber: string; status: string; customerName: string }>;
+  amcContractsDefaultTech: Array<{ id: string; amcNumber: string; status: string; customerName: string }>;
+  amcVisits: Array<{ id: string; visitNumber: string; amcContractId: string; scheduledDate: string; status: string }>;
+  amcTickets: Array<{ id: string; ticketNumber: string; amcContractId: string; priority: string; status: string }>;
+};
+
+export const employeeFullWorkloadQuery = (employeeId?: string) =>
+  queryOptions({
+    queryKey: ['admin', 'employee', employeeId, 'workload-full'] as const,
+    enabled: Boolean(employeeId),
+    queryFn: async ({ signal }) => {
+      const response = await apiClient.get<ApiEnvelope<{ workload: FullEmployeeWorkload }>>(
+        `/admin/employees/${employeeId}/workload-full`,
+        { signal },
+      );
+      return response.data.data.workload;
+    },
+  });
+
+export async function deactivateEmployeeWithHandover(
+  employeeId: string,
+  input: {
+    rowVersion: number;
+    reason: string;
+    reassignToUserId?: string;
+    forceUnassign?: boolean;
+  },
+) {
+  const response = await apiClient.post<ApiEnvelope<{ user: Employee; reassignedCount: number }>>(
+    `/admin/employees/${employeeId}/deactivate`,
+    input,
+  );
+  return response.data.data;
+}
+
+export type BranchRecord = {
+  id: string;
+  companyId: string;
+  code: string;
+  name: string;
+  isActive: boolean;
+  rowVersion: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export const branchesQuery = (includeInactive = true) =>
+  queryOptions({
+    queryKey: ['admin', 'branches', { includeInactive }] as const,
+    queryFn: async ({ signal }) => {
+      const response = await apiClient.get<ApiEnvelope<{ items: BranchRecord[] }>>(
+        '/admin/branches',
+        { params: { includeInactive }, signal },
+      );
+      return response.data.data.items;
+    },
+  });
+
+export async function createBranch(input: { code: string; name: string }) {
+  const response = await apiClient.post<ApiEnvelope<{ branch: BranchRecord }>>(
+    '/admin/branches',
+    input,
+  );
+  return response.data.data.branch;
+}
+
+export async function updateBranch(
+  branchId: string,
+  input: { expectedVersion: number; code?: string; name?: string; isActive?: boolean },
+) {
+  const response = await apiClient.patch<ApiEnvelope<{ branch: BranchRecord }>>(
+    `/admin/branches/${branchId}`,
+    input,
+  );
+  return response.data.data.branch;
+}
+
+export type AuditLogEntry = {
+  id: string;
+  actorUserId: string | null;
+  actorName: string | null;
+  actorEmail: string | null;
+  action: string;
+  targetType: string;
+  targetId: string;
+  requestId: string;
+  metadata: Record<string, unknown> | null;
+  occurredAt: string;
+};
+
+export const auditLogsQuery = (filters: {
+  actorUserId?: string;
+  targetType?: string;
+  action?: string;
+  administratorOverrideOnly?: boolean;
+  fromDate?: string;
+  toDate?: string;
+  search?: string;
+  page?: number;
+  pageSize?: number;
+} = {}) =>
+  queryOptions({
+    queryKey: ['admin', 'audit-logs', filters] as const,
+    queryFn: async ({ signal }) => {
+      const response = await apiClient.get<
+        ApiEnvelope<{ items: AuditLogEntry[]; total: number; page: number; pageSize: number }>
+      >('/admin/audit-logs', { params: filters, signal });
+      return response.data.data;
+    },
+  });
+
+export type OutboxJobRecord = {
+  id: string;
+  type: string;
+  status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled';
+  attempts: number;
+  maxAttempts: number;
+  dueAt: string;
+  completedAt: string | null;
+  lastError: string | null;
+  dedupKey: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export const outboxJobsQuery = (filters: {
+  status?: 'all' | 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled';
+  type?: string;
+  search?: string;
+  page?: number;
+  pageSize?: number;
+} = {}) =>
+  queryOptions({
+    queryKey: ['admin', 'jobs', filters] as const,
+    queryFn: async ({ signal }) => {
+      const response = await apiClient.get<
+        ApiEnvelope<{
+          items: OutboxJobRecord[];
+          total: number;
+          summary: { pending: number; processing: number; failed: number; completed: number; cancelled: number };
+          page: number;
+          pageSize: number;
+        }>
+      >('/admin/jobs', { params: filters, signal });
+      return response.data.data;
+    },
+  });
+
+export async function retryOutboxJob(jobId: string) {
+  const response = await apiClient.post<ApiEnvelope<{ job: OutboxJobRecord }>>(
+    `/admin/jobs/${jobId}/retry`,
+  );
+  return response.data.data.job;
+}
+
+export type CompanyCommercialSettings = {
+  id: string;
+  companyId: string;
+  legalName: string | null;
+  tradeName: string | null;
+  tagline: string | null;
+  addressLine: string | null;
+  gstin: string | null;
+  pan: string | null;
+  contactPhone: string | null;
+  contactEmail: string | null;
+  bankAccountDetailsJson: {
+    bankName?: string;
+    accountName?: string;
+    accountNumber?: string;
+    ifscCode?: string;
+    branchName?: string;
+    upiId?: string;
+  };
+  logoStorageName: string | null;
+  isProductionCommercialEnabled: boolean;
+  documentNumberPrefix: string;
+  defaultSupervisorUserId: string | null;
+  rowVersion: number;
+  updatedAt: string;
+};
+
+export const companySettingsQuery = () =>
+  queryOptions({
+    queryKey: ['admin', 'company-settings'] as const,
+    queryFn: async ({ signal }) => {
+      const response = await apiClient.get<ApiEnvelope<{ settings: CompanyCommercialSettings }>>(
+        '/admin/company-settings',
+        { signal },
+      );
+      return response.data.data.settings;
+    },
+  });
+
+export async function updateCompanySettings(input: {
+  expectedVersion: number;
+  legalName?: string | null;
+  tradeName?: string | null;
+  tagline?: string | null;
+  addressLine?: string | null;
+  gstin?: string | null;
+  pan?: string | null;
+  contactPhone?: string | null;
+  contactEmail?: string | null;
+  bankAccountDetailsJson: CompanyCommercialSettings['bankAccountDetailsJson'];
+  isProductionCommercialEnabled: boolean;
+  documentNumberPrefix: string;
+  defaultSupervisorUserId?: string | null;
+}) {
+  const response = await apiClient.put<ApiEnvelope<{ settings: CompanyCommercialSettings }>>(
+    '/admin/company-settings',
+    input,
+  );
+  return response.data.data.settings;
+}
+
+export async function uploadCompanyLogo(file: File) {
+  const form = new FormData();
+  form.append('logo', file);
+  const response = await apiClient.post<ApiEnvelope<{ settings: CompanyCommercialSettings }>>(
+    '/admin/company-settings/logo',
+    form,
+  );
+  return response.data.data.settings;
+}

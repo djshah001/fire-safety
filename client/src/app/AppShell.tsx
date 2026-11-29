@@ -1,10 +1,14 @@
 import * as React from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   BriefcaseBusiness,
+  Building,
   Building2,
   ChevronRight,
+  ClipboardCheck,
+  Cog,
+  FileSearch,
   Flame,
   LayoutDashboard,
   ListTodo,
@@ -39,6 +43,7 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 
 import type { CurrentUser } from "@/api/auth";
 import { logout } from "@/api/auth";
+import { pendingApprovalsQuery } from "@/api/platform";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Input } from "@/components/ui/input";
 import {
@@ -83,11 +88,16 @@ type NavItem = {
 
 const pageTitles: Record<string, string> = {
   "/": "Overview",
+  "/approvals": "Approvals Inbox",
   "/account": "My account",
   "/notifications": "Notifications",
   "/projects": "Projects",
   "/admin/employees": "Employees",
   "/admin/roles": "Roles & permissions",
+  "/admin/branches": "Branches",
+  "/admin/audit-logs": "Audit logs",
+  "/admin/jobs": "Background jobs",
+  "/admin/company-settings": "Company & PDF settings",
   "/crm/customers": "Customers",
   "/crm/follow-ups": "My follow-ups",
   "/crm/leads": "Leads",
@@ -400,6 +410,11 @@ export function AppShell({ user }: { user: CurrentUser }) {
 
   const [searchQuery, setSearchQuery] = React.useState("");
 
+  const pendingApprovals = useQuery({
+    ...pendingApprovalsQuery("all", 1),
+    staleTime: 30_000,
+  });
+
   const logoutMutation = useMutation({
     mutationFn: logout,
     onSettled() {
@@ -447,6 +462,40 @@ export function AppShell({ user }: { user: CurrentUser }) {
       label: "Roles & permissions",
       icon: ShieldCheck,
       visible: user.permissions.includes("identity.roles.manage"),
+    },
+    {
+      to: "/admin/branches",
+      label: "Branches",
+      icon: Building2,
+      visible:
+        user.permissions.includes("system.access.all") ||
+        user.permissions.includes("configuration.manage") ||
+        user.permissions.includes("identity.users.read"),
+    },
+    {
+      to: "/admin/audit-logs",
+      label: "Audit logs",
+      icon: FileSearch,
+      visible:
+        user.permissions.includes("system.access.all") ||
+        user.permissions.includes("identity.users.read") ||
+        user.permissions.includes("configuration.manage"),
+    },
+    {
+      to: "/admin/jobs",
+      label: "Background jobs",
+      icon: Cog,
+      visible:
+        user.permissions.includes("system.access.all") ||
+        user.permissions.includes("jobs.read"),
+    },
+    {
+      to: "/admin/company-settings",
+      label: "Company & PDF settings",
+      icon: Building,
+      visible:
+        user.permissions.includes("system.access.all") ||
+        user.permissions.includes("configuration.manage"),
     },
   ];
 
@@ -610,6 +659,16 @@ export function AppShell({ user }: { user: CurrentUser }) {
     icon: LayoutDashboard,
     visible: true,
   };
+  const approvals: NavItem = {
+    to: "/approvals",
+    label: "Approvals Inbox",
+    icon: ClipboardCheck,
+    visible: true,
+    badge:
+      (pendingApprovals.data?.total ?? 0) > 0
+        ? pendingApprovals.data!.total
+        : undefined,
+  };
   const notifications: NavItem = {
     to: "/notifications",
     label: "Notifications",
@@ -640,6 +699,7 @@ export function AppShell({ user }: { user: CurrentUser }) {
     !isSearching || item.label.toLowerCase().includes(query);
 
   const filteredOverview = matchesSearch(overview) ? overview : null;
+  const filteredApprovals = matchesSearch(approvals) ? approvals : null;
   const filteredNotifications = matchesSearch(notifications)
     ? notifications
     : null;
@@ -659,6 +719,7 @@ export function AppShell({ user }: { user: CurrentUser }) {
 
   const totalVisibleMatches =
     (filteredOverview ? 1 : 0) +
+    (filteredApprovals ? 1 : 0) +
     (filteredNotifications ? 1 : 0) +
     (filteredProjects ? 1 : 0) +
     (filteredInventory ? 1 : 0) +
@@ -767,6 +828,9 @@ export function AppShell({ user }: { user: CurrentUser }) {
                 <SidebarMenu>
                   {filteredOverview && (
                     <NavigationLink item={filteredOverview} />
+                  )}
+                  {filteredApprovals && (
+                    <NavigationLink item={filteredApprovals} />
                   )}
                   {filteredNotifications && (
                     <NavigationLink item={filteredNotifications} />

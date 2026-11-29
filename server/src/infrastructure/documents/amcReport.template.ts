@@ -8,6 +8,10 @@ export type PdfAmcVisitReport = {
   scheduledDate: string;
   actualVisitDate: string;
   companyName: string;
+  companyGstin?: string | null;
+  companyAddress?: string | null;
+  logoDataUrl?: string;
+  isProductionCommercialEnabled?: boolean;
   customer: {
     displayName: string;
     legalName?: string | null;
@@ -39,8 +43,11 @@ export type PdfAmcVisitReport = {
 };
 
 export function amcReportFooter(report: PdfAmcVisitReport) {
+  const rightTag = report.isProductionCommercialEnabled
+    ? escapeHtml(report.companyName)
+    : 'PROVISIONAL DEMO SERVICE REPORT';
   return `<div style="width: 100%; font-size: 8pt; color: #64748b; display: flex; justify-content: space-between; padding: 0 14mm;">
-    <span>${escapeHtml(report.visitNumber)} (${escapeHtml(report.amcNumber)}) · PROVISIONAL DEMO SERVICE REPORT</span>
+    <span>${escapeHtml(report.visitNumber)} (${escapeHtml(report.amcNumber)}) · ${rightTag}</span>
     <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
   </div>`;
 }
@@ -110,11 +117,15 @@ export function buildAmcReportHtml(report: PdfAmcVisitReport) {
 </style>
 </head>
 <body>
-  <div class="banner">Demonstration / Local Development Output — AMC Service Report</div>
+  ${report.isProductionCommercialEnabled ? '' : '<div class="banner">Demonstration / Local Development Output — AMC Service Report</div>'}
   <div class="header">
-    <div>
-      <div class="brand">${escapeHtml(report.companyName)}</div>
-      <div class="sub">Fire Safety Preventive Maintenance & Inspection Report</div>
+    <div style="display:flex;align-items:flex-start;gap:10px;">
+      ${report.logoDataUrl ? `<img src="${report.logoDataUrl}" alt="Logo" style="max-height:48px;max-width:120px;object-fit:contain;" />` : ''}
+      <div>
+        <div class="brand">${escapeHtml(report.companyName)}</div>
+        <div class="sub">Fire Safety Preventive Maintenance & Inspection Report</div>
+        ${report.companyAddress ? `<div class="sub">${escapeHtml(report.companyAddress)}</div>` : ''}
+      </div>
     </div>
     <div class="doc-meta">
       <div class="doc-title">PM Service Report</div>

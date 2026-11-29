@@ -45,6 +45,7 @@ import {
 } from '@/api/amc';
 import { currentUserQuery } from '@/api/auth';
 import { getApiErrorMessage } from '@/api/client';
+import { MutationRetryAlert } from '@/components/feedback/MutationRetryAlert';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1671,6 +1672,14 @@ export function AmcContractWorkspacePage() {
                 onChange={(e) => setVisitClientRemarks(e.target.value)}
               />
             </div>
+
+            {completeVisitMutation.isError && (
+              <MutationRetryAlert
+                error={completeVisitMutation.error}
+                isPending={completeVisitMutation.isPending}
+                onRetry={() => completeVisitMutation.mutate()}
+              />
+            )}
           </div>
 
           <SheetFooter className="border-t pt-3">

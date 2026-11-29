@@ -20,6 +20,8 @@ import { z } from "zod";
 import {
   changeEmployeeAccess,
   createEmployee,
+  deactivateEmployeeWithHandover,
+  employeeFullWorkloadQuery,
   employeesQuery,
   resetEmployeePassword,
   replaceEmployeeRoles,
@@ -184,6 +186,8 @@ export function EmployeesPage() {
   const [action, setAction] = useState<EmployeeAction>();
   const [actionReason, setActionReason] = useState("");
   const [temporaryPassword, setTemporaryPassword] = useState("");
+  const [reassignToUserId, setReassignToUserId] = useState("");
+  const [forceUnassign, setForceUnassign] = useState(false);
 
   const [roleEmployee, setRoleEmployee] = useState<Employee>();
   const [leaveEmployee, setLeaveEmployee] = useState<Employee>();
@@ -193,6 +197,13 @@ export function EmployeesPage() {
   const employeesOptions = employeesQuery({ search: search.trim() || undefined, status: status === "all" ? undefined : status, page, pageSize, sort, direction });
   const employees = useQuery(employeesOptions);
   const roles = useQuery({ ...rolesQuery(), enabled: canManage });
+  const disableWorkload = useQuery(
+    employeeFullWorkloadQuery(action?.kind === "disable" ? action.employee.id : undefined),
+  );
+  const activeReplacementOptions = useQuery({
+    ...employeesQuery({ status: "active", page: 1, pageSize: 100 }),
+    enabled: action?.kind === "disable",
+  });
 
   const form = useForm<Fields>({
     resolver: zodResolver(schema),
@@ -237,6 +248,8 @@ export function EmployeesPage() {
       action: EmployeeAction;
       reason: string;
       password: string;
+      reassignToUserId: string;
+      forceUnassign: boolean;
     }) => {
       if (!canManage) throw new Error("You cannot manage employees.");
       if (!user.permissions.includes("system.access.all") && input.action.employee.id === user.id) {
@@ -256,6 +269,16 @@ export function EmployeesPage() {
         });
       }
 
+      if (input.action.kind === "disable") {
+        const res = await deactivateEmployeeWithHandover(input.action.employee.id, {
+          rowVersion: input.action.employee.rowVersion,
+          reason: input.reason.trim(),
+          reassignToUserId: input.reassignToUserId || undefined,
+          forceUnassign: input.forceUnassign,
+        });
+        return res.user;
+      }
+
       return changeEmployeeAccess({
         employee: input.action.employee,
         action: input.action.kind,
@@ -267,6 +290,8 @@ export function EmployeesPage() {
       setAction(undefined);
       setActionReason("");
       setTemporaryPassword("");
+      setReassignToUserId("");
+      setForceUnassign(false);
       setNotice(
         input.action.kind === "reset-password"
           ? "Temporary password reset successfully."
@@ -341,6 +366,8 @@ export function EmployeesPage() {
     setAction({ employee, kind });
     setActionReason("");
     setTemporaryPassword("");
+    setReassignToUserId("");
+    setForceUnassign(false);
   }
 
   function closeAction() {
@@ -348,6 +375,8 @@ export function EmployeesPage() {
     setAction(undefined);
     setActionReason("");
     setTemporaryPassword("");
+    setReassignToUserId("");
+    setForceUnassign(false);
     employeeAction.reset();
   }
 
@@ -381,9 +410,23 @@ export function EmployeesPage() {
   const filteredEmployees = items;
 
   const passwordResult = passwordSchema.safeParse(temporaryPassword);
+  const disableWorkloadTotal = disableWorkload.data
+    ? disableWorkload.data.leads.length +
+      disableWorkload.data.reminders.length +
+      disableWorkload.data.designHeadJobs.length +
+      disableWorkload.data.designEngineerJobs.length +
+      disableWorkload.data.boqReviews.length +
+      disableWorkload.data.amcContractsManaged.length +
+      disableWorkload.data.amcContractsDefaultTech.length +
+      disableWorkload.data.amcVisits.length +
+      disableWorkload.data.amcTickets.length
+    : 0;
   const actionValid =
     validReason(actionReason) &&
-    (action?.kind !== "reset-password" || passwordResult.success);
+    (action?.kind !== "reset-password" || passwordResult.success) &&
+    (action?.kind !== "disable" ||
+      (!disableWorkload.isLoading &&
+        (disableWorkloadTotal === 0 || Boolean(reassignToUserId) || forceUnassign)));
 
   const roleOptionsAvailable = roles.isSuccess && Boolean(roles.data.length);
   const rolesChanged =
@@ -947,6 +990,8 @@ export function EmployeesPage() {
                   action,
                   reason: actionReason,
                   password: temporaryPassword,
+                  reassignToUserId,
+                  forceUnassign,
                 });
               }}
             >
@@ -1038,6 +1083,66 @@ export function EmployeesPage() {
                     Enter 3–500 characters. {actionReason.length}/500
                   </p>
                 </div>
+
+                {action.kind === "disable" && (
+                  <div className="space-y-3 rounded-lg border p-3 bg-muted/20">
+                    <div className="text-xs font-semibold">
+                      Active Workload Check
+                    </div>
+                    {disableWorkload.isLoading ? (
+                      <Skeleton className="h-10 w-full" />
+                    ) : disableWorkloadTotal === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        No open Leads, Reminders, Design Jobs, BOQs, or AMC assignments found.
+                      </p>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap gap-1.5">
+                          <Badge variant="secondary" className="text-[10px]">
+                            Leads: {disableWorkload.data?.leads.length ?? 0}
+                          </Badge>
+                          <Badge variant="secondary" className="text-[10px]">
+                            Reminders: {disableWorkload.data?.reminders.length ?? 0}
+                          </Badge>
+                          <Badge variant="secondary" className="text-[10px]">
+                            Design Head: {disableWorkload.data?.designHeadJobs.length ?? 0}
+                          </Badge>
+                          <Badge variant="secondary" className="text-[10px]">
+                            Designer: {disableWorkload.data?.designEngineerJobs.length ?? 0}
+                          </Badge>
+                          <Badge variant="secondary" className="text-[10px]">
+                            BOQs: {disableWorkload.data?.boqReviews.length ?? 0}
+                          </Badge>
+                          <Badge variant="secondary" className="text-[10px]">
+                            AMC: {(disableWorkload.data?.amcContractsManaged.length ?? 0) + (disableWorkload.data?.amcVisits.length ?? 0) + (disableWorkload.data?.amcTickets.length ?? 0)}
+                          </Badge>
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label className="text-xs font-semibold">
+                            Handover Replacement Employee *
+                          </Label>
+                          <Select
+                            value={reassignToUserId}
+                            onValueChange={setReassignToUserId}
+                          >
+                            <SelectTrigger className="h-9 text-xs">
+                              <SelectValue placeholder="Choose active employee to receive workload…" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {(activeReplacementOptions.data?.items ?? [])
+                                .filter((u) => u.id !== action.employee.id)
+                                .map((u) => (
+                                  <SelectItem key={u.id} value={u.id}>
+                                    {u.name} ({u.email})
+                                  </SelectItem>
+                                ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
               </fieldset>
 
               {employeeAction.isError && (

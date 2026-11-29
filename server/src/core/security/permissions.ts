@@ -14,6 +14,8 @@ export const permissionCatalog = {
     "View customers, contacts, addresses, and sites in an assigned context.",
   "crm.customer_master.manage":
     "Create and update customer, contact, address, and site records in scope.",
+  "crm.customer.merge":
+    "Merge duplicate customer records cleanly into a surviving customer.",
   "crm.lead.read": "View explicitly assigned leads.",
   "crm.lead.write": "Create and edit explicitly assigned leads.",
   "crm.lead.assign": "Assign eligible employees to managed leads.",
@@ -174,6 +176,7 @@ export const salesExecutivePermissionCodes: PermissionCode[] = [
 
 export const salesManagerPermissionCodes: PermissionCode[] = [
   ...salesExecutivePermissionCodes,
+  "crm.customer.merge",
   "crm.service_category.manage",
   "crm.lead.assign",
   "crm.lead.authorize_design",
@@ -332,6 +335,7 @@ export const siteEngineerPermissionCodes: PermissionCode[] = [
 ];
 
 export const managementPermissionCodes: PermissionCode[] = [
+  "crm.customer.merge",
   "project.read",
   "project.start",
   "project.member.manage",

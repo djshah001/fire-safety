@@ -12,14 +12,21 @@ import {
 } from "./infrastructure/jobs/outboxWorker.js";
 import { processAmcScheduledAlerts } from "./modules/amc/amc.repository.js";
 import { processNocExpiryAlerts } from "./modules/quality/quality.repository.js";
+import {
+  cleanupAbandonedStagingFiles,
+  processApprovalEscalations,
+} from "./modules/platform/platform.jobs.js";
 
 const workerId = createWorkerId();
 const stopController = new AbortController();
 let stopping = false;
 let inFlightJob: Promise<boolean> | null = null;
 const NOC_SCAN_INTERVAL_MS = 6 * 60 * 60 * 1_000;
+const ESCALATION_SCAN_INTERVAL_MS = 60 * 60 * 1_000;
 let lastNocScanAt = 0;
+let lastEscalationScanAt = 0;
 let lastAmcDailyScanDay = "";
+let lastStagingCleanupDay = "";
 
 function getKolkataDateAndHour(now: Date): { dayKey: string; hour: number } {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -79,6 +86,28 @@ async function run() {
           logger.info(
             { workerId, ...amcResult },
             "Processed daily AMC billing, expiry, and refill alerts",
+          );
+        }
+      }
+
+      if (nowMs - lastEscalationScanAt >= ESCALATION_SCAN_INTERVAL_MS) {
+        lastEscalationScanAt = nowMs;
+        const escResult = await processApprovalEscalations(nowDate);
+        if (escResult.remindersSent > 0 || escResult.escalationsSent > 0) {
+          logger.info(
+            { workerId, ...escResult },
+            "Processed pending approval reminders and supervisor escalations",
+          );
+        }
+      }
+
+      if (kolkataNow.dayKey !== lastStagingCleanupDay && kolkataNow.hour >= 2) {
+        lastStagingCleanupDay = kolkataNow.dayKey;
+        const cleanupResult = await cleanupAbandonedStagingFiles(7);
+        if (cleanupResult.cancelledBatches > 0 || cleanupResult.deletedFiles > 0) {
+          logger.info(
+            { workerId, ...cleanupResult },
+            "Cleaned up abandoned staging batches and orphaned upload files",
           );
         }
       }

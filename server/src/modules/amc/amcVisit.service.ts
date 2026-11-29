@@ -366,7 +366,7 @@ export class AmcVisitService {
       findingsSummary: v.findingsSummary,
       checklistResults: v.checklistResultsJson ?? [],
       sparesConsumed: reportCtx.spares,
-    });
+    }, principal.companyId);
 
     await ensureUploadRoot();
     const storageName = `${randomUUID()}.pdf`;

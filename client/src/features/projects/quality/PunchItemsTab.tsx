@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiErrorMessage } from '@/api/client';
+import { MutationRetryAlert } from '@/components/feedback/MutationRetryAlert';
 import {
   closePunchItem,
   createPunchItem,
@@ -642,6 +643,25 @@ export function PunchItemsTab({
                 />
               </div>
             </div>
+
+            {createMutation.isError && (
+              <MutationRetryAlert
+                error={createMutation.error}
+                isPending={createMutation.isPending}
+                onRetry={() =>
+                  createMutation.mutate({
+                    title: title.trim(),
+                    description: description.trim(),
+                    location: location.trim(),
+                    severity,
+                    assignedToUserId:
+                      assignedUserId === 'none' ? null : assignedUserId,
+                    dueDate: dueDate || null,
+                    photoUrl: photoUrl.trim() || null,
+                  })
+                }
+              />
+            )}
           </div>
 
           <DialogFooter className="shrink-0 border-t bg-card px-6 py-3">
@@ -725,6 +745,23 @@ export function PunchItemsTab({
                 onChange={(e) => setRectificationPhotoUrl(e.target.value)}
               />
             </div>
+
+            {rectifyMutation.isError && rectifyingItem && (
+              <MutationRetryAlert
+                error={rectifyMutation.error}
+                isPending={rectifyMutation.isPending}
+                onRetry={() =>
+                  rectifyMutation.mutate({
+                    itemId: rectifyingItem.id,
+                    data: {
+                      rectificationNotes: rectificationNotes.trim(),
+                      rectificationPhotoUrl:
+                        rectificationPhotoUrl.trim() || null,
+                    },
+                  })
+                }
+              />
+            )}
           </div>
 
           <DialogFooter>

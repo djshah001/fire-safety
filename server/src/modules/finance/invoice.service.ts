@@ -618,7 +618,7 @@ export class InvoiceService {
         taxAmount: l.taxAmount,
         lineTotal: l.lineTotal,
       })),
-    });
+    }, principal.companyId);
 
     await ensureUploadRoot();
     const storageName = `${randomUUID()}.pdf`;
@@ -826,7 +826,7 @@ export class InvoiceService {
       subtotal: cn.subtotal,
       taxAmount: cn.taxAmount,
       totalAmount: cn.totalAmount,
-    });
+    }, principal.companyId);
 
     await ensureUploadRoot();
     const storageName = `${randomUUID()}.pdf`;

@@ -2517,7 +2517,10 @@ export class InventoryService {
     });
 
     // Generate immutable Delivery Challan PDF outside DB locks
-    const pdfBytes = await renderDeliveryChallanPdf(txResult.pdfData);
+    const pdfBytes = await renderDeliveryChallanPdf(
+      txResult.pdfData,
+      principal.companyId,
+    );
     const storageName = `${randomUUID()}.pdf`;
     await ensureUploadRoot();
     await writeFile(resolvePrivateFile(storageName), pdfBytes);

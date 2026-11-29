@@ -41,6 +41,7 @@ import {
   downloadLeadAttachment,
   leadAttachmentPreviewUrl,
   leadRemindersQuery,
+  reopenLead,
   type Lead,
   type LeadAttachment,
   type LeadStage,
@@ -221,7 +222,25 @@ export function LeadWorkPanel({
   );
   const [summaryText, setSummaryText] = useState("");
   const [previewAttachment, setPreviewAttachment] = useState<LeadAttachment>();
+  const [showReopenDialog, setShowReopenDialog] = useState(false);
+  const [reopenReason, setReopenReason] = useState("");
   const queryClient = useQueryClient();
+
+  const reopenMutation = useMutation({
+    mutationFn: () =>
+      reopenLead({
+        leadId: lead.id,
+        expectedVersion: lead.rowVersion,
+        reason: reopenReason.trim(),
+      }),
+    onSuccess: () => {
+      toast.success("Lead reopened cleanly.");
+      setShowReopenDialog(false);
+      setReopenReason("");
+      void queryClient.invalidateQueries({ queryKey: ["crm"] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
 
   const activities = useQuery(activitiesQuery(lead.id));
   const reminders = useQuery(leadRemindersQuery(lead.id));
@@ -410,15 +429,16 @@ export function LeadWorkPanel({
               </Button>
             )}
 
-            {lead.stage === "on_hold" && (
+            {(lead.stage === "on_hold" || lead.stage === "lost") && (
               <Button
                 size="sm"
-                disabled={stageChangePending}
-                onClick={() => onStageChange({ lead, stage: "resume" })}
+                variant={lead.stage === "lost" ? "default" : "outline"}
+                disabled={reopenMutation.isPending}
+                onClick={() => setShowReopenDialog(true)}
                 className="h-8 text-xs w-full"
               >
                 <PlayCircle className="size-3.5 mr-1.5" />
-                Resume Lead
+                Reopen Lead
               </Button>
             )}
 
@@ -1057,6 +1077,39 @@ export function LeadWorkPanel({
                 </Button>
               </DialogFooter>
             </form>
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={showReopenDialog} onOpenChange={setShowReopenDialog}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Reopen Lead {lead.leadNumber}</DialogTitle>
+              <DialogDescription>
+                Restores this {lead.stage.replace(/_/g, " ")} lead to active pipeline and resumes linked Opportunity / Design Job where applicable.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2 py-2">
+              <Label className="text-xs font-semibold">Reason for Reopening *</Label>
+              <Textarea
+                value={reopenReason}
+                onChange={(e) => setReopenReason(e.target.value)}
+                rows={3}
+                placeholder="Customer restarted discussion or budget approved…"
+              />
+            </div>
+            <DialogFooter>
+              <Button variant="outline" size="sm" onClick={() => setShowReopenDialog(false)}>
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                disabled={reopenMutation.isPending || reopenReason.trim().length < 3}
+                onClick={() => reopenMutation.mutate()}
+              >
+                {reopenMutation.isPending && <Loader2 className="mr-1.5 size-3.5 animate-spin" />}
+                Reopen Lead
+              </Button>
+            </DialogFooter>
           </DialogContent>
         </Dialog>
       </div>

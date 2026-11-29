@@ -9,6 +9,7 @@ import {
 export type PdfQuotation = {
   details?: CommercialDocumentDetails;
   preview?: boolean;
+  isProductionCommercialEnabled?: boolean;
   documentTitle?: string;
   showPrices?: boolean;
   quotationNumber: string;
@@ -285,7 +286,7 @@ export function buildQuotationHtml(
     <table class="recipient"><tr><td class="customer">To: ${escapeHtml(quotation.customerName)}${details.recipientAddress ? `<p>${escapeHtml(details.recipientAddress)}</p>` : ""}${details.recipientGstin ? `<p>GSTIN: ${escapeHtml(details.recipientGstin)}</p>` : ""}</td>
       ${details.recipientContact || details.recipientPhone ? `<td class="contact">${details.recipientContact ? `<strong>${escapeHtml(details.recipientContact)}</strong>` : ""}${details.recipientPhone ? `<p>Phone: ${escapeHtml(details.recipientPhone)}</p>` : ""}</td>` : ""}</tr></table>
     <p class="subject">Sub: ${escapeHtml(quotation.title)}</p>
-    <p class="status">${quotation.preview ? "PREVIEW - NOT ISSUED" : "DEMO / NOT FOR PRODUCTION"}</p>
+    ${quotation.preview ? `<p class="status">PREVIEW - NOT ISSUED</p>` : quotation.isProductionCommercialEnabled ? "" : `<p class="status">DEMO / NOT FOR PRODUCTION</p>`}
     <table class="scope"><colgroup>${(priced ? [5, 47, 14, 6, 7, 10, 11] : [5, 60, 18, 8, 9]).map((width) => `<col style="width:${width}%">`).join("")}</colgroup>
       <thead><tr><th>Sr.<br>No.</th><th>DESCRIPTION</th><th>MAKE / MODEL</th><th>UNIT</th><th>Qty.</th>${priced ? `<th>Unit Rate</th><th>Amount</th>` : ""}</tr></thead>
       ${sectionRows(quotation.lines, priced)}</table>
@@ -301,5 +302,14 @@ export function buildQuotationHtml(
 }
 
 export function quotationFooter(quotation: PdfQuotation) {
-  return `<div style="width:100%;margin:0 8mm;padding-top:4px;border-top:1px solid #222;font:8px Arial;color:#333;display:flex;justify-content:space-between"><span>${escapeHtml(quotation.quotationNumber)} / R${quotation.revisionNumber}</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span><span>${quotation.preview ? "PREVIEW" : "DEMO"}</span></div>`;
+  const rightLabel = quotation.preview
+    ? "PREVIEW"
+    : quotation.isProductionCommercialEnabled
+      ? escapeHtml(
+          quotation.details?.senderGstin
+            ? `GSTIN: ${quotation.details.senderGstin}`
+            : quotation.details?.senderName || "OFFICIAL",
+        )
+      : "DEMO";
+  return `<div style="width:100%;margin:0 8mm;padding-top:4px;border-top:1px solid #222;font:8px Arial;color:#333;display:flex;justify-content:space-between"><span>${escapeHtml(quotation.quotationNumber)} / R${quotation.revisionNumber}</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span><span>${rightLabel}</span></div>`;
 }

@@ -267,6 +267,13 @@
       "when": 1795923499758,
       "tag": "0037_condemned_nico_minoru",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1795954491920,
+      "tag": "0038_special_praxagora",
+      "breakpoints": true
     }
   ]
 }

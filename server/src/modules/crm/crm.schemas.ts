@@ -384,3 +384,41 @@ export const reminderListQuerySchema = z.object({
 export const completeReminderSchema = z.object({
   expectedVersion: z.number().int().positive(),
 });
+
+export const mergeCustomerPreviewInputSchema = z.object({
+  sourceCustomerId: z.uuid(),
+  targetCustomerId: z.uuid(),
+}).refine((v) => v.sourceCustomerId !== v.targetCustomerId, {
+  message: "Source and target customers must be different.",
+  path: ["targetCustomerId"],
+});
+
+export const mergeCustomerInputSchema = z.object({
+  sourceCustomerId: z.uuid(),
+  targetCustomerId: z.uuid(),
+  expectedTargetVersion: z.number().int().positive(),
+  reason: z.string().trim().min(3).max(500),
+}).refine((v) => v.sourceCustomerId !== v.targetCustomerId, {
+  message: "Source and target customers must be different.",
+  path: ["targetCustomerId"],
+});
+
+export const reopenLeadInputSchema = z.object({
+  expectedVersion: z.number().int().positive(),
+  reason: z.string().trim().min(3).max(500),
+});
+
+export const createCustomerOpportunityInputSchema = z.object({
+  title: z.string().trim().min(2).max(200),
+  siteId: z.uuid().optional(),
+  primaryContactId: z.uuid().optional(),
+  serviceCategoryId: z.uuid().optional(),
+  purposeId: z.uuid().optional(),
+  sectorId: z.uuid().optional(),
+  ownerUserId: z.uuid().optional(),
+  notes: optionalText(1000),
+  authorizeDesign: z.boolean().default(false),
+  designHeadUserId: z.uuid().optional(),
+  surveyRequested: z.boolean().default(false),
+  authorizationNotes: optionalText(1000),
+});

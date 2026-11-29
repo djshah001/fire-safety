@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiErrorMessage } from '@/api/client';
+import { MutationRetryAlert } from '@/components/feedback/MutationRetryAlert';
 import {
   createDailyReport,
   projectDailyReportQuery,
@@ -856,6 +857,66 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
               {createReportMutation.isPending ? 'Submitting...' : 'Submit DPR'}
             </Button>
           </DialogFooter>
+          {createReportMutation.isError && (
+            <div className="px-6 pb-3">
+              <MutationRetryAlert
+                error={createReportMutation.error}
+                isPending={createReportMutation.isPending}
+                onRetry={() => {
+                  const taskProgress =
+                    selectedTaskId !== 'none'
+                      ? [
+                          {
+                            taskId: selectedTaskId,
+                            workCompletedToday:
+                              taskWorkDone.trim() || 'Work continued',
+                            progressPercentage: Number(taskProgressPct) || 0,
+                          },
+                        ]
+                      : [];
+                  const manpowerDetails = [
+                    { trade: 'Skilled Technician', count: Number(skilLabor) || 0 },
+                    { trade: 'Helper / Unskilled', count: Number(unskilledLabor) || 0 },
+                  ];
+                  const equipmentDetails = equipmentList
+                    ? equipmentList.split(',').map((eq) => ({
+                        equipmentName: eq.trim(),
+                        count: 1,
+                        status: 'operational',
+                      }))
+                    : [];
+                  const materialConsumption = siteBalances
+                    .map((bal) => {
+                      const key = `${bal.itemId}::${bal.brandOfferingId ?? ''}`;
+                      const qty = Number(consumedQtys[key] || 0);
+                      return qty > 0
+                        ? {
+                            itemId: bal.itemId,
+                            brandOfferingId: bal.brandOfferingId ?? null,
+                            quantityConsumed: qty,
+                          }
+                        : null;
+                    })
+                    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+                  createReportMutation.mutate({
+                    reportDate,
+                    weatherCondition,
+                    workSummary: workSummary.trim(),
+                    obstaclesEncountered: obstacles.trim() || undefined,
+                    correctiveActions: correctiveActions.trim() || undefined,
+                    manpowerCount: Number(manpowerCount) || 0,
+                    manpowerDetails,
+                    equipmentDetails,
+                    taskProgress,
+                    materialConsumption:
+                      materialConsumption.length > 0
+                        ? materialConsumption
+                        : undefined,
+                  });
+                }}
+              />
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 

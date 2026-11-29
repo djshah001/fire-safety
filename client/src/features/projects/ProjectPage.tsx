@@ -46,6 +46,7 @@ import {
   removeProjectMember,
 } from "@/api/projects";
 import { StatusBadge } from "@/components/data-table/StatusBadge";
+import { MutationRetryAlert } from "@/components/feedback/MutationRetryAlert";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -1177,6 +1178,32 @@ export function ProjectPage() {
                   );
                 })}
               </div>
+              {verifyPodMutation.isError && selectedDc && podPhotoFile && (
+                <MutationRetryAlert
+                  error={verifyPodMutation.error}
+                  isPending={verifyPodMutation.isPending}
+                  onRetry={() => {
+                    const formData = new FormData();
+                    formData.append("photo", podPhotoFile);
+                    formData.append("rowVersion", String(selectedDc.rowVersion));
+                    if (podNotes.trim()) {
+                      formData.append("verificationNotes", podNotes.trim());
+                    }
+                    formData.append(
+                      "lines",
+                      JSON.stringify(
+                        podLines.map((l) => ({
+                          dcLineId: l.dcLineId,
+                          verifiedReceivedQty: Number(l.verifiedReceivedQty).toFixed(4),
+                          damagedOrShortQty: Number(l.damagedOrShortQty).toFixed(4),
+                          ...(l.lineRemarks.trim() ? { lineRemarks: l.lineRemarks.trim() } : {}),
+                        })),
+                      ),
+                    );
+                    verifyPodMutation.mutate({ dcId: selectedDc.id, formData });
+                  }}
+                />
+              )}
             </div>
 
             <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t bg-card px-6 py-3">

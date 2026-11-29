@@ -4,6 +4,9 @@ import { sendData } from '../../core/http/response.js';
 import { requireAuthentication, requireCompanyPermission, requireCsrf } from '../auth/auth.middleware.js';
 import { getPrincipal } from '../auth/auth.types.js';
 import { adminService } from './admin.service.js';
+import { registerAdminOpsRoutes } from './adminOps.routes.js';
+import { deactivateUserInputSchema } from './adminOps.schemas.js';
+import { adminOpsService } from './adminOps.service.js';
 import {
   accessChangeSchema,
   adminPasswordResetSchema,
@@ -138,11 +141,14 @@ export function createAdminRouter() {
 
   router.post('/users/:userId/disable', requireCsrf, requireCompanyPermission('identity.users.manage'), async (request, response) => {
     const { userId } = userIdParamsSchema.parse(request.params);
-    const input = accessChangeSchema.parse(request.body);
-    const user = await adminService.disableUser(
-      getPrincipal(request), userId, input.rowVersion, input.reason, getRequestId(request),
+    const input = deactivateUserInputSchema.parse(request.body);
+    const result = await adminOpsService.deactivateEmployeeWithHandover(
+      getPrincipal(request), userId, input, getRequestId(request),
     );
-    sendData(request, response, { user: employeeDto(user) });
+    sendData(request, response, {
+      user: employeeDto(result.user),
+      reassignedCount: result.reassignedCount,
+    });
   });
 
   router.post('/users/:userId/enable', requireCsrf, requireCompanyPermission('identity.users.manage'), async (request, response) => {
@@ -195,6 +201,8 @@ export function createAdminRouter() {
     const user = await adminService.returnFromLeave(getPrincipal(request), id, input, getRequestId(request));
     sendData(request, response, { user: employeeDto(user) });
   });
+
+  registerAdminOpsRoutes(router);
 
   return router;
 }

@@ -509,7 +509,7 @@ export class QuotationService {
   }
 
   private renderPdf(revision: RevisionRow, quotationNumber: string, lines: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listLines']>>, preview = false) {
-    return renderDemoQuotationPdf(this.document(revision, quotationNumber, lines, preview));
+    return renderDemoQuotationPdf(this.document(revision, quotationNumber, lines, preview), revision.companyId);
   }
 
   async previewPdf(principal: AuthenticatedPrincipal, jobId: string, revisionId: string) {

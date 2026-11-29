@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import {
   Building2,
   FileUp,
+  GitMerge,
   Loader2,
   Plus,
   ShieldCheck,
@@ -60,6 +61,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { CrmImportDialog } from "@/features/crm/CrmImportDialog";
+import { CustomerMergeDialog } from "@/features/crm/CustomerMergeDialog";
 import { cn } from "@/lib/utils";
 
 const schema = z
@@ -123,10 +125,14 @@ type Fields = z.infer<typeof schema>;
 export function CustomersPage() {
   const { user } = useOutletContext<{ user: CurrentUser }>();
   const canManage = user.permissions.includes("crm.customer_master.manage");
+  const canMerge =
+    user.permissions.includes("system.access.all") ||
+    user.permissions.includes("crm.customer.merge");
 
   const [searchParams, setSearchParams] = useSearchParams();
   const [showCreate, setShowCreate] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [showMerge, setShowMerge] = useState(false);
   const [duplicates, setDuplicates] = useState<DuplicateHint[]>([]);
 
   const search = searchParams.get("search") ?? "";
@@ -307,31 +313,47 @@ export function CustomersPage() {
           </p>
         </div>
 
-        {canManage && (
+        {(canManage || canMerge) && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              onClick={() => setShowImport(true)}
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 text-xs"
-            >
-              <FileUp className="size-3.5 mr-1" />
-              Import
-            </Button>
-            <Button
-              onClick={() => {
-                setDuplicates([]);
-                form.reset();
-                setShowCreate(true);
-              }}
-              type="button"
-              size="sm"
-              className="h-8 text-xs"
-            >
-              <Plus className="size-3.5 mr-1" />
-              Add Customer
-            </Button>
+            {canMerge && (
+              <Button
+                onClick={() => setShowMerge(true)}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs"
+              >
+                <GitMerge className="size-3.5 mr-1" />
+                Merge Duplicate
+              </Button>
+            )}
+            {canManage && (
+              <>
+                <Button
+                  onClick={() => setShowImport(true)}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 text-xs"
+                >
+                  <FileUp className="size-3.5 mr-1" />
+                  Import
+                </Button>
+                <Button
+                  onClick={() => {
+                    setDuplicates([]);
+                    form.reset();
+                    setShowCreate(true);
+                  }}
+                  type="button"
+                  size="sm"
+                  className="h-8 text-xs"
+                >
+                  <Plus className="size-3.5 mr-1" />
+                  Add Customer
+                </Button>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -861,6 +883,7 @@ export function CustomersPage() {
         open={showImport}
         type="customers"
       />
+      <CustomerMergeDialog open={showMerge} onOpenChange={setShowMerge} />
     </main>
   );
 }

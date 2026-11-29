@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useOutletContext, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   ArrowLeft,
+  BriefcaseBusiness,
   Building2,
   Mail,
   MapPin,
@@ -20,7 +21,9 @@ import {
 } from "lucide-react";
 
 import { addCustomerContact, addCustomerSite, customerQuery } from "@/api/crm";
+import type { CurrentUser } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
+import { CustomerOpportunityDialog } from "@/features/crm/CustomerOpportunityDialog";
 import { StatusBadge } from "@/components/data-table/StatusBadge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -53,11 +56,19 @@ import { cn } from "@/lib/utils";
 
 export function CustomerDetailPage() {
   const { id } = useParams();
+  const { user } = useOutletContext<{ user: CurrentUser }>();
   const customer = useQuery(customerQuery(id));
   const queryClient = useQueryClient();
 
   const [panel, setPanel] = useState<"contact" | "site">();
+  const [showOpportunityDialog, setShowOpportunityDialog] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const canCreateOpportunity =
+    user.permissions.includes("system.access.all") ||
+    user.permissions.includes("crm.lead.qualify");
+  const canAuthorizeDesign =
+    user.permissions.includes("system.access.all") ||
+    user.permissions.includes("crm.lead.authorize_design");
 
   const mutation = useMutation({
     mutationFn: async (form: FormData) => {
@@ -187,6 +198,12 @@ export function CustomerDetailPage() {
                 : "No separate legal registration recorded"}
             </p>
           </div>
+          {canCreateOpportunity && data.status === "active" && (
+            <Button size="sm" onClick={() => setShowOpportunityDialog(true)}>
+              <BriefcaseBusiness className="mr-1.5 size-3.5" />
+              New Opportunity
+            </Button>
+          )}
         </div>
 
         {/* Section 1: Billing & Tax Profile */}
@@ -622,6 +639,13 @@ export function CustomerDetailPage() {
             )}
           </DialogContent>
         </Dialog>
+
+        <CustomerOpportunityDialog
+          customer={data}
+          open={showOpportunityDialog}
+          onOpenChange={setShowOpportunityDialog}
+          canAuthorizeDesign={canAuthorizeDesign}
+        />
       </main>
     </TooltipProvider>
   );

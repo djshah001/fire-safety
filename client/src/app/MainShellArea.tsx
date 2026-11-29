@@ -46,6 +46,11 @@ const routeLabels: Record<string, string> = {
   admin: "Administration",
   employees: "Employees",
   roles: "Roles & Permissions",
+  branches: "Branches",
+  "audit-logs": "Audit Logs",
+  jobs: "Background Jobs",
+  "company-settings": "Company & PDF Settings",
+  approvals: "Approvals Inbox",
   notifications: "Notifications",
   account: "Account",
 };
