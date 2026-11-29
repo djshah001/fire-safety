@@ -138,6 +138,7 @@ Implemented Vendor Price Inquiry subsystem (2026-11-03): enables purchasing staf
 | Execution later | project_tasks, milestones, daily_reports, report_revisions, material_consumption_links, delays, variations, expenses |
 | Quality later | checklist_templates, inspections, test_reports, punch_items, handover_requirements, handover_evidence |
 | Finance (implemented P9, 2026-11-29, migration `0036_last_lake.sql`) | invoices, invoice_lines, credit_notes, receipts, receipt_allocations, vendor_bills, vendor_bill_lines, vendor_payments, accounting_export_runs (Tally remains accounting ledger; no standalone GL) |
+| AMC & Service (implemented P10, 2026-11-29, migration `0037_condemned_nico_minoru.sql`) | amc_contracts, amc_installed_assets, amc_billing_schedules, amc_visits, amc_service_tickets, amc_spare_consumptions (connects to inventory stock_ledger_entries `amc_spare_issue`, Finance invoices, CRM renewal leads & daily worker alerts) |
 
 Pilot project creation has nullable customer order/accepted quotation. A required immutable design baseline references exact customer-approved package/BOQ. Commercial baseline is recorded independently when accepted later. A design authorization date, actual start date and commercial acceptance date are separate fields.
 

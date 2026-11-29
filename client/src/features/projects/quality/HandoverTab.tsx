@@ -18,7 +18,9 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
+import { currentUserQuery } from '@/api/auth';
 import { getApiErrorMessage } from '@/api/client';
+import { CreateAmcFromProjectDialog } from '@/features/amc/CreateAmcFromProjectDialog';
 import {
   certifyOperationalCompletion,
   closureReadinessQueryOptions,
@@ -166,6 +168,10 @@ function StatutoryDocCard({
 
 export function HandoverTab({ projectId }: { projectId: string }) {
   const queryClient = useQueryClient();
+  const userQuery = useQuery(currentUserQuery);
+  const canCreateAmc =
+    userQuery.data?.permissions.includes('system.access.all') ||
+    userQuery.data?.permissions.includes('amc.contract.manage');
 
   // Dialogs
   const [isClearanceOpen, setIsClearanceOpen] = useState(false);
@@ -173,6 +179,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
   const [isCompDocOpen, setIsCompDocOpen] = useState(false);
   const [isCertifyOpen, setIsCertifyOpen] = useState(false);
   const [isCommercialOpen, setIsCommercialOpen] = useState(false);
+  const [isCreateAmcOpen, setIsCreateAmcOpen] = useState(false);
 
   // Clearance form
   const [clrNum, setClrNum] = useState('');
@@ -477,7 +484,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
               </CardDescription>
             </div>
 
-            {!isOperationallyComplete && (
+            {!isOperationallyComplete ? (
               <Button
                 size="sm"
                 className="h-8 gap-1.5 text-xs"
@@ -490,6 +497,18 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                 <ShieldCheck className="size-4" />
                 Certify Operational Completion
               </Button>
+            ) : (
+              canCreateAmc && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-8 gap-1.5 text-xs"
+                  onClick={() => setIsCreateAmcOpen(true)}
+                >
+                  <ShieldCheck className="size-4 text-primary" />
+                  Create AMC Contract
+                </Button>
+              )
             )}
           </div>
         </CardHeader>
@@ -1439,6 +1458,13 @@ export function HandoverTab({ projectId }: { projectId: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <CreateAmcFromProjectDialog
+        projectId={projectId}
+        projectNumber="Project"
+        open={isCreateAmcOpen}
+        onOpenChange={setIsCreateAmcOpen}
+      />
     </motion.div>
   );
 }

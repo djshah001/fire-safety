@@ -30,6 +30,8 @@ import {
   ShoppingCart,
   Search,
   Wallet,
+  Wrench,
+  CalendarCheck2,
   X,
 } from "lucide-react";
 import type { CSSProperties } from "react";
@@ -109,6 +111,9 @@ const pageTitles: Record<string, string> = {
   "/finance/receipts": "Cash & non-cash receipts",
   "/finance/vendor-bills": "Vendor bills (3-way match)",
   "/finance/tally-exports": "Tally accounting exports",
+  "/amc/contracts": "AMC Contracts",
+  "/amc/visits": "PM Visits",
+  "/amc/tickets": "Breakdown Tickets",
 };
 
 function initials(name: string) {
@@ -572,6 +577,32 @@ export function AppShell({ user }: { user: CurrentUser }) {
       visible: user.permissions.includes("finance.export.execute"),
     },
   ];
+  const amc: NavItem[] = [
+    {
+      to: "/amc/contracts",
+      label: "AMC Contracts",
+      icon: ShieldCheck,
+      visible:
+        user.permissions.includes("system.access.all") ||
+        user.permissions.includes("amc.contract.read"),
+    },
+    {
+      to: "/amc/visits",
+      label: "PM Visits",
+      icon: CalendarCheck2,
+      visible:
+        user.permissions.includes("system.access.all") ||
+        user.permissions.includes("amc.visit.read"),
+    },
+    {
+      to: "/amc/tickets",
+      label: "Breakdown Tickets",
+      icon: Wrench,
+      visible:
+        user.permissions.includes("system.access.all") ||
+        user.permissions.includes("amc.ticket.read"),
+    },
+  ];
 
   const overview: NavItem = {
     to: "/",
@@ -623,6 +654,7 @@ export function AppShell({ user }: { user: CurrentUser }) {
   const filteredEngineering = filterGroupItems(engineering);
   const filteredProcurement = filterGroupItems(procurement);
   const filteredFinance = filterGroupItems(finance);
+  const filteredAmc = filterGroupItems(amc);
   const filteredAdmin = filterGroupItems(admin);
 
   const totalVisibleMatches =
@@ -635,6 +667,7 @@ export function AppShell({ user }: { user: CurrentUser }) {
     filteredEngineering.length +
     filteredProcurement.length +
     filteredFinance.length +
+    filteredAmc.length +
     filteredAdmin.length;
 
   const _pageTitle = currentPageTitle(location.pathname);
@@ -780,6 +813,16 @@ export function AppShell({ user }: { user: CurrentUser }) {
                       label="Finance & Tally"
                       icon={IndianRupee}
                       items={filteredFinance}
+                      openByDefault
+                      isSearching={isSearching}
+                    />
+                  )}
+
+                  {filteredAmc.length > 0 && (
+                    <NavigationGroup
+                      label="AMC & Service"
+                      icon={Wrench}
+                      items={filteredAmc}
                       openByDefault
                       isSearching={isSearching}
                     />

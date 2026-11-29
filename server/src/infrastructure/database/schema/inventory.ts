@@ -86,6 +86,7 @@ export const stockLedgerSourceTypeEnum = pgEnum('stock_ledger_source_type', [
   'site_return_in',
   'site_consumption',
   'site_consumption_reversal',
+  'amc_spare_issue',
 ]);
 
 export const replenishmentRequestStatusEnum = pgEnum('replenishment_request_status', [

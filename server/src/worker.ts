@@ -10,6 +10,7 @@ import {
   createWorkerId,
   processOneOutboxJob,
 } from "./infrastructure/jobs/outboxWorker.js";
+import { processAmcScheduledAlerts } from "./modules/amc/amc.repository.js";
 import { processNocExpiryAlerts } from "./modules/quality/quality.repository.js";
 
 const workerId = createWorkerId();
@@ -18,6 +19,23 @@ let stopping = false;
 let inFlightJob: Promise<boolean> | null = null;
 const NOC_SCAN_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 let lastNocScanAt = 0;
+let lastAmcDailyScanDay = "";
+
+function getKolkataDateAndHour(now: Date): { dayKey: string; hour: number } {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    hour12: false,
+  }).formatToParts(now);
+  const byType = new Map(parts.map((p) => [p.type, p.value]));
+  return {
+    dayKey: `${byType.get("year")}-${byType.get("month")}-${byType.get("day")}`,
+    hour: Number(byType.get("hour") ?? "0"),
+  };
+}
 
 async function sleepOrAbort(ms: number) {
   try {
@@ -36,14 +54,31 @@ async function run() {
 
   while (!stopping) {
     try {
-      const nowMs = Date.now();
+      const nowDate = new Date();
+      const nowMs = nowDate.getTime();
       if (nowMs - lastNocScanAt >= NOC_SCAN_INTERVAL_MS) {
         lastNocScanAt = nowMs;
-        const alertCount = await processNocExpiryAlerts(db as never);
+        const alertCount = await processNocExpiryAlerts(db as never, nowDate);
         if (alertCount > 0) {
           logger.info(
             { workerId, alertCount },
             "Processed Fire Dept NOC expiry alerts",
+          );
+        }
+      }
+
+      const kolkataNow = getKolkataDateAndHour(nowDate);
+      if (kolkataNow.dayKey !== lastAmcDailyScanDay && kolkataNow.hour >= 8) {
+        lastAmcDailyScanDay = kolkataNow.dayKey;
+        const amcResult = await processAmcScheduledAlerts(db as never, nowDate);
+        if (
+          amcResult.billingReadyCount > 0 ||
+          amcResult.expiryAlerts > 0 ||
+          amcResult.refillAlerts > 0
+        ) {
+          logger.info(
+            { workerId, ...amcResult },
+            "Processed daily AMC billing, expiry, and refill alerts",
           );
         }
       }

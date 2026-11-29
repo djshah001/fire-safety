@@ -36,10 +36,13 @@ export function hasCompanyFinanceVisibility(principal: AuthenticatedPrincipal): 
 export async function assertFinanceProjectScope(
   repo: FinanceRepository,
   principal: AuthenticatedPrincipal,
-  projectId: string,
+  projectId: string | null | undefined,
   executor?: TxOrDb,
 ) {
   if (hasCompanyFinanceVisibility(principal)) return;
+  if (!projectId) {
+    throw new ForbiddenError('Forbidden: you do not have assigned finance scope for this record.');
+  }
   const isMember = await repo.checkProjectMembership(
     principal.companyId,
     principal.userId,

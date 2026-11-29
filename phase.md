@@ -44,7 +44,7 @@ The original blueprint's full ERP milestone is replaced by this narrower pilot. 
 | P7    | Execution, daily reports, delays and variations                        |                        5–8 | Later    | Complete locally 2026-11-11; Migration 0027, milestones, tasks, DPR, delays, variations, expenses     |
 | P8    | Quality, mandatory handover and closure                                |                        4–7 | Later    | Complete locally 2026-11-23; Migration 0028, inspections, test reports, punch list, 3 statutory documents, operational completion gate and independent commercial closure pass all unit tests and builds |
 | P9    | Commercial operations and validated accounting path                    | Scope after finance review | Later    | Complete locally (2026-11-29); Migration `0036_last_lake.sql`, invoices, credit notes, cash/non-cash receipts, 3-way vendor match, Project P&L, Tally export bridge & P8 closure hook |
-| P10   | Optional AMC/service and further integrations                          |            Scope on demand | Optional | Not committed                                                                                           |
+| P10   | AMC Contracts, Installed Assets, PM Visits & Breakdown Tickets         |            Scope on demand | Optional | Complete locally (2026-11-29); Migration `0037_condemned_nico_minoru.sql`, comprehensive/non-comprehensive AMCs, PM schedule & PDF reports, breakdown tickets, stock spares, Finance/CRM hooks & daily worker alerts |
 
 P1–P5 nominal estimate is 21–34 focused days, excluding P0, feedback delays and reserve. These are provisional estimates with no source-code review, not verified completion capacity. Confirm exact launch date and available time, then reduce optional pilot features or revise target if required.
 
@@ -174,9 +174,9 @@ Decide explicitly between validated integration/export to Tally and an independe
 
 Exit: reconcile one project and accounting export with company accountant; partial/advance/overpayment/retention handling is defined, duplicate issue/allocation prevented and historical financial output immutable. No production posting under unknown statutory rules.
 
-## 13. P10 — Optional expansion
+## 13. P10 — AMC Contracts, Installed Assets, PM Visits & Breakdown Tickets
 
-AMC, installed assets/warranties, maintenance visits, external portals, richer analytics and mobile/offline may be separately approved after the core has been used. HR/payroll remains outside current scope. Do not prebuild these while pilot modules are unfinished.
+Status: **Complete locally (2026-11-29; Migration `0037_condemned_nico_minoru.sql`).** Implemented post-handover Project-to-AMC conversion (`POST /api/v1/amc/contracts/from-project/:projectId`) and standalone AMC creation (`amc_contracts`, `amc_installed_assets`, `amc_billing_schedules`, `amc_visits`, `amc_service_tickets`, `amc_spare_consumptions`), comprehensive vs. non-comprehensive spare billing classification, exact `decimal.js` visit/installment generation on activation, technician visit execution with checklist/site photo uploads (`PDF`/`JPG`/`PNG` <= 20 MiB), non-self-verification enforcement (`system_admin` audited override), Puppeteer AMC Service Report PDF generation (`amcReport.pdf.ts` with SHA-256 checksums), atomic main warehouse spare deduction (`amc_spare_issue` + low-stock threshold checks), Phase 9 billing schedule invoicing (`POST /api/v1/finance/invoices/from-amc-schedule/:scheduleId`), AMC renewal & CRM renewal-lead loopback (`renew`, `create-renewal-lead`), and daily `Asia/Kolkata` worker alerts (`processAmcScheduledAlerts` for due billing, 60d/30d expiry, and 30d refill/hydro-test alerts). HR/payroll, external portals, and native/offline mobile remain outside scope.
 
 ## 14. Deadline control and phase handoff
 

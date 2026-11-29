@@ -88,6 +88,10 @@ const FinanceInvoicesPage = lazy(() => import('@/features/finance/FinanceInvoice
 const FinanceReceiptsPage = lazy(() => import('@/features/finance/FinanceReceiptsPage').then((module) => ({ default: module.FinanceReceiptsPage })));
 const FinanceVendorBillsPage = lazy(() => import('@/features/finance/FinanceVendorBillsPage').then((module) => ({ default: module.FinanceVendorBillsPage })));
 const TallyExportPage = lazy(() => import('@/features/finance/TallyExportPage').then((module) => ({ default: module.TallyExportPage })));
+const AmcContractsPage = lazy(() => import('@/features/amc/AmcContractsPage').then((module) => ({ default: module.AmcContractsPage })));
+const AmcContractWorkspacePage = lazy(() => import('@/features/amc/AmcContractWorkspacePage').then((module) => ({ default: module.AmcContractWorkspacePage })));
+const AmcVisitsPage = lazy(() => import('@/features/amc/AmcVisitsPage').then((module) => ({ default: module.AmcVisitsPage })));
+const AmcTicketsPage = lazy(() => import('@/features/amc/AmcTicketsPage').then((module) => ({ default: module.AmcTicketsPage })));
 const PublicVendorRegistrationPage = lazy(() => import('@/features/masters/PublicVendorRegistrationPage').then((module) => ({ default: module.PublicVendorRegistrationPage })));
 const PublicPriceSubmissionPage = lazy(() => import('@/features/procurement/PublicPriceSubmissionPage').then((module) => ({ default: module.PublicPriceSubmissionPage })));
 
@@ -158,6 +162,10 @@ const router = createBrowserRouter([
           { path: "/finance/receipts", element: <FinanceReceiptsPage /> },
           { path: "/finance/vendor-bills", element: <FinanceVendorBillsPage /> },
           { path: "/finance/tally-exports", element: <TallyExportPage /> },
+          { path: "/amc/contracts", element: <AmcContractsPage /> },
+          { path: "/amc/contracts/:contractId", element: <AmcContractWorkspacePage /> },
+          { path: "/amc/visits", element: <AmcVisitsPage /> },
+          { path: "/amc/tickets", element: <AmcTicketsPage /> },
         ],
       },
       { path: "*", element: <NotFoundPage /> },

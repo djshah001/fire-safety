@@ -65,6 +65,11 @@ export const createInvoiceFromMilestoneSchema = z.object({
   notes: z.string().trim().max(2000).optional().nullable(),
 });
 
+export const createInvoiceFromAmcScheduleSchema = createInvoiceFromMilestoneSchema.extend({
+  includeUnbilledSpares: z.boolean().default(true),
+  spareIds: z.array(z.string().uuid()).optional(),
+});
+
 export const versionGuardSchema = z.object({
   expectedVersion: z.number().int().positive().optional(),
 });

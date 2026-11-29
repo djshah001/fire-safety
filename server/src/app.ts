@@ -27,6 +27,7 @@ import { createInventoryRouter } from './modules/inventory/inventory.routes.js';
 import { createExecutionRouter } from './modules/execution/execution.routes.js';
 import { createQualityRouter } from './modules/quality/quality.routes.js';
 import { createFinanceRouter } from './modules/finance/finance.routes.js';
+import { createAmcRouter } from './modules/amc/amc.routes.js';
 
 export type AppDependencies = {
   checkReadiness?: ReadinessCheck;
@@ -75,6 +76,7 @@ export function createApp(dependencies: AppDependencies = {}) {
   app.use('/api/v1/execution', createExecutionRouter());
   app.use('/api/v1/quality', createQualityRouter());
   app.use('/api/v1/finance', createFinanceRouter());
+  app.use('/api/v1/amc', createAmcRouter());
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -13,6 +13,9 @@ import {
 import { db, type DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
   accountingExportRuns,
+  amcBillingSchedules,
+  amcContracts,
+  amcSpareConsumptions,
   auditEvents,
   companies,
   creditNotes,
@@ -40,6 +43,7 @@ import {
   stockLedgerEntries,
   stockLocations,
   supplierReturns,
+  units,
   users,
   vendorBillLines,
   vendorBills,
@@ -178,6 +182,130 @@ export class FinanceRepository {
     return row ?? null;
   }
 
+  async findAmcScheduleForBilling(
+    companyId: string,
+    scheduleId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    const [row] = await executor
+      .select({
+        schedule: amcBillingSchedules,
+        amcNumber: amcContracts.amcNumber,
+        contractType: amcContracts.contractType,
+        contractStatus: amcContracts.status,
+        customerId: amcContracts.customerId,
+        siteId: amcContracts.siteId,
+        sourceProjectId: amcContracts.sourceProjectId,
+        currency: amcContracts.currency,
+        companyName: companies.name,
+        customerDisplayName: customers.displayName,
+        customerLegalName: customers.legalName,
+        customerGstin: customers.gstin,
+        customerBillingAddress: sql<string>`concat_ws(', ', ${sites.addressLine1}, ${sites.city}, ${sites.state})`,
+      })
+      .from(amcBillingSchedules)
+      .innerJoin(amcContracts, eq(amcContracts.id, amcBillingSchedules.amcContractId))
+      .innerJoin(companies, eq(companies.id, amcContracts.companyId))
+      .innerJoin(customers, eq(customers.id, amcContracts.customerId))
+      .innerJoin(sites, eq(sites.id, amcContracts.siteId))
+      .where(
+        and(
+          eq(amcBillingSchedules.companyId, companyId),
+          eq(amcBillingSchedules.id, scheduleId),
+        ),
+      )
+      .limit(1);
+    return row ?? null;
+  }
+
+  async listUnbilledAmcSparesForInvoice(
+    companyId: string,
+    amcContractId: string,
+    spareIds?: string[],
+    executor: TxOrDb = this.database,
+  ) {
+    const filters: any[] = [
+      eq(amcSpareConsumptions.companyId, companyId),
+      eq(amcSpareConsumptions.amcContractId, amcContractId),
+      eq(amcSpareConsumptions.isBillable, true),
+      eq(amcSpareConsumptions.billingStatus, 'ready_for_invoicing'),
+      sql`${amcSpareConsumptions.linkedInvoiceId} is null`,
+    ];
+    if (spareIds && spareIds.length > 0) {
+      filters.push(inArray(amcSpareConsumptions.id, spareIds));
+    }
+    return executor
+      .select({
+        id: amcSpareConsumptions.id,
+        itemCode: items.code,
+        itemName: items.name,
+        unitSymbol: units.symbol,
+        quantity: amcSpareConsumptions.quantity,
+        unitRate: amcSpareConsumptions.unitRate,
+      })
+      .from(amcSpareConsumptions)
+      .innerJoin(items, eq(items.id, amcSpareConsumptions.itemId))
+      .innerJoin(units, eq(units.id, items.unitId))
+      .where(and(...filters))
+      .orderBy(asc(amcSpareConsumptions.createdAt));
+  }
+
+  async linkAmcBillingDraftToInvoice(
+    companyId: string,
+    scheduleId: string,
+    spareIds: string[],
+    invoiceId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    await executor
+      .update(amcBillingSchedules)
+      .set({ linkedInvoiceId: invoiceId, updatedAt: new Date() })
+      .where(
+        and(
+          eq(amcBillingSchedules.companyId, companyId),
+          eq(amcBillingSchedules.id, scheduleId),
+        ),
+      );
+    if (spareIds.length > 0) {
+      await executor
+        .update(amcSpareConsumptions)
+        .set({ linkedInvoiceId: invoiceId })
+        .where(
+          and(
+            eq(amcSpareConsumptions.companyId, companyId),
+            inArray(amcSpareConsumptions.id, spareIds),
+          ),
+        );
+    }
+  }
+
+  async markAmcBillingInvoiced(
+    companyId: string,
+    invoiceId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    await Promise.all([
+      executor
+        .update(amcBillingSchedules)
+        .set({ billingStatus: 'invoiced', updatedAt: new Date() })
+        .where(
+          and(
+            eq(amcBillingSchedules.companyId, companyId),
+            eq(amcBillingSchedules.linkedInvoiceId, invoiceId),
+          ),
+        ),
+      executor
+        .update(amcSpareConsumptions)
+        .set({ billingStatus: 'invoiced' })
+        .where(
+          and(
+            eq(amcSpareConsumptions.companyId, companyId),
+            eq(amcSpareConsumptions.linkedInvoiceId, invoiceId),
+          ),
+        ),
+    ]);
+  }
+
   // --- Invoices & Credit Notes ---
 
   async listInvoices(
@@ -234,8 +362,8 @@ export class FinanceRepository {
           id: invoices.id,
           invoiceNumber: invoices.invoiceNumber,
           projectId: invoices.projectId,
-          projectNumber: projects.projectNumber,
-          projectTitle: projects.title,
+          projectNumber: sql<string>`coalesce(${projects.projectNumber}, ${amcContracts.amcNumber}, 'AMC')`,
+          projectTitle: sql<string>`coalesce(${projects.title}, concat('AMC · ', ${amcContracts.amcNumber}))`,
           customerId: invoices.customerId,
           customerName: customers.displayName,
           milestoneId: invoices.milestoneId,
@@ -261,7 +389,8 @@ export class FinanceRepository {
           createdAt: invoices.createdAt,
         })
         .from(invoices)
-        .innerJoin(projects, eq(projects.id, invoices.projectId))
+        .leftJoin(projects, eq(projects.id, invoices.projectId))
+        .leftJoin(amcContracts, eq(amcContracts.id, invoices.amcContractId))
         .innerJoin(customers, eq(customers.id, invoices.customerId))
         .leftJoin(projectMilestones, eq(projectMilestones.id, invoices.milestoneId));
 
@@ -270,7 +399,8 @@ export class FinanceRepository {
       executor
         .select({ value: count() })
         .from(invoices)
-        .innerJoin(projects, eq(projects.id, invoices.projectId))
+        .leftJoin(projects, eq(projects.id, invoices.projectId))
+        .leftJoin(amcContracts, eq(amcContracts.id, invoices.amcContractId))
         .innerJoin(customers, eq(customers.id, invoices.customerId))
         .where(where),
     ]);
@@ -297,8 +427,8 @@ export class FinanceRepository {
     const [header] = await executor
       .select({
         invoice: invoices,
-        projectNumber: projects.projectNumber,
-        projectTitle: projects.title,
+        projectNumber: sql<string>`coalesce(${projects.projectNumber}, ${amcContracts.amcNumber}, 'AMC')`,
+        projectTitle: sql<string>`coalesce(${projects.title}, concat('AMC · ', ${amcContracts.amcNumber}))`,
         customerDisplayName: customers.displayName,
         customerLegalName: customers.legalName,
         customerGstin: customers.gstin,
@@ -309,9 +439,10 @@ export class FinanceRepository {
         createdByName: users.name,
       })
       .from(invoices)
-      .innerJoin(projects, eq(projects.id, invoices.projectId))
+      .leftJoin(projects, eq(projects.id, invoices.projectId))
+      .leftJoin(amcContracts, eq(amcContracts.id, invoices.amcContractId))
       .innerJoin(customers, eq(customers.id, invoices.customerId))
-      .innerJoin(sites, eq(sites.id, projects.siteId))
+      .leftJoin(sites, eq(sites.id, sql`coalesce(${projects.siteId}, ${amcContracts.siteId})`))
       .innerJoin(companies, eq(companies.id, invoices.companyId))
       .innerJoin(users, eq(users.id, invoices.createdByUserId))
       .leftJoin(projectMilestones, eq(projectMilestones.id, invoices.milestoneId))
@@ -506,8 +637,8 @@ export class FinanceRepository {
           id: receipts.id,
           receiptNumber: receipts.receiptNumber,
           projectId: receipts.projectId,
-          projectNumber: projects.projectNumber,
-          projectTitle: projects.title,
+          projectNumber: sql<string>`coalesce(${projects.projectNumber}, ${amcContracts.amcNumber}, 'AMC')`,
+          projectTitle: sql<string>`coalesce(${projects.title}, concat('AMC · ', ${amcContracts.amcNumber}))`,
           customerId: receipts.customerId,
           customerName: customers.displayName,
           paymentMethod: receipts.paymentMethod,
@@ -528,7 +659,8 @@ export class FinanceRepository {
           createdAt: receipts.createdAt,
         })
         .from(receipts)
-        .innerJoin(projects, eq(projects.id, receipts.projectId))
+        .leftJoin(projects, eq(projects.id, receipts.projectId))
+        .leftJoin(amcContracts, eq(amcContracts.id, receipts.amcContractId))
         .innerJoin(customers, eq(customers.id, receipts.customerId));
 
     const [itemsList, totals] = await Promise.all([
@@ -536,7 +668,8 @@ export class FinanceRepository {
       executor
         .select({ value: count() })
         .from(receipts)
-        .innerJoin(projects, eq(projects.id, receipts.projectId))
+        .leftJoin(projects, eq(projects.id, receipts.projectId))
+        .leftJoin(amcContracts, eq(amcContracts.id, receipts.amcContractId))
         .innerJoin(customers, eq(customers.id, receipts.customerId))
         .where(where),
     ]);
@@ -1072,7 +1205,7 @@ export class FinanceRepository {
           invoiceNumber: invoices.invoiceNumber,
           invoiceDate: invoices.invoiceDate,
           dueDate: invoices.dueDate,
-          projectNumber: projects.projectNumber,
+          projectNumber: sql<string>`coalesce(${projects.projectNumber}, ${amcContracts.amcNumber}, 'AMC')`,
           customerName: customers.displayName,
           customerLegalName: customers.legalName,
           customerGstin: customers.gstin,
@@ -1086,7 +1219,8 @@ export class FinanceRepository {
           status: invoices.status,
         })
         .from(invoices)
-        .innerJoin(projects, eq(projects.id, invoices.projectId))
+        .leftJoin(projects, eq(projects.id, invoices.projectId))
+        .leftJoin(amcContracts, eq(amcContracts.id, invoices.amcContractId))
         .innerJoin(customers, eq(customers.id, invoices.customerId))
         .where(
           and(
@@ -1102,7 +1236,7 @@ export class FinanceRepository {
           creditNoteNumber: creditNotes.creditNoteNumber,
           creditDate: creditNotes.creditDate,
           invoiceNumber: invoices.invoiceNumber,
-          projectNumber: projects.projectNumber,
+          projectNumber: sql<string>`coalesce(${projects.projectNumber}, ${amcContracts.amcNumber}, 'AMC')`,
           customerName: customers.displayName,
           reason: creditNotes.reason,
           subtotal: creditNotes.subtotal,
@@ -1111,7 +1245,8 @@ export class FinanceRepository {
         })
         .from(creditNotes)
         .innerJoin(invoices, eq(invoices.id, creditNotes.invoiceId))
-        .innerJoin(projects, eq(projects.id, creditNotes.projectId))
+        .leftJoin(projects, eq(projects.id, creditNotes.projectId))
+        .leftJoin(amcContracts, eq(amcContracts.id, creditNotes.amcContractId))
         .innerJoin(customers, eq(customers.id, creditNotes.customerId))
         .where(
           and(
@@ -1126,7 +1261,7 @@ export class FinanceRepository {
         .select({
           receiptNumber: receipts.receiptNumber,
           receiptDate: receipts.receiptDate,
-          projectNumber: projects.projectNumber,
+          projectNumber: sql<string>`coalesce(${projects.projectNumber}, ${amcContracts.amcNumber}, 'AMC')`,
           customerName: customers.displayName,
           paymentMethod: receipts.paymentMethod,
           paymentBucket: receipts.paymentBucket,
@@ -1136,7 +1271,8 @@ export class FinanceRepository {
           referenceNumber: receipts.referenceNumber,
         })
         .from(receipts)
-        .innerJoin(projects, eq(projects.id, receipts.projectId))
+        .leftJoin(projects, eq(projects.id, receipts.projectId))
+        .leftJoin(amcContracts, eq(amcContracts.id, receipts.amcContractId))
         .innerJoin(customers, eq(customers.id, receipts.customerId))
         .where(
           and(

@@ -141,6 +141,14 @@ export const permissionCatalog = {
   "finance.vendor_bill.approve": "Approve vendor bills (including 3-way match variances) and verify vendor payments.",
   "finance.pnl.read": "View project profitability, margin, contract baseline, and cost rollups.",
   "finance.export.execute": "Generate and download accounting exports for Tally.",
+  "amc.contract.read": "View AMC contracts, installed site assets, and billing schedules.",
+  "amc.contract.manage": "Create, edit, activate, and renew AMC contracts and installed site assets.",
+  "amc.visit.read": "View scheduled and completed preventive maintenance (PM) visits.",
+  "amc.visit.execute": "Assign, execute, and complete preventive maintenance (PM) visits with checklists and photos.",
+  "amc.visit.verify": "Independently verify completed PM visits and generate signed AMC service report PDFs.",
+  "amc.ticket.read": "View AMC breakdown and reactive service tickets.",
+  "amc.ticket.manage": "Log, assign, resolve, and close AMC breakdown service tickets.",
+  "amc.spares.consume": "Consume warehouse spare parts on AMC PM visits or breakdown tickets.",
 } as const;
 
 export type PermissionCode = keyof typeof permissionCatalog;
@@ -315,6 +323,12 @@ export const siteEngineerPermissionCodes: PermissionCode[] = [
   "inventory.stock.read",
   "inventory.pod.verify",
   "inventory.site_return.create",
+  "amc.contract.read",
+  "amc.visit.read",
+  "amc.visit.execute",
+  "amc.ticket.read",
+  "amc.ticket.manage",
+  "amc.spares.consume",
 ];
 
 export const managementPermissionCodes: PermissionCode[] = [
@@ -339,6 +353,14 @@ export const managementPermissionCodes: PermissionCode[] = [
   "finance.vendor_bill.approve",
   "finance.pnl.read",
   "finance.export.execute",
+  "amc.contract.read",
+  "amc.contract.manage",
+  "amc.visit.read",
+  "amc.visit.execute",
+  "amc.visit.verify",
+  "amc.ticket.read",
+  "amc.ticket.manage",
+  "amc.spares.consume",
 ];
 export const accountantPermissionCodes: PermissionCode[] = [
   "crm.customer.read",
@@ -358,6 +380,9 @@ export const accountantPermissionCodes: PermissionCode[] = [
   "finance.vendor_bill.approve",
   "finance.pnl.read",
   "finance.export.execute",
+  "amc.contract.read",
+  "amc.visit.read",
+  "amc.ticket.read",
 ];
 export const projectManagerPermissionCodes: PermissionCode[] = [
   "project.read",
@@ -395,4 +420,12 @@ export const projectManagerPermissionCodes: PermissionCode[] = [
   "finance.receipt.read",
   "finance.vendor_bill.read",
   "finance.pnl.read",
+  "amc.contract.read",
+  "amc.contract.manage",
+  "amc.visit.read",
+  "amc.visit.execute",
+  "amc.visit.verify",
+  "amc.ticket.read",
+  "amc.ticket.manage",
+  "amc.spares.consume",
 ];

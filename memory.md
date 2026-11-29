@@ -1,5 +1,26 @@
 # Fire Safety — Decision and Status Memory
 
+## Phase 10: AMC Contracts, Installed Assets, Preventive Maintenance Visits & Breakdown Tickets — 2026-11-29
+
+- **Database Schema & Migration (`server/drizzle/0037_condemned_nico_minoru.sql`, `server/src/infrastructure/database/schema/amc.ts`)**:
+  - Note: Migrations `0034_lazy_squadron_supreme`, `0035_daily_captain_cross`, and `0036_last_lake` already existed in `_journal.json`, so Phase 10 generated clean migration `0037_condemned_nico_minoru.sql`.
+  - Added `amc_contracts` (`AMC-YYYY-XXXXX`, `comprehensive` | `non_comprehensive`), `amc_installed_assets` (`warranty_end_date`, `next_refill_or_hydrotest_date`, `refill_alert_sent_at`), `amc_billing_schedules`, `amc_visits` (`AMCV-YYYY-XXXXX`), `amc_service_tickets` (`TKT-YYYY-XXXXX`), and `amc_spare_consumptions`.
+  - Extended `stock_ledger_source_type` enum with `'amc_spare_issue'` (`inventory.ts`, `inventory.repository.ts`), and made `project_id` nullable with `amc_contract_id` on `invoices`, `credit_notes`, and `receipts` (`finance.ts`) so standalone AMCs invoice seamlessly through Phase 9.
+  - Added `amc.*` permissions (`amc.contract.read`, `amc.contract.manage`, `amc.visit.read`, `amc.visit.execute`, `amc.visit.verify`, `amc.ticket.read`, `amc.ticket.manage`, `amc.spares.consume`) mapped to `system_admin`, `management`, `project_manager`, `site_engineer` (execution/tickets/spares without self-verification), and `accountant` (`permissions.ts`, `0037_condemned_nico_minoru.sql`). Applied locally and verified (`db:check`: `Everything's fine 🐶🔥`).
+- **Backend AMC, Finance, CRM & Worker Integrations (`server/src/modules/amc/`, `server/src/infrastructure/documents/amcReport.*`, `server/src/modules/finance/`, `server/src/worker.ts`)**:
+  - Built `AmcRepository`, `amcScope.ts`, `AmcService` (standalone & `from-project/:projectId` equipment import from operational handover/quotation, exact `decimal.js` activation visits/installments, `renew`, and `create-renewal-lead` CRM loopback), `AmcVisitService` (checklist execution, Multer private photo uploads <= 20 MiB, non-admin anti-self-verification, Puppeteer `renderAmcServiceReportPdf` outside DB locks with SHA-256 checksums), `AmcTicketService` (breakdown lifecycle + `consumeSparePart` `FOR UPDATE` stock deduction calling `evaluateLowStockThresholds` and setting `isBillable` per contract type), and `/api/v1/amc` router (`app.ts`).
+  - Extended Finance (`POST /api/v1/finance/invoices/from-amc-schedule/:scheduleId` in `finance.routes.ts` / `invoice.service.ts` / `finance.repository.ts`) to invoice AMC billing schedules + unbilled `ready_for_invoicing` non-comprehensive spares and stamp `'invoiced'` + `linked_invoice_id` atomically on invoice issue.
+  - Added daily `Asia/Kolkata` (`>= 08:00`) worker job `processAmcScheduledAlerts` in `worker.ts` for due billing schedule notifications, 60d/30d AMC expiry alerts, and 30d asset refill/hydro-test due alerts.
+- **Frontend AMC UI (`client/src/features/amc/`, `client/src/api/amc.ts`, `AppShell.tsx`, `App.tsx`, `HandoverTab.tsx`)**:
+  - Built `AmcContractsPage.tsx`, `AmcContractWorkspacePage.tsx` (Assets, PM Visits Sheet + Checklist + Photos + Verify/PDF, Breakdown Tickets + Resolve/Spares Sheet, Billing & Spares invoicing), `AmcVisitsPage.tsx`, `AmcTicketsPage.tsx`, and `CreateAmcFromProjectDialog.tsx`.
+  - Added permission-gated **AMC & Service** sidebar group (`AppShell.tsx`), routes (`App.tsx`), and **"Create AMC Contract"** CTA on operationally complete projects (`HandoverTab.tsx`).
+- **Verification (2026-11-29)**:
+  - `npm --workspace @fire-safety/server run db:migrate` & `db:check`: Clean (`Everything's fine 🐶🔥`).
+  - `npm run typecheck --workspaces`: `0` errors across `@fire-safety/client` and `@fire-safety/server`.
+  - `npx oxlint server/src client/src/api/amc.ts client/src/features/amc/ client/src/app/App.tsx client/src/app/AppShell.tsx client/src/features/projects/quality/HandoverTab.tsx`: `0` warnings, `0` errors across 196 files (full `npm run lint --workspaces` had 32 pre-existing unused-import warnings in unrelated untouched CRM/Dashboard files and `0` errors).
+  - `npx --workspace @fire-safety/server vitest run --exclude src/app.test.ts`: 39/39 test files passed, 182/182 tests passed (including `amc.service.test.ts` 4/4, `finance.service.test.ts` 7/7, `qualityIntegration.test.ts` 5/5); `npx --workspace @fire-safety/server vitest run src/app.test.ts` (`BypassSandbox: true`): 1/1 file passed, 6/6 tests passed (total: 40/40 test files, 188/188 tests passing).
+  - `npm run build` (`@fire-safety/server` `tsc -p tsconfig.build.json` & `@fire-safety/client` `tsc -b && vite build`): Clean (`vite build` in `7.26s`).
+
 ## Phase 9: Commercial Operations, Cash/Non-Cash Receipts, 3-Way Matching, Project P&L & Tally Export — 2026-11-29
 
 - **Database Schema & Migration (`server/drizzle/0036_last_lake.sql`, `server/src/infrastructure/database/schema/finance.ts`)**:

@@ -1,14 +1,14 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FolderKanban, Loader2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { toast } from 'sonner';
-import { getApiErrorMessage } from '@/api/client';
-import { projectStartOptionsQuery, startProject } from '@/api/projects';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { FolderKanban, Loader2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { toast } from "sonner";
+import { getApiErrorMessage } from "@/api/client";
+import { projectStartOptionsQuery, startProject } from "@/api/projects";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -17,18 +17,20 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
-} from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select';
-import { Skeleton } from '@/components/ui/skeleton';
-import { Textarea } from '@/components/ui/textarea';
+} from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+import { SEMANTIC_BADGE_CLASSES } from "./projectBadgeStyles";
 
 function dateAfter(days: number) {
   const date = new Date();
@@ -46,11 +48,13 @@ export function StartProjectDialog({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [designRevisionId, setDesignRevisionId] = useState('');
-  const [boqRevisionId, setBoqRevisionId] = useState('none');
-  const [managerId, setManagerId] = useState('');
+  const [designRevisionId, setDesignRevisionId] = useState("");
+  const [boqRevisionId, setBoqRevisionId] = useState("none");
+  const [managerId, setManagerId] = useState("");
   const [members, setMembers] = useState<Set<string>>(new Set());
-  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [idempotencyKey, setIdempotencyKey] = useState(() =>
+    crypto.randomUUID(),
+  );
 
   const options = useQuery(projectStartOptionsQuery(jobId, open));
   const matchingBoqs = useMemo(
@@ -64,23 +68,23 @@ export function StartProjectDialog({
   const mutation = useMutation({
     mutationFn: async (form: FormData) =>
       startProject(jobId, {
-        title: String(form.get('title')),
+        title: String(form.get("title")),
         designRevisionId,
-        boqRevisionId: boqRevisionId === 'none' ? undefined : boqRevisionId,
+        boqRevisionId: boqRevisionId === "none" ? undefined : boqRevisionId,
         projectManagerUserId: managerId,
         memberUserIds: [...members].filter((id) => id !== managerId),
-        startDate: String(form.get('startDate')),
-        targetCompletionDate: String(form.get('targetCompletionDate')),
-        startReason: String(form.get('startReason')),
+        startDate: String(form.get("startDate")),
+        targetCompletionDate: String(form.get("targetCompletionDate")),
+        startReason: String(form.get("startReason")),
         idempotencyKey,
       }),
     async onSuccess(result) {
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['projects'] }),
-        queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+        queryClient.invalidateQueries({ queryKey: ["projects"] }),
+        queryClient.invalidateQueries({ queryKey: ["notifications"] }),
       ]);
       toast.success(
-        'Project started from the approved design and accepted quotation baseline.',
+        "Project started from the approved design and accepted quotation baseline.",
       );
       setOpen(false);
       navigate(`/projects/${result.project.id}`);
@@ -98,8 +102,8 @@ export function StartProjectDialog({
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
-        <Button>
-          <FolderKanban className="mr-1.5 size-4" />
+        <Button size="sm" className="h-8 text-xs">
+          <FolderKanban className="mr-1.5 size-3.5" />
           Start project
         </Button>
       </DialogTrigger>
@@ -148,7 +152,7 @@ export function StartProjectDialog({
             </Button>
           </div>
         ) : !options.data.context.siteId ||
-          options.data.context.siteStatus !== 'active' ? (
+          options.data.context.siteStatus !== "active" ? (
           <div className="flex-1 overflow-y-auto px-6 py-5">
             <Alert variant="destructive">
               <AlertTitle>Active site required</AlertTitle>
@@ -191,12 +195,12 @@ export function StartProjectDialog({
               <Alert className="border-emerald-500/30 bg-emerald-500/5 sm:col-span-2">
                 <AlertTitle className="text-xs font-semibold">
                   Accepted Quotation: R
-                  {options.data.acceptedQuotation.revisionNumber} ·{' '}
+                  {options.data.acceptedQuotation.revisionNumber} ·{" "}
                   {options.data.acceptedQuotation.title}
                 </AlertTitle>
                 <AlertDescription className="font-mono text-xs tabular-nums">
-                  {options.data.acceptedQuotation.currency}{' '}
-                  {options.data.acceptedQuotation.grandTotal} · Evidence:{' '}
+                  {options.data.acceptedQuotation.currency}{" "}
+                  {options.data.acceptedQuotation.grandTotal} · Evidence:{" "}
                   {options.data.acceptedQuotation.evidenceReference}
                 </AlertDescription>
               </Alert>
@@ -225,7 +229,7 @@ export function StartProjectDialog({
                   value={designRevisionId}
                   onValueChange={(value) => {
                     setDesignRevisionId(value);
-                    setBoqRevisionId('none');
+                    setBoqRevisionId("none");
                   }}
                 >
                   <SelectTrigger className="h-9 text-xs">
@@ -258,7 +262,11 @@ export function StartProjectDialog({
                       No BOQ linked at start
                     </SelectItem>
                     {matchingBoqs.map((boq) => (
-                      <SelectItem value={boq.id} key={boq.id} className="text-xs">
+                      <SelectItem
+                        value={boq.id}
+                        key={boq.id}
+                        className="text-xs"
+                      >
                         R{boq.revisionNumber} · {boq.title}
                       </SelectItem>
                     ))}
@@ -297,7 +305,7 @@ export function StartProjectDialog({
                         className="text-xs"
                       >
                         {member.name} · {member.email}
-                        {member.isOnLeave ? ' (On Leave)' : ''}
+                        {member.isOnLeave ? " (On Leave)" : ""}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -333,7 +341,10 @@ export function StartProjectDialog({
                             {member.isOnLeave && (
                               <Badge
                                 variant="outline"
-                                className="border-amber-500/20 bg-amber-500/10 px-1.5 py-0 text-[10px] text-amber-600 dark:text-amber-400"
+                                className={cn(
+                                  "px-1.5 py-0 text-[10px]",
+                                  SEMANTIC_BADGE_CLASSES.attention,
+                                )}
                               >
                                 On Leave
                               </Badge>
@@ -392,7 +403,7 @@ export function StartProjectDialog({
                 {mutation.isPending && (
                   <Loader2 className="mr-1.5 size-3.5 animate-spin" />
                 )}
-                {mutation.isPending ? 'Starting...' : 'Start project'}
+                {mutation.isPending ? "Starting..." : "Start project"}
               </Button>
             </DialogFooter>
           </form>
@@ -416,7 +427,7 @@ function Field({
       <Input
         id={name}
         name={name}
-        className={className ?? 'h-9 text-sm'}
+        className={className ?? "h-9 text-sm"}
         {...props}
       />
     </div>

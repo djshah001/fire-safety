@@ -15,6 +15,7 @@ import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { FinanceRepository } from './finance.repository.js';
 import {
   createCreditNoteSchema,
+  createInvoiceFromAmcScheduleSchema,
   createInvoiceFromMilestoneSchema,
   createInvoiceSchema,
   listInvoicesQuerySchema,
@@ -360,6 +361,199 @@ export class InvoiceService {
     );
   }
 
+  async createInvoiceFromAmcSchedule(
+    principal: AuthenticatedPrincipal,
+    scheduleId: string,
+    payload: unknown = {},
+    requestId = 'inv-amc-schedule',
+  ) {
+    assertFinancePermission(principal, 'finance.invoice.manage');
+    const parsed = createInvoiceFromAmcScheduleSchema.parse(payload ?? {});
+
+    const schedCtx = await this.repo.findAmcScheduleForBilling(
+      principal.companyId,
+      scheduleId,
+    );
+    if (!schedCtx) throw new NotFoundError('AMC billing schedule installment not found.');
+    await assertFinanceProjectScope(this.repo, principal, schedCtx.sourceProjectId);
+
+    const sched = schedCtx.schedule;
+    if (sched.billingStatus === 'invoiced' || sched.linkedInvoiceId) {
+      throw new ConflictError(
+        `AMC billing installment #${sched.installmentNumber} has already been linked to an invoice.`,
+      );
+    }
+    if (schedCtx.contractStatus === 'draft' || schedCtx.contractStatus === 'cancelled') {
+      throw new ConflictError(
+        `Cannot invoice an AMC contract with status ${schedCtx.contractStatus}.`,
+      );
+    }
+
+    const unbilledSpares = parsed.includeUnbilledSpares
+      ? await this.repo.listUnbilledAmcSparesForInvoice(
+          principal.companyId,
+          sched.amcContractId,
+          parsed.spareIds,
+        )
+      : [];
+
+    const invDate = parsed.invoiceDate ?? todayIso();
+    const dueDate = parsed.dueDate ?? addDaysIso(invDate, 15);
+    if (dueDate < invDate) {
+      throw new AppError('VALIDATION_ERROR', 'Due date cannot precede invoice date.', 422);
+    }
+
+    const taxPct = new Decimal(parsed.taxPercent);
+    if (taxPct.gt(0) && !parsed.taxLabel?.trim()) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        'Explicit tax label (e.g. IGST / CGST+SGST) is required when tax percentage is above zero.',
+        422,
+      );
+    }
+
+    const lineInputs = [
+      {
+        description: `${schedCtx.amcNumber} — AMC Installment #${sched.installmentNumber} (Due ${sched.dueDate})`,
+        hsnSacCode: parsed.hsnSacCode ?? null,
+        quantity: '1.0000',
+        unitSymbol: 'LS',
+        unitRate: new Decimal(sched.amount).toFixed(2),
+        taxPercent: taxPct.toFixed(2),
+      },
+      ...unbilledSpares.map((spare) => ({
+        description: `${spare.itemCode} — ${spare.itemName} (Non-comprehensive AMC Spare)`,
+        hsnSacCode: parsed.hsnSacCode ?? null,
+        quantity: new Decimal(spare.quantity).toFixed(4),
+        unitSymbol: spare.unitSymbol,
+        unitRate: new Decimal(spare.unitRate).toFixed(2),
+        taxPercent: taxPct.toFixed(2),
+      })),
+    ];
+
+    const computedLines = lineInputs.map((line, index) => {
+      const qty = new Decimal(line.quantity);
+      const rate = new Decimal(line.unitRate);
+      const lineTaxPct = new Decimal(line.taxPercent);
+      const base = qty.mul(rate).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      const lineTax = base.mul(lineTaxPct).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      const total = base.plus(lineTax).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      return {
+        companyId: principal.companyId,
+        lineNumber: index + 1,
+        description: line.description,
+        hsnSacCode: line.hsnSacCode,
+        quantity: qty.toFixed(4),
+        unitSymbol: line.unitSymbol,
+        unitRate: rate.toFixed(2),
+        taxPercent: lineTaxPct.toFixed(2),
+        taxAmount: lineTax.toFixed(2),
+        lineTotal: total.toFixed(2),
+        _base: base,
+        _tax: lineTax,
+      };
+    });
+
+    const subtotal = computedLines.reduce((acc, l) => acc.plus(l._base), new Decimal(0));
+    const lineTaxTotal = computedLines.reduce((acc, l) => acc.plus(l._tax), new Decimal(0));
+    const discount = new Decimal(parsed.discountAmount);
+    const retention = new Decimal(parsed.retentionAmount);
+    const rounding = new Decimal(parsed.roundingAdjustment);
+    const grandTotal = subtotal
+      .minus(discount)
+      .plus(lineTaxTotal)
+      .plus(rounding)
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+    if (grandTotal.lt(0)) {
+      throw new AppError('VALIDATION_ERROR', 'Invoice grand total cannot be negative.', 422);
+    }
+
+    const taxable = Decimal.max(0, subtotal.minus(discount));
+    const taxBreakdownJson = lineTaxTotal.gt(0)
+      ? [
+          {
+            label: parsed.taxLabel!.trim(),
+            ratePercent: taxPct.toFixed(2),
+            taxableAmount: taxable.toFixed(2),
+            taxAmount: lineTaxTotal.toFixed(2),
+          },
+        ]
+      : [];
+
+    return this.repo.withTransaction(async (tx) => {
+      const invoiceNumber = await this.repo.allocateDocumentNumber(
+        principal.companyId,
+        'CUSTOMER_INVOICE',
+        'FS-INV',
+        6,
+        tx,
+      );
+
+      const created = await this.repo.createInvoice(
+        {
+          companyId: principal.companyId,
+          invoiceNumber,
+          projectId: schedCtx.sourceProjectId ?? null,
+          amcContractId: sched.amcContractId,
+          customerId: schedCtx.customerId,
+          milestoneId: null,
+          status: 'draft',
+          invoiceDate: invDate,
+          dueDate,
+          currency: schedCtx.currency,
+          subtotal: subtotal.toFixed(2),
+          discountAmount: discount.toFixed(2),
+          taxAmount: lineTaxTotal.toFixed(2),
+          retentionAmount: retention.toFixed(2),
+          roundingAdjustment: rounding.toFixed(2),
+          grandTotal: grandTotal.toFixed(2),
+          creditNoteTotal: '0.00',
+          amountPaid: '0.00',
+          balanceDue: grandTotal.toFixed(2),
+          taxBreakdownJson,
+          notes:
+            parsed.notes ??
+            `AMC Billing (${schedCtx.amcNumber} Installment #${sched.installmentNumber}${
+              unbilledSpares.length > 0 ? ` + ${unbilledSpares.length} spare part line(s)` : ''
+            }).`,
+          createdByUserId: principal.userId,
+        },
+        computedLines.map(({ _base: _b, _tax: _t, ...line }) => line),
+        tx,
+      );
+
+      await this.repo.linkAmcBillingDraftToInvoice(
+        principal.companyId,
+        sched.id,
+        unbilledSpares.map((s) => s.id),
+        created.invoice.id,
+        tx,
+      );
+
+      await this.repo.appendAuditEvent(
+        {
+          companyId: principal.companyId,
+          actorUserId: principal.userId,
+          action: 'finance.invoice_created_from_amc',
+          targetType: 'invoice',
+          targetId: created.invoice.id,
+          requestId,
+          metadata: {
+            invoiceNumber,
+            amcContractId: sched.amcContractId,
+            scheduleId: sched.id,
+            spareCount: unbilledSpares.length,
+            grandTotal: grandTotal.toFixed(2),
+          },
+        },
+        tx,
+      );
+
+      return { ...created, spareIdsIncluded: unbilledSpares.map((s) => s.id) };
+    });
+  }
+
   async approveAndIssueInvoice(
     principal: AuthenticatedPrincipal,
     invoiceId: string,
@@ -457,6 +651,9 @@ export class InvoiceService {
         if (locked.milestoneId) {
           await this.repo.markMilestoneInvoiced(principal.companyId, locked.milestoneId, tx);
         }
+        if (locked.amcContractId) {
+          await this.repo.markAmcBillingInvoiced(principal.companyId, locked.id, tx);
+        }
 
         await this.repo.appendAuditEvent(
           {
@@ -546,6 +743,7 @@ export class InvoiceService {
           companyId: principal.companyId,
           invoiceId: inv.id,
           projectId: inv.projectId,
+          amcContractId: inv.amcContractId,
           customerId: inv.customerId,
           status: 'draft',
           creditDate: parsed.creditDate,

@@ -113,6 +113,25 @@ export function createFinanceRouter() {
   );
 
   router.post(
+    '/invoices/from-amc-schedule/:scheduleId',
+    requireCsrf,
+    requirePermission('finance.invoice.manage'),
+    async (req, res, next) => {
+      try {
+        const created = await invoiceService.createInvoiceFromAmcSchedule(
+          getPrincipal(req),
+          req.params.scheduleId as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, created, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
     '/invoices/:id/approve-and-issue',
     requireCsrf,
     requirePermission('finance.invoice.approve'),
