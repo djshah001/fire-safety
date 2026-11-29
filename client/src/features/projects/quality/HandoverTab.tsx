@@ -790,6 +790,71 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   Reconcile / Return Stock →
                 </Link>
               </div>
+              <div className="space-y-1 rounded-md border p-2.5">
+                <div className="flex items-center justify-between font-medium">
+                  <span>Unpaid Customer Invoices</span>
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      'font-mono text-[11px] tabular-nums',
+                      (closureReadinessQuery.data.unpaidCustomerInvoices?.length ??
+                        0) > 0
+                        ? SEMANTIC_BADGE_CLASSES.danger
+                        : SEMANTIC_BADGE_CLASSES.neutral,
+                    )}
+                  >
+                    {closureReadinessQuery.data.unpaidCustomerInvoices?.length ??
+                      0}
+                  </Badge>
+                </div>
+                {(closureReadinessQuery.data.unpaidCustomerInvoices?.length ??
+                  0) > 0 && (
+                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                    {closureReadinessQuery.data.unpaidCustomerInvoices
+                      .map((inv) => `${inv.invoiceNumber} (₹${inv.balanceDue})`)
+                      .join(', ')}
+                  </p>
+                )}
+                <Link
+                  to={`/projects/${projectId}?tab=finance`}
+                  className="inline-block text-primary hover:underline"
+                >
+                  Inspect Receivables →
+                </Link>
+              </div>
+              <div className="space-y-1 rounded-md border p-2.5">
+                <div className="flex items-center justify-between font-medium">
+                  <span>Unpaid Vendor Bills</span>
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      'font-mono text-[11px] tabular-nums',
+                      (closureReadinessQuery.data.unpaidVendorBills?.length ??
+                        0) > 0
+                        ? SEMANTIC_BADGE_CLASSES.danger
+                        : SEMANTIC_BADGE_CLASSES.neutral,
+                    )}
+                  >
+                    {closureReadinessQuery.data.unpaidVendorBills?.length ?? 0}
+                  </Badge>
+                </div>
+                {(closureReadinessQuery.data.unpaidVendorBills?.length ?? 0) >
+                  0 && (
+                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                    {closureReadinessQuery.data.unpaidVendorBills
+                      .map(
+                        (vb) => `${vb.billEntryNumber} (₹${vb.balanceDue})`,
+                      )
+                      .join(', ')}
+                  </p>
+                )}
+                <Link
+                  to={`/projects/${projectId}?tab=finance`}
+                  className="inline-block text-primary hover:underline"
+                >
+                  Inspect Payables →
+                </Link>
+              </div>
             </div>
           </CardContent>
         )}
@@ -1286,7 +1351,12 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                         .length
                     }{' '}
                     · Leftover Site Stock:{' '}
-                    {closureReadinessQuery.data.leftoverSiteStock.length}.
+                    {closureReadinessQuery.data.leftoverSiteStock.length} ·
+                    Unpaid Invoices:{' '}
+                    {closureReadinessQuery.data.unpaidCustomerInvoices?.length ??
+                      0}{' '}
+                    · Unpaid Bills:{' '}
+                    {closureReadinessQuery.data.unpaidVendorBills?.length ?? 0}.
                   </p>
                   <p>
                     Resolve blockers before closing, or provide an audited

@@ -1,6 +1,7 @@
 import { count, eq } from "drizzle-orm";
 import { env } from "../config/env.js";
 import {
+  accountantPermissionCodes,
   permissionCatalog,
   managementPermissionCodes,
   projectManagerPermissionCodes,
@@ -117,7 +118,7 @@ const roleDefinitions = [
   [
     "accountant",
     "Accountant",
-    "Finance role with no permissions until finance scope is approved.",
+    "Commercial invoicing, cash/non-cash receipts, 3-way vendor matching, project P&L, and Tally exports.",
   ],
 ] as const;
 
@@ -230,6 +231,9 @@ async function bootstrap() {
     const projectManagerRole = createdRoles.find(
       (role) => role.code === "project_manager",
     )!;
+    const accountantRole = createdRoles.find(
+      (role) => role.code === "accountant",
+    )!;
     await transaction.insert(rolePermissions).values([
       ...systemAdminPermissionCodes.map((permissionCode) => ({
         roleId: adminRole.id,
@@ -281,6 +285,10 @@ async function bootstrap() {
       })),
       ...projectManagerPermissionCodes.map((permissionCode) => ({
         roleId: projectManagerRole.id,
+        permissionCode,
+      })),
+      ...accountantPermissionCodes.map((permissionCode) => ({
+        roleId: accountantRole.id,
         permissionCode,
       })),
     ]);

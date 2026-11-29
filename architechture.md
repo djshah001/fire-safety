@@ -137,7 +137,7 @@ Implemented Vendor Price Inquiry subsystem (2026-11-03): enables purchasing staf
 | Inventory (implemented M1–M6, 2026-11-27) | warehouses, stock_locations, stock_documents, stock_document_lines, stock_ledger_entries, stock_balances, stock_reservations, stock_transfers, stock_transfer_lines, warehouse_item_thresholds, store_replenishment_requests, material_issue_requests, material_issue_request_lines, delivery_challans, delivery_challan_lines, site_returns, site_return_lines (future: item_batches, item_serials) |
 | Execution later | project_tasks, milestones, daily_reports, report_revisions, material_consumption_links, delays, variations, expenses |
 | Quality later | checklist_templates, inspections, test_reports, punch_items, handover_requirements, handover_evidence |
-| Finance later | invoices, invoice_lines, receipts, receipt_allocations, vendor_bills, vendor_payments, credit_notes, accounting_export_runs; ledger tables only after accounting scope approval |
+| Finance (implemented P9, 2026-11-29, migration `0036_last_lake.sql`) | invoices, invoice_lines, credit_notes, receipts, receipt_allocations, vendor_bills, vendor_bill_lines, vendor_payments, accounting_export_runs (Tally remains accounting ledger; no standalone GL) |
 
 Pilot project creation has nullable customer order/accepted quotation. A required immutable design baseline references exact customer-approved package/BOQ. Commercial baseline is recorded independently when accepted later. A design authorization date, actual start date and commercial acceptance date are separate fields.
 
@@ -195,8 +195,12 @@ REST `/api/v1` remains the default; no new query protocol is necessary. Represen
 | POST /purchase-orders/:id/goods-receipts | Partial delivery with PO-line references |
 | POST /goods-receipts/:id/inspect | Acceptance/rejection by assigned reviewer |
 | POST /execution/projects/:projectId/variations/:variationId/trigger-material-plan | Allocate Store stock MIR and/or supplementary procurement requisition for customer-approved variation extras |
-| GET /quality/projects/:projectId/handover/closure-readiness | Live commercial closure reconciliation of open POs, unverified DCs, and leftover project site stock |
+| GET /quality/projects/:projectId/handover/closure-readiness | Live commercial closure reconciliation of open POs, unverified DCs, leftover project site stock, unpaid customer invoices, and unpaid vendor bills |
 | POST /quality/projects/:projectId/punch-items/from-quality-failure | Spawn a punch item linked to a failed quality inspection or rejected protocol test report |
+| GET/POST /finance/invoices, /invoices/from-milestone/:milestoneId, /invoices/:id/approve-and-issue, /credit-notes | Milestone/direct customer billing, anti-self-approval, immutable demo PDFs, and credit notes |
+| GET/POST /finance/receipts, /receipts/:id/verify, /receipts/:id/allocate, /receipts/:id/reverse | Cash/non-cash receipts, independent verification, idempotent invoice allocation, and reversals |
+| GET/POST /finance/vendor-bills, /vendor-bills/:id/approve, /vendor-payments, /vendor-payments/:id/verify | 3-way PO/GRN bill matching, variance approvals, and vendor payment verification |
+| GET /finance/projects/:projectId/pnl; GET/POST /finance/exports/tally | Exact decimal Project P&L + Cash/Non-Cash Plan vs. Actuals and audited Tally exports |
 | GET /search | Scope and field-filtered metadata search |
 | GET /crm/imports/:type/template; POST /crm/imports/:type/stage | Controlled customer/open-lead workbook and server-side staging |
 | GET /crm/imports/:id; POST /crm/imports/:id/commit | Creator-scoped preview and restart-safe row-result commit |

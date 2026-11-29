@@ -84,6 +84,10 @@ const PurchaseOrdersPage = lazy(() => import('@/features/procurement/PurchaseOrd
 const PurchaseOrderWorkspacePage = lazy(() => import('@/features/procurement/PurchaseOrderWorkspacePage').then((module) => ({ default: module.PurchaseOrderWorkspacePage })));
 const QuotationFulfillmentPage = lazy(() => import('@/features/procurement/QuotationFulfillmentPage').then((module) => ({ default: module.QuotationFulfillmentPage })));
 const InventoryStockPage = lazy(() => import('@/features/inventory/InventoryStockPage').then((module) => ({ default: module.InventoryStockPage })));
+const FinanceInvoicesPage = lazy(() => import('@/features/finance/FinanceInvoicesPage').then((module) => ({ default: module.FinanceInvoicesPage })));
+const FinanceReceiptsPage = lazy(() => import('@/features/finance/FinanceReceiptsPage').then((module) => ({ default: module.FinanceReceiptsPage })));
+const FinanceVendorBillsPage = lazy(() => import('@/features/finance/FinanceVendorBillsPage').then((module) => ({ default: module.FinanceVendorBillsPage })));
+const TallyExportPage = lazy(() => import('@/features/finance/TallyExportPage').then((module) => ({ default: module.TallyExportPage })));
 const PublicVendorRegistrationPage = lazy(() => import('@/features/masters/PublicVendorRegistrationPage').then((module) => ({ default: module.PublicVendorRegistrationPage })));
 const PublicPriceSubmissionPage = lazy(() => import('@/features/procurement/PublicPriceSubmissionPage').then((module) => ({ default: module.PublicPriceSubmissionPage })));
 
@@ -150,6 +154,10 @@ const router = createBrowserRouter([
           { path: "/procurement/substitution-reviews", element: <SubstitutionReviewsPage /> },
           { path: "/procurement/substitution-reviews/:requisitionId", element: <SubstitutionReviewWorkspacePage /> },
           { path: "/inventory", element: <InventoryStockPage /> },
+          { path: "/finance/invoices", element: <FinanceInvoicesPage /> },
+          { path: "/finance/receipts", element: <FinanceReceiptsPage /> },
+          { path: "/finance/vendor-bills", element: <FinanceVendorBillsPage /> },
+          { path: "/finance/tally-exports", element: <TallyExportPage /> },
         ],
       },
       { path: "*", element: <NotFoundPage /> },

@@ -193,6 +193,21 @@ export type ClosureReadiness = {
     unitSymbol: string;
     quantityOnHand: string;
   }>;
+  unpaidCustomerInvoices: Array<{
+    id: string;
+    invoiceNumber: string;
+    status: string;
+    grandTotal: string;
+    balanceDue: string;
+  }>;
+  unpaidVendorBills: Array<{
+    id: string;
+    billEntryNumber: string;
+    vendorInvoiceNumber: string;
+    status: string;
+    grandTotal: string;
+    balanceDue: string;
+  }>;
   hasBlockers: boolean;
   isReadyForCleanClosure: boolean;
 };

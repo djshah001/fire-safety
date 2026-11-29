@@ -253,6 +253,13 @@
       "when": 1795873341801,
       "tag": "0035_daily_captain_cross",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1795917586825,
+      "tag": "0036_last_lake",
+      "breakpoints": true
     }
   ]
 }

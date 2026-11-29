@@ -5,6 +5,7 @@ import {
   auditEvents,
   deliveryChallans,
   documentCounters,
+  invoices,
   items,
   notifications,
   outboxJobs,
@@ -22,6 +23,7 @@ import {
   units,
   userRoleAssignments,
   users,
+  vendorBills,
   warehouses,
 } from "../../infrastructure/database/schema/index.js";
 
@@ -657,85 +659,129 @@ export class QualityRepository {
   }
 
   async getClosureReadiness(companyId: string, projectId: string) {
-    const [openPurchaseOrders, unverifiedDeliveryChallans, leftoverSiteStock] =
-      await Promise.all([
-        this.db
-          .select({
-            id: purchaseOrders.id,
-            poNumber: purchaseOrders.poNumber,
-            title: purchaseOrders.title,
-            status: purchaseOrders.status,
-            grandTotal: purchaseOrders.grandTotal,
-          })
-          .from(purchaseOrders)
-          .where(
-            and(
-              eq(purchaseOrders.companyId, companyId),
-              eq(purchaseOrders.projectId, projectId),
-              inArray(purchaseOrders.status, [
-                "draft",
-                "pending_approval",
-                "approved",
-                "issued",
-                "partially_delivered",
-              ]),
-            ),
-          )
-          .orderBy(asc(purchaseOrders.poNumber)),
-        this.db
-          .select({
-            id: deliveryChallans.id,
-            dcNumber: deliveryChallans.dcNumber,
-            status: deliveryChallans.status,
-            warehouseId: deliveryChallans.warehouseId,
-            dispatchedAt: deliveryChallans.dispatchedAt,
-          })
-          .from(deliveryChallans)
-          .where(
-            and(
-              eq(deliveryChallans.companyId, companyId),
-              eq(deliveryChallans.projectId, projectId),
-              inArray(deliveryChallans.status, [
-                "dispatched",
-                "discrepancy_pending",
-              ]),
-            ),
-          )
-          .orderBy(asc(deliveryChallans.dcNumber)),
-        this.db
-          .select({
-            balanceId: stockBalances.id,
-            warehouseId: stockBalances.warehouseId,
-            warehouseName: warehouses.name,
-            itemId: stockBalances.itemId,
-            itemCode: items.code,
-            itemName: items.name,
-            unitSymbol: units.symbol,
-            quantityOnHand: stockBalances.quantityOnHand,
-          })
-          .from(stockBalances)
-          .innerJoin(
-            stockLocations,
-            eq(stockLocations.id, stockBalances.locationId),
-          )
-          .innerJoin(warehouses, eq(warehouses.id, stockBalances.warehouseId))
-          .innerJoin(items, eq(items.id, stockBalances.itemId))
-          .innerJoin(units, eq(units.id, items.unitId))
-          .where(
-            and(
-              eq(stockBalances.companyId, companyId),
-              eq(stockLocations.projectId, projectId),
-              eq(stockLocations.locationType, "site"),
-              gt(stockBalances.quantityOnHand, "0.0000"),
-            ),
-          )
-          .orderBy(asc(items.code)),
-      ]);
+    const [
+      openPurchaseOrders,
+      unverifiedDeliveryChallans,
+      leftoverSiteStock,
+      unpaidCustomerInvoices,
+      unpaidVendorBills,
+    ] = await Promise.all([
+      this.db
+        .select({
+          id: purchaseOrders.id,
+          poNumber: purchaseOrders.poNumber,
+          title: purchaseOrders.title,
+          status: purchaseOrders.status,
+          grandTotal: purchaseOrders.grandTotal,
+        })
+        .from(purchaseOrders)
+        .where(
+          and(
+            eq(purchaseOrders.companyId, companyId),
+            eq(purchaseOrders.projectId, projectId),
+            inArray(purchaseOrders.status, [
+              "draft",
+              "pending_approval",
+              "approved",
+              "issued",
+              "partially_delivered",
+            ]),
+          ),
+        )
+        .orderBy(asc(purchaseOrders.poNumber)),
+      this.db
+        .select({
+          id: deliveryChallans.id,
+          dcNumber: deliveryChallans.dcNumber,
+          status: deliveryChallans.status,
+          warehouseId: deliveryChallans.warehouseId,
+          dispatchedAt: deliveryChallans.dispatchedAt,
+        })
+        .from(deliveryChallans)
+        .where(
+          and(
+            eq(deliveryChallans.companyId, companyId),
+            eq(deliveryChallans.projectId, projectId),
+            inArray(deliveryChallans.status, [
+              "dispatched",
+              "discrepancy_pending",
+            ]),
+          ),
+        )
+        .orderBy(asc(deliveryChallans.dcNumber)),
+      this.db
+        .select({
+          balanceId: stockBalances.id,
+          warehouseId: stockBalances.warehouseId,
+          warehouseName: warehouses.name,
+          itemId: stockBalances.itemId,
+          itemCode: items.code,
+          itemName: items.name,
+          unitSymbol: units.symbol,
+          quantityOnHand: stockBalances.quantityOnHand,
+        })
+        .from(stockBalances)
+        .innerJoin(
+          stockLocations,
+          eq(stockLocations.id, stockBalances.locationId),
+        )
+        .innerJoin(warehouses, eq(warehouses.id, stockBalances.warehouseId))
+        .innerJoin(items, eq(items.id, stockBalances.itemId))
+        .innerJoin(units, eq(units.id, items.unitId))
+        .where(
+          and(
+            eq(stockBalances.companyId, companyId),
+            eq(stockLocations.projectId, projectId),
+            eq(stockLocations.locationType, "site"),
+            gt(stockBalances.quantityOnHand, "0.0000"),
+          ),
+        )
+        .orderBy(asc(items.code)),
+      this.db
+        .select({
+          id: invoices.id,
+          invoiceNumber: invoices.invoiceNumber,
+          status: invoices.status,
+          grandTotal: invoices.grandTotal,
+          balanceDue: invoices.balanceDue,
+        })
+        .from(invoices)
+        .where(
+          and(
+            eq(invoices.companyId, companyId),
+            eq(invoices.projectId, projectId),
+            inArray(invoices.status, ["issued", "partially_paid"]),
+            gt(invoices.balanceDue, "0.00"),
+          ),
+        )
+        .orderBy(asc(invoices.invoiceNumber)),
+      this.db
+        .select({
+          id: vendorBills.id,
+          billEntryNumber: vendorBills.billEntryNumber,
+          vendorInvoiceNumber: vendorBills.vendorInvoiceNumber,
+          status: vendorBills.status,
+          grandTotal: vendorBills.grandTotal,
+          balanceDue: vendorBills.balanceDue,
+        })
+        .from(vendorBills)
+        .where(
+          and(
+            eq(vendorBills.companyId, companyId),
+            eq(vendorBills.projectId, projectId),
+            inArray(vendorBills.status, ["approved", "partially_paid"]),
+            gt(vendorBills.balanceDue, "0.00"),
+          ),
+        )
+        .orderBy(asc(vendorBills.billEntryNumber)),
+    ]);
 
     return {
       openPurchaseOrders,
       unverifiedDeliveryChallans,
       leftoverSiteStock,
+      unpaidCustomerInvoices,
+      unpaidVendorBills,
     };
   }
 

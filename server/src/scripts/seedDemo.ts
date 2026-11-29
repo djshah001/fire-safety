@@ -1,14 +1,21 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
-import { deflateSync } from 'node:zlib';
-import { ensureUploadRoot, resolvePrivateFile } from '../infrastructure/storage/localFileStorage.js';
-import { quotationDefaults } from '../modules/engineering/quotation.defaults.js';
-import { Decimal } from 'decimal.js';
-import { calculateQuotedLine } from '../modules/engineering/boq.calculation.js';
-import { referenceProducts, seedReferenceCatalogue } from './demoCatalogue.js';
-import type { CommercialDocumentDetails } from '../core/documents/commercialDocument.js';
-import { finishDemoQuotations, type DemoQuotationCheckpoint } from './demoQuotationCheckpoints.js';
-import { closePdfBrowser } from '../infrastructure/documents/pdfBrowser.js';
+import { createHash, randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { deflateSync } from "node:zlib";
+import {
+  ensureUploadRoot,
+  resolvePrivateFile,
+} from "../infrastructure/storage/localFileStorage.js";
+import { quotationDefaults } from "../modules/engineering/quotation.defaults.js";
+import { Decimal } from "decimal.js";
+import { calculateQuotedLine } from "../modules/engineering/boq.calculation.js";
+import { referenceProducts, seedReferenceCatalogue } from "./demoCatalogue.js";
+import type { CommercialDocumentDetails } from "../core/documents/commercialDocument.js";
+import {
+  finishDemoQuotations,
+  type DemoQuotationCheckpoint,
+} from "./demoQuotationCheckpoints.js";
+import { renderInvoicePdf } from "../infrastructure/documents/invoice.pdf.js";
+import { closePdfBrowser } from "../infrastructure/documents/pdfBrowser.js";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { env } from "../config/env.js";
@@ -264,11 +271,13 @@ async function seedLead(
     siteId?: string;
   },
 ) {
-  const purpose = await one<IdRow>(client,
+  const purpose = await one<IdRow>(
+    client,
     `select id from lead_purposes where company_id = $1 and code = $2 and status = 'active'`,
     [companyId, input.purposeCode ?? "NEW_PROJECT"],
   );
-  const sector = await one<IdRow>(client,
+  const sector = await one<IdRow>(
+    client,
     `select id from market_sectors where company_id = $1 and code = $2 and status = 'active'`,
     [companyId, input.sectorCode ?? "INDUSTRIAL"],
   );
@@ -413,15 +422,71 @@ async function seedMasterData(
   }
 
   const familyDefinitions = [
-    ["DEMO-CO2", "CO2 Fire Extinguisher", "Portable CO2 fire extinguisher complete with standard accessories.", "DEMO-EXT", "DEMO-NOS", "capacity", "Capacity", "kg"],
-    ["DEMO-ABC", "ABC Dry Powder Extinguisher", "Portable ABC dry powder fire extinguisher complete with standard accessories.", "DEMO-EXT", "DEMO-NOS", "capacity", "Capacity", "kg"],
-    ["DEMO-SMOKE-FAMILY", "Addressable Smoke Detector", "Addressable optical smoke detection point.", "DEMO-DET", "DEMO-NOS", "protocol", "Protocol", null],
-    ["DEMO-MS-PIPE", "MS Fire Pipe", "C-class heavy mild-steel fire service pipe.", "DEMO-PIP", "DEMO-MTR", "diameter", "Nominal diameter", "mm"],
-    ["DEMO-INSTALL-FAMILY", "Installation and Commissioning", "Installation, testing and commissioning service lot.", "DEMO-PIP", "DEMO-LOT", "scope", "Scope", null],
+    [
+      "DEMO-CO2",
+      "CO2 Fire Extinguisher",
+      "Portable CO2 fire extinguisher complete with standard accessories.",
+      "DEMO-EXT",
+      "DEMO-NOS",
+      "capacity",
+      "Capacity",
+      "kg",
+    ],
+    [
+      "DEMO-ABC",
+      "ABC Dry Powder Extinguisher",
+      "Portable ABC dry powder fire extinguisher complete with standard accessories.",
+      "DEMO-EXT",
+      "DEMO-NOS",
+      "capacity",
+      "Capacity",
+      "kg",
+    ],
+    [
+      "DEMO-SMOKE-FAMILY",
+      "Addressable Smoke Detector",
+      "Addressable optical smoke detection point.",
+      "DEMO-DET",
+      "DEMO-NOS",
+      "protocol",
+      "Protocol",
+      null,
+    ],
+    [
+      "DEMO-MS-PIPE",
+      "MS Fire Pipe",
+      "C-class heavy mild-steel fire service pipe.",
+      "DEMO-PIP",
+      "DEMO-MTR",
+      "diameter",
+      "Nominal diameter",
+      "mm",
+    ],
+    [
+      "DEMO-INSTALL-FAMILY",
+      "Installation and Commissioning",
+      "Installation, testing and commissioning service lot.",
+      "DEMO-PIP",
+      "DEMO-LOT",
+      "scope",
+      "Scope",
+      null,
+    ],
   ] as const;
   const familyIds = new Map<string, string>();
-  for (const [code, name, scope, categoryCode, unitCode, specificationKey, specificationLabel, unitLabel] of familyDefinitions) {
-    const family = await one<IdRow>(client, `
+  for (const [
+    code,
+    name,
+    scope,
+    categoryCode,
+    unitCode,
+    specificationKey,
+    specificationLabel,
+    unitLabel,
+  ] of familyDefinitions) {
+    const family = await one<IdRow>(
+      client,
+      `
       insert into item_families (
         company_id, category_id, code, name, name_normalized, scope_description, default_unit_id, created_by_user_id
       ) values ($1, $2, $3, $4::text, lower($4::text), $5, $6, $7)
@@ -430,15 +495,28 @@ async function seedMasterData(
             scope_description = excluded.scope_description, category_id = excluded.category_id,
             default_unit_id = excluded.default_unit_id, status = 'active', updated_at = now()
       returning id
-    `, [companyId, categoryIds.get(categoryCode), code, name, scope, unitIds.get(unitCode), actorId]);
+    `,
+      [
+        companyId,
+        categoryIds.get(categoryCode),
+        code,
+        name,
+        scope,
+        unitIds.get(unitCode),
+        actorId,
+      ],
+    );
     familyIds.set(code, family.id);
-    await client.query(`
+    await client.query(
+      `
       insert into item_family_specifications (
         company_id, family_id, key, label, value_type, unit_label, is_required, sort_order
       ) values ($1, $2, $3, $4, 'text', $5, true, 1)
       on conflict (family_id, key) do update
         set label = excluded.label, unit_label = excluded.unit_label, is_required = excluded.is_required
-    `, [companyId, family.id, specificationKey, specificationLabel, unitLabel]);
+    `,
+      [companyId, family.id, specificationKey, specificationLabel, unitLabel],
+    );
   }
 
   const brandDefinitions = [
@@ -448,12 +526,16 @@ async function seedMasterData(
   ] as const;
   const brandIds = new Map<string, string>();
   for (const [code, name] of brandDefinitions) {
-    const brand = await one<IdRow>(client, `
+    const brand = await one<IdRow>(
+      client,
+      `
       insert into brands (company_id, code, name, name_normalized, created_by_user_id)
       values ($1, $2, $3::text, lower($3::text), $4)
       on conflict (company_id, code) do update set name = excluded.name, name_normalized = excluded.name_normalized, status = 'active', updated_at = now()
       returning id
-    `, [companyId, code, name, actorId]);
+    `,
+      [companyId, code, name, actorId],
+    );
     brandIds.set(code, brand.id);
   }
 
@@ -519,7 +601,18 @@ async function seedMasterData(
       ["DEMO-AGNI"],
     ],
   ] as const;
-  for (const [code, name, specification, categoryCode, unitCode, familyCode, model, specificationValues, rates, allowedBrandCodes] of items) {
+  for (const [
+    code,
+    name,
+    specification,
+    categoryCode,
+    unitCode,
+    familyCode,
+    model,
+    specificationValues,
+    rates,
+    allowedBrandCodes,
+  ] of items) {
     const item = await one<IdRow>(
       client,
       `
@@ -550,11 +643,16 @@ async function seedMasterData(
       ],
     );
     for (const [brandIndex, brandCode] of allowedBrandCodes.entries()) {
-      await client.query(`
+      await client.query(
+        `
         insert into item_brands (company_id, item_id, brand_id, created_by_user_id)
         values ($1, $2, $3, $4) on conflict do nothing
-      `, [companyId, item.id, brandIds.get(brandCode), actorId]);
-      const offering = await one<IdRow>(client, `
+      `,
+        [companyId, item.id, brandIds.get(brandCode), actorId],
+      );
+      const offering = await one<IdRow>(
+        client,
+        `
         insert into item_brand_offerings (
           company_id, item_id, brand_id, manufacturer_model, manufacturer_sku,
           is_preferred, created_by_user_id
@@ -563,15 +661,36 @@ async function seedMasterData(
           set manufacturer_sku = excluded.manufacturer_sku, is_preferred = excluded.is_preferred,
               status = 'active', updated_at = now()
         returning id
-      `, [companyId, item.id, brandIds.get(brandCode), `${model}-${brandCode.replace('DEMO-', '')}`, `${code}-${brandIndex + 1}`, brandIndex === 0, actorId]);
-      const rateFactor = 1 + (brandIndex * 0.12);
-      await client.query(`
+      `,
+        [
+          companyId,
+          item.id,
+          brandIds.get(brandCode),
+          `${model}-${brandCode.replace("DEMO-", "")}`,
+          `${code}-${brandIndex + 1}`,
+          brandIndex === 0,
+          actorId,
+        ],
+      );
+      const rateFactor = 1 + brandIndex * 0.12;
+      await client.query(
+        `
         insert into item_rate_versions (
           company_id, item_id, offering_id, currency, effective_from, supply_rate, labour_rate,
           miscellaneous_rate, miscellaneous_note, created_by_user_id
         ) values ($1, $2, $3, 'INR', date '2026-01-01', $4, $5, $6, 'Demo offering-specific catalogue rate for workflow testing only.', $7)
         on conflict (offering_id, currency, effective_from) do nothing
-      `, [companyId, item.id, offering.id, new Decimal(rates[0]).mul(rateFactor).toFixed(4), new Decimal(rates[1]).mul(rateFactor).toFixed(4), new Decimal(rates[2]).mul(rateFactor).toFixed(4), actorId]);
+      `,
+        [
+          companyId,
+          item.id,
+          offering.id,
+          new Decimal(rates[0]).mul(rateFactor).toFixed(4),
+          new Decimal(rates[1]).mul(rateFactor).toFixed(4),
+          new Decimal(rates[2]).mul(rateFactor).toFixed(4),
+          actorId,
+        ],
+      );
     }
   }
 
@@ -641,20 +760,62 @@ async function seedBoqTemplates(
   adminApproverUserId: string,
 ) {
   const sectorTemplates = [
-    ["INDUSTRIAL", "Industrial fire-safety BOQ", ["DEMO-SMOKE", "DEMO-MS-P65", "DEMO-INSTALL"]],
-    ["COMMERCIAL", "Commercial fire-safety BOQ", ["DEMO-ABC-06", "DEMO-SMOKE", "DEMO-INSTALL"]],
-    ["RESIDENTIAL", "Residential fire-safety BOQ", ["DEMO-ABC-06", "DEMO-SMOKE", "DEMO-INSTALL"]],
-    ["INSTITUTIONAL", "Institutional fire-safety BOQ", ["DEMO-CO2-45", "DEMO-SMOKE", "DEMO-INSTALL"]],
-    ["HEALTHCARE", "Healthcare fire-safety BOQ", ["DEMO-CO2-45", "DEMO-SMOKE", "DEMO-INSTALL"]],
-    ["HOSPITALITY", "Hospitality fire-safety BOQ", ["DEMO-ABC-06", "DEMO-SMOKE", "DEMO-INSTALL"]],
-    ["WAREHOUSE_LOGISTICS", "Warehouse fire-safety BOQ", ["DEMO-ABC-06", "DEMO-MS-P65", "DEMO-INSTALL"]],
-    ["INFRASTRUCTURE_PUBLIC", "Infrastructure fire-safety BOQ", ["DEMO-CO2-45", "DEMO-MS-P65", "DEMO-INSTALL"]],
-    ["MIXED_USE", "Mixed-use fire-safety BOQ", ["DEMO-ABC-06", "DEMO-SMOKE", "DEMO-MS-P65", "DEMO-INSTALL"]],
-    ["OTHER", "General fire-safety BOQ", ["DEMO-ABC-06", "DEMO-SMOKE", "DEMO-INSTALL"]],
+    [
+      "INDUSTRIAL",
+      "Industrial fire-safety BOQ",
+      ["DEMO-SMOKE", "DEMO-MS-P65", "DEMO-INSTALL"],
+    ],
+    [
+      "COMMERCIAL",
+      "Commercial fire-safety BOQ",
+      ["DEMO-ABC-06", "DEMO-SMOKE", "DEMO-INSTALL"],
+    ],
+    [
+      "RESIDENTIAL",
+      "Residential fire-safety BOQ",
+      ["DEMO-ABC-06", "DEMO-SMOKE", "DEMO-INSTALL"],
+    ],
+    [
+      "INSTITUTIONAL",
+      "Institutional fire-safety BOQ",
+      ["DEMO-CO2-45", "DEMO-SMOKE", "DEMO-INSTALL"],
+    ],
+    [
+      "HEALTHCARE",
+      "Healthcare fire-safety BOQ",
+      ["DEMO-CO2-45", "DEMO-SMOKE", "DEMO-INSTALL"],
+    ],
+    [
+      "HOSPITALITY",
+      "Hospitality fire-safety BOQ",
+      ["DEMO-ABC-06", "DEMO-SMOKE", "DEMO-INSTALL"],
+    ],
+    [
+      "WAREHOUSE_LOGISTICS",
+      "Warehouse fire-safety BOQ",
+      ["DEMO-ABC-06", "DEMO-MS-P65", "DEMO-INSTALL"],
+    ],
+    [
+      "INFRASTRUCTURE_PUBLIC",
+      "Infrastructure fire-safety BOQ",
+      ["DEMO-CO2-45", "DEMO-MS-P65", "DEMO-INSTALL"],
+    ],
+    [
+      "MIXED_USE",
+      "Mixed-use fire-safety BOQ",
+      ["DEMO-ABC-06", "DEMO-SMOKE", "DEMO-MS-P65", "DEMO-INSTALL"],
+    ],
+    [
+      "OTHER",
+      "General fire-safety BOQ",
+      ["DEMO-ABC-06", "DEMO-SMOKE", "DEMO-INSTALL"],
+    ],
   ] as const;
 
   for (const [sectorCode, name, itemCodes] of sectorTemplates) {
-    const template = await one<IdRow>(client, `
+    const template = await one<IdRow>(
+      client,
+      `
       insert into boq_templates (
         company_id, sector_id, name, costing_user_id, purchase_head_user_id,
         admin_approver_user_id, created_by_user_id
@@ -668,19 +829,55 @@ async function seedBoqTemplates(
             admin_approver_user_id = excluded.admin_approver_user_id,
             status = 'active', row_version = boq_templates.row_version + 1, updated_at = now()
       returning id
-    `, [companyId, sectorCode, name, costingUserId, purchaseHeadUserId, adminApproverUserId, actorId]);
-    await client.query(`delete from boq_template_items where template_id = $1`, [template.id]);
-    const additionalItems = referenceProducts.filter((product) =>
-      ['INDUSTRIAL', 'WAREHOUSE_LOGISTICS', 'INFRASTRUCTURE_PUBLIC'].includes(sectorCode)
-      || ['DEMO-EXT', 'DEMO-DET', 'DEMO-HYDRANT', 'DEMO-SPRINKLER', 'DEMO-SERVICE'].includes(product.categoryCode));
-    const expandedItemCodes = [...itemCodes, ...additionalItems.map((product) => product.code)];
+    `,
+      [
+        companyId,
+        sectorCode,
+        name,
+        costingUserId,
+        purchaseHeadUserId,
+        adminApproverUserId,
+        actorId,
+      ],
+    );
+    await client.query(
+      `delete from boq_template_items where template_id = $1`,
+      [template.id],
+    );
+    const additionalItems = referenceProducts.filter(
+      (product) =>
+        ["INDUSTRIAL", "WAREHOUSE_LOGISTICS", "INFRASTRUCTURE_PUBLIC"].includes(
+          sectorCode,
+        ) ||
+        [
+          "DEMO-EXT",
+          "DEMO-DET",
+          "DEMO-HYDRANT",
+          "DEMO-SPRINKLER",
+          "DEMO-SERVICE",
+        ].includes(product.categoryCode),
+    );
+    const expandedItemCodes = [
+      ...itemCodes,
+      ...additionalItems.map((product) => product.code),
+    ];
     for (const [index, itemCode] of expandedItemCodes.entries()) {
-      await client.query(`
+      await client.query(
+        `
         insert into boq_template_items (company_id, template_id, item_id, section, sort_order)
         select $1, $2, item.id, coalesce($5::text, category.name), $4
         from items item inner join item_categories category on category.id = item.category_id
         where item.company_id = $1 and item.code = $3
-      `, [companyId, template.id, itemCode, index + 1, referenceProducts.find((product) => product.code === itemCode)?.section ?? null]);
+      `,
+        [
+          companyId,
+          template.id,
+          itemCode,
+          index + 1,
+          referenceProducts.find((product) => product.code === itemCode)
+            ?.section ?? null,
+        ],
+      );
     }
   }
 }
@@ -721,7 +918,8 @@ async function seedDesignJob(
     `select id from design_jobs where company_id = $1 and lead_id = $2`,
     [input.companyId, input.leadId],
   );
-  await client.query(`
+  await client.query(
+    `
     insert into outbox_jobs (company_id, type, payload, dedup_key, due_at)
     select company_id, 'engineering.design_deadline',
       jsonb_build_object('jobId', id::text, 'dueAt', design_due_at),
@@ -729,7 +927,9 @@ async function seedDesignJob(
       design_due_at
     from design_jobs where id = $1 and designer_completed_at is null
     on conflict (company_id, type, dedup_key) do nothing
-  `, [job.id]);
+  `,
+    [job.id],
+  );
   return job;
 }
 
@@ -745,7 +945,7 @@ function crc32Buffer(buffer: Buffer) {
 }
 
 function pngChunk(type: string, data: Buffer) {
-  const typeBuffer = Buffer.from(type, 'ascii');
+  const typeBuffer = Buffer.from(type, "ascii");
   const len = Buffer.alloc(4);
   len.writeUInt32BE(data.length, 0);
   const crc = Buffer.alloc(4);
@@ -764,7 +964,9 @@ function buildSamplePngBuffer(accentRgb: readonly [number, number, number]) {
       const px = rowStart + 1 + x * 4;
       const border = x < 4 || y < 4 || x >= width - 4 || y >= height - 4;
       const grid = x % 20 === 0 || y % 20 === 0;
-      const pipe = (y >= 44 && y <= 56 && x >= 16 && x <= width - 16) || (x >= 74 && x <= 86 && y >= 16 && y <= height - 16);
+      const pipe =
+        (y >= 44 && y <= 56 && x >= 16 && x <= width - 16) ||
+        (x >= 74 && x <= 86 && y >= 16 && y <= height - 16);
       if (border || pipe) {
         raw[px] = accentRgb[0];
         raw[px + 1] = accentRgb[1];
@@ -791,17 +993,24 @@ function buildSamplePngBuffer(accentRgb: readonly [number, number, number]) {
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   return Buffer.concat([
     signature,
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', deflateSync(raw)),
-    pngChunk('IEND', Buffer.alloc(0)),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
   ]);
 }
 
 async function ensureSurveyDraft(
   client: PoolClient,
-  input: { companyId: string; jobId: string; designerId: string; sampleFileName?: string; accent?: readonly [number, number, number] },
+  input: {
+    companyId: string;
+    jobId: string;
+    designerId: string;
+    sampleFileName?: string;
+    accent?: readonly [number, number, number];
+  },
 ) {
-  await client.query(`
+  await client.query(
+    `
     insert into survey_revisions (
       company_id, design_job_id, revision_number, title, change_summary,
       surveyed_on, status, created_by_user_id
@@ -813,47 +1022,87 @@ async function ensureSurveyDraft(
       select 1 from survey_revisions where company_id = $1 and design_job_id = $2
     )
     on conflict do nothing
-  `, [input.companyId, input.jobId, input.designerId]);
+  `,
+    [input.companyId, input.jobId, input.designerId],
+  );
 
   if (!input.sampleFileName) return;
-  const surveyRev = await one<IdRow>(client, `
+  const surveyRev = await one<IdRow>(
+    client,
+    `
     select id from survey_revisions where company_id = $1 and design_job_id = $2 order by revision_number asc limit 1
-  `, [input.companyId, input.jobId]);
-  const existingFiles = await client.query(`
+  `,
+    [input.companyId, input.jobId],
+  );
+  const existingFiles = await client.query(
+    `
     select id from survey_revision_files where company_id = $1 and survey_revision_id = $2 limit 1
-  `, [input.companyId, surveyRev.id]);
+  `,
+    [input.companyId, surveyRev.id],
+  );
   if (existingFiles.rowCount === 0) {
     await ensureUploadRoot();
     const buffer = buildSamplePngBuffer(input.accent ?? [220, 38, 38]);
     const storageName = `${randomUUID()}.png`;
     await writeFile(resolvePrivateFile(storageName), buffer);
-    const checksum = createHash('sha256').update(buffer).digest('hex');
-    await client.query(`
+    const checksum = createHash("sha256").update(buffer).digest("hex");
+    await client.query(
+      `
       insert into survey_revision_files (
         company_id, survey_revision_id, original_name, storage_name, mime_type, size_bytes, checksum_sha256, created_by_user_id
       ) values ($1, $2, $3, $4, 'image/png', $5, $6, $7)
-    `, [input.companyId, surveyRev.id, input.sampleFileName, storageName, buffer.byteLength, checksum, input.designerId]);
+    `,
+      [
+        input.companyId,
+        surveyRev.id,
+        input.sampleFileName,
+        storageName,
+        buffer.byteLength,
+        checksum,
+        input.designerId,
+      ],
+    );
   }
 }
 
 async function ensureOpportunitySampleImage(
   client: PoolClient,
-  input: { companyId: string; opportunityId: string; uploadedByUserId: string; fileName: string; accent: readonly [number, number, number] },
+  input: {
+    companyId: string;
+    opportunityId: string;
+    uploadedByUserId: string;
+    fileName: string;
+    accent: readonly [number, number, number];
+  },
 ) {
-  const existing = await client.query(`
+  const existing = await client.query(
+    `
     select id from opportunity_attachments where company_id = $1 and opportunity_id = $2 limit 1
-  `, [input.companyId, input.opportunityId]);
+  `,
+    [input.companyId, input.opportunityId],
+  );
   if (existing.rowCount !== 0) return;
   await ensureUploadRoot();
   const buffer = buildSamplePngBuffer(input.accent);
   const storageName = `${randomUUID()}.png`;
   await writeFile(resolvePrivateFile(storageName), buffer);
-  const checksum = createHash('sha256').update(buffer).digest('hex');
-  await client.query(`
+  const checksum = createHash("sha256").update(buffer).digest("hex");
+  await client.query(
+    `
     insert into opportunity_attachments (
       company_id, opportunity_id, original_name, storage_name, mime_type, size_bytes, checksum_sha256, uploaded_by_user_id
     ) values ($1, $2, $3, $4, 'image/png', $5, $6, $7)
-  `, [input.companyId, input.opportunityId, input.fileName, storageName, buffer.byteLength, checksum, input.uploadedByUserId]);
+  `,
+    [
+      input.companyId,
+      input.opportunityId,
+      input.fileName,
+      storageName,
+      buffer.byteLength,
+      checksum,
+      input.uploadedByUserId,
+    ],
+  );
 }
 
 async function ensureCustomerApprovedDesign(
@@ -941,7 +1190,13 @@ async function ensureApprovedBoq(
     adminApproverUserId: string;
     scenario: string;
     referenceScope?: boolean;
-    status?: 'draft' | 'submitted' | 'costing' | 'purchase_review' | 'admin_review' | 'approved';
+    status?:
+      | "draft"
+      | "submitted"
+      | "costing"
+      | "purchase_review"
+      | "admin_review"
+      | "approved";
   },
 ) {
   let revision = (
@@ -980,7 +1235,7 @@ async function ensureApprovedBoq(
       input.costingUserId,
       input.purchaseHeadUserId,
       input.adminApproverUserId,
-      input.status ?? 'approved',
+      input.status ?? "approved",
     ],
   );
   const demoItems = await client.query<{
@@ -997,15 +1252,24 @@ async function ensureApprovedBoq(
     where item.company_id = $1 and item.code = any($2::text[])
     order by array_position($2::text[], item.code)
   `,
-    [input.companyId, input.referenceScope ? referenceProducts.map((product) => product.code) : ['DEMO-SMOKE']],
+    [
+      input.companyId,
+      input.referenceScope
+        ? referenceProducts.map((product) => product.code)
+        : ["DEMO-SMOKE"],
+    ],
   );
-  if (demoItems.rowCount !== (input.referenceScope ? referenceProducts.length : 1)) {
-    throw new Error('Demo BOQ requires every configured catalogue product.');
+  if (
+    demoItems.rowCount !== (input.referenceScope ? referenceProducts.length : 1)
+  ) {
+    throw new Error("Demo BOQ requires every configured catalogue product.");
   }
   let costLineNumber = 0;
   for (const [itemIndex, demoItem] of demoItems.rows.entries()) {
-    const source = input.referenceScope ? referenceProducts.find((product) => product.code === demoItem.code) : undefined;
-    const quantity = source?.quantity ?? '12';
+    const source = input.referenceScope
+      ? referenceProducts.find((product) => product.code === demoItem.code)
+      : undefined;
+    const quantity = source?.quantity ?? "12";
     const line = await one<IdRow>(
       client,
       `
@@ -1025,12 +1289,25 @@ async function ensureApprovedBoq(
         demoItem.unit_id,
         demoItem.symbol,
         itemIndex + 1,
-        source?.section ?? 'Fire detection',
+        source?.section ?? "Fire detection",
         quantity,
       ],
     );
-    if (input.status === 'draft' || input.status === 'submitted') continue;
-    const rates = (await client.query<{ id: string; offering_id: string; brand_id: string | null; brand_name: string | null; manufacturer_model: string; manufacturer_sku: string | null; is_preferred: boolean; supply_rate: string; labour_rate: string; miscellaneous_rate: string }>(`
+    if (input.status === "draft" || input.status === "submitted") continue;
+    const rates = (
+      await client.query<{
+        id: string;
+        offering_id: string;
+        brand_id: string | null;
+        brand_name: string | null;
+        manufacturer_model: string;
+        manufacturer_sku: string | null;
+        is_preferred: boolean;
+        supply_rate: string;
+        labour_rate: string;
+        miscellaneous_rate: string;
+      }>(
+        `
       select distinct on (rate.offering_id) rate.id, rate.offering_id, offering.brand_id,
         brand.name as brand_name, offering.manufacturer_model, offering.manufacturer_sku,
         offering.is_preferred, rate.supply_rate::text, rate.labour_rate::text, rate.miscellaneous_rate::text
@@ -1039,12 +1316,21 @@ async function ensureApprovedBoq(
       left join brands brand on brand.id = offering.brand_id
       where rate.company_id = $1 and rate.item_id = $2 and rate.currency = 'INR' and rate.effective_from <= current_date
       order by rate.offering_id, rate.effective_from desc, rate.created_at desc
-    `, [input.companyId, demoItem.id])).rows;
+    `,
+        [input.companyId, demoItem.id],
+      )
+    ).rows;
     for (const rate of rates) {
-      const markupPercent = input.status === 'costing' ? null : '20.0000';
-      const calculation = calculateQuotedLine({ quantity, supplyRate: rate.supply_rate, labourRate: rate.labour_rate,
-        miscellaneousRate: rate.miscellaneous_rate, markupPercent: markupPercent ?? '0' });
-      await client.query(`
+      const markupPercent = input.status === "costing" ? null : "20.0000";
+      const calculation = calculateQuotedLine({
+        quantity,
+        supplyRate: rate.supply_rate,
+        labourRate: rate.labour_rate,
+        miscellaneousRate: rate.miscellaneous_rate,
+        markupPercent: markupPercent ?? "0",
+      });
+      await client.query(
+        `
         insert into estimate_cost_lines (
           company_id, boq_revision_id, boq_line_id, line_number, category, description,
           quantity, unit_rate, line_total, rate_version_id, offering_id, brand_id_snapshot,
@@ -1055,19 +1341,50 @@ async function ensureApprovedBoq(
           $19, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
           case when $17::numeric is null then null else $5::numeric end,
           'Demo offering-specific rate snapshot with purchase-entered markup.')
-      `, [input.companyId, revision.id, line.id, ++costLineNumber, markupPercent ? calculation.quotedUnitRate : '0', markupPercent ? calculation.lineAmount : '0', rate.id,
-        rate.offering_id, rate.brand_id, rate.brand_name, rate.manufacturer_model, rate.manufacturer_sku, rate.is_preferred,
-        rate.supply_rate, rate.labour_rate, rate.miscellaneous_rate, markupPercent, markupPercent ? calculation.markupAmount : null, quantity, demoItem.name]);
+      `,
+        [
+          input.companyId,
+          revision.id,
+          line.id,
+          ++costLineNumber,
+          markupPercent ? calculation.quotedUnitRate : "0",
+          markupPercent ? calculation.lineAmount : "0",
+          rate.id,
+          rate.offering_id,
+          rate.brand_id,
+          rate.brand_name,
+          rate.manufacturer_model,
+          rate.manufacturer_sku,
+          rate.is_preferred,
+          rate.supply_rate,
+          rate.labour_rate,
+          rate.miscellaneous_rate,
+          markupPercent,
+          markupPercent ? calculation.markupAmount : null,
+          quantity,
+          demoItem.name,
+        ],
+      );
     }
   }
-  await client.query(`
+  await client.query(
+    `
     insert into boq_revision_contributors (company_id, boq_revision_id, user_id, contribution)
     values ($1, $2, $3, 'quantity') on conflict do nothing
-  `, [input.companyId, revision.id, input.designerId]);
-  if (!['draft', 'submitted', 'costing'].includes(input.status ?? 'approved')) {
-    await client.query(`insert into boq_revision_contributors (company_id, boq_revision_id, user_id, contribution) values ($1, $2, $3, 'costing') on conflict do nothing`, [input.companyId, revision.id, input.costingUserId]);
+  `,
+    [input.companyId, revision.id, input.designerId],
+  );
+  if (!["draft", "submitted", "costing"].includes(input.status ?? "approved")) {
+    await client.query(
+      `insert into boq_revision_contributors (company_id, boq_revision_id, user_id, contribution) values ($1, $2, $3, 'costing') on conflict do nothing`,
+      [input.companyId, revision.id, input.costingUserId],
+    );
   }
-  if (input.status === 'admin_review' || !input.status || input.status === 'approved') {
+  if (
+    input.status === "admin_review" ||
+    !input.status ||
+    input.status === "approved"
+  ) {
     await client.query(
       `
       insert into boq_review_actions (company_id, boq_revision_id, review_stage, decision, actor_user_id)
@@ -1077,10 +1394,14 @@ async function ensureApprovedBoq(
       [input.companyId, revision.id, input.purchaseHeadUserId],
     );
   }
-  if (!input.status || input.status === 'approved') await client.query(`
+  if (!input.status || input.status === "approved")
+    await client.query(
+      `
     insert into boq_review_actions (company_id, boq_revision_id, review_stage, decision, actor_user_id)
     values ($1, $2, 'admin', 'approved', $3) on conflict (boq_revision_id, review_stage) do nothing
-  `, [input.companyId, revision.id, input.adminApproverUserId]);
+  `,
+      [input.companyId, revision.id, input.adminApproverUserId],
+    );
   return revision;
 }
 
@@ -1190,10 +1511,7 @@ async function ensureQuotationScenario(
   `,
     [input.companyId, revision.id, input.boqRevisionId],
   );
-  for (const contributorId of [
-    input.salesExecutiveId,
-    input.salesManagerId,
-  ]) {
+  for (const contributorId of [input.salesExecutiveId, input.salesManagerId]) {
     await client.query(
       `
       insert into quotation_revision_contributors (
@@ -1225,29 +1543,29 @@ async function ensureProcurementScenario(
     boqRevisionId: string;
     buyerId: string;
     managerId: string;
-    scenario?: 'comparison' | 'substitution' | 'awarded_po';
+    scenario?: "comparison" | "substitution" | "awarded_po";
   },
 ) {
-  const isAwarded = input.scenario === 'awarded_po';
-  const substitution = input.scenario === 'substitution';
+  const isAwarded = input.scenario === "awarded_po";
+  const substitution = input.scenario === "substitution";
   const requisitionNumber = isAwarded
-    ? 'DEMO-REQ-PO-001'
+    ? "DEMO-REQ-PO-001"
     : substitution
-      ? 'DEMO-REQ-SUB-001'
-      : 'DEMO-REQ-001';
+      ? "DEMO-REQ-SUB-001"
+      : "DEMO-REQ-001";
   const rfqNumber = isAwarded
-    ? 'DEMO-RFQ-PO-001'
+    ? "DEMO-RFQ-PO-001"
     : substitution
-      ? 'DEMO-RFQ-SUB-001'
-      : 'DEMO-RFQ-001';
+      ? "DEMO-RFQ-SUB-001"
+      : "DEMO-RFQ-001";
   const title = isAwarded
-    ? 'Demo awarded purchase order (PO)'
+    ? "Demo awarded purchase order (PO)"
     : substitution
-      ? 'Demo technical substitution review'
-      : 'Demo detector procurement';
-  const reqStatus = isAwarded ? 'selected' : 'sourcing';
-  const rfqStatus = isAwarded ? 'selected' : 'open';
-  const compStatus = isAwarded ? 'selected' : 'open';
+      ? "Demo technical substitution review"
+      : "Demo detector procurement";
+  const reqStatus = isAwarded ? "selected" : "sourcing";
+  const rfqStatus = isAwarded ? "selected" : "open";
+  const compStatus = isAwarded ? "selected" : "open";
 
   const requisition = await one<IdRow>(
     client,
@@ -1334,7 +1652,7 @@ async function ensureProcurementScenario(
   );
   if (vendorRows.rows.length !== 2)
     throw new Error(
-      'Demo procurement scenario requires two active demo vendors.',
+      "Demo procurement scenario requires two active demo vendors.",
     );
   let awardedOfferId: string | null = null;
   for (const vendor of vendorRows.rows) {
@@ -1345,11 +1663,11 @@ async function ensureProcurementScenario(
     `,
       [input.companyId, rfq.id, vendor.id],
     );
-    const first = vendor.code === 'DEMO-VEN-001';
-    const rate = first ? '950.00' : '1000.00';
-    const freight = first ? '300.00' : '0.00';
-    const subtotal = first ? '11400.00' : '12000.00';
-    const total = first ? '11700.00' : '12000.00';
+    const first = vendor.code === "DEMO-VEN-001";
+    const rate = first ? "950.00" : "1000.00";
+    const freight = first ? "300.00" : "0.00";
+    const subtotal = first ? "11400.00" : "12000.00";
+    const total = first ? "11700.00" : "12000.00";
     const offer = await one<IdRow>(
       client,
       `
@@ -1368,15 +1686,15 @@ async function ensureProcurementScenario(
         vendor.id,
         first
           ? isAwarded
-            ? 'PO-SENTINEL-101'
-            : 'SG-DEMO-101'
+            ? "PO-SENTINEL-101"
+            : "SG-DEMO-101"
           : isAwarded
-            ? 'PO-FC-202'
-            : 'FC-DEMO-202',
+            ? "PO-FC-202"
+            : "FC-DEMO-202",
         freight,
         first ? 14 : 10,
-        first ? '30 days from supply' : '50% advance, balance before dispatch',
-        first ? '18 months from supply' : '24 months from supply',
+        first ? "30 days from supply" : "50% advance, balance before dispatch",
+        first ? "18 months from supply" : "24 months from supply",
         subtotal,
         total,
         input.buyerId,
@@ -1400,13 +1718,13 @@ async function ensureProcurementScenario(
         rfqLine.id,
         rate,
         subtotal,
-        first ? 'Sentinel' : 'Velocity',
+        first ? "Sentinel" : "Velocity",
         technicalDeviation
-          ? 'Alternative addressable detector with a different protocol interface.'
-          : 'Addressable optical smoke detector matching the approved technical BOQ.',
-        technicalDeviation ? 'deviation' : 'equivalent',
+          ? "Alternative addressable detector with a different protocol interface."
+          : "Addressable optical smoke detector matching the approved technical BOQ.",
+        technicalDeviation ? "deviation" : "equivalent",
         technicalDeviation
-          ? 'Vendor proposes a different loop protocol; design-head compatibility authorization is required.'
+          ? "Vendor proposes a different loop protocol; design-head compatibility authorization is required."
           : null,
       ],
     );
@@ -1432,88 +1750,127 @@ async function ensurePriceInquiryScenario(
   client: PoolClient,
   input: { companyId: string; userId: string },
 ) {
-  const itemRows = await client.query<{ id: string; code: string; name: string; specification: string }>(`
+  const itemRows = await client.query<{
+    id: string;
+    code: string;
+    name: string;
+    specification: string;
+  }>(
+    `
     select id, code, name, specification from items where company_id = $1 and code in ('DEMO-SMOKE', 'DEMO-ABC-06', 'DEMO-MS-P65') order by code
-  `, [input.companyId]);
+  `,
+    [input.companyId],
+  );
 
-  const vendorRows = await client.query<{ id: string; code: string; displayName: string }>(`
+  const vendorRows = await client.query<{
+    id: string;
+    code: string;
+    displayName: string;
+  }>(
+    `
     select id, code, display_name as "displayName" from vendors where company_id = $1 and code in ('DEMO-VEN-001', 'DEMO-VEN-002') order by code
-  `, [input.companyId]);
+  `,
+    [input.companyId],
+  );
 
   if (vendorRows.rows.length < 2 || itemRows.rows.length === 0) return;
 
-  const sentinel = vendorRows.rows.find((v) => v.code === 'DEMO-VEN-001')!;
-  const flametech = vendorRows.rows.find((v) => v.code === 'DEMO-VEN-002')!;
+  const sentinel = vendorRows.rows.find((v) => v.code === "DEMO-VEN-001")!;
+  const flametech = vendorRows.rows.find((v) => v.code === "DEMO-VEN-002")!;
 
-  const smokeItem = itemRows.rows.find((i) => i.code === 'DEMO-SMOKE');
-  const abcItem = itemRows.rows.find((i) => i.code === 'DEMO-ABC-06');
-  const pipeItem = itemRows.rows.find((i) => i.code === 'DEMO-MS-P65');
+  const smokeItem = itemRows.rows.find((i) => i.code === "DEMO-SMOKE");
+  const abcItem = itemRows.rows.find((i) => i.code === "DEMO-ABC-06");
+  const pipeItem = itemRows.rows.find((i) => i.code === "DEMO-MS-P65");
 
   if (smokeItem) {
-    await client.query(`
+    await client.query(
+      `
       insert into vendor_price_lists (company_id, vendor_id, item_id, vendor_product_name, unit_rate, currency, lead_time_days, effective_from)
       values ($1, $2, $3, 'Sentinel Addressable Smoke Detector V1', '950.0000', 'INR', 14, current_date - 90)
       on conflict do nothing
-    `, [input.companyId, sentinel.id, smokeItem.id]);
-    await client.query(`
+    `,
+      [input.companyId, sentinel.id, smokeItem.id],
+    );
+    await client.query(
+      `
       insert into vendor_price_lists (company_id, vendor_id, item_id, vendor_product_name, unit_rate, currency, lead_time_days, effective_from)
       values ($1, $2, $3, 'FlameTech Addressable Smoke Detector FT-100', '1000.0000', 'INR', 10, current_date - 90)
       on conflict do nothing
-    `, [input.companyId, flametech.id, smokeItem.id]);
+    `,
+      [input.companyId, flametech.id, smokeItem.id],
+    );
   }
   if (abcItem) {
-    await client.query(`
+    await client.query(
+      `
       insert into vendor_price_lists (company_id, vendor_id, item_id, vendor_product_name, unit_rate, currency, lead_time_days, effective_from)
       values ($1, $2, $3, 'Sentinel 6kg ABC Extinguisher', '820.0000', 'INR', 7, current_date - 90)
       on conflict do nothing
-    `, [input.companyId, sentinel.id, abcItem.id]);
-    await client.query(`
+    `,
+      [input.companyId, sentinel.id, abcItem.id],
+    );
+    await client.query(
+      `
       insert into vendor_price_lists (company_id, vendor_id, item_id, vendor_product_name, unit_rate, currency, lead_time_days, effective_from)
       values ($1, $2, $3, 'FlameTech 6kg ABC Extinguisher', '800.0000', 'INR', 7, current_date - 90)
       on conflict do nothing
-    `, [input.companyId, flametech.id, abcItem.id]);
+    `,
+      [input.companyId, flametech.id, abcItem.id],
+    );
   }
   if (pipeItem) {
-    await client.query(`
+    await client.query(
+      `
       insert into vendor_price_lists (company_id, vendor_id, item_id, vendor_product_name, unit_rate, currency, lead_time_days, effective_from)
       values ($1, $2, $3, 'Sentinel MS Pipe 65mm Class C', '690.0000', 'INR', 7, current_date - 90)
       on conflict do nothing
-    `, [input.companyId, sentinel.id, pipeItem.id]);
-    await client.query(`
+    `,
+      [input.companyId, sentinel.id, pipeItem.id],
+    );
+    await client.query(
+      `
       insert into vendor_price_lists (company_id, vendor_id, item_id, vendor_product_name, unit_rate, currency, lead_time_days, effective_from)
       values ($1, $2, $3, 'FlameTech Heavy MS Pipe 65mm', '710.0000', 'INR', 10, current_date - 90)
       on conflict do nothing
-    `, [input.companyId, flametech.id, pipeItem.id]);
+    `,
+      [input.companyId, flametech.id, pipeItem.id],
+    );
   }
 
   const inquiryItems = [
     {
       itemId: smokeItem?.id,
       itemCode: smokeItem?.code,
-      itemName: smokeItem?.name ?? 'Addressable Smoke Detector',
-      specification: smokeItem?.specification ?? 'Addressable optical smoke detector with base',
+      itemName: smokeItem?.name ?? "Addressable Smoke Detector",
+      specification:
+        smokeItem?.specification ??
+        "Addressable optical smoke detector with base",
       quantity: 50,
-      unit: 'NOS',
+      unit: "NOS",
     },
     {
       itemId: abcItem?.id,
       itemCode: abcItem?.code,
-      itemName: abcItem?.name ?? 'ABC Fire Extinguisher 6 kg',
-      specification: abcItem?.specification ?? '6 kg ABC dry powder extinguisher IS 15683',
+      itemName: abcItem?.name ?? "ABC Fire Extinguisher 6 kg",
+      specification:
+        abcItem?.specification ?? "6 kg ABC dry powder extinguisher IS 15683",
       quantity: 20,
-      unit: 'NOS',
+      unit: "NOS",
     },
     {
       itemId: pipeItem?.id,
       itemCode: pipeItem?.code,
-      itemName: pipeItem?.name ?? 'MS Fire Pipe 65 mm',
-      specification: pipeItem?.specification ?? 'C-class heavy MS pipe red oxide painted',
+      itemName: pipeItem?.name ?? "MS Fire Pipe 65 mm",
+      specification:
+        pipeItem?.specification ?? "C-class heavy MS pipe red oxide painted",
       quantity: 100,
-      unit: 'MTR',
+      unit: "MTR",
     },
   ];
 
-  const inquiry = await one<IdRow>(client, `
+  const inquiry = await one<IdRow>(
+    client,
+    `
     insert into vendor_price_inquiries (
       company_id, inquiry_code, title, description, items, status, response_due_date, created_by_user_id
     ) values ($1, 'DEMO-PRI-001', 'Q4 Detector & Extinguisher Rate Comparison Inquiry',
@@ -1522,54 +1879,121 @@ async function ensurePriceInquiryScenario(
     on conflict (company_id, inquiry_code) do update
       set title = excluded.title, items = excluded.items, description = excluded.description
     returning id
-  `, [input.companyId, JSON.stringify(inquiryItems), input.userId]);
+  `,
+    [input.companyId, JSON.stringify(inquiryItems), input.userId],
+  );
 
-  const invSentinel = await one<IdRow>(client, `
+  const invSentinel = await one<IdRow>(
+    client,
+    `
     insert into vendor_price_inquiry_invitations (
       inquiry_id, company_id, vendor_id, token, whatsapp_number, status, sent_at, expires_at, responded_at
     ) values ($1, $2, $3, 'demo-token-sentinel-price', '+919876543210', 'responded', now() - interval '2 days', now() + interval '12 days', now() - interval '1 day')
     on conflict (token) do update
       set status = 'responded', responded_at = now() - interval '1 day'
     returning id
-  `, [inquiry.id, input.companyId, sentinel.id]);
+  `,
+    [inquiry.id, input.companyId, sentinel.id],
+  );
 
-  const invFlameTech = await one<IdRow>(client, `
+  const invFlameTech = await one<IdRow>(
+    client,
+    `
     insert into vendor_price_inquiry_invitations (
       inquiry_id, company_id, vendor_id, token, whatsapp_number, status, sent_at, expires_at, responded_at
     ) values ($1, $2, $3, 'demo-token-flametech-price', '+919876543211', 'responded', now() - interval '2 days', now() + interval '12 days', now() - interval '12 hours')
     on conflict (token) do update
       set status = 'responded', responded_at = now() - interval '12 hours'
     returning id
-  `, [inquiry.id, input.companyId, flametech.id]);
+  `,
+    [inquiry.id, input.companyId, flametech.id],
+  );
 
-  await client.query(`
+  await client.query(
+    `
     delete from vendor_price_inquiry_responses where inquiry_id = $1
-  `, [inquiry.id]);
+  `,
+    [inquiry.id],
+  );
 
   const sentinelResponses = [
-    { itemRef: inquiryItems[0], unitRate: '920.0000', leadTimeDays: 7, notes: 'Sentinel Pro - Bulk discount applied (-3.2%)' },
-    { itemRef: inquiryItems[1], unitRate: '790.0000', leadTimeDays: 3, notes: 'Ex-Ahmedabad depot stock (-3.7%)' },
-    { itemRef: inquiryItems[2], unitRate: '670.0000', leadTimeDays: 5, notes: 'Includes test certificates (-2.9%)' },
+    {
+      itemRef: inquiryItems[0],
+      unitRate: "920.0000",
+      leadTimeDays: 7,
+      notes: "Sentinel Pro - Bulk discount applied (-3.2%)",
+    },
+    {
+      itemRef: inquiryItems[1],
+      unitRate: "790.0000",
+      leadTimeDays: 3,
+      notes: "Ex-Ahmedabad depot stock (-3.7%)",
+    },
+    {
+      itemRef: inquiryItems[2],
+      unitRate: "670.0000",
+      leadTimeDays: 5,
+      notes: "Includes test certificates (-2.9%)",
+    },
   ];
   for (const r of sentinelResponses) {
-    await client.query(`
+    await client.query(
+      `
       insert into vendor_price_inquiry_responses (
         invitation_id, inquiry_id, vendor_id, company_id, item_ref, unit_rate, currency, lead_time_days, notes
       ) values ($1, $2, $3, $4, $5::jsonb, $6, 'INR', $7, $8)
-    `, [invSentinel.id, inquiry.id, sentinel.id, input.companyId, JSON.stringify(r.itemRef), r.unitRate, r.leadTimeDays, r.notes]);
+    `,
+      [
+        invSentinel.id,
+        inquiry.id,
+        sentinel.id,
+        input.companyId,
+        JSON.stringify(r.itemRef),
+        r.unitRate,
+        r.leadTimeDays,
+        r.notes,
+      ],
+    );
   }
 
   const flametechResponses = [
-    { itemRef: inquiryItems[0], unitRate: '980.0000', leadTimeDays: 10, notes: 'FT-200 Optical Smoke Detector (-2.0%)' },
-    { itemRef: inquiryItems[1], unitRate: '810.0000', leadTimeDays: 4, notes: 'ISI Stamped 6kg (+1.3%)' },
-    { itemRef: inquiryItems[2], unitRate: '695.0000', leadTimeDays: 7, notes: 'IS 1239 Heavy Class C (-2.1%)' },
+    {
+      itemRef: inquiryItems[0],
+      unitRate: "980.0000",
+      leadTimeDays: 10,
+      notes: "FT-200 Optical Smoke Detector (-2.0%)",
+    },
+    {
+      itemRef: inquiryItems[1],
+      unitRate: "810.0000",
+      leadTimeDays: 4,
+      notes: "ISI Stamped 6kg (+1.3%)",
+    },
+    {
+      itemRef: inquiryItems[2],
+      unitRate: "695.0000",
+      leadTimeDays: 7,
+      notes: "IS 1239 Heavy Class C (-2.1%)",
+    },
   ];
   for (const r of flametechResponses) {
-    await client.query(`
+    await client.query(
+      `
       insert into vendor_price_inquiry_responses (
         invitation_id, inquiry_id, vendor_id, company_id, item_ref, unit_rate, currency, lead_time_days, notes
       ) values ($1, $2, $3, $4, $5::jsonb, $6, 'INR', $7, $8)
-    `, [invFlameTech.id, inquiry.id, flametech.id, input.companyId, JSON.stringify(r.itemRef), r.unitRate, r.leadTimeDays, r.notes]);
+    `,
+      [
+        invFlameTech.id,
+        inquiry.id,
+        flametech.id,
+        input.companyId,
+        JSON.stringify(r.itemRef),
+        r.unitRate,
+        r.leadTimeDays,
+        r.notes,
+      ],
+    );
   }
 }
 
@@ -1589,13 +2013,17 @@ async function ensurePurchaseOrderScenario(
   );
   const reqId = reqRow.rows[0]?.id ?? null;
 
-  const vendorRows = await client.query<{ id: string; code: string; displayName: string }>(
+  const vendorRows = await client.query<{
+    id: string;
+    code: string;
+    displayName: string;
+  }>(
     `select id, code, display_name as "displayName" from vendors where company_id = $1 and code in ('DEMO-VEN-001', 'DEMO-VEN-002') order by code`,
     [input.companyId],
   );
   if (vendorRows.rows.length < 2) return;
-  const sentinel = vendorRows.rows.find((v) => v.code === 'DEMO-VEN-001')!;
-  const flametech = vendorRows.rows.find((v) => v.code === 'DEMO-VEN-002')!;
+  const sentinel = vendorRows.rows.find((v) => v.code === "DEMO-VEN-001")!;
+  const flametech = vendorRows.rows.find((v) => v.code === "DEMO-VEN-002")!;
 
   const itemRows = await client.query<{
     id: string;
@@ -1612,9 +2040,9 @@ async function ensurePurchaseOrderScenario(
      order by i.code`,
     [input.companyId],
   );
-  const smoke = itemRows.rows.find((i) => i.code === 'DEMO-SMOKE');
-  const abc = itemRows.rows.find((i) => i.code === 'DEMO-ABC-06');
-  const pipe = itemRows.rows.find((i) => i.code === 'DEMO-MS-P65');
+  const smoke = itemRows.rows.find((i) => i.code === "DEMO-SMOKE");
+  const abc = itemRows.rows.find((i) => i.code === "DEMO-ABC-06");
+  const pipe = itemRows.rows.find((i) => i.code === "DEMO-MS-P65");
   if (!smoke || !abc || !pipe) return;
 
   // 1. DEMO-PO-001: Issued & Partially Delivered with Inspection
@@ -1896,9 +2324,9 @@ async function ensureInventoryScenario(
      order by i.code`,
     [input.companyId],
   );
-  const smoke = itemRows.rows.find((i) => i.code === 'DEMO-SMOKE');
-  const abc = itemRows.rows.find((i) => i.code === 'DEMO-ABC-06');
-  const pipe = itemRows.rows.find((i) => i.code === 'DEMO-MS-P65');
+  const smoke = itemRows.rows.find((i) => i.code === "DEMO-SMOKE");
+  const abc = itemRows.rows.find((i) => i.code === "DEMO-ABC-06");
+  const pipe = itemRows.rows.find((i) => i.code === "DEMO-MS-P65");
   if (!smoke || !abc || !pipe) return;
 
   // 1. Storage Warehouses
@@ -1978,7 +2406,7 @@ async function ensureInventoryScenario(
 
   const centralMainLocId = await ensureSystemLocations(centralWh.id);
   await ensureSystemLocations(suratWh.id);
-  await ensureSystemLocations(siteWh.id);
+  const siteMainLocId = await ensureSystemLocations(siteWh.id);
 
   // 2. Opening Cutover Balances at Central Warehouse
   const openDoc = await one<IdRow>(
@@ -1999,9 +2427,9 @@ async function ensureInventoryScenario(
   );
 
   const openingItems = [
-    { item: smoke, qty: '100.0000', cost: '1200.00', seq: '00001' },
-    { item: abc, qty: '50.0000', cost: '800.00', seq: '00002' },
-    { item: pipe, qty: '200.0000', cost: '690.00', seq: '00003' },
+    { item: smoke, qty: "100.0000", cost: "1200.00", seq: "00001" },
+    { item: abc, qty: "50.0000", cost: "800.00", seq: "00002" },
+    { item: pipe, qty: "200.0000", cost: "690.00", seq: "00003" },
   ];
 
   for (let idx = 0; idx < openingItems.length; idx++) {
@@ -2053,7 +2481,12 @@ async function ensureInventoryScenario(
   }
 
   // 3. Post Goods Receipt Line from DEMO-GRN-001 (5 accepted smoke detectors)
-  const grnLineRow = await client.query<{ id: string; grnNumber: string; acceptedQty: string; unitRate: string }>(
+  const grnLineRow = await client.query<{
+    id: string;
+    grnNumber: string;
+    acceptedQty: string;
+    unitRate: string;
+  }>(
     `select gl.id, gr.grn_number as "grnNumber", gl.accepted_quantity as "acceptedQty", pol.unit_rate as "unitRate"
      from goods_receipt_lines gl
      join goods_receipts gr on gr.id = gl.goods_receipt_id
@@ -2139,7 +2572,14 @@ async function ensureInventoryScenario(
     )
     on conflict do nothing
   `,
-    [input.companyId, trf.id, centralWh.id, centralMainLocId, smoke.id, input.receiverId],
+    [
+      input.companyId,
+      trf.id,
+      centralWh.id,
+      centralMainLocId,
+      smoke.id,
+      input.receiverId,
+    ],
   );
 
   await client.query(
@@ -2161,13 +2601,60 @@ async function ensureInventoryScenario(
     )
     on conflict (company_id, reservation_number) do nothing
   `,
-    [input.companyId, input.projectId, centralWh.id, smoke.id, input.purchaseManagerId],
+    [
+      input.companyId,
+      input.projectId,
+      centralWh.id,
+      smoke.id,
+      input.purchaseManagerId,
+    ],
   );
 
   await client.query(
     `update stock_balances set quantity_reserved = '25.0000', updated_at = now()
      where warehouse_id = $1 and location_id = $2 and item_id = $3 and brand_offering_id is null`,
     [centralWh.id, centralMainLocId, smoke.id],
+  );
+
+  // 6. Verified Project Site Store stock at WH-SITE-ALPHA (200m pipe transferred in, 120m consumed by DPR-1 -> 80m left; 30 detectors ready)
+  await client.query(
+    `
+    insert into stock_ledger_entries (
+      company_id, entry_number, posting_date, source_type, source_id, source_reference,
+      warehouse_id, location_id, item_id, brand_offering_id, direction, quantity, balance_before, balance_after,
+      unit_cost, notes, posted_by_user_id
+    ) values (
+      $1, 'SLE-2026-00006', now() - interval '6 days', 'transfer_receipt', $2, 'Site Dispatch DC-ALPHA-001 (65mm MS Pipe)',
+      $3, $4, $5, null, 'in', '200.0000', '0.0000', '200.0000', '690.00',
+      'Verified POD receipt of MS pipes at Alpha Towers site store', $6
+    ), (
+      $1, 'SLE-2026-00008', now() - interval '5 days', 'transfer_receipt', $2, 'Site Dispatch DC-ALPHA-002 (Smoke Detectors)',
+      $3, $4, $7, null, 'in', '30.0000', '0.0000', '30.0000', '950.00',
+      'Verified POD receipt of optical smoke detectors at Alpha Towers site store', $6
+    )
+    on conflict do nothing
+  `,
+    [
+      input.companyId,
+      input.projectId,
+      siteWh.id,
+      siteMainLocId,
+      pipe.id,
+      input.receiverId,
+      smoke.id,
+    ],
+  );
+
+  await client.query(
+    `
+    insert into stock_balances (
+      company_id, warehouse_id, location_id, item_id, brand_offering_id, quantity_on_hand, quantity_reserved, last_movement_at
+    ) values
+      ($1, $2, $3, $4, null, '80.0000', '0.0000', now() - interval '2 days'),
+      ($1, $2, $3, $5, null, '30.0000', '0.0000', now() - interval '5 days')
+    on conflict do nothing
+  `,
+    [input.companyId, siteWh.id, siteMainLocId, pipe.id, smoke.id],
   );
 }
 
@@ -2179,40 +2666,71 @@ async function ensureExecutionScenario(
     engineerId: string;
     managerId: string;
     adminId: string;
+    hasFinanceSchema: boolean;
   },
 ) {
+  const itemRows = await client.query<{ id: string; code: string }>(
+    `select id, code from items where company_id = $1 and code in ('DEMO-SMOKE', 'DEMO-MS-P65')`,
+    [input.companyId],
+  );
+  const smokeItemId =
+    itemRows.rows.find((i) => i.code === "DEMO-SMOKE")?.id ?? null;
+  const pipeItemId =
+    itemRows.rows.find((i) => i.code === "DEMO-MS-P65")?.id ?? null;
+  const siteStore = await client.query<{
+    warehouseId: string;
+    locationId: string;
+  }>(
+    `select w.id as "warehouseId", sl.id as "locationId"
+     from warehouses w
+     join stock_locations sl on sl.warehouse_id = w.id and sl.location_type = 'main'
+     where w.company_id = $1 and w.project_id = $2 and w.warehouse_type = 'project_site_store'
+     limit 1`,
+    [input.companyId, input.projectId],
+  );
+  const siteStoreLoc = siteStore.rows[0] ?? null;
+
   // 1. Milestones
   const ms1 = await one<IdRow>(
     client,
     `
     insert into project_milestones (
-      company_id, project_id, milestone_number, name, description, target_date,
-      status, billing_percentage, order_index, row_version
+      company_id, project_id, milestone_number, name, description, target_date, actual_date,
+      status, billing_percentage, billing_status, billing_ready_at, order_index, row_version
     ) values (
       $1, $2, 'MS-01', 'Rough-in & MS Riser Piping',
       'Installation of primary water supply risers, manifolds, and floor headers.',
-      current_date + 10, 'in_progress', '30.00', 1, 1
+      current_date + 10, current_date - 1, 'completed', '30.00', $3, now() - interval '1 day', 1, 1
     )
     on conflict (company_id, project_id, milestone_number) do update
-      set status = excluded.status
+      set status = excluded.status,
+          billing_status = excluded.billing_status,
+          actual_date = excluded.actual_date
     returning id
   `,
-    [input.companyId, input.projectId],
+    [
+      input.companyId,
+      input.projectId,
+      input.hasFinanceSchema ? "invoiced" : "ready_for_invoicing",
+    ],
   );
 
   const ms2 = await one<IdRow>(
     client,
     `
     insert into project_milestones (
-      company_id, project_id, milestone_number, name, description, target_date,
-      status, billing_percentage, order_index, row_version
+      company_id, project_id, milestone_number, name, description, target_date, actual_date,
+      status, billing_percentage, billing_status, billing_ready_at, order_index, row_version
     ) values (
       $1, $2, 'MS-02', 'Cable Laying & Device First Fix',
       'Cabling for addressable loop, call points, and base plates installation.',
-      current_date + 25, 'pending', '25.00', 2, 1
+      current_date + 25, current_date, 'completed', '25.00', 'ready_for_invoicing', now() - interval '6 hours', 2, 1
     )
     on conflict (company_id, project_id, milestone_number) do update
-      set status = excluded.status
+      set status = excluded.status,
+          billing_status = excluded.billing_status,
+          actual_date = excluded.actual_date,
+          billing_ready_at = excluded.billing_ready_at
     returning id
   `,
     [input.companyId, input.projectId],
@@ -2222,22 +2740,22 @@ async function ensureExecutionScenario(
     `
     insert into project_milestones (
       company_id, project_id, milestone_number, name, description, target_date,
-      status, billing_percentage, order_index, row_version
+      status, billing_percentage, billing_status, order_index, row_version
     ) values (
       $1, $2, 'MS-03', 'Alarm Panel & Booster Mounting',
       'Main fire control panel installation, battery backup, and repeater integration.',
-      current_date + 40, 'pending', '25.00', 3, 1
+      current_date + 40, 'in_progress', '25.00', 'pending', 3, 1
     ), (
       $1, $2, 'MS-04', 'Integrated Testing & CFO Handover',
       'Hydro testing, sounder audibility checks, CFO inspection, and documentation.',
-      current_date + 60, 'pending', '20.00', 4, 1
+      current_date + 60, 'pending', '20.00', 'pending', 4, 1
     )
     on conflict (company_id, project_id, milestone_number) do nothing
   `,
     [input.companyId, input.projectId],
   );
 
-  // 2. Project Tasks
+  // 2. Project Tasks (with depends_on_task_id dependency chain)
   const tsk1 = await one<IdRow>(
     client,
     `
@@ -2262,40 +2780,42 @@ async function ensureExecutionScenario(
     client,
     `
     insert into project_tasks (
-      company_id, project_id, milestone_id, task_number, title, description, assigned_user_id,
+      company_id, project_id, milestone_id, depends_on_task_id, task_number, title, description, assigned_user_id,
       planned_start_date, planned_end_date, actual_start_date,
       status, progress_percentage, weightage, planned_quantity, actual_quantity, unit_symbol, row_version
     ) values (
-      $1, $2, $3, 'TSK-2026-00002', 'Install groove couplings & butterfly valves Floor 1-4',
+      $1, $2, $3, $5, 'TSK-2026-00002', 'Install groove couplings & butterfly valves Floor 1-4',
       'Mount isolating butterfly valves with supervisory switches at each floor takeoff.',
       $4, current_date - 2, current_date + 8, current_date - 2,
       'in_progress', 60, '2.00', '8.0000', '5.0000', 'Nos', 1
     )
     on conflict (company_id, project_id, task_number) do update
-      set progress_percentage = excluded.progress_percentage
+      set progress_percentage = excluded.progress_percentage,
+          depends_on_task_id = excluded.depends_on_task_id
     returning id
   `,
-    [input.companyId, input.projectId, ms1.id, input.engineerId],
+    [input.companyId, input.projectId, ms1.id, input.engineerId, tsk1.id],
   );
 
   await client.query(
     `
     insert into project_tasks (
-      company_id, project_id, milestone_id, task_number, title, description, assigned_user_id,
+      company_id, project_id, milestone_id, depends_on_task_id, task_number, title, description, assigned_user_id,
       planned_start_date, planned_end_date,
       status, progress_percentage, weightage, blocked_reason, row_version
     ) values (
-      $1, $2, $3, 'TSK-2026-00003', 'Mount smoke detector bases in corridor ceiling',
+      $1, $2, $3, $5, 'TSK-2026-00003', 'Mount smoke detector bases in corridor ceiling',
       'Mark positions according to approved CAD drawing and fix detector bases.',
       $4, current_date + 5, current_date + 15,
       'blocked', 0, '1.50', 'False ceiling grid pending from main civil contractor', 1
     )
-    on conflict (company_id, project_id, task_number) do nothing
+    on conflict (company_id, project_id, task_number) do update
+      set depends_on_task_id = excluded.depends_on_task_id
   `,
-    [input.companyId, input.projectId, ms2.id, input.engineerId],
+    [input.companyId, input.projectId, ms2.id, input.engineerId, tsk2.id],
   );
 
-  // 3. Daily Progress Reports
+  // 3. Daily Progress Reports (approved DPR-1 with site stock deduction + submitted DPR-2 awaiting approval)
   const dpr1 = await one<IdRow>(
     client,
     `
@@ -2323,7 +2843,7 @@ async function ensureExecutionScenario(
       manpower_details, equipment_details, site_photos, submitted_at, submitted_by_user_id
     ) values (
       $1, $2, 1, 'clear',
-      'Erected scaffolding in Shaft A, hoisted and fitted 12 lengths of 65mm MS pipe with Victaulic couplings.',
+      'Erected scaffolding in Shaft A, hoisted and fitted 120m of 65mm MS pipe with Victaulic couplings.',
       'Minor water seepage in basement sump.', 'Dewatered using portable submersible pump.',
       'All technicians equipped with safety harnesses.', 6,
       '[{"trade": "Pipe Fitter", "count": 2}, {"trade": "Welder", "count": 1}, {"trade": "Helper", "count": 3}]'::jsonb,
@@ -2347,47 +2867,197 @@ async function ensureExecutionScenario(
     [input.companyId, dprRev1.id, tsk1.id],
   );
 
-  // 4. Delays
+  if (pipeItemId) {
+    let sleId: string | null = null;
+    if (siteStoreLoc) {
+      const sle = await one<IdRow>(
+        client,
+        `
+        insert into stock_ledger_entries (
+          company_id, entry_number, posting_date, source_type, source_id, source_reference,
+          warehouse_id, location_id, item_id, brand_offering_id, direction, quantity, balance_before, balance_after,
+          unit_cost, notes, posted_by_user_id
+        ) values (
+          $1, 'SLE-2026-00007', now() - interval '2 days', 'site_consumption', $2, 'DPR DPR-2026-00001 (Rev 1)',
+          $3, $4, $5, null, 'out', '120.0000', '200.0000', '80.0000', '690.00',
+          'Site installation consumption for Shaft A riser piping', $6
+        )
+        on conflict (company_id, entry_number) do update
+          set source_id = excluded.source_id
+        returning id
+      `,
+        [
+          input.companyId,
+          dprRev1.id,
+          siteStoreLoc.warehouseId,
+          siteStoreLoc.locationId,
+          pipeItemId,
+          input.managerId,
+        ],
+      );
+      sleId = sle.id;
+    }
+    await client.query(
+      `
+      insert into daily_report_material_consumption (
+        company_id, daily_report_revision_id, project_id, item_id, quantity_consumed, notes,
+        stock_ledger_entry_id, is_reversed, unique_consumption_key
+      ) values (
+        $1, $2, $3, $4, '120.0000', 'Installed in Shaft A ground-to-4th floor wet riser run',
+        $5, false, $6
+      )
+      on conflict (company_id, unique_consumption_key) do nothing
+    `,
+      [
+        input.companyId,
+        dprRev1.id,
+        input.projectId,
+        pipeItemId,
+        sleId,
+        `demo-dpr-1:${dprRev1.id}:${pipeItemId}`,
+      ],
+    );
+
+    const dpr2 = await one<IdRow>(
+      client,
+      `
+      insert into daily_progress_reports (
+        company_id, project_id, report_number, report_date, site_engineer_user_id,
+        status, current_revision_number, submitted_at, row_version
+      ) values (
+        $1, $2, 'DPR-2026-00002', current_date, $3,
+        'submitted', 1, now() - interval '3 hours', 1
+      )
+      on conflict (company_id, report_number) do update
+        set status = excluded.status
+      returning id
+    `,
+      [input.companyId, input.projectId, input.engineerId],
+    );
+    const dprRev2 = await one<IdRow>(
+      client,
+      `
+      insert into daily_report_revisions (
+        company_id, daily_report_id, revision_number, weather_condition, work_summary,
+        obstacles_encountered, corrective_actions, general_notes, manpower_count,
+        manpower_details, equipment_details, site_photos, submitted_at, submitted_by_user_id
+      ) values (
+        $1, $2, 1, 'clear',
+        'Extended Ground Floor pump header tie-in using 10m of 65mm MS pipe and fitted Floor 2 isolation valves.',
+        null, null, 'Ready for PM verification to post site stock consumption.', 4,
+        '[{"trade": "Pipe Fitter", "count": 2}, {"trade": "Helper", "count": 2}]'::jsonb,
+        '[{"equipmentName": "Chain Pulley Block", "count": 1, "status": "operational"}]'::jsonb,
+        '[]'::jsonb, now() - interval '3 hours', $3
+      )
+      on conflict (daily_report_id, revision_number) do update
+        set work_summary = excluded.work_summary
+      returning id
+    `,
+      [input.companyId, dpr2.id, input.engineerId],
+    );
+    await client.query(
+      `
+      insert into daily_report_material_consumption (
+        company_id, daily_report_revision_id, project_id, item_id, quantity_consumed, notes,
+        unique_consumption_key
+      ) values (
+        $1, $2, $3, $4, '10.0000', 'Pump header tie-in pending DPR approval deduction from WH-SITE-ALPHA',
+        $5
+      )
+      on conflict (company_id, unique_consumption_key) do nothing
+    `,
+      [
+        input.companyId,
+        dprRev2.id,
+        input.projectId,
+        pipeItemId,
+        `demo-dpr-2:${dprRev2.id}:${pipeItemId}`,
+      ],
+    );
+  }
+
+  // 4. Delays (with affected_milestone_id and cascade flag)
   await client.query(
     `
     insert into project_delays (
-      company_id, project_id, task_id, delay_number, reason_category, responsible_party,
+      company_id, project_id, task_id, affected_milestone_id, delay_number, reason_category, responsible_party,
       delay_days, original_target_date, revised_target_date, impact_description,
-      mitigation_plan, status, reported_by_user_id, reviewed_by_user_id, reviewed_at, review_notes, row_version
+      mitigation_plan, status, cascade_applied, reported_by_user_id, reviewed_by_user_id, reviewed_at, review_notes, row_version
     ) values (
-      $1, $2, $3, 'DEL-2026-00001', 'contractor_delay', 'third_party',
+      $1, $2, $3, $6, 'DEL-2026-00001', 'contractor_delay', 'third_party',
       4, current_date + 5, current_date + 9,
       'Shaft B ceiling slab opening not cast on 3rd floor by civil contractor.',
       'Diverted piping crew to Shaft A and ground pump room manifold.',
-      'approved', $4, $5, now() - interval '1 day',
-      'Assessed schedule impact; diverted crew to prevent standing manpower costs.', 1
+      'approved', true, $4, $5, now() - interval '1 day',
+      'Assessed schedule impact; cascaded target dates across dependent tasks and MS-02.', 1
     )
-    on conflict (company_id, delay_number) do nothing
+    on conflict (company_id, delay_number) do update
+      set affected_milestone_id = excluded.affected_milestone_id,
+          cascade_applied = excluded.cascade_applied
   `,
-    [input.companyId, input.projectId, tsk2.id, input.engineerId, input.managerId],
+    [
+      input.companyId,
+      input.projectId,
+      tsk2.id,
+      input.engineerId,
+      input.managerId,
+      ms2.id,
+    ],
   );
 
-  // 5. Variations
+  // 5. Variations (customer_approved with extra_material_items and baseline_updated_at)
+  const extraMaterialItems = [
+    ...(smokeItemId
+      ? [
+          {
+            itemId: smokeItemId,
+            deltaQty: "24.0000",
+            notes: "Parking bay ceiling optical detectors",
+          },
+        ]
+      : []),
+    ...(pipeItemId
+      ? [
+          {
+            itemId: pipeItemId,
+            deltaQty: "180.0000",
+            notes: "Basement sprinkler branch piping",
+          },
+        ]
+      : []),
+  ];
   await client.query(
     `
     insert into project_variations (
       company_id, project_id, variation_number, title, description, reason_category,
       scope_delta_summary, schedule_impact_days, cost_impact_amount,
+      extra_material_items, baseline_updated_at,
       status, initiator_user_id, design_review_notes, design_reviewed_by_user_id, design_reviewed_at,
       customer_evidence_snapshot, customer_approved_at, row_version
     ) values (
       $1, $2, 'VAR-2026-00001', 'Basement Car Park Sprinkler & Detector Expansion',
       'Customer expanded visitor parking area by 400 sqm requiring extra coverage.',
       'customer_request', '+24 optical smoke detectors, 32 pendant sprinklers, 180m piping and cabling.',
-      5, '68500.00', 'customer_approved', $3,
+      5, '68500.00',
+      $5::jsonb, $6,
+      'customer_approved', $3,
       'Verified hydraulic calculation and loop address capacity. Sizing confirmed adequate.',
       $4, now() - interval '3 days',
       'Signed Change Order #CO-ALPHA-001 received via email dated 2026-11-09 from client representative.',
       now() - interval '2 days', 1
     )
-    on conflict (company_id, variation_number) do nothing
+    on conflict (company_id, variation_number) do update
+      set extra_material_items = excluded.extra_material_items,
+          baseline_updated_at = excluded.baseline_updated_at
   `,
-    [input.companyId, input.projectId, input.engineerId, input.managerId],
+    [
+      input.companyId,
+      input.projectId,
+      input.engineerId,
+      input.managerId,
+      JSON.stringify(extraMaterialItems),
+      input.hasFinanceSchema ? new Date(Date.now() - 2 * 86_400_000) : null,
+    ],
   );
 
   // 6. Site Expenses
@@ -2441,7 +3111,8 @@ async function ensureQualityScenario(
     [input.companyId],
   );
 
-  await client.query(
+  const almTpl = await one<IdRow>(
+    client,
     `
     insert into quality_checklist_templates (
       company_id, code, title, category, description, items, is_active, row_version
@@ -2458,6 +3129,7 @@ async function ensureQualityScenario(
     )
     on conflict (company_id, code) do update
       set title = excluded.title
+    returning id
   `,
     [input.companyId],
   );
@@ -2482,10 +3154,49 @@ async function ensureQualityScenario(
       'Wet riser installation fully compliant with NFPA 14 and IS 3844. Joint seals verified tight.',
       $5, now() - interval '2 days', 1
     )
-    on conflict (company_id, inspection_number) do nothing
+    on conflict (company_id, inspection_number) do update
+      set status = excluded.status
     returning id
   `,
-    [input.companyId, input.projectId, hydTpl.id, input.engineerId, input.adminId],
+    [
+      input.companyId,
+      input.projectId,
+      hydTpl.id,
+      input.engineerId,
+      input.adminId,
+    ],
+  );
+
+  const ins2 = await one<IdRow>(
+    client,
+    `
+    insert into quality_inspections (
+      company_id, project_id, template_id, inspection_number, title, category,
+      inspection_date, inspector_user_id, witness_name, status,
+      results, summary_remarks, reviewed_by_user_id, reviewed_at, row_version
+    ) values (
+      $1, $2, $3, 'INS-2026-00002', 'Basement Lobby Addressable Sounder & Loop Check', 'fire_alarm',
+      current_date - 1, $4, 'Pankaj Shah (Client Rep)', 'failed_with_punch_items',
+      '[
+        {"itemKey": "loop_continuity", "title": "Loop Continuity & Insulation Check", "status": "pass", "remarks": "14.2 ohms"},
+        {"itemKey": "detector_addressing", "title": "Smoke Detector Address Verification", "status": "pass", "remarks": "Addresses B1-01 to B1-18 verified"},
+        {"itemKey": "sounder_db", "title": "Alarm Sounder dB Level Check", "status": "fail", "remarks": "Basement West sounder measured 58 dB(A) < 65 dB(A) threshold"},
+        {"itemKey": "mcp_response", "title": "Manual Call Point Trip Test", "status": "pass", "remarks": "1.8s response"}
+      ]'::jsonb,
+      'Failed sounder audibility check in Basement West Zone; punch item raised for booster sounder.',
+      $5, now() - interval '12 hours', 1
+    )
+    on conflict (company_id, inspection_number) do update
+      set status = excluded.status
+    returning id
+  `,
+    [
+      input.companyId,
+      input.projectId,
+      almTpl.id,
+      input.engineerId,
+      input.adminId,
+    ],
   );
 
   // 3. Test Reports
@@ -2526,7 +3237,13 @@ async function ensureQualityScenario(
     )
     on conflict (company_id, item_number) do nothing
   `,
-    [input.companyId, input.projectId, ins1 ? ins1.id : null, input.engineerId, input.adminId],
+    [
+      input.companyId,
+      input.projectId,
+      ins1 ? ins1.id : null,
+      input.engineerId,
+      input.adminId,
+    ],
   );
 
   await client.query(
@@ -2546,7 +3263,27 @@ async function ensureQualityScenario(
     [input.companyId, input.projectId, input.engineerId],
   );
 
-  // 5. Handover Record with Statutory Evidence
+  await client.query(
+    `
+    insert into project_punch_items (
+      company_id, project_id, inspection_id, source_inspection_id, item_number, title, description,
+      location, severity, status, assigned_to_user_id, due_date, rectified_at, rectification_notes,
+      reported_by_user_id, row_version
+    ) values (
+      $1, $2, $3, $3, 'PCH-2026-00003', 'Install auxiliary booster sounder in Basement West Lobby',
+      'Addressable sounder audibility measured 58 dB(A) vs 65 dB(A) requirement on INS-2026-00002.',
+      'Basement West Lobby Corridor', 'major', 'rectified', $4, current_date + 2,
+      now() - interval '2 hours', 'Mounted 24V auxiliary loop sounder at Junction Box B1-W4; awaiting retest.',
+      $4, 1
+    )
+    on conflict (company_id, item_number) do update
+      set source_inspection_id = excluded.source_inspection_id,
+          inspection_id = excluded.inspection_id
+  `,
+    [input.companyId, input.projectId, ins2.id, input.engineerId],
+  );
+
+  // 5. Handover Record with Statutory Evidence (NOC expiring in 45 days to test 60-day expiry alert worker)
   await client.query(
     `
     insert into project_handover_records (
@@ -2561,7 +3298,7 @@ async function ensureQualityScenario(
       $1, $2, 'ready_for_inspection',
       'FDC-2026-9810', 'Chief Fire Officer, Ahmedabad Municipal Corp', current_date - 2,
       'https://demo.firesafety.local/docs/clearance-cert.pdf', 'accepted',
-      'NOC-2026-4401', 'Gujarat State Fire Prevention Services', current_date - 2, current_date + 365,
+      'NOC-2026-4401', 'Gujarat State Fire Prevention Services', current_date - 320, current_date + 45,
       'https://demo.firesafety.local/docs/noc-cert.pdf', 'accepted',
       'COMP-2026-ALPHA', 'Vikram Singhania (Director, Alpha Towers)', current_date - 1,
       'https://demo.firesafety.local/docs/completion-doc.pdf', 'accepted',
@@ -2571,6 +3308,7 @@ async function ensureQualityScenario(
       set clearance_certificate_number = excluded.clearance_certificate_number,
           clearance_certificate_status = excluded.clearance_certificate_status,
           noc_number = excluded.noc_number,
+          noc_expiry_date = excluded.noc_expiry_date,
           noc_status = excluded.noc_status,
           completion_document_number = excluded.completion_document_number,
           completion_document_status = excluded.completion_document_status
@@ -2579,49 +3317,718 @@ async function ensureQualityScenario(
   );
 }
 
-async function seedCurrentWorkflows(client: PoolClient, input: {
-  companyId: string; companyName: string; adminId: string; managerId: string; executiveId: string;
-  designerId: string; headId: string; purchaseId: string; purchaseManagerId: string; serviceCategoryId: string;
-  customer: { customerId: string; contactId: string; siteId: string };
-}) {
+async function ensureFinanceScenario(
+  client: PoolClient,
+  input: {
+    companyId: string;
+    companyName: string;
+    projectId: string;
+    buyerId: string;
+    managerId: string;
+    accountantId: string;
+    adminId: string;
+  },
+) {
+  const projectRow = await client.query<{
+    id: string;
+    projectNumber: string;
+    title: string;
+    customerId: string;
+    customerDisplayName: string;
+    customerLegalName: string | null;
+    customerGstin: string | null;
+    customerBillingAddress: string | null;
+  }>(
+    `
+    select p.id, p.project_number as "projectNumber", p.title, p.customer_id as "customerId",
+      c.display_name as "customerDisplayName", c.legal_name as "customerLegalName",
+      c.gstin as "customerGstin", concat_ws(', ', s.address_line_1, s.city, s.state) as "customerBillingAddress"
+    from projects p
+    join customers c on c.id = p.customer_id
+    left join sites s on s.id = p.site_id
+    where p.company_id = $1 and p.id = $2
+    limit 1
+  `,
+    [input.companyId, input.projectId],
+  );
+  const project = projectRow.rows[0];
+  if (!project) return;
+
+  // 1. Link Commercial Baseline to existing accepted & payment-planned quotation DEMO-QUOTE-PLANNED
+  const plannedQuote = await client.query<{
+    revisionId: string;
+    decisionId: string;
+    evidenceReference: string;
+    recordedAt: Date;
+    grandTotal: string;
+  }>(
+    `
+    select qr.id as "revisionId", qcd.id as "decisionId",
+      qcd.evidence_reference as "evidenceReference", qcd.recorded_at as "recordedAt",
+      qr.grand_total as "grandTotal"
+    from quotation_revisions qr
+    join quotations q on q.id = qr.quotation_id
+    join quotation_customer_decisions qcd on qcd.quotation_revision_id = qr.id and qcd.decision = 'accepted'
+    where qr.company_id = $1 and q.quotation_number = 'DEMO-QUOTE-PLANNED'
+    order by qr.revision_number desc
+    limit 1
+  `,
+    [input.companyId],
+  );
+  const quote = plannedQuote.rows[0];
+  if (quote) {
+    const originalTotal = new Decimal(quote.grandTotal);
+    const variationDelta = new Decimal("68500.00");
+    const revisedTotal = originalTotal.plus(variationDelta);
+    await client.query(
+      `
+      insert into project_commercial_baselines (
+        company_id, project_id, quotation_revision_id, quotation_customer_decision_id,
+        customer_evidence_snapshot, customer_order_reference,
+        original_contract_value, variation_cost_delta, revised_contract_value,
+        accepted_at, created_by_user_id
+      ) values (
+        $1, $2, $3, $4,
+        $5, 'PO-ALPHA-2026-088',
+        $6, $7, $8,
+        $9, $10
+      )
+      on conflict (project_id) do nothing
+    `,
+      [
+        input.companyId,
+        project.id,
+        quote.revisionId,
+        quote.decisionId,
+        quote.evidenceReference,
+        originalTotal.toFixed(2),
+        variationDelta.toFixed(2),
+        revisedTotal.toFixed(2),
+        quote.recordedAt,
+        input.adminId,
+      ],
+    );
+  }
+
+  const ms1Row = await client.query<{ id: string }>(
+    `select id from project_milestones where company_id = $1 and project_id = $2 and milestone_number = 'MS-01' limit 1`,
+    [input.companyId, project.id],
+  );
+  const ms1Id = ms1Row.rows[0]?.id ?? null;
+
+  // 2. Customer Invoices: DEMO-INV-2026-0001 (partially_paid, MS-01 30%) and DEMO-INV-2026-0002 (draft)
+  const inv1 = await one<IdRow>(
+    client,
+    `
+    insert into invoices (
+      company_id, invoice_number, project_id, customer_id, quotation_revision_id, milestone_id,
+      status, invoice_date, due_date, currency,
+      subtotal, discount_amount, tax_amount, retention_amount, rounding_adjustment, grand_total,
+      credit_note_total, amount_paid, balance_due,
+      tax_breakdown_json, notes, created_by_user_id, approved_by_user_id, issued_at, row_version
+    ) values (
+      $1, 'DEMO-INV-2026-0001', $2, $3, $4, $5,
+      'partially_paid', current_date - 5, current_date + 10, 'INR',
+      '302879.16', '0.00', '54518.25', '15143.96', '0.00', '357397.41',
+      '0.00', '220000.00', '137397.41',
+      '[{"label":"GST 18% (CGST 9% + SGST 9%)","ratePercent":"18.00","taxableAmount":"302879.16","taxAmount":"54518.25"}]'::jsonb,
+      'Milestone billing MS-01 (30.00% of revised contract value ₹10,09,597.20). Demo record.',
+      $6, $7, now() - interval '5 days', 1
+    )
+    on conflict (company_id, invoice_number) do update
+      set status = excluded.status
+    returning id
+  `,
+    [
+      input.companyId,
+      project.id,
+      project.customerId,
+      quote?.revisionId ?? null,
+      ms1Id,
+      input.managerId,
+      input.accountantId,
+    ],
+  );
+
+  await client.query(
+    `
+    insert into invoice_lines (
+      company_id, invoice_id, line_number, description, hsn_sac_code,
+      quantity, unit_symbol, unit_rate, tax_percent, tax_amount, line_total
+    ) values (
+      $1, $2, 1, 'MS-01 — Rough-in & MS Riser Piping (30.00% milestone billing)', '995461',
+      '1.0000', 'LS', '302879.16', '18.00', '54518.25', '357397.41'
+    )
+    on conflict (invoice_id, line_number) do nothing
+  `,
+    [input.companyId, inv1.id],
+  );
+
+  const inv2 = await one<IdRow>(
+    client,
+    `
+    insert into invoices (
+      company_id, invoice_number, project_id, customer_id, quotation_revision_id,
+      status, invoice_date, due_date, currency,
+      subtotal, discount_amount, tax_amount, retention_amount, rounding_adjustment, grand_total,
+      credit_note_total, amount_paid, balance_due,
+      tax_breakdown_json, notes, created_by_user_id, row_version
+    ) values (
+      $1, 'DEMO-INV-2026-0002', $2, $3, $4,
+      'draft', current_date, current_date + 15, 'INR',
+      '68500.00', '0.00', '12330.00', '0.00', '0.00', '80830.00',
+      '0.00', '0.00', '80830.00',
+      '[{"label":"GST 18% (CGST 9% + SGST 9%)","ratePercent":"18.00","taxableAmount":"68500.00","taxAmount":"12330.00"}]'::jsonb,
+      'Variation billing VAR-2026-00001 (Basement Car Park Sprinkler & Detector Expansion). Ready for independent approval & issue.',
+      $5, 1
+    )
+    on conflict (company_id, invoice_number) do update
+      set status = excluded.status
+    returning id
+  `,
+    [
+      input.companyId,
+      project.id,
+      project.customerId,
+      quote?.revisionId ?? null,
+      input.managerId,
+    ],
+  );
+
+  await client.query(
+    `
+    insert into invoice_lines (
+      company_id, invoice_id, line_number, description, hsn_sac_code,
+      quantity, unit_symbol, unit_rate, tax_percent, tax_amount, line_total
+    ) values (
+      $1, $2, 1, 'VAR-2026-00001 — Basement Car Park Sprinkler & Detector Expansion', '995461',
+      '1.0000', 'LS', '68500.00', '18.00', '12330.00', '80830.00'
+    )
+    on conflict (invoice_id, line_number) do nothing
+  `,
+    [input.companyId, inv2.id],
+  );
+
+  // 3. Draft Credit Note awaiting independent issue against DEMO-INV-2026-0001
+  await client.query(
+    `
+    insert into credit_notes (
+      company_id, credit_note_number, invoice_id, project_id, customer_id,
+      status, credit_date, reason, subtotal, tax_amount, total_amount, created_by_user_id, row_version
+    ) values (
+      $1, 'DEMO-CN-2026-0001', $2, $3, $4,
+      'draft', current_date - 1, 'Deduction for 5m unused MS riser length in Shaft B per final site measurement.',
+      '5000.00', '900.00', '5900.00', $5, 1
+    )
+    on conflict (company_id, credit_note_number) do nothing
+  `,
+    [input.companyId, inv1.id, project.id, project.customerId, input.managerId],
+  );
+
+  // 4. Customer Receipts (Cash & Non-Cash transparency: 2 verified + 1 pending verification)
+  const rcp1 = await one<IdRow>(
+    client,
+    `
+    insert into receipts (
+      company_id, receipt_number, project_id, customer_id,
+      payment_method, payment_bucket, receipt_date, amount, allocated_amount, unallocated_amount,
+      reference_number, status, recorded_by_user_id, verified_by_user_id, verified_at, notes, row_version
+    ) values (
+      $1, 'DEMO-RCP-2026-0001', $2, $3,
+      'cash', 'cash', current_date - 4, '70000.00', '70000.00', '0.00',
+      'CASH-VOUCHER-2026-01', 'verified', $4, $5, now() - interval '4 days',
+      'Cash tranche verified at head office and allocated against MS-01 invoice.', 1
+    )
+    on conflict (company_id, receipt_number) do update
+      set status = excluded.status
+    returning id
+  `,
+    [
+      input.companyId,
+      project.id,
+      project.customerId,
+      input.managerId,
+      input.accountantId,
+    ],
+  );
+
+  const rcp2 = await one<IdRow>(
+    client,
+    `
+    insert into receipts (
+      company_id, receipt_number, project_id, customer_id,
+      payment_method, payment_bucket, receipt_date, amount, allocated_amount, unallocated_amount,
+      reference_number, status, recorded_by_user_id, verified_by_user_id, verified_at, notes, row_version
+    ) values (
+      $1, 'DEMO-RCP-2026-0002', $2, $3,
+      'bank_transfer', 'non_cash', current_date - 3, '200000.00', '150000.00', '50000.00',
+      'NEFT-HDFC-99402188', 'verified', $4, $5, now() - interval '3 days',
+      'NEFT bank receipt: ₹1,50,000 allocated to DEMO-INV-2026-0001; ₹50,000 unallocated customer advance.', 1
+    )
+    on conflict (company_id, receipt_number) do update
+      set status = excluded.status
+    returning id
+  `,
+    [
+      input.companyId,
+      project.id,
+      project.customerId,
+      input.accountantId,
+      input.adminId,
+    ],
+  );
+
+  await client.query(
+    `
+    insert into receipts (
+      company_id, receipt_number, project_id, customer_id,
+      payment_method, payment_bucket, receipt_date, amount, allocated_amount, unallocated_amount,
+      reference_number, status, recorded_by_user_id, notes, row_version
+    ) values (
+      $1, 'DEMO-RCP-2026-0003', $2, $3,
+      'cash', 'cash', current_date, '25000.00', '0.00', '25000.00',
+      'CASH-VOUCHER-2026-02', 'recorded', $4,
+      'Cash collected at site office; pending independent verification by Accountant / Admin.', 1
+    )
+    on conflict (company_id, receipt_number) do nothing
+  `,
+    [input.companyId, project.id, project.customerId, input.managerId],
+  );
+
+  await client.query(
+    `
+    insert into receipt_allocations (
+      company_id, receipt_id, invoice_id, allocated_amount, allocated_by_user_id
+    ) values
+      ($1, $2, $4, '70000.00', $5),
+      ($1, $3, $4, '150000.00', $6)
+    on conflict (receipt_id, invoice_id) do nothing
+  `,
+    [
+      input.companyId,
+      rcp1.id,
+      rcp2.id,
+      inv1.id,
+      input.accountantId,
+      input.adminId,
+    ],
+  );
+
+  // 5. Vendor Bills (3-way match against DEMO-PO-001 & DEMO-GRN-001: 1 matched + partially paid, 1 variance_flagged)
+  const po1Row = await client.query<{
+    poId: string;
+    vendorId: string;
+    poLineId: string;
+    itemId: string;
+    grnLineId: string | null;
+  }>(
+    `
+    select po.id as "poId", po.vendor_id as "vendorId", pol.id as "poLineId", pol.item_id as "itemId", gl.id as "grnLineId"
+    from purchase_orders po
+    join purchase_order_lines pol on pol.purchase_order_id = po.id and pol.line_number = 1
+    left join goods_receipt_lines gl on gl.purchase_order_line_id = pol.id and gl.line_number = 1
+    where po.company_id = $1 and po.po_number = 'DEMO-PO-001'
+    limit 1
+  `,
+    [input.companyId],
+  );
+  const po1 = po1Row.rows[0];
+  if (po1) {
+    const vb1 = await one<IdRow>(
+      client,
+      `
+      insert into vendor_bills (
+        company_id, bill_entry_number, project_id, vendor_id, purchase_order_id, vendor_invoice_number,
+        bill_date, due_date, status, subtotal, tax_amount, deduction_amount, grand_total, amount_paid, balance_due,
+        match_status, variance_notes, created_by_user_id, approved_by_user_id, approved_at, row_version
+      ) values (
+        $1, 'DEMO-VB-2026-0001', $2, $3, $4, 'SENT-INV-2026-041',
+        current_date - 2, current_date + 28, 'partially_paid',
+        '4750.00', '855.00', '0.00', '5605.00', '3000.00', '2605.00',
+        'matched', null, $5, $6, now() - interval '1 day', 1
+      )
+      on conflict (company_id, bill_entry_number) do update
+        set status = excluded.status
+      returning id
+    `,
+      [
+        input.companyId,
+        project.id,
+        po1.vendorId,
+        po1.poId,
+        input.buyerId,
+        input.accountantId,
+      ],
+    );
+
+    const vb1LineCheck = await client.query(
+      `select 1 from vendor_bill_lines where vendor_bill_id = $1`,
+      [vb1.id],
+    );
+    if (!vb1LineCheck.rowCount) {
+      await client.query(
+        `
+        insert into vendor_bill_lines (
+          company_id, vendor_bill_id, purchase_order_line_id, goods_receipt_line_id, item_id,
+          description_snapshot, billed_quantity, billed_unit_rate, po_unit_rate, accepted_grn_quantity,
+          tax_percent, tax_amount, line_total
+        ) values (
+          $1, $2, $3, $4, $5,
+          'Optical Smoke Detector (5 accepted units per DEMO-GRN-001)', '5.0000', '950.00', '950.00', '5.0000',
+          '18.00', '855.00', '5605.00'
+        )
+      `,
+        [input.companyId, vb1.id, po1.poLineId, po1.grnLineId, po1.itemId],
+      );
+    }
+
+    await client.query(
+      `
+      insert into vendor_payments (
+        company_id, payment_number, vendor_id, vendor_bill_id, payment_date, payment_method,
+        amount, reference_number, status, recorded_by_user_id, verified_by_user_id, verified_at, notes, row_version
+      ) values (
+        $1, 'DEMO-VP-2026-0001', $2, $3, current_date - 1, 'bank_transfer',
+        '3000.00', 'UTR-SENTINEL-7781', 'verified', $4, $5, now() - interval '1 day',
+        'Initial NEFT payout against matched Sentinel Security bill.', 1
+      )
+      on conflict (company_id, payment_number) do nothing
+    `,
+      [
+        input.companyId,
+        po1.vendorId,
+        vb1.id,
+        input.accountantId,
+        input.adminId,
+      ],
+    );
+
+    const vb2 = await one<IdRow>(
+      client,
+      `
+      insert into vendor_bills (
+        company_id, bill_entry_number, project_id, vendor_id, purchase_order_id, vendor_invoice_number,
+        bill_date, due_date, status, subtotal, tax_amount, deduction_amount, grand_total, amount_paid, balance_due,
+        match_status, variance_notes, created_by_user_id, row_version
+      ) values (
+        $1, 'DEMO-VB-2026-0002', $2, $3, $4, 'SENT-INV-2026-099',
+        current_date, current_date + 30, 'pending_approval',
+        '5880.00', '1058.40', '0.00', '6938.40', '0.00', '6938.40',
+        'variance_flagged',
+        '3-Way Match Variance: vendor billed 6.0000 units @ ₹980.00 vs 5.0000 accepted GRN units @ ₹950.00 PO rate (1 damaged unit rejected on DEMO-GRN-001).',
+        $5, 1
+      )
+      on conflict (company_id, bill_entry_number) do update
+        set match_status = excluded.match_status
+      returning id
+    `,
+      [input.companyId, project.id, po1.vendorId, po1.poId, input.buyerId],
+    );
+
+    const vb2LineCheck = await client.query(
+      `select 1 from vendor_bill_lines where vendor_bill_id = $1`,
+      [vb2.id],
+    );
+    if (!vb2LineCheck.rowCount) {
+      await client.query(
+        `
+        insert into vendor_bill_lines (
+          company_id, vendor_bill_id, purchase_order_line_id, goods_receipt_line_id, item_id,
+          description_snapshot, billed_quantity, billed_unit_rate, po_unit_rate, accepted_grn_quantity,
+          tax_percent, tax_amount, line_total
+        ) values (
+          $1, $2, $3, $4, $5,
+          'Optical Smoke Detector (billed 6 vs 5 accepted; rate ₹980 vs ₹950)', '6.0000', '980.00', '950.00', '5.0000',
+          '18.00', '1058.40', '6938.40'
+        )
+      `,
+        [input.companyId, vb2.id, po1.poLineId, po1.grnLineId, po1.itemId],
+      );
+    }
+  }
+}
+
+async function finishDemoInvoicePdf(
+  client: PoolClient,
+  companyId: string,
+  companyName: string,
+) {
+  const row = (
+    await client.query<{
+      id: string;
+      invoiceNumber: string;
+      status: string;
+      invoiceDate: string;
+      dueDate: string;
+      currency: string;
+      projectNumber: string;
+      projectTitle: string;
+      customerDisplayName: string;
+      customerLegalName: string | null;
+      customerGstin: string | null;
+      customerBillingAddress: string | null;
+      subtotal: string;
+      discountAmount: string;
+      taxAmount: string;
+      retentionAmount: string;
+      roundingAdjustment: string;
+      grandTotal: string;
+      notes: string | null;
+      taxBreakdownJson: Array<{
+        label: string;
+        ratePercent: string;
+        taxableAmount: string;
+        taxAmount: string;
+      }>;
+      pdfStorageName: string | null;
+    }>(
+      `
+      select i.id, i.invoice_number as "invoiceNumber", i.status,
+        i.invoice_date::text as "invoiceDate", i.due_date::text as "dueDate", i.currency,
+        p.project_number as "projectNumber", p.title as "projectTitle",
+        c.display_name as "customerDisplayName", c.legal_name as "customerLegalName",
+        c.gstin as "customerGstin", concat_ws(', ', s.address_line_1, s.city, s.state) as "customerBillingAddress",
+        i.subtotal::text, i.discount_amount::text as "discountAmount", i.tax_amount::text as "taxAmount",
+        i.retention_amount::text as "retentionAmount", i.rounding_adjustment::text as "roundingAdjustment",
+        i.grand_total::text as "grandTotal", i.notes,
+        i.tax_breakdown_json as "taxBreakdownJson", i.pdf_storage_name as "pdfStorageName"
+      from invoices i
+      join projects p on p.id = i.project_id
+      join customers c on c.id = i.customer_id
+      left join sites s on s.id = p.site_id
+      where i.company_id = $1 and i.invoice_number = 'DEMO-INV-2026-0001'
+      limit 1
+    `,
+      [companyId],
+    )
+  ).rows[0];
+
+  if (!row || row.pdfStorageName) return;
+
+  const lines = (
+    await client.query<{
+      lineNumber: number;
+      description: string;
+      hsnSacCode: string | null;
+      quantity: string;
+      unitSymbol: string;
+      unitRate: string;
+      taxPercent: string;
+      taxAmount: string;
+      lineTotal: string;
+    }>(
+      `
+      select line_number as "lineNumber", description, hsn_sac_code as "hsnSacCode",
+        quantity::text, unit_symbol as "unitSymbol", unit_rate::text as "unitRate",
+        tax_percent::text as "taxPercent", tax_amount::text as "taxAmount", line_total::text as "lineTotal"
+      from invoice_lines
+      where invoice_id = $1
+      order by line_number asc
+    `,
+      [row.id],
+    )
+  ).rows;
+
+  const pdfBytes = await renderInvoicePdf({
+    invoiceNumber: row.invoiceNumber,
+    status: row.status,
+    invoiceDate: row.invoiceDate,
+    dueDate: row.dueDate,
+    currency: row.currency,
+    companyName,
+    projectNumber: row.projectNumber,
+    projectTitle: row.projectTitle,
+    customer: {
+      displayName: row.customerDisplayName,
+      legalName: row.customerLegalName,
+      gstin: row.customerGstin,
+      billingAddress: row.customerBillingAddress,
+    },
+    milestoneLabel: "MS-01 — Rough-in & MS Riser Piping",
+    subtotal: row.subtotal,
+    discountAmount: row.discountAmount,
+    taxAmount: row.taxAmount,
+    retentionAmount: row.retentionAmount,
+    roundingAdjustment: row.roundingAdjustment,
+    grandTotal: row.grandTotal,
+    notes: row.notes,
+    taxBreakdown: row.taxBreakdownJson ?? [],
+    lines,
+  });
+
+  await ensureUploadRoot();
+  const storageName = `${randomUUID()}.pdf`;
+  const checksumSha256 = createHash("sha256").update(pdfBytes).digest("hex");
+  await writeFile(resolvePrivateFile(storageName), pdfBytes);
+  await client.query(
+    `update invoices set pdf_storage_name = $1, pdf_checksum_sha256 = $2 where id = $3 and pdf_storage_name is null`,
+    [storageName, checksumSha256, row.id],
+  );
+}
+
+async function seedCurrentWorkflows(
+  client: PoolClient,
+  input: {
+    companyId: string;
+    companyName: string;
+    adminId: string;
+    managerId: string;
+    executiveId: string;
+    designerId: string;
+    headId: string;
+    purchaseId: string;
+    purchaseManagerId: string;
+    serviceCategoryId: string;
+    customer: { customerId: string; contactId: string; siteId: string };
+  },
+) {
   const definitions = [
-    { code: 'HEAD', title: 'Design head must assign an engineer', mode: 'head' },
-    { code: 'TIMER', title: 'Active two-day design task', mode: 'timer' },
-    { code: 'BUFFER', title: 'Design task with one three-day buffer', mode: 'buffer' },
-    { code: 'OVERDUE', title: 'Overdue design task with all three buffers used', mode: 'overdue' },
-    { code: 'CUSTOMER', title: 'Design revision awaiting customer decision', mode: 'customer' },
-    { code: 'BOQ-DRAFT', title: 'Full catalogue BOQ quantity entry', mode: 'boq', boqStatus: 'draft' },
-    { code: 'BOQ-SUBMITTED', title: 'Submitted quantities ready to start costing', mode: 'boq', boqStatus: 'submitted' },
-    { code: 'BOQ-COSTING', title: 'Purchase markup entry with frozen make rates', mode: 'boq', boqStatus: 'costing' },
-    { code: 'BOQ-PURCHASE', title: 'Full catalogue BOQ awaiting purchase-head approval', mode: 'boq', boqStatus: 'purchase_review' },
-    { code: 'BOQ-ADMIN', title: 'Full catalogue BOQ awaiting final admin approval', mode: 'boq', boqStatus: 'admin_review' },
-    { code: 'QUOTE-DRAFT', title: 'Purchase quotation with editable terms and document details', mode: 'quote', quoteStatus: 'draft' },
-    { code: 'QUOTE-ISSUED', title: 'Issued full catalogue quotation awaiting customer response', mode: 'quote', target: 'issued' },
-    { code: 'QUOTE-ACCEPTED', title: 'Accepted quotation ready for payment-plan configuration', mode: 'quote', target: 'accepted' },
-    { code: 'QUOTE-PLANNED', title: 'Accepted quotation with full-value cash and non-cash plan', mode: 'quote', target: 'planned' },
-    { code: 'QUOTE-DECLINED', title: 'Declined quotation with exact-revision customer evidence', mode: 'quote', target: 'declined' },
-    { code: 'ADMIN-OVERRIDE', title: 'Administrator-contributed quotation awaiting review', mode: 'quote', quoteStatus: 'submitted' },
+    {
+      code: "HEAD",
+      title: "Design head must assign an engineer",
+      mode: "head",
+    },
+    { code: "TIMER", title: "Active two-day design task", mode: "timer" },
+    {
+      code: "BUFFER",
+      title: "Design task with one three-day buffer",
+      mode: "buffer",
+    },
+    {
+      code: "OVERDUE",
+      title: "Overdue design task with all three buffers used",
+      mode: "overdue",
+    },
+    {
+      code: "CUSTOMER",
+      title: "Design revision awaiting customer decision",
+      mode: "customer",
+    },
+    {
+      code: "BOQ-DRAFT",
+      title: "Full catalogue BOQ quantity entry",
+      mode: "boq",
+      boqStatus: "draft",
+    },
+    {
+      code: "BOQ-SUBMITTED",
+      title: "Submitted quantities ready to start costing",
+      mode: "boq",
+      boqStatus: "submitted",
+    },
+    {
+      code: "BOQ-COSTING",
+      title: "Purchase markup entry with frozen make rates",
+      mode: "boq",
+      boqStatus: "costing",
+    },
+    {
+      code: "BOQ-PURCHASE",
+      title: "Full catalogue BOQ awaiting purchase-head approval",
+      mode: "boq",
+      boqStatus: "purchase_review",
+    },
+    {
+      code: "BOQ-ADMIN",
+      title: "Full catalogue BOQ awaiting final admin approval",
+      mode: "boq",
+      boqStatus: "admin_review",
+    },
+    {
+      code: "QUOTE-DRAFT",
+      title: "Purchase quotation with editable terms and document details",
+      mode: "quote",
+      quoteStatus: "draft",
+    },
+    {
+      code: "QUOTE-ISSUED",
+      title: "Issued full catalogue quotation awaiting customer response",
+      mode: "quote",
+      target: "issued",
+    },
+    {
+      code: "QUOTE-ACCEPTED",
+      title: "Accepted quotation ready for payment-plan configuration",
+      mode: "quote",
+      target: "accepted",
+    },
+    {
+      code: "QUOTE-PLANNED",
+      title: "Accepted quotation with full-value cash and non-cash plan",
+      mode: "quote",
+      target: "planned",
+    },
+    {
+      code: "QUOTE-DECLINED",
+      title: "Declined quotation with exact-revision customer evidence",
+      mode: "quote",
+      target: "declined",
+    },
+    {
+      code: "ADMIN-OVERRIDE",
+      title: "Administrator-contributed quotation awaiting review",
+      mode: "quote",
+      quoteStatus: "submitted",
+    },
   ] as const;
   const checkpoints: DemoQuotationCheckpoint[] = [];
   for (const definition of definitions) {
-    const purposes: Record<string, string> = { head: 'EXPANSION_EXTENSION', timer: 'NEW_PROJECT', buffer: 'UPGRADE_RETROFIT', overdue: 'REPAIR_REPLACEMENT', customer: 'COMPLIANCE_AUDIT', quote: 'RENEWAL' };
-    const sectors: Record<string, string> = { head: 'RESIDENTIAL', timer: 'COMMERCIAL', buffer: 'HEALTHCARE', overdue: 'WAREHOUSE_LOGISTICS', customer: 'HOSPITALITY' };
+    const purposes: Record<string, string> = {
+      head: "EXPANSION_EXTENSION",
+      timer: "NEW_PROJECT",
+      buffer: "UPGRADE_RETROFIT",
+      overdue: "REPAIR_REPLACEMENT",
+      customer: "COMPLIANCE_AUDIT",
+      quote: "RENEWAL",
+    };
+    const sectors: Record<string, string> = {
+      head: "RESIDENTIAL",
+      timer: "COMMERCIAL",
+      buffer: "HEALTHCARE",
+      overdue: "WAREHOUSE_LOGISTICS",
+      customer: "HOSPITALITY",
+    };
     const lead = await seedLead(client, input.companyId, input.adminId, {
-      leadNumber: `DEMO-LATEST-${definition.code}`, inquiryName: `Demo: ${definition.title}`,
-      companyName: 'Demo Acme Industrial Systems', email: `demo.${definition.code.toLowerCase()}@example.test`,
-      stage: 'design_authorized', qualificationNotes: 'Synthetic current-feature checkpoint for local testing.',
-      serviceCategoryId: input.serviceCategoryId, purposeCode: purposes[definition.mode] ?? 'MAINTENANCE_SERVICE',
-      sectorCode: sectors[definition.mode] ?? 'INDUSTRIAL', ownerUserId: input.executiveId, ...input.customer,
+      leadNumber: `DEMO-LATEST-${definition.code}`,
+      inquiryName: `Demo: ${definition.title}`,
+      companyName: "Demo Acme Industrial Systems",
+      email: `demo.${definition.code.toLowerCase()}@example.test`,
+      stage: "design_authorized",
+      qualificationNotes:
+        "Synthetic current-feature checkpoint for local testing.",
+      serviceCategoryId: input.serviceCategoryId,
+      purposeCode: purposes[definition.mode] ?? "MAINTENANCE_SERVICE",
+      sectorCode: sectors[definition.mode] ?? "INDUSTRIAL",
+      ownerUserId: input.executiveId,
+      ...input.customer,
     });
-    for (const [userId, role] of [[input.executiveId, 'owner'], [input.managerId, 'collaborator']] as const) {
+    for (const [userId, role] of [
+      [input.executiveId, "owner"],
+      [input.managerId, "collaborator"],
+    ] as const) {
       await addLeadMember(client, input.companyId, lead.id, userId, role);
     }
-    const opportunity = await seedOpportunity(client, input.companyId, input.executiveId, lead.id, input.customer, `Demo: ${definition.title}`);
-    for (const [userId, role] of [[input.executiveId, 'owner'], [input.managerId, 'sales']] as const) {
-      await client.query(`insert into opportunity_members (company_id, opportunity_id, user_id, role) values ($1, $2, $3, $4) on conflict do nothing`, [input.companyId, opportunity.id, userId, role]);
+    const opportunity = await seedOpportunity(
+      client,
+      input.companyId,
+      input.executiveId,
+      lead.id,
+      input.customer,
+      `Demo: ${definition.title}`,
+    );
+    for (const [userId, role] of [
+      [input.executiveId, "owner"],
+      [input.managerId, "sales"],
+    ] as const) {
+      await client.query(
+        `insert into opportunity_members (company_id, opportunity_id, user_id, role) values ($1, $2, $3, $4) on conflict do nothing`,
+        [input.companyId, opportunity.id, userId, role],
+      );
     }
     // INSERT-only checkpoints preserve tested states, due dates, buffers and later revisions on rerun.
-    const inserted = (await client.query<IdRow>(`
+    const inserted = (
+      await client.query<IdRow>(
+        `
       insert into design_jobs (company_id, lead_id, opportunity_id, title, status, designer_user_id,
         design_head_user_id, designer_assigned_at, design_due_at, buffer_extensions_used, authorization_notes, authorized_by_user_id)
       values ($1, $2, $3, $4, case when $5::text = 'head' then 'awaiting_designer' else 'authorized' end,
@@ -2632,72 +4039,168 @@ async function seedCurrentWorkflows(client: PoolClient, input: {
         case when $5::text = 'buffer' then 1 when $5::text = 'overdue' then 3 else 0 end,
         'Synthetic demo checkpoint. Downstream baselines contain no fabricated CAD attachments; use the upload scenario for real files.', $8)
       on conflict (company_id, lead_id) do nothing returning id
-    `, [input.companyId, lead.id, opportunity.id, `Demo: ${definition.title}`, definition.mode, input.designerId, input.headId, input.managerId])).rows[0];
-    const job = inserted ?? await one<IdRow>(client, 'select id from design_jobs where company_id = $1 and lead_id = $2', [input.companyId, lead.id]);
-    if (inserted && (definition.mode === 'buffer' || definition.mode === 'overdue')) {
-      await client.query(`
+    `,
+        [
+          input.companyId,
+          lead.id,
+          opportunity.id,
+          `Demo: ${definition.title}`,
+          definition.mode,
+          input.designerId,
+          input.headId,
+          input.managerId,
+        ],
+      )
+    ).rows[0];
+    const job =
+      inserted ??
+      (await one<IdRow>(
+        client,
+        "select id from design_jobs where company_id = $1 and lead_id = $2",
+        [input.companyId, lead.id],
+      ));
+    if (
+      inserted &&
+      (definition.mode === "buffer" || definition.mode === "overdue")
+    ) {
+      await client.query(
+        `
         insert into design_deadline_extensions (company_id, design_job_id, sequence_number, previous_due_at, new_due_at, reason, requested_by_user_id)
         select company_id, id, n, designer_assigned_at + interval '2 days' + (n-1) * interval '3 days',
           designer_assigned_at + interval '2 days' + n * interval '3 days', 'Demo: waiting for updated site dimensions.', designer_user_id
         from design_jobs cross join generate_series(1, buffer_extensions_used) n where id = $1
-      `, [job.id]);
+      `,
+        [job.id],
+      );
     }
-    if (inserted && definition.mode === 'customer') {
-      const revision = await one<IdRow>(client, `
+    if (inserted && definition.mode === "customer") {
+      const revision = await one<IdRow>(
+        client,
+        `
         insert into design_package_revisions (company_id, design_job_id, revision_number, title, change_summary, status, created_by_user_id, submitted_by_user_id, submitted_at)
         values ($1, $2, 1, 'Demo drawing revision awaiting customer response', 'Synthetic file-free decision checkpoint; no real drawing evidence claimed.', 'sent_to_customer', $3, $3, now()) returning id
-      `, [input.companyId, job.id, input.designerId]);
-      await client.query(`insert into design_review_actions (company_id, revision_id, decision, actor_user_id) values ($1, $2, 'approved', $3)`, [input.companyId, revision.id, input.headId]);
-      await client.query(`update design_jobs set status = 'sent_to_customer', designer_completed_at = now() where id = $1`, [job.id]);
+      `,
+        [input.companyId, job.id, input.designerId],
+      );
+      await client.query(
+        `insert into design_review_actions (company_id, revision_id, decision, actor_user_id) values ($1, $2, 'approved', $3)`,
+        [input.companyId, revision.id, input.headId],
+      );
+      await client.query(
+        `update design_jobs set status = 'sent_to_customer', designer_completed_at = now() where id = $1`,
+        [job.id],
+      );
     }
-    if (definition.mode === 'boq' || definition.mode === 'quote') {
+    if (definition.mode === "boq" || definition.mode === "quote") {
       const design = await ensureCustomerApprovedDesign(client, {
-        companyId: input.companyId, jobId: job.id, designerId: input.designerId, designHeadId: input.headId,
-        salesUserId: input.executiveId, scenario: `Demo approved design: ${definition.code}`,
+        companyId: input.companyId,
+        jobId: job.id,
+        designerId: input.designerId,
+        designHeadId: input.headId,
+        salesUserId: input.executiveId,
+        scenario: `Demo approved design: ${definition.code}`,
       });
       const boq = await ensureApprovedBoq(client, {
-        companyId: input.companyId, jobId: job.id, designRevisionId: design.id, designerId: input.designerId,
-        designHeadId: input.headId, costingUserId: input.purchaseId, purchaseHeadUserId: input.purchaseManagerId,
-        adminApproverUserId: input.adminId, scenario: `Demo full catalogue: ${definition.code}`, referenceScope: true,
-        status: 'boqStatus' in definition ? definition.boqStatus : 'approved',
+        companyId: input.companyId,
+        jobId: job.id,
+        designRevisionId: design.id,
+        designerId: input.designerId,
+        designHeadId: input.headId,
+        costingUserId: input.purchaseId,
+        purchaseHeadUserId: input.purchaseManagerId,
+        adminApproverUserId: input.adminId,
+        scenario: `Demo full catalogue: ${definition.code}`,
+        referenceScope: true,
+        status: "boqStatus" in definition ? definition.boqStatus : "approved",
       });
-      if (definition.mode === 'quote') {
+      if (definition.mode === "quote") {
         const revision = await ensureQuotationScenario(client, {
-          companyId: input.companyId, jobId: job.id, opportunityId: opportunity.id, boqRevisionId: boq.id,
-          quotationNumber: `DEMO-${definition.code}`, customerName: 'Demo Acme Industrial Systems', title: `Demo: ${definition.title}`,
-          status: 'quoteStatus' in definition ? definition.quoteStatus : 'approved',
-          salesExecutiveId: definition.code === 'ADMIN-OVERRIDE' ? input.adminId : input.purchaseId,
-          salesManagerId: input.purchaseManagerId, approverId: input.adminId,
+          companyId: input.companyId,
+          jobId: job.id,
+          opportunityId: opportunity.id,
+          boqRevisionId: boq.id,
+          quotationNumber: `DEMO-${definition.code}`,
+          customerName: "Demo Acme Industrial Systems",
+          title: `Demo: ${definition.title}`,
+          status:
+            "quoteStatus" in definition ? definition.quoteStatus : "approved",
+          salesExecutiveId:
+            definition.code === "ADMIN-OVERRIDE"
+              ? input.adminId
+              : input.purchaseId,
+          salesManagerId: input.purchaseManagerId,
+          approverId: input.adminId,
           documentDetails: {
-            senderName: `${input.companyName} (DEMO)`, senderAddress: 'Synthetic demonstration office, Ahmedabad',
-            senderContact: 'demo.purchase.executive@example.test', recipientAddress: 'Demo Acme site, Ahmedabad, Gujarat',
-            recipientGstin: '24ABCDE1234F1Z5', documentDate: new Date().toISOString().slice(0, 10),
-            bankDetails: 'DEMO ONLY: replace with verified company bank details before real use.', signatory: 'Demo authorized signatory',
+            senderName: `${input.companyName} (DEMO)`,
+            senderAddress: "Synthetic demonstration office, Ahmedabad",
+            senderContact: "demo.purchase.executive@example.test",
+            recipientAddress: "Demo Acme site, Ahmedabad, Gujarat",
+            recipientGstin: "24ABCDE1234F1Z5",
+            documentDate: new Date().toISOString().slice(0, 10),
+            bankDetails:
+              "DEMO ONLY: replace with verified company bank details before real use.",
+            signatory: "Demo authorized signatory",
           },
         });
-        if ('target' in definition) checkpoints.push({ jobId: job.id, revisionId: revision.id, target: definition.target });
+        if ("target" in definition)
+          checkpoints.push({
+            jobId: job.id,
+            revisionId: revision.id,
+            target: definition.target,
+          });
       }
     }
     if (inserted) {
-      const recipientId = definition.mode === 'head' ? input.headId : definition.mode === 'quote' ? input.purchaseId
-        : definition.mode === 'boq' ? definition.boqStatus === 'purchase_review' ? input.purchaseManagerId
-          : definition.boqStatus === 'admin_review' ? input.adminId : definition.boqStatus === 'draft' ? input.designerId : input.purchaseId
-          : definition.mode === 'customer' ? input.executiveId : input.designerId;
-      await client.query(`
+      const recipientId =
+        definition.mode === "head"
+          ? input.headId
+          : definition.mode === "quote"
+            ? input.purchaseId
+            : definition.mode === "boq"
+              ? definition.boqStatus === "purchase_review"
+                ? input.purchaseManagerId
+                : definition.boqStatus === "admin_review"
+                  ? input.adminId
+                  : definition.boqStatus === "draft"
+                    ? input.designerId
+                    : input.purchaseId
+              : definition.mode === "customer"
+                ? input.executiveId
+                : input.designerId;
+      await client.query(
+        `
         insert into notifications (company_id, recipient_user_id, type, severity, title, message, link, target_type, target_id, dedup_key)
         values ($1, $2, 'development.demo_checkpoint', 'info', $3, 'Synthetic test record. Open the workspace to inspect its current state.', $4, 'design_job', $5, $6)
         on conflict do nothing
-      `, [input.companyId, recipientId, `Demo: ${definition.title}`, `/engineering/design-jobs/${job.id}${definition.mode === 'quote' ? '/quotations' : definition.mode === 'boq' ? '/boq' : ''}`, job.id, `demo-current:${definition.code}`]);
+      `,
+        [
+          input.companyId,
+          recipientId,
+          `Demo: ${definition.title}`,
+          `/engineering/design-jobs/${job.id}${definition.mode === "quote" ? "/quotations" : definition.mode === "boq" ? "/boq" : ""}`,
+          job.id,
+          `demo-current:${definition.code}`,
+        ],
+      );
     }
-    await client.query(`
+    await client.query(
+      `
       insert into outbox_jobs (company_id, type, payload, dedup_key, due_at)
       select company_id, 'engineering.design_deadline', jsonb_build_object('jobId', id::text, 'dueAt', design_due_at),
         'design-deadline:' || id::text || ':' || extract(epoch from design_due_at)::bigint, design_due_at
       from design_jobs where id = $1 and designer_completed_at is null and design_due_at is not null
       on conflict (company_id, type, dedup_key) do nothing
-    `, [job.id]);
+    `,
+      [job.id],
+    );
   }
-  return { checkpoints, scenarioCount: definitions.length, quotationCount: definitions.filter((definition) => definition.mode === 'quote').length };
+  return {
+    checkpoints,
+    scenarioCount: definitions.length,
+    quotationCount: definitions.filter(
+      (definition) => definition.mode === "quote",
+    ).length,
+  };
 }
 
 async function seed() {
@@ -2708,7 +4211,9 @@ async function seed() {
   try {
     await client.query("begin");
     transactionOpen = true;
-    await client.query("select pg_advisory_xact_lock(hashtext('fire-safety:demo-seed'))");
+    await client.query(
+      "select pg_advisory_xact_lock(hashtext('fire-safety:demo-seed'))",
+    );
     const schema = await one<{
       designJobs: string | null;
       quotationRevisions: string | null;
@@ -2718,6 +4223,7 @@ async function seed() {
       warehouses: string | null;
       projectMilestones: string | null;
       qualityInspections: string | null;
+      invoices: string | null;
     }>(
       client,
       `
@@ -2728,10 +4234,17 @@ async function seed() {
         to_regclass('public.procurement_substitution_reviews')::text as "substitutionReviews",
         to_regclass('public.warehouses')::text as "warehouses",
         to_regclass('public.project_milestones')::text as "projectMilestones",
-        to_regclass('public.quality_inspections')::text as "qualityInspections"
+        to_regclass('public.quality_inspections')::text as "qualityInspections",
+        to_regclass('public.invoices')::text as "invoices"
     `,
     );
-    if (!schema.designJobs || !schema.quotationRevisions || !schema.surveyRevisions || !schema.procurementRequisitions || !schema.substitutionReviews)
+    if (
+      !schema.designJobs ||
+      !schema.quotationRevisions ||
+      !schema.surveyRevisions ||
+      !schema.procurementRequisitions ||
+      !schema.substitutionReviews
+    )
       throw new Error(
         "Demo seed requires current migrations. Run db:migrate first.",
       );
@@ -2760,7 +4273,48 @@ async function seed() {
       "receiver",
       "storekeeper",
       "site_engineer",
+      ...(schema.invoices ? ["accountant"] : []),
     ];
+    if (schema.invoices) {
+      await client.query(
+        `
+        insert into roles (company_id, code, name, description, is_system, is_active)
+        values ($1, 'accountant', 'Accountant', 'Commercial invoicing, cash/non-cash receipts, 3-way vendor matching, project P&L, and Tally exports.', true, true)
+        on conflict (company_id, code) do nothing
+      `,
+        [company.id],
+      );
+      await client.query(
+        `
+        insert into role_permissions (role_id, permission_code)
+        select r.id, p.code
+        from roles r
+        cross join permissions p
+        where r.company_id = $1 and r.code = 'accountant'
+          and p.code in (
+            'crm.customer.read',
+            'procurement.vendor.read',
+            'procurement.purchase_order.read',
+            'procurement.goods_receipt.read',
+            'project.read',
+            'project.execution.read',
+            'finance.invoice.read',
+            'finance.invoice.manage',
+            'finance.invoice.approve',
+            'finance.receipt.read',
+            'finance.receipt.manage',
+            'finance.receipt.verify',
+            'finance.vendor_bill.read',
+            'finance.vendor_bill.manage',
+            'finance.vendor_bill.approve',
+            'finance.pnl.read',
+            'finance.export.execute'
+          )
+        on conflict (role_id, permission_code) do nothing
+      `,
+        [company.id],
+      );
+    }
     const roles = await client.query<{ code: string }>(
       `
       select code from roles where company_id = $1 and code = any($2::text[]) and is_active = true
@@ -2856,6 +4410,16 @@ async function seed() {
         email: "demo.site.engineer@example.test",
         roles: ["site_engineer"],
       },
+      ...(schema.invoices
+        ? [
+            {
+              employeeCode: "DEMO-ACC",
+              name: "Demo Accountant",
+              email: "demo.accountant@example.test",
+              roles: ["accountant"],
+            },
+          ]
+        : []),
     ];
     const userIds = new Map<string, string>();
     for (const definition of userDefinitions) {
@@ -2873,6 +4437,7 @@ async function seed() {
     const purchaseExecutiveId = userIds.get("DEMO-PE")!;
     const receiverId = userIds.get("DEMO-RC")!;
     const siteEngineerId = userIds.get("DEMO-SENG")!;
+    const accountantId = userIds.get("DEMO-ACC") ?? adminId;
 
     stage = "lead classifications and service categories";
     for (const [code, name] of [
@@ -2884,7 +4449,15 @@ async function seed() {
       ["COMPLIANCE_AUDIT", "Compliance / audit"],
       ["REPAIR_REPLACEMENT", "Repair / replacement"],
       ["OTHER", "Other"],
-    ] as const) await seedLeadClassification(client, "lead_purposes", company.id, adminId, code, name);
+    ] as const)
+      await seedLeadClassification(
+        client,
+        "lead_purposes",
+        company.id,
+        adminId,
+        code,
+        name,
+      );
     for (const [code, name] of [
       ["INDUSTRIAL", "Industrial"],
       ["COMMERCIAL", "Commercial"],
@@ -2896,7 +4469,15 @@ async function seed() {
       ["INFRASTRUCTURE_PUBLIC", "Infrastructure / public"],
       ["MIXED_USE", "Mixed use"],
       ["OTHER", "Other"],
-    ] as const) await seedLeadClassification(client, "market_sectors", company.id, adminId, code, name);
+    ] as const)
+      await seedLeadClassification(
+        client,
+        "market_sectors",
+        company.id,
+        adminId,
+        code,
+        name,
+      );
     const suppressionId = (
       await seedServiceCategory(
         client,
@@ -3191,27 +4772,39 @@ async function seed() {
     stage = "opportunities and design handoff";
     const opportunityDefinitions = [
       {
-        lead: leads[2]!, customer: customers[2]!, ownerId: executiveId,
+        lead: leads[2]!,
+        customer: customers[2]!,
+        ownerId: executiveId,
         title: "Demo Orion fire-safety opportunity",
       },
       {
-        lead: leads[3]!, customer: customers[0]!, ownerId: managerId,
+        lead: leads[3]!,
+        customer: customers[0]!,
+        ownerId: managerId,
         title: "Demo Acme quotation creation scenario",
       },
       {
-        lead: leads[5]!, customer: customers[1]!, ownerId: executiveId,
+        lead: leads[5]!,
+        customer: customers[1]!,
+        ownerId: executiveId,
         title: "Demo design package workflow scenario",
       },
       {
-        lead: leads[6]!, customer: customers[2]!, ownerId: executiveId,
+        lead: leads[6]!,
+        customer: customers[2]!,
+        ownerId: executiveId,
         title: "Demo BOQ creation workflow scenario",
       },
       {
-        lead: leads[7]!, customer: customers[0]!, ownerId: executiveId,
+        lead: leads[7]!,
+        customer: customers[0]!,
+        ownerId: executiveId,
         title: "Demo quotation review scenario",
       },
       {
-        lead: leads[8]!, customer: customers[1]!, ownerId: executiveId,
+        lead: leads[8]!,
+        customer: customers[1]!,
+        ownerId: executiveId,
         title: "Demo quotation issue scenario",
       },
     ];
@@ -3244,27 +4837,32 @@ async function seed() {
     }
     const designScenarioDefinitions = [
       {
-        lead: leads[3]!, opportunity: opportunities[1]!,
+        lead: leads[3]!,
+        opportunity: opportunities[1]!,
         title: "Demo approved BOQ ready for quotation",
         authorizedById: managerId,
       },
       {
-        lead: leads[5]!, opportunity: opportunities[2]!,
+        lead: leads[5]!,
+        opportunity: opportunities[2]!,
         title: "Demo fresh design package workflow",
         authorizedById: managerId,
       },
       {
-        lead: leads[6]!, opportunity: opportunities[3]!,
+        lead: leads[6]!,
+        opportunity: opportunities[3]!,
         title: "Demo approved design ready for BOQ",
         authorizedById: managerId,
       },
       {
-        lead: leads[7]!, opportunity: opportunities[4]!,
+        lead: leads[7]!,
+        opportunity: opportunities[4]!,
         title: "Demo submitted quotation workflow",
         authorizedById: managerId,
       },
       {
-        lead: leads[8]!, opportunity: opportunities[5]!,
+        lead: leads[8]!,
+        opportunity: opportunities[5]!,
         title: "Demo approved quotation workflow",
         authorizedById: managerId,
       },
@@ -3321,7 +4919,8 @@ async function seed() {
         type: "engineering.design_assigned",
         severity: "info",
         title: "Demo design task assigned",
-        message: "Open your demo design assignment to inspect its current timer, buffer allowance and status.",
+        message:
+          "Open your demo design assignment to inspect its current timer, buffer allowance and status.",
         jobId: designJobs[1]!.id,
         dedupKey: `demo-design-assigned:${designJobs[2]!.id}`,
       },
@@ -3330,7 +4929,8 @@ async function seed() {
         type: "engineering.design_approved",
         severity: "info",
         title: "Demo approved design history",
-        message: "Inspect internal review and customer-decision history for this seeded design.",
+        message:
+          "Inspect internal review and customer-decision history for this seeded design.",
         jobId: designJobs[0]!.id,
         dedupKey: `demo-design-review:${designJobs[0]!.id}`,
       },
@@ -3339,12 +4939,14 @@ async function seed() {
         type: "development.demo_checkpoint",
         severity: "warning",
         title: "Demo BOQ and quotation workspace",
-        message: "Inspect the seeded BOQ and purchase-contributed quotation; the quotation starts with administrator review pending.",
+        message:
+          "Inspect the seeded BOQ and purchase-contributed quotation; the quotation starts with administrator review pending.",
         jobId: designJobs[3]!.id,
         dedupKey: `demo-boq-review:${designJobs[1]!.id}`,
       },
     ]) {
-      await client.query(`
+      await client.query(
+        `
         insert into notifications (
           company_id, recipient_user_id, type, severity, title, message,
           link, target_type, target_id, dedup_key
@@ -3352,8 +4954,19 @@ async function seed() {
         on conflict (company_id, recipient_user_id, dedup_key) do update
           set title = excluded.title, message = excluded.message, type = excluded.type,
               link = excluded.link, target_id = excluded.target_id
-      `, [company.id, notification.recipientId, notification.type, notification.severity, notification.title,
-        notification.message, `/engineering/design-jobs/${notification.jobId}`, notification.jobId, notification.dedupKey]);
+      `,
+        [
+          company.id,
+          notification.recipientId,
+          notification.type,
+          notification.severity,
+          notification.title,
+          notification.message,
+          `/engineering/design-jobs/${notification.jobId}`,
+          notification.jobId,
+          notification.dedupKey,
+        ],
+      );
     }
 
     stage = "reminders and due jobs";
@@ -3470,7 +5083,9 @@ async function seed() {
       });
     }
     stage = "project register";
-    const demoProject = await one<IdRow>(client, `
+    const demoProject = await one<IdRow>(
+      client,
+      `
       insert into projects (
         company_id, project_number, opportunity_id, customer_id, site_id, title,
         start_date, target_completion_date, start_reason, started_by_user_id
@@ -3482,15 +5097,26 @@ async function seed() {
       where opportunity.id = $2 and opportunity.site_id is not null
       on conflict (company_id, opportunity_id) do update set title = excluded.title
       returning id
-    `, [company.id, opportunities[3]!.id, managerId]);
-    for (const [userId, role] of [[managerId, 'project_manager'], [designerId, 'design'], [designHeadId, 'design'], [executiveId, 'sales']] as const) {
-      await client.query(`
+    `,
+      [company.id, opportunities[3]!.id, managerId],
+    );
+    for (const [userId, role] of [
+      [managerId, "project_manager"],
+      [designerId, "design"],
+      [designHeadId, "design"],
+      [executiveId, "sales"],
+    ] as const) {
+      await client.query(
+        `
         insert into project_members (company_id, project_id, user_id, role, assigned_by_user_id)
         values ($1, $2, $3, $4, $5)
         on conflict (project_id, user_id) do nothing
-      `, [company.id, demoProject.id, userId, role, managerId]);
+      `,
+        [company.id, demoProject.id, userId, role, managerId],
+      );
     }
-    await client.query(`
+    await client.query(
+      `
       insert into project_design_baselines (
         company_id, project_id, design_job_id, design_revision_id,
         design_customer_decision_id, customer_evidence_snapshot, created_by_user_id
@@ -3500,14 +5126,25 @@ async function seed() {
       join design_customer_decisions decision on decision.revision_id = revision.id and decision.decision = 'approved'
       where revision.id = $4
       on conflict (project_id) do nothing
-    `, [company.id, demoProject.id, designJobs[2]!.id, downstreamDesigns[2]!.id, managerId]);
-    await client.query(`
+    `,
+      [
+        company.id,
+        demoProject.id,
+        designJobs[2]!.id,
+        downstreamDesigns[2]!.id,
+        managerId,
+      ],
+    );
+    await client.query(
+      `
       insert into notifications (company_id, recipient_user_id, type, severity, title, message, link, target_type, target_id, dedup_key)
       values ($1, $2, 'project.started', 'success', 'Demo project assigned',
         'An unawarded project was started from an approved design and assigned to you.',
         '/projects/' || $3::text, 'project', $3::uuid, 'demo-project-started:' || $3::text)
       on conflict (company_id, recipient_user_id, dedup_key) do nothing
-    `, [company.id, designerId, demoProject.id]);
+    `,
+      [company.id, designerId, demoProject.id],
+    );
     const downstreamBoqs: Array<IdRow | undefined> = [];
     for (const [jobIndex, scenario] of [
       [0, "Demo approved BOQ ready for quotation"],
@@ -3527,7 +5164,9 @@ async function seed() {
       });
     }
     stage = "P4 procurement comparison scenario";
-    const procurementProject = await one<IdRow>(client, `
+    const procurementProject = await one<IdRow>(
+      client,
+      `
       insert into projects (
         company_id, project_number, opportunity_id, customer_id, site_id, title,
         start_date, target_completion_date, start_reason, started_by_user_id
@@ -3537,14 +5176,27 @@ async function seed() {
       from opportunities opportunity where opportunity.id = $2 and opportunity.site_id is not null
       on conflict (company_id, opportunity_id) do update set title = excluded.title
       returning id
-    `, [company.id, opportunities[4]!.id, managerId]);
-    for (const [userId, role] of [[managerId, 'project_manager'], [designerId, 'design'], [designHeadId, 'design'], [purchaseExecutiveId, 'purchase'], [purchaseManagerId, 'purchase'], [siteEngineerId, 'site_engineer']] as const) {
-      await client.query(`
+    `,
+      [company.id, opportunities[4]!.id, managerId],
+    );
+    for (const [userId, role] of [
+      [managerId, "project_manager"],
+      [designerId, "design"],
+      [designHeadId, "design"],
+      [purchaseExecutiveId, "purchase"],
+      [purchaseManagerId, "purchase"],
+      [siteEngineerId, "site_engineer"],
+    ] as const) {
+      await client.query(
+        `
         insert into project_members (company_id, project_id, user_id, role, assigned_by_user_id)
         values ($1, $2, $3, $4, $5) on conflict (project_id, user_id) do nothing
-      `, [company.id, procurementProject.id, userId, role, managerId]);
+      `,
+        [company.id, procurementProject.id, userId, role, managerId],
+      );
     }
-    await client.query(`
+    await client.query(
+      `
       insert into project_design_baselines (
         company_id, project_id, design_job_id, design_revision_id,
         design_customer_decision_id, customer_evidence_snapshot, created_by_user_id
@@ -3552,7 +5204,15 @@ async function seed() {
       from design_package_revisions revision
       join design_customer_decisions decision on decision.revision_id = revision.id and decision.decision = 'approved'
       where revision.id = $4 on conflict (project_id) do nothing
-    `, [company.id, procurementProject.id, designJobs[3]!.id, downstreamDesigns[3]!.id, managerId]);
+    `,
+      [
+        company.id,
+        procurementProject.id,
+        designJobs[3]!.id,
+        downstreamDesigns[3]!.id,
+        managerId,
+      ],
+    );
     await ensureProcurementScenario(client, {
       companyId: company.id,
       projectId: procurementProject.id,
@@ -3566,7 +5226,7 @@ async function seed() {
       boqRevisionId: downstreamBoqs[3]!.id,
       buyerId: purchaseExecutiveId,
       managerId: purchaseManagerId,
-      scenario: 'substitution',
+      scenario: "substitution",
     });
     await ensureProcurementScenario(client, {
       companyId: company.id,
@@ -3574,7 +5234,7 @@ async function seed() {
       boqRevisionId: downstreamBoqs[3]!.id,
       buyerId: purchaseExecutiveId,
       managerId: purchaseManagerId,
-      scenario: 'awarded_po',
+      scenario: "awarded_po",
     });
     await ensurePriceInquiryScenario(client, {
       companyId: company.id,
@@ -3598,21 +5258,24 @@ async function seed() {
       });
     }
     if (schema.projectMilestones) {
-      stage = "project execution milestones, tasks, DPR, and variations fixtures";
+      stage =
+        "project execution milestones, tasks, DPR, and variations fixtures";
       await ensureExecutionScenario(client, {
         companyId: company.id,
         projectId: procurementProject.id,
-        engineerId: receiverId,
+        engineerId: siteEngineerId,
         managerId: purchaseManagerId,
         adminId,
+        hasFinanceSchema: Boolean(schema.invoices),
       });
     }
     if (schema.qualityInspections) {
-      stage = "quality inspections, test reports, punch items, and handover fixtures";
+      stage =
+        "quality inspections, test reports, punch items, and handover fixtures";
       await ensureQualityScenario(client, {
         companyId: company.id,
         projectId: procurementProject.id,
-        engineerId: receiverId,
+        engineerId: siteEngineerId,
         managerId: purchaseManagerId,
         adminId,
       });
@@ -3643,10 +5306,18 @@ async function seed() {
       salesManagerId: purchaseManagerId,
       approverId: adminId,
     });
-    stage = 'latest catalogue and workflow checkpoints';
+    stage = "latest catalogue and workflow checkpoints";
     const currentWorkflows = await seedCurrentWorkflows(client, {
-      companyId: company.id, companyName: company.name, adminId, managerId, executiveId, designerId,
-      headId: designHeadId, purchaseId: purchaseExecutiveId, purchaseManagerId, serviceCategoryId: suppressionId,
+      companyId: company.id,
+      companyName: company.name,
+      adminId,
+      managerId,
+      executiveId,
+      designerId,
+      headId: designHeadId,
+      purchaseId: purchaseExecutiveId,
+      purchaseManagerId,
+      serviceCategoryId: suppressionId,
       customer: customers[0]!,
     });
     stage = "seed audit event";
@@ -3660,17 +5331,45 @@ async function seed() {
     );
     await client.query("commit");
     transactionOpen = false;
-    stage = 'issued PDF and accepted-quotation checkpoints';
-    await finishDemoQuotations(client, { companyId: company.id, purchaseId: purchaseExecutiveId, salesId: executiveId, adminId }, currentWorkflows.checkpoints);
+    stage = "issued PDF and accepted-quotation checkpoints";
+    await finishDemoQuotations(
+      client,
+      {
+        companyId: company.id,
+        purchaseId: purchaseExecutiveId,
+        salesId: executiveId,
+        adminId,
+      },
+      currentWorkflows.checkpoints,
+    );
+    if (schema.invoices) {
+      stage =
+        "Phase 9 commercial baseline, invoices, cash/non-cash receipts, and 3-way match bills";
+      await client.query("begin");
+      transactionOpen = true;
+      await ensureFinanceScenario(client, {
+        companyId: company.id,
+        companyName: company.name,
+        projectId: procurementProject.id,
+        buyerId: purchaseExecutiveId,
+        managerId,
+        accountantId,
+        adminId,
+      });
+      await client.query("commit");
+      transactionOpen = false;
+      stage = "issued demo invoice PDF rendering";
+      await finishDemoInvoicePdf(client, company.id, company.name);
+    }
 
     process.stdout.write(
       [
         `Demo seed complete for ${company.name}.`,
         `Created/refreshed ${userDefinitions.length} demo users, ${customers.length} customers and ${leads.length + currentWorkflows.scenarioCount} lead fixtures.`,
         `Ensured ${opportunities.length + currentWorkflows.scenarioCount} assigned opportunities, ${designJobs.length + currentWorkflows.scenarioCount} design jobs, 1 survey draft, 2 projects, ${2 + currentWorkflows.quotationCount} quotation checkpoints and 2 sourcing comparisons.`,
-        `Added ${referenceProducts.length} BOQ reference products, ${schema.warehouses ? "3 inventory warehouses & stock ledger fixtures, " : ""}${schema.projectMilestones ? "4 execution milestones, tasks & DPR site reports, " : ""}${schema.qualityInspections ? "quality inspections, test reports & statutory handover records, " : ""}${currentWorkflows.scenarioCount} DEMO-LATEST-* checkpoints, including full-catalogue PDFs and accepted payment-plan examples.`,
-        "Workflow starts: DEMO-LEAD-003 authorize design; 006 upload/review design; 007 finalize the survey draft and build BOQ; 004 build quotation; 008 approve quotation; 009 issue and record decision; DEMO-REQ-001 compare/select a supplier; DEMO-REQ-SUB-001 review a technical deviation as design head.",
-        "Login: demo.admin@example.test",
+        `Added ${referenceProducts.length} BOQ reference products, ${schema.warehouses ? "3 inventory warehouses & stock ledger fixtures, " : ""}${schema.projectMilestones ? "4 execution milestones, tasks & DPR site reports, " : ""}${schema.qualityInspections ? "quality inspections, test reports & statutory handover records, " : ""}${schema.invoices ? "commercial finance baseline, invoices, cash/non-cash receipts & 3-way matched vendor bills, " : ""}${currentWorkflows.scenarioCount} DEMO-LATEST-* checkpoints, including full-catalogue PDFs and accepted payment-plan examples.`,
+        "Workflow starts: DEMO-LEAD-003 authorize design; 006 upload/review design; 007 finalize the survey draft and build BOQ; 004 build quotation; 008 approve quotation; 009 issue and record decision; DEMO-REQ-001 compare/select a supplier; DEMO-REQ-SUB-001 review a technical deviation as design head; DEMO-PRJ-PROC-001 test DPR site stock (DPR-2026-00002), failed inspection retest punch closure (PCH-2026-00003), milestone billing (MS-02), receipts, and 3-way bill match (DEMO-VB-2026-0002).",
+        "Login: demo.admin@example.test (or demo.accountant@example.test)",
         `Password: ${demoPassword}`,
         "All demo user emails are printed in README.md.",
       ].join("\n") + "\n",
@@ -3703,4 +5402,7 @@ seed()
     process.stderr.write(`${details}\n`);
     process.exitCode = 1;
   })
-  .finally(async () => { await closePdfBrowser(); await closeDatabase(); });
+  .finally(async () => {
+    await closePdfBrowser();
+    await closeDatabase();
+  });

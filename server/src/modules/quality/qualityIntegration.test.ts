@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   auditEvents,
   deliveryChallans,
+  invoices,
   notifications,
   outboxJobs,
   projectHandoverRecords,
@@ -16,6 +17,7 @@ import {
   stockLocations,
   userRoleAssignments,
   users,
+  vendorBills,
   warehouses,
 } from '../../infrastructure/database/schema/index.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
@@ -347,6 +349,50 @@ describe('Quality & Handover P8 End-to-End Integration', () => {
 
     const audits = inserted.get(auditEvents) ?? [];
     expect(audits.some((a) => a.action === 'quality.commercial_closure_with_exception')).toBe(true);
+  });
+
+  it('blocks commercial closure when unpaid customer invoices or unpaid vendor bills exist (Phase 9 closure hook)', async () => {
+    const handlers = new Map<object, TableHandler>([
+      [
+        projectHandoverRecords,
+        {
+          selectDefault: [
+            {
+              id: HANDOVER_ID,
+              companyId: COMPANY_ID,
+              projectId: PROJECT_ID,
+              status: 'operationally_complete',
+            },
+          ],
+        },
+      ],
+      [
+        invoices,
+        {
+          selectDefault: [
+            { id: 'inv-1', invoiceNumber: 'FS-INV-2026-000001', status: 'issued', grandTotal: '50000.00', balanceDue: '25000.00' },
+          ],
+        },
+      ],
+      [
+        vendorBills,
+        {
+          selectDefault: [
+            { id: 'vb-1', billEntryNumber: 'FS-VB-2026-000001', vendorInvoiceNumber: 'SUP-9', status: 'approved', grandTotal: '18000.00', balanceDue: '18000.00' },
+          ],
+        },
+      ],
+    ]);
+
+    const { service } = createQualityHarness(handlers);
+    const readiness = await service.getClosureReadiness(qualityManager, PROJECT_ID);
+    expect(readiness.hasBlockers).toBe(true);
+    expect(readiness.unpaidCustomerInvoices).toHaveLength(1);
+    expect(readiness.unpaidVendorBills).toHaveLength(1);
+
+    await expect(
+      service.executeCommercialClosure(qualityManager, PROJECT_ID, {}),
+    ).rejects.toThrow(/1 unpaid customer invoice\(s\).*1 unpaid vendor bill\(s\)/);
   });
 
   it('never waives statutory handover certificates (Invariant 10)', async () => {

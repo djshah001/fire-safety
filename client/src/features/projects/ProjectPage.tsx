@@ -12,6 +12,7 @@ import {
   Gauge,
   GitPullRequest,
   Image as ImageIcon,
+  IndianRupee,
   ListTodo,
   Loader2,
   Receipt,
@@ -104,6 +105,7 @@ import { DelaysTab } from "./execution/DelaysTab";
 import { ExpensesTab } from "./execution/ExpensesTab";
 import { MilestonesTasksTab } from "./execution/MilestonesTasksTab";
 import { VariationsTab } from "./execution/VariationsTab";
+import { ProjectFinanceTab } from "@/features/finance/ProjectFinanceTab";
 import { HandoverTab } from "./quality/HandoverTab";
 import { InspectionsTab } from "./quality/InspectionsTab";
 import { PunchItemsTab } from "./quality/PunchItemsTab";
@@ -121,6 +123,7 @@ const PROJECT_TABS = [
   { value: "tests", label: "Tests", icon: Gauge },
   { value: "snags", label: "Punch List", icon: Wrench },
   { value: "handover", label: "Handover", icon: ShieldCheck },
+  { value: "finance", label: "Finance", icon: IndianRupee, requiresFinance: true },
 ] as const;
 
 const dcToneClasses: Record<string, string> = {
@@ -387,7 +390,14 @@ export function ProjectPage() {
       >
         <div className="overflow-x-auto border-b">
           <TabsList className="h-10 w-max justify-start gap-1 rounded-none bg-transparent p-0">
-            {PROJECT_TABS.map((tab) => {
+            {PROJECT_TABS.filter((tab) => {
+              if (!("requiresFinance" in tab && tab.requiresFinance)) return true;
+              const perms = currentUser?.permissions ?? [];
+              return (
+                perms.includes("system.access.all") ||
+                perms.some((p) => p.startsWith("finance."))
+              );
+            }).map((tab) => {
               const Icon = tab.icon;
               const isActive = currentTab === tab.value;
               return (
@@ -976,6 +986,10 @@ export function ProjectPage() {
               </Card>
             )}
           </motion.div>
+        </TabsContent>
+
+        <TabsContent value="finance">
+          <ProjectFinanceTab projectId={project.id} />
         </TabsContent>
       </Tabs>
 

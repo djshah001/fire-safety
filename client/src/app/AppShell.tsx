@@ -25,8 +25,11 @@ import {
   FolderKanban,
   Factory,
   FileCheck2,
+  FileSpreadsheet,
+  IndianRupee,
   ShoppingCart,
   Search,
+  Wallet,
   X,
 } from "lucide-react";
 import type { CSSProperties } from "react";
@@ -102,6 +105,10 @@ const pageTitles: Record<string, string> = {
   "/procurement/purchase-orders": "Purchase orders (PO)",
   "/procurement/substitution-reviews": "Technical substitution reviews",
   "/inventory": "Inventory & Warehouse Ledger",
+  "/finance/invoices": "Customer invoices",
+  "/finance/receipts": "Cash & non-cash receipts",
+  "/finance/vendor-bills": "Vendor bills (3-way match)",
+  "/finance/tally-exports": "Tally accounting exports",
 };
 
 function initials(name: string) {
@@ -539,6 +546,33 @@ export function AppShell({ user }: { user: CurrentUser }) {
     },
   ];
 
+  const finance: NavItem[] = [
+    {
+      to: "/finance/invoices",
+      label: "Invoices",
+      icon: FileText,
+      visible: user.permissions.includes("finance.invoice.read"),
+    },
+    {
+      to: "/finance/receipts",
+      label: "Receipts",
+      icon: Wallet,
+      visible: user.permissions.includes("finance.receipt.read"),
+    },
+    {
+      to: "/finance/vendor-bills",
+      label: "Vendor bills",
+      icon: FileSpreadsheet,
+      visible: user.permissions.includes("finance.vendor_bill.read"),
+    },
+    {
+      to: "/finance/tally-exports",
+      label: "Tally exports",
+      icon: IndianRupee,
+      visible: user.permissions.includes("finance.export.execute"),
+    },
+  ];
+
   const overview: NavItem = {
     to: "/",
     label: "Overview",
@@ -588,6 +622,7 @@ export function AppShell({ user }: { user: CurrentUser }) {
   const filteredMasters = filterGroupItems(masters);
   const filteredEngineering = filterGroupItems(engineering);
   const filteredProcurement = filterGroupItems(procurement);
+  const filteredFinance = filterGroupItems(finance);
   const filteredAdmin = filterGroupItems(admin);
 
   const totalVisibleMatches =
@@ -599,6 +634,7 @@ export function AppShell({ user }: { user: CurrentUser }) {
     filteredMasters.length +
     filteredEngineering.length +
     filteredProcurement.length +
+    filteredFinance.length +
     filteredAdmin.length;
 
   const _pageTitle = currentPageTitle(location.pathname);
@@ -734,6 +770,16 @@ export function AppShell({ user }: { user: CurrentUser }) {
                       label="Procurement"
                       icon={ShoppingCart}
                       items={filteredProcurement}
+                      openByDefault
+                      isSearching={isSearching}
+                    />
+                  )}
+
+                  {filteredFinance.length > 0 && (
+                    <NavigationGroup
+                      label="Finance & Tally"
+                      icon={IndianRupee}
+                      items={filteredFinance}
                       openByDefault
                       isSearching={isSearching}
                     />

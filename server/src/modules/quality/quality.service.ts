@@ -837,21 +837,29 @@ export class QualityService {
             openPurchaseOrders: [],
             unverifiedDeliveryChallans: [],
             leftoverSiteStock: [],
+            unpaidCustomerInvoices: [],
+            unpaidVendorBills: [],
           }),
     ]);
 
+    const unpaidCustomerInvoices = (checks as any).unpaidCustomerInvoices ?? [];
+    const unpaidVendorBills = (checks as any).unpaidVendorBills ?? [];
     const operationalCompletionCertified =
       handover.status === 'operationally_complete' || handover.status === 'closed';
     const hasBlockers =
       checks.openPurchaseOrders.length > 0 ||
       checks.unverifiedDeliveryChallans.length > 0 ||
-      checks.leftoverSiteStock.length > 0;
+      checks.leftoverSiteStock.length > 0 ||
+      unpaidCustomerInvoices.length > 0 ||
+      unpaidVendorBills.length > 0;
 
     return {
       operationalCompletionCertified,
       openPurchaseOrders: checks.openPurchaseOrders,
       unverifiedDeliveryChallans: checks.unverifiedDeliveryChallans,
       leftoverSiteStock: checks.leftoverSiteStock,
+      unpaidCustomerInvoices,
+      unpaidVendorBills,
       hasBlockers,
       isReadyForCleanClosure: operationalCompletionCertified && !hasBlockers,
     };
@@ -883,12 +891,19 @@ export class QualityService {
             openPurchaseOrders: [],
             unverifiedDeliveryChallans: [],
             leftoverSiteStock: [],
+            unpaidCustomerInvoices: [],
+            unpaidVendorBills: [],
           };
+
+    const unpaidCustomerInvoices: any[] = (checks as any).unpaidCustomerInvoices ?? [];
+    const unpaidVendorBills: any[] = (checks as any).unpaidVendorBills ?? [];
 
     const hasBlockers =
       checks.openPurchaseOrders.length > 0 ||
       checks.unverifiedDeliveryChallans.length > 0 ||
-      checks.leftoverSiteStock.length > 0;
+      checks.leftoverSiteStock.length > 0 ||
+      unpaidCustomerInvoices.length > 0 ||
+      unpaidVendorBills.length > 0;
 
     if (hasBlockers && !parsed.closureExceptionReason) {
       const parts: string[] = [];
@@ -900,6 +915,12 @@ export class QualityService {
       }
       if (checks.leftoverSiteStock.length > 0) {
         parts.push(`${checks.leftoverSiteStock.length} leftover site stock line(s)`);
+      }
+      if (unpaidCustomerInvoices.length > 0) {
+        parts.push(`${unpaidCustomerInvoices.length} unpaid customer invoice(s)`);
+      }
+      if (unpaidVendorBills.length > 0) {
+        parts.push(`${unpaidVendorBills.length} unpaid vendor bill(s)`);
       }
       const err: any = new Error(
         `Commercial closure blocked: unresolved reconciliation items remain (${parts.join(', ')}). Resolve them or provide an audited exception reason.`,
@@ -914,9 +935,19 @@ export class QualityService {
       openPurchaseOrdersCount: checks.openPurchaseOrders.length,
       unverifiedDeliveryChallansCount: checks.unverifiedDeliveryChallans.length,
       leftoverSiteStockCount: checks.leftoverSiteStock.length,
+      unpaidCustomerInvoicesCount: unpaidCustomerInvoices.length,
+      unpaidVendorBillsCount: unpaidVendorBills.length,
       usedException: hasBlockers,
       openPurchaseOrders: checks.openPurchaseOrders.map((p) => p.poNumber),
       unverifiedDeliveryChallans: checks.unverifiedDeliveryChallans.map((d) => d.dcNumber),
+      unpaidCustomerInvoices: unpaidCustomerInvoices.map((i) => ({
+        invoiceNumber: i.invoiceNumber,
+        balanceDue: i.balanceDue,
+      })),
+      unpaidVendorBills: unpaidVendorBills.map((b) => ({
+        billEntryNumber: b.billEntryNumber,
+        balanceDue: b.balanceDue,
+      })),
       leftoverSiteItems: checks.leftoverSiteStock.map((s) => ({
         itemCode: s.itemCode,
         quantityOnHand: s.quantityOnHand,
