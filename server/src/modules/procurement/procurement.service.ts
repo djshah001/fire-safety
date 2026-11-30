@@ -21,7 +21,7 @@ import {
   fromFulfillmentPlanSchema,
   fromSrrSchema,
 } from "./procurement.schemas.js";
-import { and, desc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import {
   customers,
   quotations,
@@ -60,13 +60,19 @@ type ListInput = {
 };
 type RequisitionInput = {
   projectId: string;
-  boqRevisionId: string;
+  quotationRevisionId: string;
+  warehouseId?: string;
   title: string;
   purchaseManagerUserId: string;
   requiredBy: string;
   deliveryLocation: string;
   notes?: string;
-  lines: Array<{ boqLineId: string; quantity: string }>;
+  lines: Array<{
+    quotationLineId: string;
+    quantity: string;
+    projectAllocationQty?: string;
+    storeReplenishmentQty?: string;
+  }>;
 };
 type OfferInput = {
   vendorId: string;
@@ -126,55 +132,76 @@ export class ProcurementService {
     return { ...result, page: input.page, pageSize: input.pageSize };
   }
 
-  async createOptions(principal: AuthenticatedPrincipal) {
+  async getRequisitionOptions(
+    principal: AuthenticatedPrincipal,
+    query?: { projectId?: string; warehouseId?: string },
+  ) {
     this.assert(principal, "procurement.requisition.create");
     const repository = createProcurementRepository(this.database);
-    const [rows, managers] = await Promise.all([
-      repository.listProjectBoqOptions(principal.companyId, principal.userId),
+    const [projectRows, managers, activeWarehouses] = await Promise.all([
+      repository.listStartedProjectsWithAcceptedQuotations(
+        principal.companyId,
+        principal.userId,
+      ),
       createCrmRepository(this.database).listEligibleUsers(
         principal.companyId,
         "procurement.comparison.select",
       ),
+      repository.listActiveWarehouses(principal.companyId),
     ]);
-    const projects = new Map<
+
+    const projectMap = new Map<
       string,
       {
         id: string;
         projectNumber: string;
         title: string;
-        boqs: Array<{
-          id: string;
+        defaultDeliveryLocation: string;
+        acceptedQuotation: null | {
+          quotationRevisionId: string;
+          quotationId: string;
+          quotationNumber: string;
           revisionNumber: number;
           title: string;
-          lines: Awaited<ReturnType<typeof repository.listBoqLines>>;
-        }>;
+          acceptedAt: Date | null;
+          grandTotal: string;
+          currency: string;
+        };
         managers: Array<{ id: string; name: string; email: string }>;
       }
     >();
-    for (const row of rows) {
-      if (!projects.has(row.projectId))
-        projects.set(row.projectId, {
+
+    for (const row of projectRows) {
+      if (!projectMap.has(row.projectId)) {
+        const defaultLocation =
+          [row.siteName, row.siteAddressLine1, row.siteCity]
+            .filter(Boolean)
+            .join(", ") || row.projectTitle;
+        projectMap.set(row.projectId, {
           id: row.projectId,
           projectNumber: row.projectNumber,
           title: row.projectTitle,
-          boqs: [],
+          defaultDeliveryLocation: defaultLocation,
+          acceptedQuotation:
+            row.quotationRevisionId && row.quotationId && row.quotationNumber
+              ? {
+                  quotationRevisionId: row.quotationRevisionId,
+                  quotationId: row.quotationId,
+                  quotationNumber: row.quotationNumber,
+                  revisionNumber: row.revisionNumber ?? 1,
+                  title: row.quotationTitle ?? "",
+                  acceptedAt: row.acceptedAt ?? null,
+                  grandTotal: row.grandTotal ?? "0.00",
+                  currency: row.currency ?? "INR",
+                }
+              : null,
           managers: [],
-        });
-      const project = projects.get(row.projectId)!;
-      if (!project.boqs.some((boq) => boq.id === row.boqRevisionId)) {
-        project.boqs.push({
-          id: row.boqRevisionId,
-          revisionNumber: row.boqRevisionNumber,
-          title: row.boqTitle,
-          lines: await repository.listBoqLines(
-            principal.companyId,
-            row.boqRevisionId,
-          ),
         });
       }
     }
+
     await Promise.all(
-      [...projects.values()].map(async (project) => {
+      [...projectMap.values()].map(async (project) => {
         const memberIds = new Set(
           (
             await repository.listProjectMemberIds(
@@ -190,7 +217,395 @@ export class ProcurementService {
         );
       }),
     );
-    return { projects: [...projects.values()] };
+
+    const selectedWarehouse = query?.warehouseId
+      ? activeWarehouses.find((wh) => wh.id === query.warehouseId)
+      : activeWarehouses[0];
+    if (query?.warehouseId && !selectedWarehouse) {
+      throw new NotFoundError("Warehouse not found.");
+    }
+    const selectedWarehouseId = selectedWarehouse?.id ?? null;
+
+    if (!query?.projectId) {
+      return {
+        projects: [...projectMap.values()],
+        warehouses: activeWarehouses,
+        selectedWarehouseId,
+        selectedProjectId: null,
+        acceptedQuotation: null,
+        lines: [],
+      };
+    }
+
+    const selectedProject = projectMap.get(query.projectId);
+    if (!selectedProject) {
+      throw new NotFoundError(
+        "The started project is outside your assigned scope.",
+      );
+    }
+    if (!selectedProject.acceptedQuotation) {
+      return {
+        projects: [...projectMap.values()],
+        warehouses: activeWarehouses,
+        selectedWarehouseId,
+        selectedProjectId: selectedProject.id,
+        acceptedQuotation: null,
+        lines: [],
+      };
+    }
+
+    const quotationRevisionId = selectedProject.acceptedQuotation.quotationRevisionId;
+    const rawLines = await this.database
+      .select({
+        quotationLine: quotationLines,
+        boqLine: boqLines,
+        brandName: brands.name,
+        offeringModel: itemBrandOfferings.manufacturerModel,
+        offeringSku: itemBrandOfferings.manufacturerSku,
+      })
+      .from(quotationLines)
+      .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
+      .leftJoin(
+        itemBrandOfferings,
+        eq(itemBrandOfferings.id, quotationLines.offeringId),
+      )
+      .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
+      .where(
+        and(
+          eq(quotationLines.companyId, principal.companyId),
+          eq(quotationLines.quotationRevisionId, quotationRevisionId),
+        ),
+      )
+      .orderBy(asc(quotationLines.sortOrder), asc(quotationLines.id));
+
+    if (rawLines.length === 0) {
+      return {
+        projects: [...projectMap.values()],
+        warehouses: activeWarehouses,
+        selectedWarehouseId,
+        selectedProjectId: selectedProject.id,
+        acceptedQuotation: selectedProject.acceptedQuotation,
+        lines: [],
+      };
+    }
+
+    const quotationLineIds = rawLines.map((row) => row.quotationLine.id);
+    const itemIds = Array.from(
+      new Set(rawLines.map((row) => row.boqLine.itemId)),
+    );
+
+    const [mainLocation] = selectedWarehouseId
+      ? await this.database
+          .select({ id: stockLocations.id })
+          .from(stockLocations)
+          .where(
+            and(
+              eq(stockLocations.companyId, principal.companyId),
+              eq(stockLocations.warehouseId, selectedWarehouseId),
+              eq(stockLocations.locationType, "main"),
+            ),
+          )
+          .limit(1)
+      : [undefined];
+
+    const [mirRows, poProjectRows, reqProjectRows, balanceRows, incomingPoRows, thresholdRows] =
+      await Promise.all([
+        this.database
+          .select({
+            quotationLineId: materialIssueRequestLines.quotationLineId,
+            requestedQty: materialIssueRequestLines.requestedQty,
+          })
+          .from(materialIssueRequestLines)
+          .innerJoin(
+            materialIssueRequests,
+            eq(materialIssueRequests.id, materialIssueRequestLines.mirId),
+          )
+          .where(
+            and(
+              eq(materialIssueRequestLines.companyId, principal.companyId),
+              eq(materialIssueRequests.projectId, selectedProject.id),
+              inArray(materialIssueRequestLines.quotationLineId, quotationLineIds),
+              ne(materialIssueRequests.status, "cancelled"),
+            ),
+          ),
+        this.database
+          .select({
+            quotationLineId: purchaseOrderLines.quotationLineId,
+            requisitionLineId: purchaseOrderLines.requisitionLineId,
+            projectAllocationQty: purchaseOrderLines.projectAllocationQty,
+            shortClosedQuantity: purchaseOrderLines.shortClosedQuantity,
+            poStatus: purchaseOrders.status,
+          })
+          .from(purchaseOrderLines)
+          .innerJoin(
+            purchaseOrders,
+            eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId),
+          )
+          .where(
+            and(
+              eq(purchaseOrderLines.companyId, principal.companyId),
+              eq(purchaseOrders.projectId, selectedProject.id),
+              inArray(purchaseOrderLines.quotationLineId, quotationLineIds),
+              ne(purchaseOrders.status, "cancelled"),
+            ),
+          ),
+        this.database
+          .select({
+            id: procurementRequisitionLines.id,
+            quotationLineId: procurementRequisitionLines.quotationLineId,
+            projectAllocationQty: procurementRequisitionLines.projectAllocationQty,
+          })
+          .from(procurementRequisitionLines)
+          .innerJoin(
+            procurementRequisitions,
+            eq(
+              procurementRequisitions.id,
+              procurementRequisitionLines.requisitionId,
+            ),
+          )
+          .where(
+            and(
+              eq(procurementRequisitionLines.companyId, principal.companyId),
+              eq(procurementRequisitions.projectId, selectedProject.id),
+              inArray(
+                procurementRequisitionLines.quotationLineId,
+                quotationLineIds,
+              ),
+            ),
+          ),
+        mainLocation
+          ? this.database
+              .select({
+                itemId: stockBalances.itemId,
+                brandOfferingId: stockBalances.brandOfferingId,
+                onHand: stockBalances.quantityOnHand,
+                reserved: stockBalances.quantityReserved,
+              })
+              .from(stockBalances)
+              .where(
+                and(
+                  eq(stockBalances.companyId, principal.companyId),
+                  eq(stockBalances.warehouseId, selectedWarehouseId!),
+                  eq(stockBalances.locationId, mainLocation.id),
+                  inArray(stockBalances.itemId, itemIds),
+                ),
+              )
+          : Promise.resolve([]),
+        this.database
+          .select({
+            itemId: purchaseOrderLines.itemId,
+            brandOfferingId: purchaseOrderLines.brandOfferingId,
+            qty: purchaseOrderLines.storeReplenishmentQty,
+            received: purchaseOrderLines.storeReceivedQty,
+          })
+          .from(purchaseOrderLines)
+          .innerJoin(
+            purchaseOrders,
+            eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId),
+          )
+          .where(
+            and(
+              eq(purchaseOrderLines.companyId, principal.companyId),
+              inArray(purchaseOrderLines.itemId, itemIds),
+              inArray(purchaseOrders.status, [
+                "approved",
+                "issued",
+                "partially_delivered",
+              ]),
+            ),
+          ),
+        selectedWarehouseId
+          ? this.database
+              .select({
+                itemId: warehouseItemThresholds.itemId,
+                brandOfferingId: warehouseItemThresholds.brandOfferingId,
+                minStock: warehouseItemThresholds.minStock,
+                maxStock: warehouseItemThresholds.maxStock,
+              })
+              .from(warehouseItemThresholds)
+              .where(
+                and(
+                  eq(warehouseItemThresholds.companyId, principal.companyId),
+                  eq(warehouseItemThresholds.warehouseId, selectedWarehouseId),
+                  inArray(warehouseItemThresholds.itemId, itemIds),
+                ),
+              )
+          : Promise.resolve([]),
+      ]);
+
+    const mirByQLine = new Map<string, Decimal>();
+    for (const row of mirRows) {
+      if (!row.quotationLineId) continue;
+      mirByQLine.set(
+        row.quotationLineId,
+        (mirByQLine.get(row.quotationLineId) ?? new Decimal(0)).plus(
+          row.requestedQty,
+        ),
+      );
+    }
+
+    const poByQLine = new Map<string, Decimal>();
+    const poCoveredReqLineIds = new Set<string>();
+    for (const row of poProjectRows) {
+      if (row.requisitionLineId) {
+        poCoveredReqLineIds.add(row.requisitionLineId);
+      }
+      if (!row.quotationLineId) continue;
+      const effectiveQty =
+        row.poStatus === "short_closed"
+          ? Decimal.max(
+              new Decimal(0),
+              new Decimal(row.projectAllocationQty).minus(
+                row.shortClosedQuantity ?? "0",
+              ),
+            )
+          : new Decimal(row.projectAllocationQty);
+      poByQLine.set(
+        row.quotationLineId,
+        (poByQLine.get(row.quotationLineId) ?? new Decimal(0)).plus(
+          effectiveQty,
+        ),
+      );
+    }
+
+    const reqPendingByQLine = new Map<string, Decimal>();
+    for (const row of reqProjectRows) {
+      if (!row.quotationLineId || poCoveredReqLineIds.has(row.id)) continue;
+      reqPendingByQLine.set(
+        row.quotationLineId,
+        (reqPendingByQLine.get(row.quotationLineId) ?? new Decimal(0)).plus(
+          row.projectAllocationQty,
+        ),
+      );
+    }
+
+    const stockKey = (itemId: string, offeringId: string | null | undefined) =>
+      `${itemId}::${offeringId ?? "unbranded"}`;
+
+    const balanceByKey = new Map<
+      string,
+      { onHand: Decimal; reserved: Decimal }
+    >();
+    for (const row of balanceRows) {
+      balanceByKey.set(stockKey(row.itemId, row.brandOfferingId), {
+        onHand: new Decimal(row.onHand),
+        reserved: new Decimal(row.reserved),
+      });
+    }
+
+    const incomingByKey = new Map<string, Decimal>();
+    for (const row of incomingPoRows) {
+      const k = stockKey(row.itemId, row.brandOfferingId);
+      const openQty = Decimal.max(
+        new Decimal(0),
+        new Decimal(row.qty).minus(row.received),
+      );
+      incomingByKey.set(k, (incomingByKey.get(k) ?? new Decimal(0)).plus(openQty));
+    }
+
+    const thresholdByKey = new Map<
+      string,
+      { minStock: Decimal; maxStock: Decimal }
+    >();
+    for (const row of thresholdRows) {
+      thresholdByKey.set(stockKey(row.itemId, row.brandOfferingId), {
+        minStock: new Decimal(row.minStock),
+        maxStock: new Decimal(row.maxStock),
+      });
+    }
+
+    const enrichedLines = rawLines.map((row) => {
+      const qLine = row.quotationLine;
+      const bLine = row.boqLine;
+      const key = stockKey(bLine.itemId, qLine.offeringId);
+
+      const quotedQty = new Decimal(qLine.quantity);
+      const alreadyMirRequestedQty =
+        mirByQLine.get(qLine.id) ?? new Decimal(0);
+      const alreadyRequisitionedOrOrderedQty = (
+        poByQLine.get(qLine.id) ?? new Decimal(0)
+      ).plus(reqPendingByQLine.get(qLine.id) ?? new Decimal(0));
+      const remainingNeedQty = Decimal.max(
+        new Decimal(0),
+        quotedQty
+          .minus(alreadyMirRequestedQty)
+          .minus(alreadyRequisitionedOrOrderedQty),
+      );
+
+      const balance = balanceByKey.get(key);
+      const storeOnHandQty = balance?.onHand ?? new Decimal(0);
+      const storeReservedQty = balance?.reserved ?? new Decimal(0);
+      const storeFreeAvailableQty = Decimal.max(
+        new Decimal(0),
+        storeOnHandQty.minus(storeReservedQty),
+      );
+
+      const incomingOpenPoQty = incomingByKey.get(key) ?? new Decimal(0);
+      const threshold = thresholdByKey.get(key);
+      const minStock = threshold?.minStock ?? new Decimal(0);
+      const maxStock = threshold?.maxStock ?? new Decimal(0);
+
+      const suggestedShortageQty = Decimal.max(
+        new Decimal(0),
+        remainingNeedQty.minus(storeFreeAvailableQty),
+      );
+      const coveredByStore = Decimal.min(remainingNeedQty, storeFreeAvailableQty);
+      const projectedStoreAfterUse = storeFreeAvailableQty
+        .minus(coveredByStore)
+        .plus(incomingOpenPoQty);
+      const suggestedReplenishmentQty =
+        maxStock.gt(0) && projectedStoreAfterUse.lt(maxStock)
+          ? Decimal.max(new Decimal(0), maxStock.minus(projectedStoreAfterUse))
+          : new Decimal(0);
+      const suggestedOrderQty = suggestedShortageQty.plus(
+        suggestedReplenishmentQty,
+      );
+
+      const manufacturerModel =
+        qLine.manufacturerModelSnapshot ?? row.offeringModel ?? null;
+      const manufacturerSku =
+        qLine.manufacturerSkuSnapshot ?? row.offeringSku ?? null;
+      const modelSku =
+        [manufacturerModel, manufacturerSku].filter(Boolean).join(" · ") ||
+        null;
+
+      return {
+        quotationLineId: qLine.id,
+        lineNumber: qLine.lineNumber,
+        itemId: bLine.itemId,
+        itemCode: qLine.itemCodeSnapshot,
+        itemName: qLine.itemNameSnapshot,
+        specification: qLine.specificationSnapshot,
+        unitId: bLine.unitId,
+        unitSymbol: qLine.unitSymbolSnapshot,
+        brandOfferingId: qLine.offeringId ?? null,
+        brandName: qLine.brandNameSnapshot ?? row.brandName ?? null,
+        modelSku,
+        quotedQty: quotedQty.toFixed(4),
+        alreadyMirRequestedQty: alreadyMirRequestedQty.toFixed(4),
+        alreadyRequisitionedOrOrderedQty:
+          alreadyRequisitionedOrOrderedQty.toFixed(4),
+        remainingNeedQty: remainingNeedQty.toFixed(4),
+        storeOnHandQty: storeOnHandQty.toFixed(4),
+        storeReservedQty: storeReservedQty.toFixed(4),
+        storeFreeAvailableQty: storeFreeAvailableQty.toFixed(4),
+        incomingOpenPoQty: incomingOpenPoQty.toFixed(4),
+        minStock: minStock.toFixed(4),
+        maxStock: maxStock.toFixed(4),
+        suggestedShortageQty: suggestedShortageQty.toFixed(4),
+        suggestedReplenishmentQty: suggestedReplenishmentQty.toFixed(4),
+        suggestedOrderQty: suggestedOrderQty.toFixed(4),
+      };
+    });
+
+    return {
+      projects: [...projectMap.values()],
+      warehouses: activeWarehouses,
+      selectedWarehouseId,
+      selectedProjectId: selectedProject.id,
+      acceptedQuotation: selectedProject.acceptedQuotation,
+      lines: enrichedLines,
+    };
   }
 
   async create(
@@ -219,16 +634,31 @@ export class ProcurementService {
 
     return this.database.transaction(async (transaction) => {
       const repository = createProcurementRepository(transaction);
-      const context = await repository.findProjectBoq(
+      const projectContext = await repository.findStartedProject(
         principal.companyId,
         principal.userId,
         input.projectId,
-        input.boqRevisionId,
       );
-      if (!context)
+      if (!projectContext)
         throw new NotFoundError(
-          "The started project or approved BOQ is outside your assigned scope.",
+          "The started project is outside your assigned scope.",
         );
+
+      const quotationRevision = await repository.findProjectQuotationRevision(
+        principal.companyId,
+        projectContext.projectId,
+        projectContext.opportunityId,
+        input.quotationRevisionId,
+      );
+      if (!quotationRevision)
+        throw new NotFoundError(
+          "The selected quotation revision does not belong to this project.",
+        );
+      if (quotationRevision.status !== "accepted")
+        throw new ConflictError(
+          "Only an Accepted quotation revision can be used to create a requisition.",
+        );
+
       const memberIds = new Set(
         (
           await repository.listProjectMemberIds(
@@ -241,30 +671,58 @@ export class ProcurementService {
         throw validation(
           "The purchase manager must be an explicit member of this project.",
         );
-      const boqLines = await repository.listBoqLines(
-        principal.companyId,
-        input.boqRevisionId,
-      );
+
+      const qLines = await transaction
+        .select({
+          quotationLine: quotationLines,
+          boqLine: boqLines,
+          brandName: brands.name,
+          offeringModel: itemBrandOfferings.manufacturerModel,
+          offeringSku: itemBrandOfferings.manufacturerSku,
+        })
+        .from(quotationLines)
+        .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
+        .leftJoin(
+          itemBrandOfferings,
+          eq(itemBrandOfferings.id, quotationLines.offeringId),
+        )
+        .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
+        .where(
+          and(
+            eq(quotationLines.companyId, principal.companyId),
+            eq(quotationLines.quotationRevisionId, input.quotationRevisionId),
+          ),
+        )
+        .orderBy(asc(quotationLines.sortOrder), asc(quotationLines.id));
+
       const requested = new Map(
-        input.lines.map((line) => [line.boqLineId, line.quantity]),
+        input.lines.map((line) => [line.quotationLineId, line]),
       );
-      const selected = boqLines.filter((line) => requested.has(line.id));
+      const selected = qLines.filter((row) =>
+        requested.has(row.quotationLine.id),
+      );
       if (selected.length !== input.lines.length)
         throw validation(
-          "Every requisition line must belong to the selected approved BOQ.",
+          "Every requisition line must belong to the selected accepted quotation.",
         );
-      for (const line of selected) {
-        const quantity = new Decimal(requested.get(line.id)!);
-        if (quantity.gt(line.quantity))
+
+      for (const row of selected) {
+        const reqLine = requested.get(row.quotationLine.id)!;
+        const projQty = new Decimal(
+          reqLine.projectAllocationQty ?? reqLine.quantity,
+        );
+        if (projQty.gt(row.quotationLine.quantity))
           throw validation(
-            `Requested quantity for ${line.itemCode} cannot exceed the approved BOQ quantity.`,
+            `Project allocation quantity for ${row.quotationLine.itemCodeSnapshot} cannot exceed the accepted quotation quantity.`,
           );
       }
+
       const now = new Date();
       const requisition = await repository.createRequisition({
         companyId: principal.companyId,
         projectId: input.projectId,
-        boqRevisionId: input.boqRevisionId,
+        boqRevisionId: quotationRevision.boqRevisionId,
+        quotationRevisionId: input.quotationRevisionId,
         requisitionNumber: await repository.allocateNumber(
           principal.companyId,
           "REQUISITION",
@@ -278,23 +736,44 @@ export class ProcurementService {
         deliveryLocation: input.deliveryLocation,
         notes: input.notes,
       });
+
       await repository.createRequisitionLines(
-        selected.map((line, index) => {
-          const qtyStr = new Decimal(requested.get(line.id)!).toFixed(4);
+        selected.map((row, index) => {
+          const qLine = row.quotationLine;
+          const bLine = row.boqLine;
+          const reqInput = requested.get(qLine.id)!;
+          const totalQty = new Decimal(reqInput.quantity);
+          const projQty = new Decimal(
+            reqInput.projectAllocationQty ?? reqInput.quantity,
+          );
+          const storeQty = new Decimal(reqInput.storeReplenishmentQty ?? "0");
+          const brandName = qLine.brandNameSnapshot ?? row.brandName ?? null;
+          const manufacturerModel =
+            qLine.manufacturerModelSnapshot ?? row.offeringModel ?? null;
+          const manufacturerSku =
+            qLine.manufacturerSkuSnapshot ?? row.offeringSku ?? null;
+          const modelSku =
+            [manufacturerModel, manufacturerSku].filter(Boolean).join(" · ") ||
+            null;
+
           return {
             companyId: principal.companyId,
             requisitionId: requisition.id,
-            boqLineId: line.id,
+            boqLineId: qLine.boqLineId,
+            quotationLineId: qLine.id,
             lineNumber: index + 1,
-            itemId: line.itemId,
-            itemCodeSnapshot: line.itemCode,
-            itemNameSnapshot: line.itemName,
-            specificationSnapshot: line.specification,
-            unitId: line.unitId,
-            unitSymbolSnapshot: line.unitSymbol,
-            quantity: qtyStr,
-            projectAllocationQty: qtyStr,
-            storeReplenishmentQty: "0.0000",
+            itemId: bLine.itemId,
+            brandOfferingId: qLine.offeringId ?? null,
+            brandNameSnapshot: brandName,
+            modelSkuSnapshot: modelSku,
+            itemCodeSnapshot: qLine.itemCodeSnapshot,
+            itemNameSnapshot: qLine.itemNameSnapshot,
+            specificationSnapshot: qLine.specificationSnapshot,
+            unitId: bLine.unitId,
+            unitSymbolSnapshot: qLine.unitSymbolSnapshot,
+            quantity: totalQty.toFixed(4),
+            projectAllocationQty: projQty.toFixed(4),
+            storeReplenishmentQty: storeQty.toFixed(4),
             destinationType: "warehouse" as const,
           };
         }),
@@ -320,7 +799,8 @@ export class ProcurementService {
         requestId,
         metadata: {
           projectId: input.projectId,
-          boqRevisionId: input.boqRevisionId,
+          quotationRevisionId: input.quotationRevisionId,
+          warehouseId: input.warehouseId ?? null,
           lineCount: selected.length,
           purchaseManagerUserId: input.purchaseManagerUserId,
         },
@@ -1858,13 +2338,16 @@ export class ProcurementService {
 
   private async resolveDistinctPurchaseManager(
     tx: DatabaseExecutor,
-    companyId: string,
-    buyerUserId: string,
+    principal: AuthenticatedPrincipal,
     requestedManagerId?: string,
     projectId?: string,
   ): Promise<string> {
+    const companyId = principal.companyId;
+    const buyerUserId = principal.userId;
+    const allowSelf = isAdministrator(principal);
+
     if (requestedManagerId) {
-      if (requestedManagerId === buyerUserId) {
+      if (!allowSelf && requestedManagerId === buyerUserId) {
         throw validation(
           "The purchase manager must be different from the buyer creating this requisition.",
         );
@@ -1901,6 +2384,7 @@ export class ProcurementService {
       if (projectCandidate) return projectCandidate.id;
     }
     if (distinctCandidates[0]) return distinctCandidates[0].id;
+    if (allowSelf) return buyerUserId;
     throw validation(
       "An independent Purchase Manager account (different from the buyer) is required to assign a requisition.",
     );
@@ -1951,8 +2435,7 @@ export class ProcurementService {
 
       const purchaseManagerUserId = await this.resolveDistinctPurchaseManager(
         tx,
-        principal.companyId,
-        principal.userId,
+        principal,
         parsed.purchaseManagerUserId,
         parsed.projectId,
       );
@@ -1994,9 +2477,20 @@ export class ProcurementService {
           );
 
         const [match] = await tx
-          .select({ line: quotationLines, boqLine: boqLines })
+          .select({
+            line: quotationLines,
+            boqLine: boqLines,
+            brandName: brands.name,
+            offeringModel: itemBrandOfferings.manufacturerModel,
+            offeringSku: itemBrandOfferings.manufacturerSku,
+          })
           .from(quotationLines)
           .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
+          .leftJoin(
+            itemBrandOfferings,
+            eq(itemBrandOfferings.id, quotationLines.offeringId),
+          )
+          .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
           .where(
             and(
               eq(quotationLines.companyId, principal.companyId),
@@ -2015,6 +2509,15 @@ export class ProcurementService {
             422,
           );
 
+        const brandName = match.line.brandNameSnapshot ?? match.brandName ?? null;
+        const modelSku =
+          [
+            match.line.manufacturerModelSnapshot ?? match.offeringModel,
+            match.line.manufacturerSkuSnapshot ?? match.offeringSku,
+          ]
+            .filter(Boolean)
+            .join(" · ") || null;
+
         await tx.insert(procurementRequisitionLines).values({
           companyId: principal.companyId,
           requisitionId: requisition.id,
@@ -2023,6 +2526,8 @@ export class ProcurementService {
           itemId: match.boqLine.itemId,
           brandOfferingId: match.line.offeringId,
           quotationLineId: match.line.id,
+          brandNameSnapshot: brandName,
+          modelSkuSnapshot: modelSku,
           itemCodeSnapshot: match.line.itemCodeSnapshot,
           itemNameSnapshot: match.line.itemNameSnapshot,
           specificationSnapshot: match.line.specificationSnapshot,
@@ -2084,6 +2589,8 @@ export class ProcurementService {
           unitSymbol: units.symbol,
           warehouseName: warehouses.name,
           brandName: brands.name,
+          offeringModel: itemBrandOfferings.manufacturerModel,
+          offeringSku: itemBrandOfferings.manufacturerSku,
         })
         .from(storeReplenishmentRequests)
         .innerJoin(items, eq(items.id, storeReplenishmentRequests.itemId))
@@ -2117,8 +2624,7 @@ export class ProcurementService {
 
       const purchaseManagerUserId = await this.resolveDistinctPurchaseManager(
         tx,
-        principal.companyId,
-        principal.userId,
+        principal,
         parsed.purchaseManagerUserId,
       );
 
@@ -2157,6 +2663,10 @@ export class ProcurementService {
           brandOfferingId: row.srr.brandOfferingId,
           quotationLineId: null,
           srrId: row.srr.id,
+          brandNameSnapshot: row.brandName ?? null,
+          modelSkuSnapshot:
+            [row.offeringModel, row.offeringSku].filter(Boolean).join(" · ") ||
+            null,
           itemCodeSnapshot: row.itemCode,
           itemNameSnapshot: row.itemName,
           specificationSnapshot: row.brandName

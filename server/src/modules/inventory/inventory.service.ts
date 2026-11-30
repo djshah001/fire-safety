@@ -67,7 +67,10 @@ import { createAuthRepository } from "../auth/auth.repository.js";
 import { isAdministrator } from "../../core/security/administrator.js";
 import { renderDeliveryChallanPdf } from "../../infrastructure/documents/deliveryChallan.pdf.js";
 import {
-  ensureUploadRoot,
+  relocateUploadedFileIfPresent,
+  resolvePrivateDocumentPath,
+} from "../../infrastructure/storage/folderResolver.js";
+import {
   removePrivateFile,
   resolvePrivateFile,
 } from "../../infrastructure/storage/localFileStorage.js";
@@ -2521,9 +2524,15 @@ export class InventoryService {
       txResult.pdfData,
       principal.companyId,
     );
-    const storageName = `${randomUUID()}.pdf`;
-    await ensureUploadRoot();
-    await writeFile(resolvePrivateFile(storageName), pdfBytes);
+    const { storageName, absolutePath } = await resolvePrivateDocumentPath({
+      entityName:
+        txResult.pdfData.project.title ||
+        txResult.pdfData.project.number ||
+        "Store_Challans",
+      subfolder: "store_challans",
+      generatedFilename: `${randomUUID()}.pdf`,
+    });
+    await writeFile(absolutePath, pdfBytes);
     const checksumSha256 = createHash("sha256").update(pdfBytes).digest("hex");
 
     try {
@@ -2778,6 +2787,18 @@ export class InventoryService {
           .where(eq(materialIssueRequestLines.id, dcLine.mirLineId));
       }
 
+      let podStorageName = uploadedPhoto.storageName;
+      if (dc.projectId) {
+        const [projRow] = await tx
+          .select({ title: projects.title })
+          .from(projects)
+          .where(eq(projects.id, dc.projectId))
+          .limit(1);
+        podStorageName = await relocateUploadedFileIfPresent(uploadedPhoto.storageName, {
+          entityName: projRow?.title || "Store_Challans",
+          subfolder: "store_challans",
+        });
+      }
       const nextDcStatus = anyDamage ? "discrepancy_pending" : "verified";
       await tx
         .update(deliveryChallans)
@@ -2785,7 +2806,7 @@ export class InventoryService {
           status: nextDcStatus,
           verifiedByUserId: principal.userId,
           verifiedAt: new Date(),
-          podPhotoStorageName: uploadedPhoto.storageName,
+          podPhotoStorageName: podStorageName,
           podPhotoChecksumSha256: uploadedPhoto.checksumSha256,
           verificationNotes: parsed.verificationNotes ?? null,
           rowVersion: dc.rowVersion + 1,

@@ -5,7 +5,6 @@ import { toast } from "sonner";
 import {
   ArrowLeft,
   BriefcaseBusiness,
-  Building2,
   Mail,
   MapPin,
   Phone,
@@ -16,13 +15,13 @@ import {
   Check,
   Loader2,
   Star,
-  ExternalLink,
-  FileText,
 } from "lucide-react";
 
 import { addCustomerContact, addCustomerSite, customerQuery } from "@/api/crm";
 import type { CurrentUser } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
+import { customerDocumentsTreeQuery } from "@/api/platform";
+import { ConnectedDocumentFolderBrowser } from "@/components/DocumentFolderBrowser";
 import { CustomerOpportunityDialog } from "@/features/crm/CustomerOpportunityDialog";
 import { StatusBadge } from "@/components/data-table/StatusBadge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -46,13 +45,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import { cn } from "@/lib/utils";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
 export function CustomerDetailPage() {
   const { id } = useParams();
@@ -461,6 +454,15 @@ export function CustomerDetailPage() {
             </CardContent>
           </Card>
         </div>
+
+        {/* Section 3: Hierarchical Document Repository */}
+        <section className="mt-6">
+          <ConnectedDocumentFolderBrowser
+            queryOptionsFn={customerDocumentsTreeQuery(data.id)}
+            title="Customer Lifecycle Documents"
+            description="Permission-scoped attachments and PDFs across Leads, Opportunities, Design, Quotations, Execution, Finance, and AMC."
+          />
+        </section>
 
         {/* Modal: Add Contact or Add Site */}
         <Dialog

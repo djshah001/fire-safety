@@ -6,6 +6,9 @@ import { env } from '../../config/env.js';
 import { AppError } from '../../core/errors/appError.js';
 
 const uploadRoot = path.resolve(env.UPLOAD_ROOT);
+const LEGACY_FLAT_KEY_REGEX = /^[a-f0-9-]{36}(?:\.[a-z0-9]{1,10})?$/i;
+const SUBFOLDER_KEY_REGEX =
+  /^[A-Za-z0-9_-]{1,64}\/(leads|opportunities|design|surveys|quotations|procurement|store_challans|execution|quality_handover|finance|amc)\/[a-f0-9-]{36}(?:\.[a-z0-9]{1,10})?$/i;
 
 export async function ensureUploadRoot() {
   await mkdir(uploadRoot, { recursive: true });
@@ -44,12 +47,18 @@ export function createPrivateUpload(options: {
 }
 
 export function resolvePrivateFile(storageName: string) {
-  if (!/^[a-f0-9-]{36}(?:\.[a-z0-9]{1,10})?$/.test(storageName)) {
+  if (
+    !storageName ||
+    storageName.includes('\\') ||
+    storageName.includes('..') ||
+    (!LEGACY_FLAT_KEY_REGEX.test(storageName) && !SUBFOLDER_KEY_REGEX.test(storageName))
+  ) {
     throw new AppError('INVALID_STORAGE_KEY', 'The stored file identifier is invalid.', 400);
   }
 
   const resolved = path.resolve(uploadRoot, storageName);
-  if (path.dirname(resolved) !== uploadRoot) {
+  const relative = path.relative(uploadRoot, resolved);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
     throw new AppError('INVALID_STORAGE_KEY', 'The stored file identifier is invalid.', 400);
   }
   return resolved;

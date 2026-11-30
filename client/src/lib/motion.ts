@@ -40,3 +40,22 @@ export const FLOATING_BAR = {
   exit: { opacity: 0, y: 16, scale: 0.98 },
   transition: { duration: 0.18, ease: EASE_STANDARD },
 } as const;
+
+export const STAGGER_CONTAINER = {
+  hidden: { opacity: 0 },
+  show: {
+    opacity: 1,
+    transition: {
+      staggerChildren: 0.04,
+    },
+  },
+} as const;
+
+export const STAGGER_ITEM = {
+  hidden: { opacity: 0, y: 6 },
+  show: {
+    opacity: 1,
+    y: 0,
+    transition: { duration: 0.18, ease: EASE_STANDARD },
+  },
+} as const;

@@ -7,7 +7,10 @@ import {
 } from '../../core/errors/appError.js';
 import { renderAmcServiceReportPdf } from '../../infrastructure/documents/amcReport.pdf.js';
 import {
-  ensureUploadRoot,
+  relocateUploadedFileIfPresent,
+  resolvePrivateDocumentPath,
+} from '../../infrastructure/storage/folderResolver.js';
+import {
   removePrivateFile,
   resolvePrivateFile,
 } from '../../infrastructure/storage/localFileStorage.js';
@@ -207,6 +210,7 @@ export class AmcVisitService {
   ) {
     assertAmcPermission(principal, 'amc.visit.execute');
     const parsed = completeVisitSchema.parse(payload ?? {});
+    const trackedKeys = new Set(uploadedPhotos.map((p) => p.storageName));
 
     try {
       const updated = await this.repo.withTransaction(async (tx) => {
@@ -240,9 +244,24 @@ export class AmcVisitService {
           throw new ConflictError('AMC visit was modified concurrently.');
         }
 
+        const contractDetail = await this.repo.findContractDetail(
+          principal.companyId,
+          visit.amcContractId,
+          tx,
+        );
+        const relocatedPhotos: UploadedAmcPhoto[] = [];
+        for (const p of uploadedPhotos) {
+          const nextName = await relocateUploadedFileIfPresent(p.storageName, {
+            entityName: contractDetail?.customerDisplayName || 'AMC',
+            subfolder: 'amc',
+          });
+          trackedKeys.add(nextName);
+          relocatedPhotos.push({ ...p, storageName: nextName });
+        }
+
         const mergedPhotos = [
           ...(visit.photoStorageNamesJson ?? []),
-          ...uploadedPhotos,
+          ...relocatedPhotos,
         ];
         const actualDate =
           parsed.actualVisitDate ?? new Date().toISOString().slice(0, 10);
@@ -295,7 +314,7 @@ export class AmcVisitService {
       return this.sanitizeVisit(updated);
     } catch (error) {
       await Promise.all(
-        uploadedPhotos.map((p) => removePrivateFile(p.storageName).catch(() => {})),
+        [...trackedKeys].map((key) => removePrivateFile(key).catch(() => {})),
       );
       throw error;
     }
@@ -368,10 +387,13 @@ export class AmcVisitService {
       sparesConsumed: reportCtx.spares,
     }, principal.companyId);
 
-    await ensureUploadRoot();
-    const storageName = `${randomUUID()}.pdf`;
+    const { storageName, absolutePath } = await resolvePrivateDocumentPath({
+      entityName: reportCtx.customerDisplayName,
+      subfolder: 'amc',
+      generatedFilename: `${randomUUID()}.pdf`,
+    });
     const checksumSha256 = createHash('sha256').update(pdfBytes).digest('hex');
-    await writeFile(resolvePrivateFile(storageName), pdfBytes);
+    await writeFile(absolutePath, pdfBytes);
 
     try {
       const updated = await this.repo.withTransaction(async (tx) => {

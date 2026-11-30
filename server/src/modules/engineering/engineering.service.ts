@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
 import { db, type Database } from '../../infrastructure/database/db.js';
+import { relocateUploadedFileIfPresent } from '../../infrastructure/storage/folderResolver.js';
 import { removePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
 import { hasPermission } from '../auth/auth.middleware.js';
@@ -11,6 +12,7 @@ import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { createCrmRepository } from '../crm/crm.repository.js';
 import { createNotificationRepository } from '../notifications/notification.repository.js';
 import { createEngineeringRepository } from './engineering.repository.js';
+import { createQuotationRepository } from './quotation.repository.js';
 
 type ListInput = {
   search?: string;
@@ -422,6 +424,7 @@ export class EngineeringService {
     file: Express.Multer.File,
     requestId: string,
   ) {
+    let storedName = file.filename;
     try {
       if (!hasPermission(principal, 'engineering.design.write')) throw new ForbiddenError();
       const job = await this.job(principal, jobId);
@@ -436,6 +439,11 @@ export class EngineeringService {
       const originalName = safeName(file.originalname);
       if (!originalName) throw new AppError('VALIDATION_ERROR', 'The uploaded file must have a name.', 422);
       const checksumSha256 = await sha256File(file.path);
+      const context = await createQuotationRepository(this.database).findContext(principal.companyId, jobId);
+      storedName = await relocateUploadedFileIfPresent(file.filename, {
+        entityName: context?.customerName || job.title,
+        subfolder: 'surveys',
+      });
 
       return await this.database.transaction(async (transaction) => {
         const repository = createEngineeringRepository(transaction);
@@ -450,7 +458,7 @@ export class EngineeringService {
           companyId: principal.companyId,
           surveyRevisionId,
           originalName,
-          storageName: file.filename,
+          storageName: storedName,
           mimeType: file.mimetype,
           sizeBytes: file.size,
           checksumSha256,
@@ -469,7 +477,7 @@ export class EngineeringService {
         return surveyFileDto(created!);
       });
     } catch (error) {
-      await removePrivateFile(file.filename);
+      await removePrivateFile(storedName).catch(() => {});
       throw error;
     }
   }
@@ -530,6 +538,7 @@ export class EngineeringService {
   }
 
   async uploadFile(principal: AuthenticatedPrincipal, jobId: string, revisionId: string, kind: 'cad' | 'pdf', file: Express.Multer.File, requestId: string) {
+    let storedName = file.filename;
     try {
       if (!hasPermission(principal, 'engineering.design.write')) throw new ForbiddenError();
       const job = await this.job(principal, jobId);
@@ -544,10 +553,16 @@ export class EngineeringService {
       if (revision.status !== 'draft') throw new ConflictError('Submitted revisions are immutable. Create a new revision to change files.');
       const originalName = safeName(file.originalname);
       if (!originalName) throw new AppError('VALIDATION_ERROR', 'The uploaded file must have a name.', 422);
+      const checksumSha256 = await sha256File(file.path);
+      const context = await createQuotationRepository(this.database).findContext(principal.companyId, jobId);
+      storedName = await relocateUploadedFileIfPresent(file.filename, {
+        entityName: context?.customerName || job.title,
+        subfolder: 'design',
+      });
       return await this.database.transaction(async (transaction) => {
         const created = await createEngineeringRepository(transaction).createFile({
-          companyId: principal.companyId, revisionId, kind, originalName, storageName: file.filename,
-          mimeType: file.mimetype, sizeBytes: file.size, checksumSha256: await sha256File(file.path), createdByUserId: principal.userId,
+          companyId: principal.companyId, revisionId, kind, originalName, storageName: storedName,
+          mimeType: file.mimetype, sizeBytes: file.size, checksumSha256, createdByUserId: principal.userId,
         });
         await createEngineeringRepository(transaction).touchJobUpdatedBy?.(principal.companyId, jobId, principal.userId, new Date());
         await createAuthRepository(transaction).appendAuditEvent({
@@ -558,7 +573,7 @@ export class EngineeringService {
         return designFileDto(created!);
       });
     } catch (error) {
-      await removePrivateFile(file.filename);
+      await removePrivateFile(storedName).catch(() => {});
       throw error;
     }
   }

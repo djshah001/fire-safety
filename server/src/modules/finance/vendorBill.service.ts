@@ -1,6 +1,7 @@
 import { Decimal } from 'decimal.js';
 import { AppError, ConflictError, NotFoundError } from '../../core/errors/appError.js';
-import { resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
+import { relocateUploadedFileIfPresent } from '../../infrastructure/storage/folderResolver.js';
+import { removePrivateFile, resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { FinanceRepository } from './finance.repository.js';
 import {
@@ -270,7 +271,15 @@ export class VendorBillService {
         ? varianceReasons.join('; ')
         : null;
 
-    return this.repo.withTransaction(async (tx) => {
+    const relocatedAttachmentName = attachment?.storageName
+      ? await relocateUploadedFileIfPresent(attachment.storageName, {
+          entityName: po.title || po.poNumber || 'Finance',
+          subfolder: 'finance',
+        })
+      : null;
+
+    try {
+      return await this.repo.withTransaction(async (tx) => {
       const billEntryNumber = await this.repo.allocateDocumentNumber(
         principal.companyId,
         'VENDOR_BILL',
@@ -300,7 +309,7 @@ export class VendorBillService {
             balanceDue: grandTotal.toFixed(2),
             matchStatus,
             varianceNotes: combinedVarianceNotes,
-            attachmentStorageName: attachment?.storageName ?? null,
+            attachmentStorageName: relocatedAttachmentName,
             attachmentChecksumSha256: attachment?.checksumSha256 ?? null,
             attachmentMimeType: attachment?.mimeType ?? null,
             attachmentOriginalName: attachment?.originalName ?? null,
@@ -338,7 +347,11 @@ export class VendorBillService {
       );
 
       return created;
-    });
+      });
+    } catch (error) {
+      if (relocatedAttachmentName) await removePrivateFile(relocatedAttachmentName).catch(() => {});
+      throw error;
+    }
   }
 
   async approveVendorBill(

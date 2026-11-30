@@ -264,7 +264,7 @@ export const designRevisionFiles = pgTable(
       .references(() => designPackageRevisions.id, { onDelete: "restrict" }),
     kind: designFileKindEnum("kind").notNull(),
     originalName: varchar("original_name", { length: 255 }).notNull(),
-    storageName: varchar("storage_name", { length: 80 }).notNull(),
+    storageName: varchar("storage_name", { length: 255 }).notNull(),
     mimeType: varchar("mime_type", { length: 120 }).notNull(),
     sizeBytes: integer("size_bytes").notNull(),
     checksumSha256: varchar("checksum_sha256", { length: 64 }).notNull(),
@@ -364,7 +364,7 @@ export const surveyRevisionFiles = pgTable(
       .notNull()
       .references(() => surveyRevisions.id, { onDelete: "restrict" }),
     originalName: varchar("original_name", { length: 255 }).notNull(),
-    storageName: varchar("storage_name", { length: 80 }).notNull(),
+    storageName: varchar("storage_name", { length: 255 }).notNull(),
     mimeType: varchar("mime_type", { length: 120 }).notNull(),
     sizeBytes: integer("size_bytes").notNull(),
     checksumSha256: varchar("checksum_sha256", { length: 64 }).notNull(),
@@ -469,13 +469,10 @@ export const boqTemplates = pgTable(
       .references(() => marketSectors.id, { onDelete: "restrict" }),
     name: varchar("name", { length: 160 }).notNull(),
     costingUserId: uuid("costing_user_id")
-      .notNull()
       .references(() => users.id, { onDelete: "restrict" }),
     purchaseHeadUserId: uuid("purchase_head_user_id")
-      .notNull()
       .references(() => users.id, { onDelete: "restrict" }),
     adminApproverUserId: uuid("admin_approver_user_id")
-      .notNull()
       .references(() => users.id, { onDelete: "restrict" }),
     status: varchar("status", { length: 20 }).notNull().default("active"),
     rowVersion: integer("row_version").notNull().default(1),
@@ -498,10 +495,6 @@ export const boqTemplates = pgTable(
     check(
       "boq_templates_status_valid",
       sql`${table.status} in ('active', 'inactive')`,
-    ),
-    check(
-      "boq_templates_assignees_distinct",
-      sql`${table.costingUserId} <> ${table.purchaseHeadUserId} and ${table.costingUserId} <> ${table.adminApproverUserId} and ${table.purchaseHeadUserId} <> ${table.adminApproverUserId}`,
     ),
     check("boq_templates_row_version_positive", sql`${table.rowVersion} > 0`),
   ],
@@ -546,6 +539,7 @@ export const boqTemplateItems = pgTable(
 export const boqRevisionStatusEnum = pgEnum("boq_revision_status", [
   "draft",
   "submitted",
+  "design_head_review",
   "costing",
   "purchase_review",
   "admin_review",
@@ -658,7 +652,7 @@ export const boqRevisions = pgTable(
     ),
     check(
       "boq_revisions_template_assignment_consistent",
-      sql`${table.templateId} is null or (${table.templateNameSnapshot} is not null and ${table.costingUserId} is not null and ${table.purchaseHeadUserId} is not null and ${table.adminApproverUserId} is not null)`,
+      sql`${table.templateId} is null or ${table.templateNameSnapshot} is not null`,
     ),
   ],
 );
@@ -831,7 +825,7 @@ export const boqReviewActions = pgTable(
     index("boq_review_actions_company_idx").on(table.companyId, table.actedAt),
     check(
       "boq_review_stage_valid",
-      sql`${table.reviewStage} in ('legacy', 'purchase', 'admin')`,
+      sql`${table.reviewStage} in ('legacy', 'design_head', 'purchase', 'admin')`,
     ),
     check(
       "boq_review_reason_required",
@@ -1113,6 +1107,29 @@ export const quotationLines = pgTable(
     unitRate: numeric("unit_rate", { precision: 18, scale: 2 })
       .notNull()
       .default("0"),
+    defaultRateVersionId: uuid("default_rate_version_id").references(
+      () => itemRateVersions.id,
+      { onDelete: "restrict" },
+    ),
+    defaultSupplyRate: numeric("default_supply_rate", {
+      precision: 18,
+      scale: 4,
+    })
+      .notNull()
+      .default("0"),
+    defaultLabourRate: numeric("default_labour_rate", {
+      precision: 18,
+      scale: 4,
+    })
+      .notNull()
+      .default("0"),
+    defaultMiscRate: numeric("default_misc_rate", {
+      precision: 18,
+      scale: 4,
+    })
+      .notNull()
+      .default("0"),
+    isRateOverridden: boolean("is_rate_overridden").notNull().default(false),
     supplyRate: numeric("supply_rate", { precision: 18, scale: 4 })
       .notNull()
       .default("0"),
@@ -1172,6 +1189,10 @@ export const quotationLines = pgTable(
       sql`(${table.brandId} is null and ${table.brandNameSnapshot} is null) or (${table.brandId} is not null and ${table.brandNameSnapshot} is not null)`,
     ),
     check("quotation_lines_row_version_positive", sql`${table.rowVersion} > 0`),
+    check(
+      "quotation_lines_default_rates_valid",
+      sql`${table.defaultSupplyRate} >= 0 and ${table.defaultLabourRate} >= 0 and ${table.defaultMiscRate} >= 0`,
+    ),
     check("quotation_lines_sort_positive", sql`${table.sortOrder} > 0`),
     index("quotation_lines_company_rev_sort_idx").on(
       table.companyId,
@@ -1250,7 +1271,7 @@ export const quotationIssueDocuments = pgTable(
       .notNull()
       .references(() => quotationRevisions.id, { onDelete: "restrict" }),
     originalName: varchar("original_name", { length: 255 }).notNull(),
-    storageName: varchar("storage_name", { length: 80 }).notNull(),
+    storageName: varchar("storage_name", { length: 255 }).notNull(),
     mimeType: varchar("mime_type", { length: 120 }).notNull(),
     sizeBytes: integer("size_bytes").notNull(),
     checksumSha256: varchar("checksum_sha256", { length: 64 }).notNull(),

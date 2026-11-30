@@ -11,11 +11,31 @@ describe('procurement input validation', () => {
     expect(() => requisitionListQuerySchema.parse({ sort: 'buyerUserId' })).toThrow();
   });
 
-  it('requires unique positive approved-BOQ demand lines', () => {
-    const base = { projectId: id, boqRevisionId: id2, title: 'Detector demand', purchaseManagerUserId: id2, requiredBy: '2026-11-15', deliveryLocation: 'Project site', lines: [{ boqLineId: id, quantity: '2.5000' }] };
+  it('requires unique positive accepted-quotation demand lines and matching splits', () => {
+    const base = {
+      projectId: id,
+      quotationRevisionId: id2,
+      title: 'Detector demand',
+      purchaseManagerUserId: id2,
+      requiredBy: '2026-11-15',
+      deliveryLocation: 'Project site',
+      lines: [{ quotationLineId: id, quantity: '2.5000' }],
+    };
     expect(createRequisitionSchema.parse(base).lines[0]?.quantity).toBe('2.5000');
-    expect(() => createRequisitionSchema.parse({ ...base, lines: [{ boqLineId: id, quantity: '1' }, { boqLineId: id, quantity: '2' }] })).toThrow();
-    expect(() => createRequisitionSchema.parse({ ...base, lines: [{ boqLineId: id, quantity: '0' }] })).toThrow();
+    expect(
+      createRequisitionSchema.parse({
+        ...base,
+        lines: [{ quotationLineId: id, quantity: '10.0000', projectAllocationQty: '6.0000', storeReplenishmentQty: '4.0000' }],
+      }).lines[0]?.storeReplenishmentQty,
+    ).toBe('4.0000');
+    expect(() => createRequisitionSchema.parse({ ...base, lines: [{ quotationLineId: id, quantity: '1' }, { quotationLineId: id, quantity: '2' }] })).toThrow();
+    expect(() => createRequisitionSchema.parse({ ...base, lines: [{ quotationLineId: id, quantity: '0' }] })).toThrow();
+    expect(() =>
+      createRequisitionSchema.parse({
+        ...base,
+        lines: [{ quotationLineId: id, quantity: '10', projectAllocationQty: '6', storeReplenishmentQty: '3' }],
+      }),
+    ).toThrow();
   });
 
   it('requires unique RFQ vendors', () => {

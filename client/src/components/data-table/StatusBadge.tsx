@@ -69,6 +69,7 @@ function toneFor(status?: string | null): keyof typeof tones {
       "sourcing",
       "under_review",
       "submitted",
+      "design_head_review",
       "costing",
       "purchase_review",
       "admin_review",

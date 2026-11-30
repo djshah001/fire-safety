@@ -5,6 +5,7 @@ import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { normalizeEmail, normalizeName, normalizePhone } from '../../core/text/normalize.js';
 import { db, type Database } from '../../infrastructure/database/db.js';
+import { relocateUploadedFileIfPresent } from '../../infrastructure/storage/folderResolver.js';
 import { removePrivateFile, resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
 import { hasExplicitCompanyGrant, hasPermission } from '../auth/auth.middleware.js';
@@ -1137,6 +1138,7 @@ export class CrmService {
     requestId: string,
     files: Express.Multer.File[] = [],
   ) {
+    const relocatedKeys: string[] = [];
     try {
       const access = crmAccess(principal);
       const repository = createCrmRepository(this.database);
@@ -1159,9 +1161,11 @@ export class CrmService {
         throw new ConflictError('This lead has already been qualified with a different opportunity context.');
       }
 
+      let folderCustomerName = input.newCustomer?.displayName;
       if (input.customerId) {
         const customer = await repository.findCustomer(access, input.customerId);
         if (!customer || customer.status !== 'active') throw new NotFoundError('Active customer not found.');
+        folderCustomerName = customer.displayName;
         if (!await repository.findContact(principal.companyId, input.customerId, input.primaryContactId!)) {
           throw validationError('The selected contact does not belong to the customer.');
         }
@@ -1174,9 +1178,14 @@ export class CrmService {
         const originalName = safeOriginalName(file.originalname);
         if (!originalName) throw validationError('Every uploaded file must have a valid file name.');
         const checksumSha256 = await sha256File(file.path);
+        const relocatedName = await relocateUploadedFileIfPresent(file.filename, {
+          entityName: folderCustomerName || input.title,
+          subfolder: 'opportunities',
+        });
+        relocatedKeys.push(relocatedName);
         return {
           originalName,
-          storageName: file.filename,
+          storageName: relocatedName,
           mimeType: file.mimetype,
           sizeBytes: file.size,
           checksumSha256,
@@ -1321,7 +1330,10 @@ export class CrmService {
         return { opportunity: opportunity!, attachments, replayed: false };
       });
     } catch (error) {
-      await Promise.all(files.map((file) => removePrivateFile(file.filename)));
+      await Promise.all(files.map((file) => removePrivateFile(file.filename).catch(() => {})));
+      if (typeof relocatedKeys !== 'undefined') {
+        await Promise.all(relocatedKeys.map((key) => removePrivateFile(key).catch(() => {})));
+      }
       throw error;
     }
   }
@@ -1645,17 +1657,24 @@ export class CrmService {
     files: Express.Multer.File[],
     requestId: string,
   ) {
+    const relocatedKeys: string[] = [];
     try {
-      await this.assertOpportunityAttachmentWriteAccess(principal, opportunityId);
+      const opp = await this.assertOpportunityAttachmentWriteAccess(principal, opportunityId);
       if (files.length === 0) throw validationError('Choose at least one file to upload.');
+      const customer = await createCrmRepository(this.database).findCustomer(crmAccess(principal), opp.customerId);
 
       const prepared = await Promise.all(files.map(async (file) => {
         const originalName = safeOriginalName(file.originalname);
         if (!originalName) throw validationError('Every uploaded file must have a valid file name.');
         const checksumSha256 = await sha256File(file.path);
+        const relocatedName = await relocateUploadedFileIfPresent(file.filename, {
+          entityName: customer?.displayName || opp.title,
+          subfolder: 'opportunities',
+        });
+        relocatedKeys.push(relocatedName);
         return {
           originalName,
-          storageName: file.filename,
+          storageName: relocatedName,
           mimeType: file.mimetype,
           sizeBytes: file.size,
           checksumSha256,
@@ -1697,7 +1716,10 @@ export class CrmService {
       const all = await createCrmRepository(this.database).listOpportunityAttachments(principal.companyId, opportunityId);
       return all.filter((item) => insertedIds.includes(item.id));
     } catch (error) {
-      await Promise.all(files.map((file) => removePrivateFile(file.filename)));
+      await Promise.all(files.map((file) => removePrivateFile(file.filename).catch(() => {})));
+      if (typeof relocatedKeys !== 'undefined') {
+        await Promise.all(relocatedKeys.map((key) => removePrivateFile(key).catch(() => {})));
+      }
       throw error;
     }
   }

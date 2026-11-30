@@ -90,7 +90,7 @@ export async function processApprovalEscalations(now = new Date()): Promise<{
     const companyId = company.id;
     const candidates: EscalationCandidate[] = [];
 
-    const [designRows, boqPrRows, boqAdminRows, quoteRows, poRows, dprRows, delayRows, varRows, expRows, invRows, billRows, visitRows] =
+    const [designRows, boqDhRows, boqPrRows, boqAdminRows, quoteRows, poRows, dprRows, delayRows, varRows, expRows, invRows, billRows, visitRows] =
       await Promise.all([
         db
           .select({
@@ -110,6 +110,19 @@ export async function processApprovalEscalations(now = new Date()): Promise<{
               eq(designPackageRevisions.status, 'submitted'),
             ),
           ),
+        db
+          .select({
+            id: boqRevisions.id,
+            designJobId: boqRevisions.designJobId,
+            title: boqRevisions.title,
+            submittedAt: boqRevisions.submittedAt,
+            createdAt: boqRevisions.createdAt,
+            submittedByUserId: boqRevisions.submittedByUserId,
+            assigneeUserId: designJobs.designHeadUserId,
+          })
+          .from(boqRevisions)
+          .innerJoin(designJobs, eq(designJobs.id, boqRevisions.designJobId))
+          .where(and(eq(boqRevisions.companyId, companyId), eq(boqRevisions.status, 'design_head_review'))),
         db
           .select({
             id: boqRevisions.id,
@@ -242,6 +255,18 @@ export async function processApprovalEscalations(now = new Date()): Promise<{
         entityId: r.id,
         title: `Design review pending: ${r.title}`,
         link: `/engineering/design-jobs/${r.designJobId}`,
+        submittedAt: r.submittedAt ?? r.createdAt,
+        assigneeUserId: r.assigneeUserId,
+        submittedByUserId: r.submittedByUserId,
+      });
+    }
+    for (const r of boqDhRows) {
+      candidates.push({
+        companyId,
+        entityType: 'boq_design_head_review',
+        entityId: r.id,
+        title: `BOQ Design Head review pending: ${r.title}`,
+        link: `/engineering/design-jobs/${r.designJobId}/boq`,
         submittedAt: r.submittedAt ?? r.createdAt,
         assigneeUserId: r.assigneeUserId,
         submittedByUserId: r.submittedByUserId,

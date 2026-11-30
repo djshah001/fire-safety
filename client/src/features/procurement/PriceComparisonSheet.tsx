@@ -1,17 +1,20 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowRightCircle,
-  Loader2,
-  TrendingUp,
-  TrendingDown,
-  Minus,
+  Check,
   CheckCircle2,
+  ChevronsUpDown,
   Clock,
-  Send,
   Copy,
   ExternalLink,
+  Loader2,
   MessageSquare,
+  Minus,
+  Send,
+  TrendingDown,
+  TrendingUp,
   UserPlus,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -28,6 +31,19 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   Tooltip,
   TooltipContent,
@@ -50,15 +66,10 @@ import {
   type PriceInquiryResponse,
 } from "@/api/priceInquiry";
 import { vendorLookupsQuery, type Vendor } from "@/api/masters";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { COLLAPSIBLE_PANEL } from "@/lib/motion";
+import { cn } from "@/lib/utils";
 
 interface Props {
   inquiryId: string | null;
@@ -93,7 +104,10 @@ function DeltaBadge({
 }) {
   if (!previous)
     return (
-      <Badge variant="outline" className="text-xs">
+      <Badge
+        variant="outline"
+        className="border-zinc-500/20 bg-zinc-500/10 font-mono text-xs text-zinc-600 dark:text-zinc-400"
+      >
         New
       </Badge>
     );
@@ -104,21 +118,29 @@ function DeltaBadge({
   const sign = pct > 0 ? "+" : "";
   if (Math.abs(pct) < 0.01) {
     return (
-      <Badge variant="secondary" className="text-xs font-mono">
-        <Minus className="h-3 w-3 mr-0.5" />
+      <Badge
+        variant="outline"
+        className="border-zinc-500/20 bg-zinc-500/10 font-mono text-xs tabular-nums text-zinc-600 dark:text-zinc-400"
+      >
+        <Minus className="mr-0.5 size-3" />
         0%
       </Badge>
     );
   }
   return (
     <Badge
-      variant={pct > 0 ? "destructive" : "default"}
-      className={`text-xs font-mono ${pct < 0 ? "bg-emerald-600 hover:bg-emerald-700 text-white" : ""}`}
+      variant="outline"
+      className={cn(
+        "font-mono text-xs tabular-nums",
+        pct > 0
+          ? "border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400"
+          : "border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+      )}
     >
       {pct > 0 ? (
-        <TrendingUp className="h-3 w-3 mr-0.5" />
+        <TrendingUp className="mr-0.5 size-3" />
       ) : (
-        <TrendingDown className="h-3 w-3 mr-0.5" />
+        <TrendingDown className="mr-0.5 size-3" />
       )}
       {sign}
       {pct.toFixed(1)}%
@@ -176,13 +198,18 @@ export function PriceComparisonSheet({
   });
 
   const [showInviteCard, setShowInviteCard] = useState(false);
+  const [vendorComboboxOpen, setVendorComboboxOpen] = useState(false);
   const [selectedVendorId, setSelectedVendorId] = useState("");
   const [whatsappNumber, setWhatsappNumber] = useState("");
   const [sendMsg91, setSendMsg91] = useState(false);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
-  const vendorsQuery = useQuery(vendorLookupsQuery());
+  const vendorsQuery = useQuery({
+    ...vendorLookupsQuery(),
+    enabled: open && showInviteCard,
+  });
   const vendorList = (vendorsQuery.data?.items as Vendor[] | undefined) ?? [];
+  const selectedVendor = vendorList.find((v) => v.id === selectedVendorId);
 
   const inviteMutation = useInviteVendor(inquiryId ?? "");
   const sendMsg91Mutation = useSendMsg91(inquiryId ?? "");
@@ -239,7 +266,11 @@ export function PriceComparisonSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full sm:max-w-5xl h-full flex flex-col p-0 gap-0">
+      <SheetContent
+        side="right"
+        className="flex h-full w-full flex-col gap-0 p-0 sm:max-w-5xl"
+      >
+        <TooltipProvider delayDuration={150}>
         <SheetHeader className="px-6 py-4 border-b bg-card shrink-0 pr-14">
           <div className="flex items-center justify-between">
             <SheetTitle className="text-lg font-semibold tracking-tight">
@@ -277,66 +308,132 @@ export function PriceComparisonSheet({
             </div>
           )}
 
-        {showInviteCard && (
-          <div className="mt-4 rounded-lg border p-4 bg-muted/30 space-y-3">
-            <Label className="text-sm font-semibold">
-              Invite Vendor to Quote
-            </Label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Select
-                value={selectedVendorId}
-                onValueChange={setSelectedVendorId}
+          <AnimatePresence initial={false}>
+            {showInviteCard && (
+              <motion.div
+                key="invite-vendor-card"
+                {...COLLAPSIBLE_PANEL}
+                className="overflow-hidden"
               >
-                <SelectTrigger>
-                  <SelectValue placeholder="Choose vendor…" />
-                </SelectTrigger>
-                <SelectContent className="max-h-60">
-                  {vendorList.map((v) => (
-                    <SelectItem key={v.id} value={v.id}>
-                      {v.displayName} ({v.code})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Input
-                placeholder="WhatsApp Number (e.g. +91 98765 43210)"
-                value={whatsappNumber}
-                onChange={(e) => setWhatsappNumber(e.target.value)}
-              />
-            </div>
-            <div className="flex items-center justify-between pt-1">
-              <div className="flex items-center space-x-2">
-                <Checkbox
-                  id="send-msg91-comp"
-                  checked={sendMsg91}
-                  onCheckedChange={(checked) => setSendMsg91(!!checked)}
-                />
-                <Label
-                  htmlFor="send-msg91-comp"
-                  className="text-xs font-normal cursor-pointer leading-tight text-foreground"
-                >
-                  Send via MSG91 WhatsApp automatically
-                </Label>
-              </div>
-              <div className="flex gap-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setShowInviteCard(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={handleInvite}
-                  disabled={inviteMutation.isPending || !selectedVendorId}
-                >
-                  {inviteMutation.isPending ? "Inviting…" : "Send Invitation"}
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
+                <div className="space-y-3 rounded-lg border bg-muted/30 p-4">
+                  <Label className="text-sm font-semibold">
+                    Invite Vendor to Quote
+                  </Label>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Popover
+                      open={vendorComboboxOpen}
+                      onOpenChange={setVendorComboboxOpen}
+                    >
+                      <PopoverTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          role="combobox"
+                          aria-expanded={vendorComboboxOpen}
+                          className="h-9 w-full justify-between font-normal text-xs"
+                        >
+                          <span className="truncate">
+                            {selectedVendor
+                              ? `${selectedVendor.displayName} (${selectedVendor.code})`
+                              : vendorsQuery.isLoading
+                                ? "Loading vendors…"
+                                : "Search and choose vendor…"}
+                          </span>
+                          <ChevronsUpDown className="ml-2 size-3.5 shrink-0 opacity-50" />
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
+                        <Command>
+                          <CommandInput
+                            placeholder="Search vendor name or code…"
+                            className="h-9 text-xs"
+                          />
+                          <CommandList>
+                            <CommandEmpty>No vendor found.</CommandEmpty>
+                            <CommandGroup>
+                              {vendorList.map((v) => (
+                                <CommandItem
+                                  key={v.id}
+                                  value={`${v.displayName} ${v.code}`}
+                                  onSelect={() => {
+                                    setSelectedVendorId(v.id);
+                                    if (!whatsappNumber && v.primaryContact?.phone) {
+                                      setWhatsappNumber(v.primaryContact.phone);
+                                    }
+                                    setVendorComboboxOpen(false);
+                                  }}
+                                  className="text-xs"
+                                >
+                                  <Check
+                                    className={cn(
+                                      "mr-2 size-3.5",
+                                      selectedVendorId === v.id
+                                        ? "opacity-100"
+                                        : "opacity-0",
+                                    )}
+                                  />
+                                  <span className="truncate">
+                                    {v.displayName}
+                                  </span>
+                                  <span className="ml-auto font-mono text-[11px] text-muted-foreground">
+                                    {v.code}
+                                  </span>
+                                </CommandItem>
+                              ))}
+                            </CommandGroup>
+                          </CommandList>
+                        </Command>
+                      </PopoverContent>
+                    </Popover>
+                    <Input
+                      className="h-9 text-xs font-mono"
+                      placeholder="WhatsApp Number (e.g. +91 98765 43210)"
+                      value={whatsappNumber}
+                      onChange={(e) => setWhatsappNumber(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <div className="flex items-center space-x-2">
+                      <Checkbox
+                        id="send-msg91-comp"
+                        checked={sendMsg91}
+                        onCheckedChange={(checked) => setSendMsg91(!!checked)}
+                      />
+                      <Label
+                        htmlFor="send-msg91-comp"
+                        className="cursor-pointer text-xs font-normal leading-tight text-foreground"
+                      >
+                        Send via MSG91 WhatsApp automatically
+                      </Label>
+                    </div>
+                    <div className="flex gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setShowInviteCard(false)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={handleInvite}
+                        disabled={inviteMutation.isPending || !selectedVendorId}
+                      >
+                        {inviteMutation.isPending && (
+                          <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                        )}
+                        {inviteMutation.isPending
+                          ? "Inviting…"
+                          : "Send Invitation"}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
         {data && (
           <div className="mt-5 space-y-6">
@@ -378,120 +475,122 @@ export function PriceComparisonSheet({
                             </p>
                           </div>
                           <Badge
-                            variant={
-                              invitation.status === "responded"
-                                ? "default"
-                                : invitation.status === "sent"
-                                  ? "secondary"
-                                  : "outline"
-                            }
-                            className="text-[10px] h-5"
+                            variant="outline"
+                            className={cn(
+                              "h-5 text-[10px]",
+                              invitation.status === "responded" &&
+                                "border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+                              invitation.status === "sent" &&
+                                "border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400",
+                              invitation.status !== "responded" &&
+                                invitation.status !== "sent" &&
+                                "border-zinc-500/20 bg-zinc-500/10 text-zinc-600 dark:text-zinc-400",
+                            )}
                           >
                             {invitation.status === "responded" ? (
-                              <CheckCircle2 className="h-3 w-3 mr-1 text-emerald-500" />
+                              <CheckCircle2 className="mr-1 size-3" />
                             ) : (
-                              <Clock className="h-3 w-3 mr-1" />
+                              <Clock className="mr-1 size-3" />
                             )}
                             {invitation.status}
                           </Badge>
                         </div>
                         <div className="flex items-center justify-between text-muted-foreground">
-                          <span>{invitation.whatsappNumber || "No phone"}</span>
+                          <span className="font-mono text-xs tabular-nums">
+                            {invitation.whatsappNumber || "No phone"}
+                          </span>
                           <div className="flex items-center gap-1">
-                            <TooltipProvider>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-6 w-6"
-                                    aria-label="Copy self-fill link"
-                                    onClick={() =>
-                                      copyLink(submissionUrl, invitation.token)
-                                    }
-                                  >
-                                    {copiedToken === invitation.token ? (
-                                      <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-                                    ) : (
-                                      <Copy className="h-3 w-3" />
-                                    )}
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>Copy link</TooltipContent>
-                              </Tooltip>
-                            </TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-7"
+                                  aria-label="Copy self-fill link"
+                                  onClick={() =>
+                                    copyLink(submissionUrl, invitation.token)
+                                  }
+                                >
+                                  {copiedToken === invitation.token ? (
+                                    <CheckCircle2 className="size-3.5 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="size-3.5" />
+                                  )}
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent>Copy link</TooltipContent>
+                            </Tooltip>
 
-                            <TooltipProvider>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-6 w-6 text-emerald-600 hover:text-emerald-700"
-                                    aria-label="Open WhatsApp chat with link"
-                                    onClick={() =>
-                                      openWhatsApp(
-                                        vendor.displayName,
-                                        invitation.whatsappNumber,
-                                        invitation.token,
-                                      )
-                                    }
-                                  >
-                                    <MessageSquare className="h-3 w-3" />
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>Open WhatsApp Web</TooltipContent>
-                              </Tooltip>
-                            </TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-7 text-emerald-600 hover:text-emerald-700"
+                                  aria-label="Open WhatsApp chat with link"
+                                  onClick={() =>
+                                    openWhatsApp(
+                                      vendor.displayName,
+                                      invitation.whatsappNumber,
+                                      invitation.token,
+                                    )
+                                  }
+                                >
+                                  <MessageSquare className="size-3.5" />
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent>Open WhatsApp Web</TooltipContent>
+                            </Tooltip>
 
-                            <TooltipProvider>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-6 w-6"
-                                    aria-label="Preview link"
-                                    onClick={() =>
-                                      window.open(submissionUrl, "_blank")
-                                    }
-                                  >
-                                    <ExternalLink className="h-3 w-3" />
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>Preview vendor link</TooltipContent>
-                              </Tooltip>
-                            </TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-7"
+                                  aria-label="Preview link"
+                                  onClick={() =>
+                                    window.open(submissionUrl, "_blank")
+                                  }
+                                >
+                                  <ExternalLink className="size-3.5" />
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                Preview vendor link
+                              </TooltipContent>
+                            </Tooltip>
 
                             {invitation.whatsappNumber && (
-                              <TooltipProvider>
-                                <Tooltip>
-                                  <TooltipTrigger asChild>
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="icon"
-                                      className="h-6 w-6"
-                                      aria-label="Re-send MSG91 WhatsApp"
-                                      onClick={async () => {
-                                        const res =
-                                          await sendMsg91Mutation.mutateAsync(
-                                            invitation.id,
-                                          );
-                                        if (res.success)
-                                          toast.success("MSG91 WhatsApp sent.");
-                                        else toast.error(res.error || "Failed.");
-                                      }}
-                                    >
-                                      <Send className="h-3 w-3" />
-                                    </Button>
-                                  </TooltipTrigger>
-                                  <TooltipContent>Retry MSG91 send</TooltipContent>
-                                </Tooltip>
-                              </TooltipProvider>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="size-7"
+                                    aria-label="Re-send MSG91 WhatsApp"
+                                    onClick={async () => {
+                                      const res =
+                                        await sendMsg91Mutation.mutateAsync(
+                                          invitation.id,
+                                        );
+                                      if (res.success)
+                                        toast.success("MSG91 WhatsApp sent.");
+                                      else
+                                        toast.error(res.error || "Failed.");
+                                    }}
+                                  >
+                                    <Send className="size-3.5" />
+                                  </Button>
+                                </TooltipTrigger>
+                                <TooltipContent>
+                                  Retry MSG91 send
+                                </TooltipContent>
+                              </Tooltip>
                             )}
                           </div>
                         </div>
@@ -517,7 +616,7 @@ export function PriceComparisonSheet({
                   <Table>
                     <TableHeader className="bg-muted/50">
                       <TableRow>
-                        <TableHead className="min-w-48 font-semibold">
+                        <TableHead className="sticky left-0 z-10 min-w-48 bg-muted/95 font-semibold backdrop-blur-xs">
                           Item & Details
                         </TableHead>
                         {invitations.map(({ vendor, invitation }) => (
@@ -525,7 +624,7 @@ export function PriceComparisonSheet({
                             <div className="font-semibold text-foreground">
                               {vendor.displayName}
                             </div>
-                            <div className="text-[11px] font-normal text-muted-foreground">
+                            <div className="font-mono text-[11px] font-normal text-muted-foreground">
                               {vendor.code} · {invitation.status}
                             </div>
                           </TableHead>
@@ -535,16 +634,19 @@ export function PriceComparisonSheet({
                     <TableBody>
                       {inquiryItems.map(
                         (item, idx) => (
-                          <TableRow key={idx}>
-                            <TableCell className="align-top">
+                          <TableRow
+                            key={idx}
+                            className="transition-colors duration-150 hover:bg-muted/40"
+                          >
+                            <TableCell className="sticky left-0 z-10 bg-card align-top">
                               <p className="font-medium text-foreground">
                                 {item.itemName}
                               </p>
-                              <div className="flex flex-wrap gap-1.5 text-xs text-muted-foreground mt-0.5">
+                              <div className="mt-0.5 flex flex-wrap gap-1.5 text-xs text-muted-foreground">
                                 {item.quantity && (
                                   <Badge
                                     variant="outline"
-                                    className="text-[10px]"
+                                    className="font-mono text-[10px] tabular-nums"
                                   >
                                     {item.quantity} {item.unit}
                                   </Badge>
@@ -585,8 +687,8 @@ export function PriceComparisonSheet({
                                 >
                                   {resp ? (
                                     <div className="space-y-1.5">
-                                      <div className="flex items-baseline gap-1.5 flex-wrap">
-                                        <span className="text-base font-semibold text-foreground">
+                                      <div className="flex flex-wrap items-baseline gap-1.5">
+                                        <span className="font-mono text-base font-semibold tabular-nums text-foreground">
                                           {formatCurrency(
                                             resp.unitRate,
                                             resp.currency,
@@ -599,7 +701,7 @@ export function PriceComparisonSheet({
                                       </div>
 
                                       {prevPrice && (
-                                        <p className="text-xs text-muted-foreground">
+                                        <p className="font-mono text-xs tabular-nums text-muted-foreground">
                                           Old price:{" "}
                                           {formatCurrency(
                                             prevPrice.unitRate,
@@ -608,7 +710,7 @@ export function PriceComparisonSheet({
                                         </p>
                                       )}
 
-                                      <div className="flex flex-wrap gap-1 text-[11px] text-muted-foreground">
+                                      <div className="flex flex-wrap gap-1 font-mono text-[11px] tabular-nums text-muted-foreground">
                                         {resp.leadTimeDays != null && (
                                           <span className="rounded bg-muted px-1.5 py-0.5">
                                             {resp.leadTimeDays}d lead
@@ -622,21 +724,21 @@ export function PriceComparisonSheet({
                                       </div>
 
                                       {resp.notes && (
-                                        <p className="text-xs text-muted-foreground italic border-l-2 pl-2 mt-1">
+                                        <p className="mt-1 border-l-2 pl-2 text-xs italic text-muted-foreground">
                                           "{resp.notes}"
                                         </p>
                                       )}
                                     </div>
                                   ) : invitation.status === "responded" ? (
-                                    <span className="text-xs text-muted-foreground italic">
+                                    <span className="text-xs italic text-muted-foreground">
                                       Not quoted for this item
                                     </span>
                                   ) : (
                                     <div className="text-xs text-muted-foreground">
-                                      <span className="inline-block h-2 w-2 rounded-full bg-amber-400 mr-1.5" />
+                                      <span className="mr-1.5 inline-block size-2 rounded-full bg-amber-400" />
                                       Pending quote
                                       {prevPrice && (
-                                        <p className="mt-1 text-muted-foreground">
+                                        <p className="mt-1 font-mono tabular-nums text-muted-foreground">
                                           Old rate:{" "}
                                           {formatCurrency(
                                             prevPrice.unitRate,
@@ -661,8 +763,8 @@ export function PriceComparisonSheet({
         )}
         </div>
 
-        <SheetFooter className="px-6 py-3 border-t bg-card shrink-0 flex flex-row items-center justify-between sm:justify-between gap-3">
-          <div className="text-xs text-muted-foreground">
+        <SheetFooter className="flex shrink-0 flex-row items-center justify-between gap-3 border-t bg-card px-6 py-3 sm:justify-between">
+          <div className="font-mono text-xs tabular-nums text-muted-foreground">
             {data?.inquiry && (
               <span>
                 {data.inquiry.inquiryCode} • {respondedCount} of{" "}
@@ -678,9 +780,9 @@ export function PriceComparisonSheet({
                 disabled={convertMutation.isPending}
               >
                 {convertMutation.isPending ? (
-                  <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
+                  <Loader2 className="mr-1.5 size-3.5 animate-spin" />
                 ) : (
-                  <ArrowRightCircle className="h-4 w-4 mr-1.5" />
+                  <ArrowRightCircle className="mr-1.5 size-3.5" />
                 )}
                 Convert Responses to Formal Offers
               </Button>
@@ -690,6 +792,7 @@ export function PriceComparisonSheet({
             </Button>
           </div>
         </SheetFooter>
+        </TooltipProvider>
       </SheetContent>
     </Sheet>
   );

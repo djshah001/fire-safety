@@ -7,6 +7,7 @@ export type Equivalence = 'equivalent' | 'deviation' | 'unknown';
 export type ProcurementRequisition = {
   id: string; requisitionNumber: string; title: string; status: RequisitionStatus;
   projectId: string; projectNumber: string; projectTitle: string;
+  quotationRevisionId?: string | null; quotationNumber?: string | null; quotationRevisionNumber?: number | null;
   buyerUserId: string; purchaseManagerUserId: string; requiredBy: string;
   deliveryLocation: string; rowVersion: number; updatedAt: string;
   rfqId: string | null; rfqNumber: string | null; rfqStatus: 'open' | 'selected' | 'cancelled' | null;
@@ -14,7 +15,11 @@ export type ProcurementRequisition = {
 };
 
 export type DemandLine = {
-  id: string; lineNumber: number; itemId: string; itemCodeSnapshot: string; itemNameSnapshot: string;
+  id: string; lineNumber: number; itemId: string;
+  brandOfferingId?: string | null; quotationLineId?: string | null;
+  brandNameSnapshot?: string | null; modelSkuSnapshot?: string | null;
+  projectAllocationQty?: string; storeReplenishmentQty?: string;
+  itemCodeSnapshot: string; itemNameSnapshot: string;
   specificationSnapshot: string; unitId: string; unitSymbolSnapshot: string; quantity: string;
 };
 
@@ -63,7 +68,16 @@ export type LineAward = {
 };
 
 export type ProcurementWorkspace = {
-  requisition: ProcurementRequisition & { boqRevisionId: string; notes: string | null; createdAt: string; buyerName: string; purchaseManagerName: string };
+  requisition: ProcurementRequisition & {
+    boqRevisionId: string | null;
+    quotationRevisionId: string | null;
+    quotationNumber?: string | null;
+    quotationRevisionNumber?: number | null;
+    notes: string | null;
+    createdAt: string;
+    buyerName: string;
+    purchaseManagerName: string;
+  };
   lines: DemandLine[];
   activeVendors: Array<{ id: string; code: string; name: string }>;
   priceInquiries?: Array<{ id: string; inquiryCode: string; title: string; status: string; createdAt: string }>;
@@ -78,11 +92,64 @@ export type ProcurementWorkspace = {
   capabilities: { canManageRfq: boolean; canRecordOffer: boolean; canSelect: boolean };
 };
 
-export type ProcurementCreateOptions = { projects: Array<{
-  id: string; projectNumber: string; title: string;
-  boqs: Array<{ id: string; revisionNumber: number; title: string; lines: Array<{ id: string; lineNumber: number; itemId: string; itemCode: string; itemName: string; specification: string; unitId: string; unitSymbol: string; quantity: string }> }>;
-  managers: Array<{ id: string; name: string; email: string }>;
-}> };
+export type RequisitionOptionQuotation = {
+  quotationRevisionId: string;
+  quotationId: string;
+  quotationNumber: string;
+  revisionNumber: number;
+  title: string;
+  acceptedAt: string | null;
+  grandTotal: string;
+  currency: string;
+};
+
+export type RequisitionOptionLine = {
+  quotationLineId: string;
+  lineNumber: number;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  specification: string;
+  unitId: string;
+  unitSymbol: string;
+  brandOfferingId: string | null;
+  brandName: string | null;
+  modelSku: string | null;
+  quotedQty: string;
+  alreadyMirRequestedQty: string;
+  alreadyRequisitionedOrOrderedQty: string;
+  remainingNeedQty: string;
+  storeOnHandQty: string;
+  storeReservedQty: string;
+  storeFreeAvailableQty: string;
+  incomingOpenPoQty: string;
+  minStock: string;
+  maxStock: string;
+  suggestedShortageQty: string;
+  suggestedReplenishmentQty: string;
+  suggestedOrderQty: string;
+};
+
+export type ProcurementCreateOptions = {
+  projects: Array<{
+    id: string;
+    projectNumber: string;
+    title: string;
+    defaultDeliveryLocation: string;
+    acceptedQuotation: RequisitionOptionQuotation | null;
+    managers: Array<{ id: string; name: string; email: string }>;
+  }>;
+  warehouses: Array<{
+    id: string;
+    code: string;
+    name: string;
+    warehouseType: string;
+  }>;
+  selectedWarehouseId: string | null;
+  selectedProjectId: string | null;
+  acceptedQuotation: RequisitionOptionQuotation | null;
+  lines: RequisitionOptionLine[];
+};
 
 type Page<T> = { items: T[]; total: number; page: number; pageSize: number };
 type ListFilters = { search?: string; status?: RequisitionStatus; page: number; pageSize: number; sort: 'requisitionNumber' | 'title' | 'status' | 'requiredBy' | 'updatedAt'; direction: 'asc' | 'desc' };
@@ -92,10 +159,19 @@ export const procurementRequisitionsQuery = (filters: ListFilters) => queryOptio
   queryFn: async ({ signal }) => (await apiClient.get<ApiEnvelope<Page<ProcurementRequisition>>>('/procurement/requisitions', { params: filters, signal })).data.data,
 });
 
-export const procurementCreateOptionsQuery = (enabled = true) => queryOptions({
-  queryKey: ['procurement', 'requisitions', 'create-options'] as const,
-  enabled,
-  queryFn: async ({ signal }) => (await apiClient.get<ApiEnvelope<ProcurementCreateOptions>>('/procurement/requisitions/create-options', { signal })).data.data,
+export const procurementCreateOptionsQuery = (params?: { projectId?: string; warehouseId?: string; enabled?: boolean }) => queryOptions({
+  queryKey: ['procurement', 'requisitions', 'options', params?.projectId ?? '', params?.warehouseId ?? ''] as const,
+  enabled: params?.enabled ?? true,
+  queryFn: async ({ signal }) =>
+    (
+      await apiClient.get<ApiEnvelope<ProcurementCreateOptions>>('/procurement/requisitions/options', {
+        params: {
+          projectId: params?.projectId || undefined,
+          warehouseId: params?.warehouseId || undefined,
+        },
+        signal,
+      })
+    ).data.data,
 });
 
 export const procurementWorkspaceQuery = (requisitionId?: string) => queryOptions({
@@ -104,7 +180,22 @@ export const procurementWorkspaceQuery = (requisitionId?: string) => queryOption
   queryFn: async ({ signal }) => (await apiClient.get<ApiEnvelope<ProcurementWorkspace>>(`/procurement/requisitions/${requisitionId}`, { signal })).data.data,
 });
 
-export async function createProcurementRequisition(input: { projectId: string; boqRevisionId: string; title: string; purchaseManagerUserId: string; requiredBy: string; deliveryLocation: string; notes?: string; lines: Array<{ boqLineId: string; quantity: string }> }) {
+export async function createProcurementRequisition(input: {
+  projectId: string;
+  quotationRevisionId: string;
+  warehouseId?: string;
+  title: string;
+  purchaseManagerUserId: string;
+  requiredBy: string;
+  deliveryLocation: string;
+  notes?: string;
+  lines: Array<{
+    quotationLineId: string;
+    quantity: string;
+    projectAllocationQty?: string;
+    storeReplenishmentQty?: string;
+  }>;
+}) {
   return (await apiClient.post<ApiEnvelope<{ requisition: { id: string } }>>('/procurement/requisitions', input)).data.data.requisition;
 }
 

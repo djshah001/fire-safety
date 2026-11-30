@@ -183,18 +183,13 @@ export type EstimateLine = {
 };
 export type BoqRevision = {
   id: string; designRevisionId: string; revisionNumber: number; title: string; changeSummary: string;
-  status: 'draft' | 'submitted' | 'costing' | 'purchase_review' | 'admin_review' | 'returned' | 'approved'; estimateCurrency: string;
+  status: 'draft' | 'submitted' | 'design_head_review' | 'costing' | 'purchase_review' | 'admin_review' | 'returned' | 'approved'; estimateCurrency: string;
   createdByUserId: string; submittedByUserId: string | null; submittedAt: string | null; rowVersion: number;
   templateId: string | null; templateNameSnapshot: string | null; costingUserId: string | null;
   purchaseHeadUserId: string | null; adminApproverUserId: string | null;
   technicalLines: BoqLine[];
-  estimateLines?: EstimateLine[];
-  estimateTotals?: { byCategory: Record<string, string>; total: string };
-  hasStaleRates?: boolean;
-  staleLineIds?: string[];
-  staleEstimateLineIds?: string[];
-  reviews: Array<{ reviewStage: 'legacy' | 'purchase' | 'admin'; decision: 'approved' | 'returned'; reason: string | null; actorUserId: string; actedAt: string }>;
-  canViewEstimate: boolean; canEditQuantity: boolean; canEditCosting: boolean; canPurchaseReview: boolean; canFinalReview: boolean; canReassignChain?: boolean;
+  reviews: Array<{ reviewStage: 'legacy' | 'design_head' | 'purchase' | 'admin'; decision: 'approved' | 'returned'; reason: string | null; actorUserId: string; actedAt: string }>;
+  canViewEstimate: boolean; canEditQuantity: boolean; canDesignHeadReview?: boolean; canEditCosting: boolean; canPurchaseReview: boolean; canFinalReview: boolean; canReassignChain?: boolean;
 };
 export type BoqCatalogItem = {
   id: string; code: string; name: string; specification: string | null;
@@ -202,28 +197,25 @@ export type BoqCatalogItem = {
   unitId: string; unitName: string; unitSymbol: string; allowFractional: boolean;
 };
 export type BoqTemplateSummary = { id: string; sectorId: string; sectorName: string; name: string; itemCount: number };
-export type BoqChainUser = { id: string; name: string; email: string; isOnLeave?: boolean };
 export type BoqWorkspace = {
   job: DesignJob;
   eligibleDesignRevisions: Array<{ id: string; revisionNumber: number; title: string; status: 'customer_approved' }>;
   availableTemplates: BoqTemplateSummary[];
   canCreateBoq?: boolean;
-  chainOptions?: { costingUsers: BoqChainUser[]; purchaseHeads: BoqChainUser[]; adminApprovers: BoqChainUser[] };
   boqs: BoqRevision[];
 };
 
 export type BoqTemplate = {
-  id: string; sectorId: string; sectorName: string; name: string; costingUserId: string; costingUserName: string;
-  purchaseHeadUserId: string; purchaseHeadUserName: string; adminApproverUserId: string; adminApproverUserName: string;
+  id: string; sectorId: string; sectorName: string; name: string;
+  costingUserId?: string | null; costingUserName?: string | null;
+  purchaseHeadUserId?: string | null; purchaseHeadUserName?: string | null;
+  adminApproverUserId?: string | null; adminApproverUserName?: string | null;
   status: 'active' | 'inactive'; rowVersion: number; updatedAt: string;
   items: Array<{ id: string; itemId: string; section: string; sortOrder: number; itemCode: string; itemName: string; unitSymbol: string }>;
 };
 export type BoqTemplateOptions = {
   sectors: Array<{ id: string; name: string; code: string; status: 'active' | 'inactive'; rowVersion: number }>;
   items: BoqCatalogItem[];
-  costingUsers: Array<{ id: string; name: string; email: string }>;
-  purchaseHeads: Array<{ id: string; name: string; email: string }>;
-  adminApprovers: Array<{ id: string; name: string; email: string }>;
 };
 
 export const boqWorkspaceQuery = (jobId?: string) => queryOptions({
@@ -252,7 +244,7 @@ export const boqTemplateOptionsQuery = queryOptions({
   queryKey: ['engineering', 'boq-templates', 'options'] as const,
   queryFn: async ({ signal }) => (await apiClient.get<ApiEnvelope<BoqTemplateOptions>>('/engineering/boq-templates/options', { signal })).data.data,
 });
-export async function saveBoqTemplate(templateId: string | undefined, input: { sectorId: string; name: string; costingUserId: string; purchaseHeadUserId: string; adminApproverUserId: string; expectedVersion?: number; items: Array<{ itemId: string; section: string }> }) {
+export async function saveBoqTemplate(templateId: string | undefined, input: { sectorId: string; name: string; costingUserId?: string; purchaseHeadUserId?: string; adminApproverUserId?: string; expectedVersion?: number; items: Array<{ itemId: string; section: string }> }) {
   await apiClient.request({ method: templateId ? 'patch' : 'post', url: `/engineering/boq-templates${templateId ? `/${templateId}` : ''}`, data: input });
 }
 
@@ -279,16 +271,5 @@ export async function bulkDeleteBoqLines(jobId: string, boqId: string, input: { 
 export async function bulkUpdateBoqLines(jobId: string, boqId: string, input: { expectedVersion: number; lineIds: string[]; patch: { sectionName?: string; quantity?: string } }) {
   return (await apiClient.patch<ApiEnvelope<{ rowVersion: number; technicalLines: BoqLine[] }>>(`/engineering/design-jobs/${jobId}/boqs/${boqId}/lines/bulk-update`, input)).data.data;
 }
-export async function bulkMarkupBoq(jobId: string, boqId: string, input: { expectedVersion: number; lineIds?: string[]; sectionName?: string; markupPercent: string }) {
-  return (await apiClient.patch<ApiEnvelope<{ rowVersion: number; estimateLines: EstimateLine[]; estimateTotals: { byCategory: Record<string, string>; total: string } }>>(`/engineering/design-jobs/${jobId}/boqs/${boqId}/costing/bulk-markup`, input)).data.data;
-}
-export async function refreshBoqCostingRates(jobId: string, boqId: string, expectedVersion: number) {
-  return (await apiClient.post<ApiEnvelope<{ rowVersion: number; costingDate: string; estimateLines: EstimateLine[]; estimateTotals: { byCategory: Record<string, string>; total: string }; hasStaleRates: boolean }>>(`/engineering/design-jobs/${jobId}/boqs/${boqId}/costing/refresh-rates`, { expectedVersion })).data.data;
-}
-export async function saveBoqMarkup(jobId: string, boqId: string, line: EstimateLine, markupPercent: string, expectedBoqVersion: number) { await apiClient.patch(`/engineering/design-jobs/${jobId}/boqs/${boqId}/cost-lines/${line.id}/markup`, { markupPercent, expectedBoqVersion, expectedLineVersion: line.rowVersion }); }
 export async function submitBoq(jobId: string, boqId: string, expectedVersion: number) { await apiClient.post(`/engineering/design-jobs/${jobId}/boqs/${boqId}/submit`, { expectedVersion }); }
-export async function submitBoqCosting(jobId: string, boqId: string, expectedVersion: number) { await apiClient.post(`/engineering/design-jobs/${jobId}/boqs/${boqId}/submit-costing`, { expectedVersion }); }
-export async function reviewBoq(jobId: string, boqId: string, stage: 'purchase' | 'final', input: { decision: 'approved' | 'returned'; reason?: string; expectedVersion: number }) { await apiClient.post(`/engineering/design-jobs/${jobId}/boqs/${boqId}/${stage === 'purchase' ? 'purchase-review' : 'final-review'}`, input); }
-export async function reassignBoqChain(jobId: string, boqId: string, input: { expectedVersion: number; costingUserId: string; purchaseHeadUserId: string; adminApproverUserId: string }) {
-  await apiClient.patch(`/engineering/design-jobs/${jobId}/boqs/${boqId}/reassign-chain`, input);
-}
+export async function reviewBoq(jobId: string, boqId: string, input: { decision: 'approved' | 'returned'; reason?: string; expectedVersion: number }) { await apiClient.post(`/engineering/design-jobs/${jobId}/boqs/${boqId}/design-head-review`, input); }

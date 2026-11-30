@@ -5,8 +5,8 @@ import { Decimal } from 'decimal.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
 import { db, type Database } from '../../infrastructure/database/db.js';
 import { env } from '../../config/env.js';
+import { resolvePrivateDocumentPath } from '../../infrastructure/storage/folderResolver.js';
 import {
-  ensureUploadRoot,
   removePrivateFile,
   resolvePrivateFile,
 } from '../../infrastructure/storage/localFileStorage.js';
@@ -948,9 +948,12 @@ export class PurchaseOrderService {
       })),
     }, undefined, principal.companyId);
 
-    const storageName = `${randomUUID()}.pdf`;
-    await ensureUploadRoot();
-    await writeFile(resolvePrivateFile(storageName), pdfBytes);
+    const { storageName, absolutePath } = await resolvePrivateDocumentPath({
+      entityName: po.projectTitle || po.vendorName,
+      subfolder: 'procurement',
+      generatedFilename: `${randomUUID()}.pdf`,
+    });
+    await writeFile(absolutePath, pdfBytes);
     const checksumSha256 = createHash('sha256').update(pdfBytes).digest('hex');
 
     try {
@@ -2106,9 +2109,12 @@ export class PurchaseOrderService {
       })),
     });
 
-    const storageName = `${randomUUID()}.pdf`;
-    await ensureUploadRoot();
-    await writeFile(resolvePrivateFile(storageName), pdfBytes);
+    const { storageName, absolutePath } = await resolvePrivateDocumentPath({
+      entityName: projectRow?.title || vendorRow?.displayName || 'Procurement',
+      subfolder: 'procurement',
+      generatedFilename: `${randomUUID()}.pdf`,
+    });
+    await writeFile(absolutePath, pdfBytes);
     const checksumSha256 = createHash('sha256').update(pdfBytes).digest('hex');
 
     try {

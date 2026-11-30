@@ -75,6 +75,31 @@ export const quotationQueueQuery = (filters: {
     },
   });
 
+export type QuotationReadinessItem = {
+  key: string;
+  label: string;
+  status: "complete" | "missing" | "warning";
+  detail: string;
+  actionTarget:
+    | "lines"
+    | "document_details"
+    | "terms"
+    | "review"
+    | "issue"
+    | "customer_decision"
+    | "payment_plan"
+    | "project_start";
+};
+
+export type QuotationNextStepReadiness = {
+  currentStage: QuotationStatus;
+  nextStageLabel: string;
+  isReady: boolean;
+  completedCount: number;
+  totalCount: number;
+  items: QuotationReadinessItem[];
+};
+
 export type QuotationLine = {
   id: string;
   boqLineId: string;
@@ -93,6 +118,7 @@ export type QuotationLine = {
   offeringOptions: Array<{
     id: string;
     costOptionId: string;
+    rateVersionId?: string | null;
     brandId: string | null;
     brandName: string | null;
     manufacturerModel: string;
@@ -106,6 +132,11 @@ export type QuotationLine = {
     quotedUnitRate: string;
     lineTotal: string;
   }>;
+  defaultRateVersionId?: string | null;
+  defaultSupplyRate?: string;
+  defaultLabourRate?: string;
+  defaultMiscRate?: string;
+  isRateOverridden?: boolean;
   unitSymbol: string;
   quantity: string;
   unitRate: string;
@@ -155,6 +186,8 @@ export type QuotationRevision = {
   createdAt: string;
   updatedAt: string;
   lines: QuotationLine[];
+  overriddenLineCount?: number;
+  nextStepReadiness?: QuotationNextStepReadiness;
   isContributor: boolean;
   review: null | {
     decision: "approved" | "returned";
@@ -329,6 +362,21 @@ export async function updateQuotationLinesPricing(
     `/engineering/design-jobs/${jobId}/quotations/${revisionId}/lines/pricing`,
     input,
   );
+  return response.data.data;
+}
+
+export async function bulkMarkupQuotation(
+  revisionId: string,
+  input: {
+    expectedVersion: number;
+    lineIds?: string[];
+    sectionName?: string;
+    markupPercent: string;
+  },
+) {
+  const response = await apiClient.patch<
+    ApiEnvelope<{ revision: QuotationRevision; lines: QuotationLine[] }>
+  >(`/quotations/${revisionId}/bulk-markup`, input);
   return response.data.data;
 }
 

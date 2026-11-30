@@ -44,6 +44,7 @@ import {
 import { crmService } from './crm.service.js';
 import { crmLifecycleService } from './crmLifecycle.service.js';
 import { buildImportTemplate } from './crm.imports.js';
+import { documentTreeService } from '../platform/documentTree.service.js';
 
 function serviceCategoryDto(category: {
   id: string; code: string; name: string; status: 'active' | 'inactive'; rowVersion: number;
@@ -365,6 +366,10 @@ export function createCrmRouter() {
   router.get('/customers/:id', requirePermission('crm.customer.read'), async (request, response) => {
     const { id } = idParamsSchema.parse(request.params);
     sendData(request, response, { customer: customerDetailDto(await crmService.getCustomer(getPrincipal(request), id)) });
+  });
+  router.get('/customers/:customerId/documents-tree', requirePermission('crm.customer.read'), async (request, response) => {
+    const { customerId } = customerChildParamsSchema.parse(request.params);
+    sendData(request, response, await documentTreeService.getCustomerDocumentsTree(getPrincipal(request), customerId));
   });
   router.post('/customers/:customerId/contacts', requireCsrf, requirePermission('crm.customer_master.manage'), async (request, response) => {
     const { customerId } = customerChildParamsSchema.parse(request.params);

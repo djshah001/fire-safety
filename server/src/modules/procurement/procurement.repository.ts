@@ -2,8 +2,6 @@ import { administratorScope } from '../../core/security/administrator.js';
 import { and, asc, count, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
-  boqLines,
-  boqRevisions,
   brands,
   designJobs,
   documentCounters,
@@ -17,15 +15,20 @@ import {
   procurementSelectionDecisions,
   procurementSelectionLineAwards,
   procurementSubstitutionReviews,
+  projectCommercialBaselines,
   projectDesignBaselines,
   projectMembers,
   projects,
   purchaseComparisons,
   purchaseOrders,
+  quotationRevisions,
+  quotations,
+  sites,
   users,
   vendorOfferLines,
   vendorOffers,
   vendors,
+  warehouses,
 } from '../../infrastructure/database/schema/index.js';
 
 const access = (companyId: string, userId: string) => and(
@@ -41,6 +44,9 @@ const listFields = {
   projectId: procurementRequisitions.projectId,
   projectNumber: projects.projectNumber,
   projectTitle: projects.title,
+  quotationRevisionId: procurementRequisitions.quotationRevisionId,
+  quotationNumber: quotations.quotationNumber,
+  quotationRevisionNumber: quotationRevisions.revisionNumber,
   buyerUserId: procurementRequisitions.buyerUserId,
   purchaseManagerUserId: procurementRequisitions.purchaseManagerUserId,
   requiredBy: procurementRequisitions.requiredBy,
@@ -72,6 +78,8 @@ export function createProcurementRepository(executor: DatabaseExecutor) {
       const where = and(...filters);
       const base = () => executor.select(listFields).from(procurementRequisitions)
         .leftJoin(projects, eq(projects.id, procurementRequisitions.projectId))
+        .leftJoin(quotationRevisions, eq(quotationRevisions.id, procurementRequisitions.quotationRevisionId))
+        .leftJoin(quotations, eq(quotations.id, quotationRevisions.quotationId))
         .leftJoin(procurementRfqs, eq(procurementRfqs.requisitionId, procurementRequisitions.id));
       const [items, totals] = await Promise.all([
         base().where(where).orderBy(order, asc(procurementRequisitions.id)).limit(input.limit).offset(input.offset),
@@ -87,13 +95,14 @@ export function createProcurementRepository(executor: DatabaseExecutor) {
       const [row] = await executor.select({
         ...listFields,
         boqRevisionId: procurementRequisitions.boqRevisionId,
-        quotationRevisionId: procurementRequisitions.quotationRevisionId,
         notes: procurementRequisitions.notes,
         createdAt: procurementRequisitions.createdAt,
         buyerName: sql<string>`buyer.name`,
         purchaseManagerName: sql<string>`purchase_manager.name`,
       }).from(procurementRequisitions)
         .leftJoin(projects, eq(projects.id, procurementRequisitions.projectId))
+        .leftJoin(quotationRevisions, eq(quotationRevisions.id, procurementRequisitions.quotationRevisionId))
+        .leftJoin(quotations, eq(quotations.id, quotationRevisions.quotationId))
         .leftJoin(procurementRfqs, eq(procurementRfqs.requisitionId, procurementRequisitions.id))
         .innerJoin(sql`${users} buyer`, sql`buyer.id = ${procurementRequisitions.buyerUserId}`)
         .innerJoin(sql`${users} purchase_manager`, sql`purchase_manager.id = ${procurementRequisitions.purchaseManagerUserId}`)
@@ -101,38 +110,88 @@ export function createProcurementRepository(executor: DatabaseExecutor) {
       return row;
     },
 
-    listProjectBoqOptions(companyId: string, userId: string) {
+    listStartedProjectsWithAcceptedQuotations(companyId: string, userId: string) {
       return executor.select({
         projectId: projects.id,
         projectNumber: projects.projectNumber,
         projectTitle: projects.title,
-        boqRevisionId: boqRevisions.id,
-        boqRevisionNumber: boqRevisions.revisionNumber,
-        boqTitle: boqRevisions.title,
+        opportunityId: projects.opportunityId,
+        siteName: sites.name,
+        siteAddressLine1: sites.addressLine1,
+        siteCity: sites.city,
+        quotationRevisionId: quotationRevisions.id,
+        quotationId: quotations.id,
+        quotationNumber: quotations.quotationNumber,
+        revisionNumber: quotationRevisions.revisionNumber,
+        quotationTitle: quotationRevisions.title,
+        acceptedAt: projectCommercialBaselines.acceptedAt,
+        grandTotal: quotationRevisions.grandTotal,
+        currency: quotationRevisions.currency,
       }).from(projects)
         .leftJoin(projectMembers, and(eq(projectMembers.projectId, projects.id), eq(projectMembers.userId, userId), eq(projectMembers.companyId, companyId)))
-        .innerJoin(projectDesignBaselines, and(eq(projectDesignBaselines.projectId, projects.id), eq(projectDesignBaselines.companyId, companyId)))
-        .innerJoin(boqRevisions, and(
-          eq(boqRevisions.designJobId, projectDesignBaselines.designJobId),
-          eq(boqRevisions.designRevisionId, projectDesignBaselines.designRevisionId),
-          eq(boqRevisions.status, 'approved'),
+        .leftJoin(sites, eq(sites.id, projects.siteId))
+        .leftJoin(projectCommercialBaselines, and(eq(projectCommercialBaselines.projectId, projects.id), eq(projectCommercialBaselines.companyId, companyId)))
+        .leftJoin(quotationRevisions, and(
+          eq(quotationRevisions.id, projectCommercialBaselines.quotationRevisionId),
+          eq(quotationRevisions.status, 'accepted'),
         ))
+        .leftJoin(quotations, eq(quotations.id, quotationRevisions.quotationId))
         .where(and(eq(projects.companyId, companyId), eq(projects.status, 'started'), or(eq(projectMembers.userId, userId), administratorScope(companyId, userId))))
-        .orderBy(asc(projects.projectNumber), desc(boqRevisions.revisionNumber));
+        .orderBy(asc(projects.projectNumber));
     },
 
-    async findProjectBoq(companyId: string, userId: string, projectId: string, boqRevisionId: string) {
-      const [row] = await executor.select({ projectId: projects.id, projectNumber: projects.projectNumber, projectTitle: projects.title, boqRevisionId: boqRevisions.id })
-        .from(projects)
+    async findStartedProject(companyId: string, userId: string, projectId: string) {
+      const [row] = await executor.select({
+        projectId: projects.id,
+        projectNumber: projects.projectNumber,
+        projectTitle: projects.title,
+        opportunityId: projects.opportunityId,
+      }).from(projects)
         .leftJoin(projectMembers, and(eq(projectMembers.projectId, projects.id), eq(projectMembers.userId, userId), eq(projectMembers.companyId, companyId)))
-        .innerJoin(projectDesignBaselines, and(eq(projectDesignBaselines.projectId, projects.id), eq(projectDesignBaselines.companyId, companyId)))
-        .innerJoin(boqRevisions, and(
-          eq(boqRevisions.id, boqRevisionId),
-          eq(boqRevisions.designJobId, projectDesignBaselines.designJobId),
-          eq(boqRevisions.designRevisionId, projectDesignBaselines.designRevisionId),
-          eq(boqRevisions.status, 'approved'),
+        .where(and(
+          eq(projects.companyId, companyId),
+          eq(projects.id, projectId),
+          eq(projects.status, 'started'),
+          or(eq(projectMembers.userId, userId), administratorScope(companyId, userId)),
+        )).limit(1);
+      return row;
+    },
+
+    listActiveWarehouses(companyId: string) {
+      return executor.select({
+        id: warehouses.id,
+        code: warehouses.code,
+        name: warehouses.name,
+        warehouseType: warehouses.warehouseType,
+      }).from(warehouses)
+        .where(and(eq(warehouses.companyId, companyId), eq(warehouses.isActive, 1)))
+        .orderBy(sql`case when ${warehouses.warehouseType} = 'central_warehouse' then 0 else 1 end`, asc(warehouses.name));
+    },
+
+    async findProjectQuotationRevision(companyId: string, projectId: string, opportunityId: string, quotationRevisionId: string) {
+      const [row] = await executor.select({
+        id: quotationRevisions.id,
+        boqRevisionId: quotationRevisions.boqRevisionId,
+        quotationId: quotations.id,
+        quotationNumber: quotations.quotationNumber,
+        revisionNumber: quotationRevisions.revisionNumber,
+        title: quotationRevisions.title,
+        status: quotationRevisions.status,
+      }).from(quotationRevisions)
+        .innerJoin(quotations, eq(quotations.id, quotationRevisions.quotationId))
+        .leftJoin(projectCommercialBaselines, and(
+          eq(projectCommercialBaselines.companyId, companyId),
+          eq(projectCommercialBaselines.projectId, projectId),
+          eq(projectCommercialBaselines.quotationRevisionId, quotationRevisions.id),
         ))
-        .where(and(eq(projects.companyId, companyId), eq(projects.id, projectId), eq(projects.status, 'started'), or(eq(projectMembers.userId, userId), administratorScope(companyId, userId)))).limit(1);
+        .where(and(
+          eq(quotationRevisions.companyId, companyId),
+          eq(quotationRevisions.id, quotationRevisionId),
+          or(
+            sql`${projectCommercialBaselines.id} is not null`,
+            eq(quotations.opportunityId, opportunityId),
+          ),
+        )).limit(1);
       return row;
     },
 
@@ -153,20 +212,6 @@ export function createProcurementRepository(executor: DatabaseExecutor) {
         ))
         .where(and(eq(procurementRequisitions.companyId, companyId), eq(procurementRequisitions.id, requisitionId))).limit(1);
       return row;
-    },
-
-    listBoqLines(companyId: string, boqRevisionId: string) {
-      return executor.select({
-        id: boqLines.id,
-        lineNumber: boqLines.lineNumber,
-        itemId: boqLines.itemId,
-        itemCode: boqLines.itemCodeSnapshot,
-        itemName: boqLines.itemNameSnapshot,
-        specification: boqLines.specificationSnapshot,
-        unitId: boqLines.unitId,
-        unitSymbol: boqLines.unitSymbolSnapshot,
-        quantity: boqLines.quantity,
-      }).from(boqLines).where(and(eq(boqLines.companyId, companyId), eq(boqLines.boqRevisionId, boqRevisionId))).orderBy(asc(boqLines.lineNumber));
     },
 
     async allocateNumber(companyId: string, type: 'REQUISITION' | 'RFQ', prefix: 'REQ' | 'RFQ', now: Date) {

@@ -105,3 +105,54 @@ export const dashboardSummaryQuery = () =>
       return response.data.data;
     },
   });
+
+export type DocumentTreeEntry = {
+  id: string;
+  displayName: string;
+  mimeType: string;
+  sizeBytes: number | null;
+  createdAt: string;
+  uploadedBy: string | null;
+  downloadUrl: string;
+};
+
+export type DocumentTreeFolder = {
+  subfolder: string;
+  label: string;
+  count: number;
+  files: DocumentTreeEntry[];
+};
+
+export type DocumentTreeResponse = {
+  entityType: 'project' | 'customer';
+  entityId: string;
+  entityName: string;
+  entitySlug: string;
+  folders: DocumentTreeFolder[];
+};
+
+export const projectDocumentsTreeQuery = (projectId?: string, enabled = true) =>
+  queryOptions({
+    queryKey: ['projects', projectId ?? '', 'documents-tree'] as const,
+    enabled: Boolean(projectId) && enabled,
+    queryFn: async ({ signal }) => {
+      const response = await apiClient.get<ApiEnvelope<DocumentTreeResponse>>(
+        `/projects/${projectId}/documents-tree`,
+        { signal },
+      );
+      return response.data.data;
+    },
+  });
+
+export const customerDocumentsTreeQuery = (customerId?: string, enabled = true) =>
+  queryOptions({
+    queryKey: ['crm', 'customers', customerId ?? '', 'documents-tree'] as const,
+    enabled: Boolean(customerId) && enabled,
+    queryFn: async ({ signal }) => {
+      const response = await apiClient.get<ApiEnvelope<DocumentTreeResponse>>(
+        `/crm/customers/${customerId}/documents-tree`,
+        { signal },
+      );
+      return response.data.data;
+    },
+  });

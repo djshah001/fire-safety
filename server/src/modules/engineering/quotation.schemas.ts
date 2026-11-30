@@ -108,6 +108,15 @@ export const paymentPlanSchema = z.object({
 });
 
 export const quotationVersionSchema = z.object({ expectedVersion: version });
+export const quotationBulkMarkupSchema = z.object({
+  expectedVersion: version,
+  lineIds: z.array(uuid).min(1).max(2_000).refine(
+    (ids) => new Set(ids).size === ids.length,
+    'Line IDs must be unique.',
+  ).optional(),
+  sectionName: z.string().trim().min(1).max(120).optional(),
+  markupPercent: markup,
+}).strict();
 export const quotationReviewSchema = z.object({
   decision: z.enum(['approved', 'returned']),
   reason: z.string().trim().max(1_000).optional(),

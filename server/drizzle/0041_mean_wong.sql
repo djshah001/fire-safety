@@ -1,0 +1,1 @@
+ALTER TABLE "procurement_requisitions" DROP CONSTRAINT "procurement_requisitions_assignees_distinct";

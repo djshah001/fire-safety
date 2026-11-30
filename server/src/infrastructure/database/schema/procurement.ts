@@ -90,7 +90,7 @@ export const procurementRequisitions = pgTable('procurement_requisitions', {
   index('procurement_requisitions_buyer_status_idx').on(table.companyId, table.buyerUserId, table.status, table.updatedAt),
   index('procurement_requisitions_manager_status_idx').on(table.companyId, table.purchaseManagerUserId, table.status, table.updatedAt),
   index('procurement_requisitions_project_idx').on(table.companyId, table.projectId, table.createdAt),
-  check('procurement_requisitions_assignees_distinct', sql`${table.buyerUserId} <> ${table.purchaseManagerUserId}`),
+  index('procurement_requisitions_quotation_idx').on(table.companyId, table.quotationRevisionId),
   check('procurement_requisitions_title_required', sql`length(trim(${table.title})) > 0`),
   check('procurement_requisitions_location_required', sql`length(trim(${table.deliveryLocation})) > 0`),
   check('procurement_requisitions_row_version_positive', sql`${table.rowVersion} > 0`),
@@ -108,6 +108,8 @@ export const procurementRequisitionLines = pgTable('procurement_requisition_line
   srrId: uuid('srr_id').references(() => storeReplenishmentRequests.id, { onDelete: 'set null' }),
   itemCodeSnapshot: varchar('item_code_snapshot', { length: 50 }).notNull(),
   itemNameSnapshot: varchar('item_name_snapshot', { length: 160 }).notNull(),
+  brandNameSnapshot: varchar('brand_name_snapshot', { length: 120 }),
+  modelSkuSnapshot: varchar('model_sku_snapshot', { length: 160 }),
   specificationSnapshot: varchar('specification_snapshot', { length: 2_000 }).notNull(),
   unitId: uuid('unit_id').notNull().references(() => units.id, { onDelete: 'restrict' }),
   unitSymbolSnapshot: varchar('unit_symbol_snapshot', { length: 20 }).notNull(),
@@ -121,6 +123,9 @@ export const procurementRequisitionLines = pgTable('procurement_requisition_line
   uniqueIndex('procurement_requisition_lines_boq_uidx')
     .on(table.requisitionId, table.boqLineId)
     .where(sql`${table.boqLineId} is not null`),
+  uniqueIndex('procurement_requisition_lines_quotation_line_uidx')
+    .on(table.requisitionId, table.quotationLineId)
+    .where(sql`${table.quotationLineId} is not null`),
   index('procurement_requisition_lines_company_idx').on(table.companyId, table.requisitionId),
   check('procurement_requisition_lines_number_positive', sql`${table.lineNumber} > 0`),
   check('procurement_requisition_lines_quantity_positive', sql`${table.quantity} > 0`),
@@ -365,6 +370,8 @@ export const purchaseOrderLines = pgTable('purchase_order_lines', {
   srrId: uuid('srr_id').references(() => storeReplenishmentRequests.id, { onDelete: 'set null' }),
   itemCodeSnapshot: varchar('item_code_snapshot', { length: 50 }).notNull(),
   itemNameSnapshot: varchar('item_name_snapshot', { length: 160 }).notNull(),
+  brandNameSnapshot: varchar('brand_name_snapshot', { length: 120 }),
+  modelSkuSnapshot: varchar('model_sku_snapshot', { length: 160 }),
   specificationSnapshot: varchar('specification_snapshot', { length: 2_000 }).notNull(),
   brandOffered: varchar('brand_offered', { length: 160 }).notNull(),
   modelSnapshot: varchar('model_snapshot', { length: 160 }),

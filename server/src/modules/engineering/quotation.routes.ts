@@ -8,6 +8,7 @@ import { designJobParamsSchema } from './engineering.schemas.js';
 import {
   createQuotationRevisionSchema,
   paymentPlanSchema,
+  quotationBulkMarkupSchema,
   quotationCustomerDecisionSchema,
   quotationDocumentParamsSchema,
   quotationDocumentDetailsSchema,
@@ -63,6 +64,25 @@ export function createQuotationRouter() {
     const { jobId, revisionId } = quotationParamsSchema.parse(request.params);
     const result = await quotationService.updateLinesPricingBatch(getPrincipal(request), jobId, revisionId, quotationLinesBatchPricingSchema.parse(request.body), getRequestId(request));
     sendData(request, response, result);
+  });
+
+  router.patch('/design-jobs/:jobId/quotations/:revisionId/bulk-markup', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {
+    const { jobId, revisionId } = quotationParamsSchema.parse(request.params);
+    const result = await quotationService.bulkMarkup(getPrincipal(request), jobId, revisionId, quotationBulkMarkupSchema.parse(request.body), getRequestId(request));
+    sendData(request, response, result);
+  });
+
+  router.patch('/quotations/:revisionId/bulk-markup', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {
+    const principal = getPrincipal(request);
+    const { revisionId } = quotationParamsSchema.pick({ revisionId: true }).parse(request.params);
+    const jobId = await quotationService.resolveJobIdForRevision(principal, revisionId);
+    const result = await quotationService.bulkMarkup(principal, jobId, revisionId, quotationBulkMarkupSchema.parse(request.body), getRequestId(request));
+    sendData(request, response, result);
+  });
+
+  router.get('/quotations/:revisionId', requirePermission('engineering.quotation.read'), async (request, response) => {
+    const { revisionId } = quotationParamsSchema.pick({ revisionId: true }).parse(request.params);
+    sendData(request, response, await quotationService.getRevisionDetail(getPrincipal(request), revisionId));
   });
 
   router.patch('/design-jobs/:jobId/quotations/:revisionId/lines/:lineId', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {

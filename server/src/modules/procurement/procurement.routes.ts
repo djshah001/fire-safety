@@ -11,6 +11,7 @@ import {
   fulfillmentParamsSchema,
   fulfillmentQuerySchema,
   requisitionListQuerySchema,
+  requisitionOptionsQuerySchema,
   requisitionParamsSchema,
   selectSplitAwardSchema,
   selectVendorOfferSchema,
@@ -73,8 +74,14 @@ export function createProcurementRouter() {
     sendData(request, response, await procurementService.list(getPrincipal(request), requisitionListQuerySchema.parse(request.query)));
   });
 
+  router.get('/requisitions/options', requirePermission('procurement.requisition.create'), async (request, response) => {
+    const query = requisitionOptionsQuerySchema.parse(request.query);
+    sendData(request, response, await procurementService.getRequisitionOptions(getPrincipal(request), query));
+  });
+
   router.get('/requisitions/create-options', requirePermission('procurement.requisition.create'), async (request, response) => {
-    sendData(request, response, await procurementService.createOptions(getPrincipal(request)));
+    const query = requisitionOptionsQuerySchema.parse(request.query);
+    sendData(request, response, await procurementService.getRequisitionOptions(getPrincipal(request), query));
   });
 
   router.post('/requisitions', requireCsrf, requirePermission('procurement.requisition.create'), async (request, response) => {

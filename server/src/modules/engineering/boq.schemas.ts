@@ -150,19 +150,15 @@ export const boqTemplateParamsSchema = z.object({ templateId: uuid });
 export const boqTemplateInputSchema = z.object({
   sectorId: uuid,
   name: z.string().trim().min(2).max(160),
-  costingUserId: uuid,
-  purchaseHeadUserId: uuid,
-  adminApproverUserId: uuid,
+  costingUserId: uuid.optional(),
+  purchaseHeadUserId: uuid.optional(),
+  adminApproverUserId: uuid.optional(),
   expectedVersion: version.optional(),
   items: z.array(z.object({
     itemId: uuid,
     section: z.string().trim().min(1).max(120),
   })).min(1).max(200),
 }).superRefine((value, context) => {
-  const people = [value.costingUserId, value.purchaseHeadUserId, value.adminApproverUserId];
-  if (new Set(people).size !== people.length) {
-    context.addIssue({ code: 'custom', path: ['costingUserId'], message: 'Costing, purchase approval and final approval must use different employees.' });
-  }
   const itemIds = value.items.map((item) => item.itemId);
   if (new Set(itemIds).size !== itemIds.length) {
     context.addIssue({ code: 'custom', path: ['items'], message: 'Each inventory item may appear once in a sector template.' });

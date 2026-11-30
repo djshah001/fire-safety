@@ -103,7 +103,7 @@ const pageTitles: Record<string, string> = {
   "/crm/leads": "Leads",
   "/crm/opportunities": "Opportunities",
   "/engineering/design-jobs": "Design jobs",
-  "/engineering/boqs": "BOQ & estimates",
+  "/engineering/boqs": "Technical BOQs",
   "/engineering/quotations": "Quotations",
   "/masters/boq-templates": "BOQ templates",
   "/masters/vendors": "Vendors",
@@ -154,12 +154,18 @@ function isPathActive(pathname: string, to: string) {
     : pathname === to || pathname.startsWith(`${to}/`);
 }
 
-function currentPageTitle(pathname: string) {
+export function currentPageTitle(pathname: string) {
   if (/^\/engineering\/design-jobs\/[^/]+\/boq$/.test(pathname)) {
-    return "BOQ & estimate";
+    return "Technical BOQ";
   }
   if (/^\/engineering\/design-jobs\/[^/]+\/quotations$/.test(pathname)) {
     return "Quotation workspace";
+  }
+  if (/^\/projects\/[^/]+$/.test(pathname)) {
+    return "Project workspace";
+  }
+  if (/^\/crm\/customers\/[^/]+$/.test(pathname)) {
+    return "Customer profile";
   }
 
   const match = Object.entries(pageTitles)
@@ -995,7 +1001,11 @@ export function AppShell({ user }: { user: CurrentUser }) {
       />
 
       {/* Main Content Area */}
-      <MainShellArea user={user} onOpenCommand={() => setCommandOpen(true)} />
+      <MainShellArea
+        user={user}
+        pageTitle={currentPageTitle(location.pathname)}
+        onOpenCommand={() => setCommandOpen(true)}
+      />
     </SidebarProvider>
   );
 }

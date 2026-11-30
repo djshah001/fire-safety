@@ -1,25 +1,45 @@
+import { useMemo } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
+  ChevronDown,
   ExternalLink,
   FileCheck2,
   FileSpreadsheet,
 } from "lucide-react";
-import { useMemo } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+
+import { getApiErrorMessage } from "@/api/client";
 import {
   purchaseOrdersQuery,
   type PurchaseOrder,
   type PurchaseOrderStatus,
 } from "@/api/purchaseOrders";
-import { ListToolbar } from "@/components/data-table/ListToolbar";
+import {
+  ListToolbar,
+  type ActiveFilterChip,
+} from "@/components/data-table/ListToolbar";
 import {
   ServerDataTable,
   type ServerColumn,
 } from "@/components/data-table/ServerDataTable";
 import { StatusBadge } from "@/components/data-table/StatusBadge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -28,6 +48,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 
 type Sort =
   | "poNumber"
@@ -38,17 +64,28 @@ type Sort =
   | "createdAt"
   | "updatedAt";
 
-const VALID_STATUSES: PurchaseOrderStatus[] = [
+const ACTIVE_STATUSES: PurchaseOrderStatus[] = [
   "draft",
   "pending_approval",
   "approved",
   "issued",
   "partially_delivered",
   "delivered",
+];
+
+const TERMINAL_STATUSES: PurchaseOrderStatus[] = [
   "short_closed",
   "closed",
   "cancelled",
 ];
+
+const VALID_STATUSES: PurchaseOrderStatus[] = [
+  ...ACTIVE_STATUSES,
+  ...TERMINAL_STATUSES,
+];
+
+const formatStatus = (val: string) =>
+  val.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
 
 function formatCurrency(currency: string, value: string) {
   const num = Number(value);
@@ -91,7 +128,7 @@ export function PurchaseOrdersPage() {
   ) as Sort;
   const direction = params.get("direction") === "asc" ? "asc" : "desc";
 
-  const { data, isLoading } = useQuery(
+  const query = useQuery(
     purchaseOrdersQuery({
       search: search || undefined,
       status,
@@ -117,6 +154,20 @@ export function PurchaseOrdersPage() {
     setParams(next, { replace: true });
   };
 
+  const activeChips: ActiveFilterChip[] = status
+    ? [
+        {
+          key: "status",
+          label: `Status: ${formatStatus(status)}`,
+          onRemove: () => update({ status: undefined }),
+        },
+      ]
+    : [];
+
+  const isTerminalSelected = Boolean(
+    status && TERMINAL_STATUSES.includes(status),
+  );
+
   const columns = useMemo<Array<ServerColumn<PurchaseOrder, Sort>>>(
     () => [
       {
@@ -126,13 +177,16 @@ export function PurchaseOrdersPage() {
         className: "min-w-44",
         cell: (item) => (
           <div>
-            <div className="flex items-center gap-1.5 font-semibold text-foreground">
+            <div className="flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground tabular-nums">
               <span>{item.poNumber}</span>
-              <Badge variant="outline" className="text-[10px] py-0 px-1 font-mono">
+              <Badge
+                variant="outline"
+                className="px-1 py-0 font-mono text-[10px]"
+              >
                 R{String(item.currentRevisionNumber).padStart(2, "0")}
               </Badge>
             </div>
-            <p className="text-xs text-muted-foreground line-clamp-1">
+            <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
               {item.title}
             </p>
           </div>
@@ -144,8 +198,10 @@ export function PurchaseOrdersPage() {
         className: "min-w-48",
         cell: (item) => (
           <div>
-            <p className="font-medium text-foreground">{item.vendorName}</p>
-            <p className="text-xs text-muted-foreground font-mono">
+            <p className="text-xs font-medium text-foreground">
+              {item.vendorName}
+            </p>
+            <p className="font-mono text-[11px] text-muted-foreground">
               {item.vendorCode}
             </p>
           </div>
@@ -157,8 +213,10 @@ export function PurchaseOrdersPage() {
         className: "min-w-48",
         cell: (item) => (
           <div>
-            <p className="text-sm font-medium">{item.projectTitle}</p>
-            <p className="text-xs text-muted-foreground font-mono">
+            <p className="text-xs font-medium text-foreground">
+              {item.projectTitle}
+            </p>
+            <p className="font-mono text-[11px] text-muted-foreground">
               {item.projectNumber}
             </p>
           </div>
@@ -174,10 +232,10 @@ export function PurchaseOrdersPage() {
         key: "grandTotal",
         label: "Grand Total",
         sort: "grandTotal",
-        className: "text-right tabular-nums whitespace-nowrap",
+        className: "whitespace-nowrap text-right font-mono tabular-nums",
         cell: (item) => (
           <div className="text-right">
-            <span className="font-medium">
+            <span className="text-xs font-semibold text-foreground">
               {formatCurrency(item.currency, item.grandTotal)}
             </span>
             <p className="text-[11px] text-muted-foreground">
@@ -190,7 +248,7 @@ export function PurchaseOrdersPage() {
         key: "deliveryDueDate",
         label: "Due Date",
         sort: "deliveryDueDate",
-        className: "whitespace-nowrap tabular-nums text-xs",
+        className: "whitespace-nowrap font-mono text-xs tabular-nums",
         cell: (item) =>
           item.deliveryDueDate
             ? new Date(`${item.deliveryDueDate}T00:00:00`).toLocaleDateString(
@@ -202,18 +260,25 @@ export function PurchaseOrdersPage() {
       {
         key: "actions",
         label: "",
-        className: "w-16 text-right",
+        className: "w-12 text-right",
         cell: (item) => (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={(e) => {
-              e.stopPropagation();
-              navigate(`/procurement/purchase-orders/${item.id}`);
-            }}
-          >
-            <ExternalLink className="h-4 w-4" />
-          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="size-7 text-muted-foreground hover:text-foreground"
+                aria-label={`Open ${item.poNumber}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  navigate(`/procurement/purchase-orders/${item.id}`);
+                }}
+              >
+                <ExternalLink className="size-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Open PO workspace</TooltipContent>
+          </Tooltip>
         ),
       },
     ],
@@ -221,112 +286,199 @@ export function PurchaseOrdersPage() {
   );
 
   return (
-    <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8">
-      {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <p className="text-sm font-semibold text-primary">Procurement</p>
-            <Badge variant="secondary" className="text-xs font-normal">
-              Commercial & Fulfillment
-            </Badge>
+    <TooltipProvider delayDuration={150}>
+      <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8">
+        {/* Header */}
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+              Procurement · Commercial &amp; Fulfillment
+            </p>
+            <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
+              Purchase Orders
+            </h1>
+            <p className="mt-1.5 max-w-3xl text-sm text-muted-foreground">
+              Authoritative vendor commitments with immutable revisions, signed
+              PDF issuance, and line-level goods receipt inspection.
+            </p>
           </div>
-          <h1 className="mt-2 text-3xl font-semibold tracking-tight">
-            Purchase Orders (PO)
-          </h1>
-          <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
-            Authoritative vendor commitments with immutable revisions,
-            signed PDF issuance, and line-level goods receipt inspection.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" asChild>
-            <Link to="/procurement/requisitions">
-              <FileSpreadsheet className="h-4 w-4 mr-1.5" />
-              Sourcing & Requisitions
-            </Link>
-          </Button>
-        </div>
-      </div>
-
-      {/* Toolbar & Filters */}
-      <div className="mt-6">
-        <ListToolbar
-          search={search}
-          onSearch={(val) => update({ search: val })}
-          activeFilters={Number(Boolean(status))}
-          onClear={() => update({ status: undefined })}
-        >
-          <div className="space-y-2">
-            <Label>Order Status</Label>
-            <Select
-              value={status ?? "all"}
-              onValueChange={(val) => update({ status: val })}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="All statuses" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All statuses</SelectItem>
-                <SelectItem value="draft">Draft</SelectItem>
-                <SelectItem value="pending_approval">Pending Approval</SelectItem>
-                <SelectItem value="approved">Approved</SelectItem>
-                <SelectItem value="issued">Issued</SelectItem>
-                <SelectItem value="partially_delivered">
-                  Partially Delivered
-                </SelectItem>
-                <SelectItem value="delivered">Delivered</SelectItem>
-                <SelectItem value="closed">Closed</SelectItem>
-                <SelectItem value="cancelled">Cancelled</SelectItem>
-              </SelectContent>
-            </Select>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" className="h-8 text-xs" asChild>
+              <Link to="/procurement/requisitions">
+                <FileSpreadsheet className="mr-1.5 size-3.5" />
+                Sourcing &amp; Requisitions
+              </Link>
+            </Button>
           </div>
-        </ListToolbar>
-      </div>
+        </div>
 
-      {/* Data Table */}
-      <div className="mt-4">
-        <ServerDataTable<PurchaseOrder, Sort>
-          columns={columns}
-          rows={data?.items ?? []}
-          rowKey={(item) => item.id}
-          loading={isLoading}
-          sort={sort}
-          direction={direction}
-          onSort={(newSort, newDir) =>
-            update({ sort: newSort, direction: newDir })
-          }
-          page={page}
-          pageSize={pageSize}
-          total={data?.total ?? 0}
-          onPageChange={(newPage) => update({ page: newPage })}
-          onPageSizeChange={(newPageSize) => update({ pageSize: newPageSize })}
-          onRowClick={(item) =>
-            navigate(`/procurement/purchase-orders/${item.id}`)
-          }
-          empty={
-            <div className="flex flex-col items-center justify-center p-12 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted">
-                <FileCheck2 className="h-6 w-6 text-muted-foreground" />
+        {/* Toolbar & Filters */}
+        <div className="mt-6">
+          <ListToolbar
+            search={search}
+            searchPlaceholder="Search by PO #, title, vendor, or project…"
+            onSearch={(val) => update({ search: val })}
+            activeFilters={activeChips.length}
+            activeChips={activeChips}
+            onClear={() => update({ status: undefined })}
+            quickFilters={
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={!status ? "secondary" : "ghost"}
+                  className="h-7 px-2.5 text-[11px]"
+                  onClick={() => update({ status: undefined })}
+                >
+                  All POs
+                </Button>
+                {ACTIVE_STATUSES.map((item) => (
+                  <Button
+                    key={item}
+                    type="button"
+                    size="sm"
+                    variant={status === item ? "secondary" : "ghost"}
+                    className="h-7 px-2.5 text-[11px]"
+                    onClick={() =>
+                      update({ status: status === item ? undefined : item })
+                    }
+                  >
+                    {formatStatus(item)}
+                  </Button>
+                ))}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isTerminalSelected ? "secondary" : "ghost"}
+                      className="h-7 px-2.5 text-[11px]"
+                    >
+                      {isTerminalSelected
+                        ? formatStatus(status!)
+                        : "Closed / Cancelled"}
+                      <ChevronDown className="ml-1 size-3 opacity-60" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-40">
+                    {TERMINAL_STATUSES.map((item) => (
+                      <DropdownMenuItem
+                        key={item}
+                        onClick={() =>
+                          update({ status: status === item ? undefined : item })
+                        }
+                      >
+                        {formatStatus(item)}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
-              <h3 className="mt-4 text-base font-semibold">
-                No purchase orders found
-              </h3>
-              <p className="mt-1 max-w-md text-sm text-muted-foreground">
-                Purchase orders are generated from approved vendor selections in
-                Requisitions. Navigate to Requisitions to select an offer and create a PO.
-              </p>
-              <Button className="mt-4" variant="outline" asChild>
-                <Link to="/procurement/requisitions">
-                  Go to Requisitions
-                  <ArrowRight className="h-4 w-4 ml-1.5" />
-                </Link>
-              </Button>
+            }
+          >
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Order Status</Label>
+              <Select
+                value={status ?? "all"}
+                onValueChange={(val) => update({ status: val })}
+              >
+                <SelectTrigger className="h-9 w-full text-xs">
+                  <SelectValue placeholder="All statuses" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all" className="text-xs">
+                    All statuses
+                  </SelectItem>
+                  {VALID_STATUSES.map((item) => (
+                    <SelectItem key={item} value={item} className="text-xs">
+                      {formatStatus(item)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
-          }
-        />
-      </div>
-    </main>
+          </ListToolbar>
+        </div>
+
+        {/* Data Table Card */}
+        <Card className="mt-4 overflow-hidden shadow-xs">
+          <CardHeader className="flex-row items-center justify-between border-b bg-card/60 p-4 pb-3">
+            <div>
+              <CardTitle className="text-sm font-semibold">
+                Purchase Orders Register
+              </CardTitle>
+              <CardDescription className="text-xs">
+                {query.data
+                  ? `${query.data.total} visible order${query.data.total === 1 ? "" : "s"}`
+                  : "Loading purchase orders…"}
+              </CardDescription>
+            </div>
+            <Badge variant="outline" className="font-mono text-[11px]">
+              Page {page}
+            </Badge>
+          </CardHeader>
+
+          <CardContent className="p-0">
+            {query.isError ? (
+              <Alert className="m-4" variant="destructive">
+                <AlertDescription className="text-xs">
+                  {getApiErrorMessage(
+                    query.error,
+                    "Purchase orders are unavailable or outside your assignment.",
+                  )}
+                </AlertDescription>
+              </Alert>
+            ) : (
+              <ServerDataTable<PurchaseOrder, Sort>
+                columns={columns}
+                rows={query.data?.items ?? []}
+                rowKey={(item) => item.id}
+                loading={query.isPending}
+                sort={sort}
+                direction={direction}
+                onSort={(newSort, newDir) =>
+                  update({ sort: newSort, direction: newDir, page: 1 })
+                }
+                page={page}
+                pageSize={pageSize}
+                total={query.data?.total ?? 0}
+                onPageChange={(newPage) => update({ page: newPage })}
+                onPageSizeChange={(newPageSize) =>
+                  update({ pageSize: newPageSize, page: 1 })
+                }
+                onRowClick={(item) =>
+                  navigate(`/procurement/purchase-orders/${item.id}`)
+                }
+                empty={
+                  <div className="flex flex-col items-center justify-center p-12 text-center">
+                    <div className="flex size-12 items-center justify-center rounded-full bg-muted">
+                      <FileCheck2 className="size-6 text-muted-foreground" />
+                    </div>
+                    <h3 className="mt-4 text-sm font-semibold">
+                      No purchase orders found
+                    </h3>
+                    <p className="mt-1 max-w-md text-xs text-muted-foreground">
+                      Purchase orders are generated from approved vendor
+                      selections in Requisitions.
+                    </p>
+                    <Button
+                      className="mt-4 h-8 text-xs"
+                      size="sm"
+                      variant="outline"
+                      asChild
+                    >
+                      <Link to="/procurement/requisitions">
+                        Go to Requisitions
+                        <ArrowRight className="ml-1.5 size-3.5" />
+                      </Link>
+                    </Button>
+                  </div>
+                }
+              />
+            )}
+          </CardContent>
+        </Card>
+      </main>
+    </TooltipProvider>
   );
 }
-

@@ -5,7 +5,8 @@ import { writeFile } from 'node:fs/promises';
 import { Decimal } from 'decimal.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
 import { db, type Database } from '../../infrastructure/database/db.js';
-import { ensureUploadRoot, removePrivateFile, resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
+import { resolvePrivateDocumentPath } from '../../infrastructure/storage/folderResolver.js';
+import { removePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
 import { hasPermission } from '../auth/auth.middleware.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
@@ -45,13 +46,321 @@ function totals(lines: Array<{ lineSubtotal: string; discountAmount: string }>, 
 }
 
 type RevisionRow = Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listRevisions']>>[number];
+type QuotationLineRow = Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listLines']>>[number];
+type CostOptionRow = Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listCostOptionsForBoqLines']>>[number];
+type MasterOfferingOptionRow = Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listMasterOfferingOptionsForBoqLines']>>[number];
+
+export type QuotationReadinessItem = {
+  key: string;
+  label: string;
+  status: 'complete' | 'missing' | 'warning';
+  detail: string;
+  actionTarget:
+    | 'lines'
+    | 'document_details'
+    | 'terms'
+    | 'review'
+    | 'issue'
+    | 'customer_decision'
+    | 'payment_plan'
+    | 'project_start';
+};
+
+export type QuotationNextStepReadiness = {
+  currentStage: RevisionRow['status'];
+  nextStageLabel: string;
+  isReady: boolean;
+  completedCount: number;
+  totalCount: number;
+  items: QuotationReadinessItem[];
+};
+
+type UnifiedOfferingOption = {
+  id: string;
+  boqLineId: string;
+  costOptionId: string | null;
+  rateVersionId: string | null;
+  brandId: string | null;
+  brandName: string | null;
+  manufacturerModel: string;
+  manufacturerSku: string | null;
+  isPreferred: boolean;
+  supplyRate: string;
+  labourRate: string;
+  miscellaneousRate: string;
+  markupPercent?: string | null;
+  markupAmount?: string | null;
+  quotedUnitRate?: string | null;
+  lineTotal?: string | null;
+};
+
+function mergeOfferingOptions(
+  masterOptions: MasterOfferingOptionRow[],
+  costOptions: CostOptionRow[],
+): UnifiedOfferingOption[] {
+  const byKey = new Map<string, UnifiedOfferingOption>();
+  for (const option of masterOptions) {
+    byKey.set(`${option.boqLineId}:${option.id}`, option);
+  }
+  for (const option of costOptions) {
+    if (!option.boqLineId || !option.offeringId) continue;
+    const key = `${option.boqLineId}:${option.offeringId}`;
+    const existing = byKey.get(key);
+    byKey.set(key, {
+      id: option.offeringId,
+      boqLineId: option.boqLineId,
+      costOptionId: option.id,
+      rateVersionId: option.rateVersionId ?? existing?.rateVersionId ?? null,
+      brandId: option.brandId ?? existing?.brandId ?? null,
+      brandName: option.brandName ?? existing?.brandName ?? null,
+      manufacturerModel: option.manufacturerModel ?? existing?.manufacturerModel ?? 'Standard',
+      manufacturerSku: option.manufacturerSku ?? existing?.manufacturerSku ?? null,
+      isPreferred: option.isPreferred,
+      supplyRate: option.supplyRate ?? existing?.supplyRate ?? '0.0000',
+      labourRate: option.labourRate ?? existing?.labourRate ?? '0.0000',
+      miscellaneousRate: option.miscellaneousRate ?? existing?.miscellaneousRate ?? '0.0000',
+      markupPercent: option.markupPercent ?? existing?.markupPercent,
+      markupAmount: option.markupAmount ?? existing?.markupAmount,
+      quotedUnitRate: option.quotedUnitRate ?? existing?.quotedUnitRate,
+      lineTotal: option.lineTotal ?? existing?.lineTotal,
+    });
+  }
+  return [...byKey.values()];
+}
+
+export function computeQuotationReadiness(params: {
+  revision: RevisionRow;
+  lines: QuotationLineRow[];
+  hasEligibleReviewer: boolean;
+  hasApprovedCad: boolean;
+  hasActiveSite: boolean;
+  projectStarted: boolean;
+}): QuotationNextStepReadiness {
+  const { revision, lines, hasEligibleReviewer, hasApprovedCad, hasActiveSite, projectStarted } = params;
+  const items: QuotationReadinessItem[] = [];
+  const overriddenCount = lines.filter((l) => l.isRateOverridden).length;
+
+  if (revision.status === 'draft' || revision.status === 'returned') {
+    const missingOfferings = lines.filter((l) => !l.offeringId).length;
+    items.push({
+      key: 'offerings_selected',
+      label: 'Brand / Make offering selected on every line',
+      status: lines.length > 0 && missingOfferings === 0 ? 'complete' : 'missing',
+      detail: lines.length === 0
+        ? 'No BOQ scope lines found on this quotation.'
+        : missingOfferings === 0
+          ? `All ${lines.length} line(s) have a selected Brand/Make offering.`
+          : `${missingOfferings} of ${lines.length} line(s) still need a Brand/Make selection.`,
+      actionTarget: 'lines',
+    });
+
+    const zeroRateLines = lines.filter((l) => new Decimal(l.quotedUnitRate).lte(0)).length;
+    const validTotal = new Decimal(revision.grandTotal).gt(0);
+    items.push({
+      key: 'rates_configured',
+      label: 'Line rates & markup configured',
+      status: lines.length > 0 && zeroRateLines === 0 && validTotal ? 'complete' : 'missing',
+      detail: zeroRateLines > 0
+        ? `${zeroRateLines} line(s) have a ₹0 unit rate. Verify supply/labour/misc or master rate.`
+        : !validTotal
+          ? 'Quotation grand total must be greater than zero.'
+          : overriddenCount > 0
+            ? `All rates configured (${overriddenCount} line(s) manually overridden from master default).`
+            : 'All line rates and markups are valid.',
+      actionTarget: 'lines',
+    });
+
+    const d = revision.documentDetails ?? {};
+    const missingDocFields: string[] = [];
+    if (!d.senderName?.trim()) missingDocFields.push('Sender Name');
+    if (!d.senderAddress?.trim()) missingDocFields.push('Sender Address');
+    if (!d.senderContact?.trim()) missingDocFields.push('Sender Contact');
+    if (!d.recipientAddress?.trim()) missingDocFields.push('Recipient Address');
+    if (!d.recipientContact?.trim() && !d.recipientPhone?.trim()) missingDocFields.push('Recipient Contact');
+    if (!d.documentDate?.trim()) missingDocFields.push('Document Date');
+    items.push({
+      key: 'document_details',
+      label: 'Sender & recipient document details',
+      status: missingDocFields.length === 0 ? 'complete' : 'missing',
+      detail: missingDocFields.length === 0
+        ? 'Letterhead, billing addresses, contact, and date are configured.'
+        : `Missing: ${missingDocFields.join(', ')}.`,
+      actionTarget: 'document_details',
+    });
+
+    const termsOk =
+      revision.exclusions.trim().length >= 2 &&
+      revision.deliveryTerms.trim().length >= 2 &&
+      revision.paymentTerms.trim().length >= 2 &&
+      revision.validityDays >= 1;
+    items.push({
+      key: 'terms',
+      label: 'Commercial terms & validity configured',
+      status: termsOk ? 'complete' : 'missing',
+      detail: termsOk
+        ? `${revision.validityDays}-day validity, exclusions, delivery, and payment terms are set.`
+        : 'Provide valid exclusions, delivery terms, payment terms, and validity days.',
+      actionTarget: 'terms',
+    });
+
+    items.push({
+      key: 'reviewer_available',
+      label: 'Eligible independent reviewer available',
+      status: hasEligibleReviewer ? 'complete' : 'missing',
+      detail: hasEligibleReviewer
+        ? 'An independent manager or administrator is available to review this revision.'
+        : 'No independent user with Quotation Approve permission exists for this revision.',
+      actionTarget: 'review',
+    });
+
+    const completedCount = items.filter((i) => i.status === 'complete').length;
+    return {
+      currentStage: revision.status,
+      nextStageLabel: 'Submit for Review',
+      isReady: items.every((i) => i.status === 'complete'),
+      completedCount,
+      totalCount: items.length,
+      items,
+    };
+  }
+
+  if (revision.status === 'submitted') {
+    items.push({
+      key: 'awaiting_review',
+      label: 'Independent Manager / Admin review',
+      status: 'warning',
+      detail: overriddenCount > 0
+        ? `Awaiting independent approval (${overriddenCount} line(s) override master defaults).`
+        : 'Submitted and awaiting independent reviewer approval.',
+      actionTarget: 'review',
+    });
+    return {
+      currentStage: revision.status,
+      nextStageLabel: 'Approve Quotation',
+      isReady: false,
+      completedCount: 0,
+      totalCount: items.length,
+      items,
+    };
+  }
+
+  if (revision.status === 'approved') {
+    items.push({
+      key: 'ready_to_issue',
+      label: 'Generate customer PDF & issue quotation',
+      status: 'complete',
+      detail: 'Quotation is approved. Issue to render the customer-facing PDF (boq-reference-v6-customer).',
+      actionTarget: 'issue',
+    });
+    return {
+      currentStage: revision.status,
+      nextStageLabel: 'Issue Customer PDF',
+      isReady: true,
+      completedCount: 1,
+      totalCount: 1,
+      items,
+    };
+  }
+
+  if (revision.status === 'issued') {
+    items.push({
+      key: 'awaiting_customer_decision',
+      label: 'Record Customer Decision (Accepted / Declined)',
+      status: 'warning',
+      detail: 'Customer PDF issued. Record signed PO/acceptance or customer decline feedback.',
+      actionTarget: 'customer_decision',
+    });
+    return {
+      currentStage: revision.status,
+      nextStageLabel: 'Record Customer Decision',
+      isReady: false,
+      completedCount: 0,
+      totalCount: 1,
+      items,
+    };
+  }
+
+  if (revision.status === 'accepted') {
+    const paymentPlanConfigured =
+      revision.cashPercentage !== null && revision.nonCashPercentage !== null;
+    items.push({
+      key: 'payment_plan',
+      label: 'Cash / Non-Cash payment plan (100% split)',
+      status: paymentPlanConfigured ? 'complete' : 'missing',
+      detail: paymentPlanConfigured
+        ? `Configured: ${revision.cashPercentage}% Cash / ${revision.nonCashPercentage}% Non-Cash.`
+        : 'Configure the 100% Cash vs. Non-Cash payment plan split.',
+      actionTarget: 'payment_plan',
+    });
+    items.push({
+      key: 'approved_cad',
+      label: 'Customer-approved CAD design revision',
+      status: hasApprovedCad ? 'complete' : 'missing',
+      detail: hasApprovedCad
+        ? 'Verified customer-approved CAD revision is linked.'
+        : 'Customer-approved CAD revision is required before project creation.',
+      actionTarget: 'project_start',
+    });
+    items.push({
+      key: 'active_site',
+      label: 'Active customer site linked',
+      status: hasActiveSite ? 'complete' : 'missing',
+      detail: hasActiveSite
+        ? 'Active project site is linked on the opportunity.'
+        : 'Link an active Customer Site to the opportunity before starting the project.',
+      actionTarget: 'project_start',
+    });
+    items.push({
+      key: 'project_start',
+      label: 'Start project execution',
+      status: projectStarted
+        ? 'complete'
+        : paymentPlanConfigured && hasApprovedCad && hasActiveSite
+          ? 'warning'
+          : 'missing',
+      detail: projectStarted
+        ? 'Project has already been created from this accepted baseline.'
+        : paymentPlanConfigured && hasApprovedCad && hasActiveSite
+          ? 'All gates satisfied — ready to start project.'
+          : 'Complete payment plan, CAD approval, and site link first.',
+      actionTarget: 'project_start',
+    });
+    const completedCount = items.filter((i) => i.status === 'complete').length;
+    return {
+      currentStage: revision.status,
+      nextStageLabel: 'Payment Plan & Project Start',
+      isReady: paymentPlanConfigured && hasApprovedCad && hasActiveSite,
+      completedCount,
+      totalCount: items.length,
+      items,
+    };
+  }
+
+  // declined
+  items.push({
+    key: 'declined_revision',
+    label: 'Quotation declined by customer',
+    status: 'warning',
+    detail: 'Create a revised quotation draft if commercial negotiation resumes.',
+    actionTarget: 'lines',
+  });
+  return {
+    currentStage: revision.status,
+    nextStageLabel: 'Create New Revision',
+    isReady: false,
+    completedCount: 0,
+    totalCount: 1,
+    items,
+  };
+}
 
 function revisionDto(revision: RevisionRow, options: {
-  lines: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listLines']>>;
+  lines: QuotationLineRow[];
   review: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['findReview']>> | null;
   document: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['findIssueDocument']>> | null;
   decision: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['findCustomerDecision']>> | null;
-  costOptions: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listCostOptionsForBoqLines']>>;
+  offeringOptions: UnifiedOfferingOption[];
+  nextStepReadiness: QuotationNextStepReadiness;
   canViewPaymentPlan: boolean;
   isContributor: boolean;
 }) {
@@ -74,19 +383,29 @@ function revisionDto(revision: RevisionRow, options: {
       offeringId: line.offeringId, boqCostOptionId: line.boqCostOptionId,
       brandId: line.brandId, brandName: line.brandNameSnapshot,
       manufacturerModel: line.manufacturerModelSnapshot, manufacturerSku: line.manufacturerSkuSnapshot,
-      offeringOptions: options.costOptions.filter((option) => option.boqLineId === line.boqLineId).map((option) => ({
-        id: option.offeringId!, costOptionId: option.id, brandId: option.brandId,
-        brandName: option.brandName, manufacturerModel: option.manufacturerModel!, manufacturerSku: option.manufacturerSku,
-        isPreferred: option.isPreferred, supplyRate: option.supplyRate!, labourRate: option.labourRate!,
-        miscellaneousRate: option.miscellaneousRate!, markupPercent: option.markupPercent!,
-        markupAmount: option.markupAmount!, quotedUnitRate: option.quotedUnitRate!, lineTotal: option.lineTotal,
+      offeringOptions: options.offeringOptions.filter((option) => option.boqLineId === line.boqLineId).map((option) => ({
+        id: option.id, costOptionId: option.costOptionId ?? option.id, rateVersionId: option.rateVersionId,
+        brandId: option.brandId, brandName: option.brandName, manufacturerModel: option.manufacturerModel,
+        manufacturerSku: option.manufacturerSku, isPreferred: option.isPreferred,
+        supplyRate: option.supplyRate, labourRate: option.labourRate, miscellaneousRate: option.miscellaneousRate,
+        markupPercent: option.markupPercent ?? line.markupPercent,
+        markupAmount: option.markupAmount ?? line.markupAmount,
+        quotedUnitRate: option.quotedUnitRate ?? line.quotedUnitRate,
+        lineTotal: option.lineTotal ?? line.lineTotal,
       })),
+      defaultRateVersionId: line.defaultRateVersionId ?? null,
+      defaultSupplyRate: line.defaultSupplyRate ?? line.supplyRate,
+      defaultLabourRate: line.defaultLabourRate ?? line.labourRate,
+      defaultMiscRate: line.defaultMiscRate ?? line.miscellaneousRate,
+      isRateOverridden: line.isRateOverridden ?? false,
       unitSymbol: line.unitSymbolSnapshot, quantity: line.quantity, unitRate: line.unitRate,
       supplyRate: line.supplyRate, labourRate: line.labourRate, miscellaneousRate: line.miscellaneousRate,
       markupPercent: line.markupPercent, markupAmount: line.markupAmount, quotedUnitRate: line.quotedUnitRate,
       discountAmount: line.discountAmount, lineSubtotal: line.lineSubtotal, lineTotal: line.lineTotal,
       notes: line.notes, rowVersion: line.rowVersion,
     })),
+    overriddenLineCount: options.lines.filter((l) => l.isRateOverridden).length,
+    nextStepReadiness: options.nextStepReadiness,
     review: options.review ? { decision: options.review.decision, reason: options.review.reason, actorUserId: options.review.actorUserId, actedAt: options.review.actedAt } : null,
     issueDocument: options.document ? { id: options.document.id, originalName: options.document.originalName, mimeType: options.document.mimeType, sizeBytes: options.document.sizeBytes, templateVersion: options.document.templateVersion, isDemo: options.document.isDemo, createdAt: options.document.createdAt } : null,
     customerDecision: options.decision ? { decision: options.decision.decision, evidenceReference: options.decision.evidenceReference, customerOrderReference: options.decision.customerOrderReference, notes: options.decision.notes, recordedByUserId: options.decision.recordedByUserId, recordedAt: options.decision.recordedAt } : null,
@@ -121,27 +440,96 @@ export class QuotationService {
     return { ...result, page: input.page, pageSize: input.pageSize };
   }
 
+  private async buildOfferingOptionsForLines(
+    repository: ReturnType<typeof createQuotationRepository>,
+    companyId: string,
+    boqLineIds: string[],
+    currency: string,
+  ): Promise<UnifiedOfferingOption[]> {
+    const todayDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const [masterOptions, costOptions] = await Promise.all([
+      typeof repository.listMasterOfferingOptionsForBoqLines === 'function'
+        ? repository.listMasterOfferingOptionsForBoqLines(companyId, boqLineIds, currency, todayDate)
+        : Promise.resolve([]),
+      typeof repository.listCostOptionsForBoqLines === 'function'
+        ? repository.listCostOptionsForBoqLines(companyId, boqLineIds)
+        : Promise.resolve([]),
+    ]);
+    return mergeOfferingOptions(masterOptions, costOptions);
+  }
+
+  private async hasEligibleReviewerForRevision(
+    repository: ReturnType<typeof createQuotationRepository>,
+    companyId: string,
+    revisionId: string,
+  ) {
+    if (typeof repository.listPermittedApproverUserIds !== 'function') return true;
+    const [approvers, contributors] = await Promise.all([
+      repository.listPermittedApproverUserIds(companyId),
+      typeof repository.listContributorIds === 'function'
+        ? repository.listContributorIds(companyId, revisionId)
+        : Promise.resolve([]),
+    ]);
+    const contributorSet = new Set(contributors.map((c) => c.userId));
+    return approvers.some((a) => a.isSystemAdmin || !contributorSet.has(a.userId));
+  }
+
   async getWorkspace(principal: AuthenticatedPrincipal, jobId: string) {
     const job = await this.job(principal, jobId);
     const repository = createQuotationRepository(this.database);
     const quotation = await repository.findQuotation(principal.companyId, jobId);
     const canViewPaymentPlan = hasPermission(principal, 'engineering.payment_plan.read');
-    const revisions = quotation ? await repository.listRevisions(principal.companyId, quotation.id) : [];
+    const [context, revisions, eligibleBoqs, hasApprovedCad] = await Promise.all([
+      repository.findContext(principal.companyId, jobId),
+      quotation ? repository.listRevisions(principal.companyId, quotation.id) : Promise.resolve([]),
+      repository.listApprovedBoqs(principal.companyId, jobId),
+      typeof repository.hasCustomerApprovedDesignRevision === 'function'
+        ? repository.hasCustomerApprovedDesignRevision(principal.companyId, jobId)
+        : Promise.resolve(false),
+    ]);
+    const projectStarted =
+      context && typeof repository.hasStartedProjectForOpportunity === 'function'
+        ? await repository.hasStartedProjectForOpportunity(principal.companyId, context.opportunityId)
+        : false;
+    const hasActiveSite = Boolean(context?.siteId);
+
     return {
       job,
-      context: await repository.findContext(principal.companyId, jobId),
+      context,
       quotation: quotation ? { id: quotation.id, quotationNumber: quotation.quotationNumber, createdAt: quotation.createdAt } : null,
-      eligibleBoqs: await repository.listApprovedBoqs(principal.companyId, jobId),
+      eligibleBoqs,
       revisions: await Promise.all(revisions.map(async (revision) => {
         const lines = await repository.listLines(principal.companyId, revision.id);
+        const [offeringOptions, review, document, decision, isContributor, hasEligibleReviewer] = await Promise.all([
+          this.buildOfferingOptionsForLines(
+            repository,
+            principal.companyId,
+            lines.map((line) => line.boqLineId),
+            revision.currency,
+          ),
+          repository.findReview(principal.companyId, revision.id).then((r) => r ?? null),
+          repository.findIssueDocument(principal.companyId, revision.id).then((d) => d ?? null),
+          repository.findCustomerDecision(principal.companyId, revision.id).then((c) => c ?? null),
+          repository.hasContributor(principal.companyId, revision.id, principal.userId),
+          this.hasEligibleReviewerForRevision(repository, principal.companyId, revision.id),
+        ]);
+        const nextStepReadiness = computeQuotationReadiness({
+          revision,
+          lines,
+          hasEligibleReviewer,
+          hasApprovedCad,
+          hasActiveSite,
+          projectStarted,
+        });
         return revisionDto(revision, {
           lines,
-          costOptions: await repository.listCostOptionsForBoqLines(principal.companyId, lines.map((line) => line.boqLineId)),
-          review: await repository.findReview(principal.companyId, revision.id) ?? null,
-          document: await repository.findIssueDocument(principal.companyId, revision.id) ?? null,
-          decision: await repository.findCustomerDecision(principal.companyId, revision.id) ?? null,
+          offeringOptions,
+          nextStepReadiness,
+          review,
+          document,
+          decision,
           canViewPaymentPlan,
-          isContributor: await repository.hasContributor(principal.companyId, revision.id, principal.userId),
+          isContributor,
         });
       })),
       capabilities: {
@@ -158,6 +546,68 @@ export class QuotationService {
     };
   }
 
+  async resolveJobIdForRevision(principal: AuthenticatedPrincipal, revisionId: string) {
+    this.assertPermission(principal, 'engineering.quotation.read');
+    const found = await createQuotationRepository(this.database).findRevisionById(principal.companyId, revisionId);
+    if (!found) throw new NotFoundError('Quotation revision not found.');
+    return found.quotation.designJobId;
+  }
+
+  async getRevisionDetail(principal: AuthenticatedPrincipal, revisionId: string) {
+    this.assertPermission(principal, 'engineering.quotation.read');
+    const repository = createQuotationRepository(this.database);
+    const found = await repository.findRevisionById(principal.companyId, revisionId);
+    if (!found) throw new NotFoundError('Quotation revision not found.');
+    const jobId = found.quotation.designJobId;
+    await this.job(principal, jobId);
+    const canViewPaymentPlan = hasPermission(principal, 'engineering.payment_plan.read');
+    const [context, lines, hasApprovedCad, review, document, decision, isContributor, hasEligibleReviewer] = await Promise.all([
+      repository.findContext(principal.companyId, jobId),
+      repository.listLines(principal.companyId, revisionId),
+      repository.hasCustomerApprovedDesignRevision(principal.companyId, jobId),
+      repository.findReview(principal.companyId, revisionId).then((r) => r ?? null),
+      repository.findIssueDocument(principal.companyId, revisionId).then((d) => d ?? null),
+      repository.findCustomerDecision(principal.companyId, revisionId).then((c) => c ?? null),
+      repository.hasContributor(principal.companyId, revisionId, principal.userId),
+      this.hasEligibleReviewerForRevision(repository, principal.companyId, revisionId),
+    ]);
+    const projectStarted = context
+      ? await repository.hasStartedProjectForOpportunity(principal.companyId, context.opportunityId)
+      : false;
+    const offeringOptions = await this.buildOfferingOptionsForLines(
+      repository,
+      principal.companyId,
+      lines.map((line) => line.boqLineId),
+      found.revision.currency,
+    );
+    const nextStepReadiness = computeQuotationReadiness({
+      revision: found.revision,
+      lines,
+      hasEligibleReviewer,
+      hasApprovedCad,
+      hasActiveSite: Boolean(context?.siteId),
+      projectStarted,
+    });
+    return {
+      quotation: {
+        id: found.quotation.id,
+        quotationNumber: found.quotation.quotationNumber,
+        designJobId: found.quotation.designJobId,
+      },
+      context,
+      revision: revisionDto(found.revision, {
+        lines,
+        offeringOptions,
+        nextStepReadiness,
+        review,
+        document,
+        decision,
+        canViewPaymentPlan,
+        isContributor,
+      }),
+    };
+  }
+
   async createRevision(principal: AuthenticatedPrincipal, jobId: string, input: { boqRevisionId: string; sourceRevisionId?: string; title: string; exclusions: string; deliveryTerms: string; paymentTerms: string }, requestId: string) {
     await this.job(principal, jobId, 'engineering.quotation.write');
     const repository = createQuotationRepository(this.database);
@@ -169,12 +619,8 @@ export class QuotationService {
     if (!context) throw new NotFoundError('Design job context not found.');
     if (!boq) throw validationError('Choose an approved BOQ revision from this design job.');
     const boqScope = await repository.listBoqLines(principal.companyId, boq.id);
-    const boqCosts = await repository.listApprovedBoqCostLines(principal.companyId, boq.id);
     if (boqScope.length === 0) throw validationError('The approved BOQ has no technical scope lines.');
-    const costedBoqLineIds = new Set(boqCosts.map((line) => line.boqLineId));
-    if (boq.calculationVersion !== 'catalogue-markup-v1' || boqScope.some((line) => !costedBoqLineIds.has(line.id)) || boqCosts.some((line) => !line.offeringId || line.supplyRate === null || line.labourRate === null || line.miscellaneousRate === null || line.markupPercent === null || line.markupAmount === null || line.quotedUnitRate === null)) {
-      throw validationError('This BOQ does not have a complete approved catalogue-rate and markup snapshot. Create and approve a new costing revision before quotation preparation.');
-    }
+
     const existingRevisions = existingQuotation ? await repository.listRevisions(principal.companyId, existingQuotation.id) : [];
     if (existingRevisions.some((revision) => revision.status === 'draft')) throw new ConflictError('This quotation already has a draft revision.');
     if (existingRevisions.length > 0 && !['returned', 'issued', 'declined'].includes(existingRevisions[0]!.status)) {
@@ -184,6 +630,14 @@ export class QuotationService {
     if (input.sourceRevisionId && (!source || !['returned', 'issued', 'declined'].includes(source.revision.status))) {
       throw validationError('Only a returned, issued, or declined quotation can be copied.');
     }
+
+    const todayDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const boqLineIds = boqScope.map((line) => line.id);
+    const [masterOfferings, legacyCostOptions] = await Promise.all([
+      repository.listMasterOfferingOptionsForBoqLines(principal.companyId, boqLineIds, boq.estimateCurrency, todayDate),
+      repository.listCostOptionsForBoqLines(principal.companyId, boqLineIds),
+    ]);
+    const offeringOptions = mergeOfferingOptions(masterOfferings, legacyCostOptions);
 
     return this.database.transaction(async (transaction) => {
       const tx = createQuotationRepository(transaction);
@@ -197,30 +651,63 @@ export class QuotationService {
         revisionNumber: await tx.nextRevisionNumber(principal.companyId, quotation.id), title: input.title,
         customerNameSnapshot: context.customerName, exclusions: input.exclusions,
         deliveryTerms: input.deliveryTerms, paymentTerms: input.paymentTerms, createdByUserId: principal.userId,
-        calculationVersion: boq.calculationVersion, roundingVersion: boq.roundingVersion,
+        calculationVersion: 'quotation-master-defaults-v1',
+        roundingVersion: boq.roundingVersion,
         validityDays: source?.revision.validityDays ?? quotationDefaults.validityDays,
         currency: boq.estimateCurrency,
-        documentDetails: source?.revision.documentDetails ?? { senderName: context.companyName, documentDate: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) },
+        documentDetails: source?.revision.documentDetails ?? { senderName: context.companyName, documentDate: todayDate },
       });
       const sourceLines = source ? await tx.listLines(principal.companyId, source.revision.id) : [];
       const sourceByBoqLine = new Map(sourceLines.map((line) => [line.boqLineId, line]));
       for (const [index, line] of boqScope.entries()) {
         const copied = sourceByBoqLine.get(line.id);
-        const options = boqCosts.filter((option) => option.boqLineId === line.id);
-        const selected = copied?.offeringId ? options.find((option) => option.offeringId === copied.offeringId) : undefined;
-        const lineSubtotal = selected?.lineTotal ?? '0';
+        const options = offeringOptions.filter((option) => option.boqLineId === line.id);
+        const selected = copied?.offeringId
+          ? (options.find((option) => option.id === copied.offeringId) ?? options.find((o) => o.isPreferred) ?? options[0])
+          : (options.find((o) => o.isPreferred) ?? options[0]);
+
+        const defaultSupply = new Decimal(selected?.supplyRate ?? '0').toFixed(4);
+        const defaultLabour = new Decimal(selected?.labourRate ?? '0').toFixed(4);
+        const defaultMisc = new Decimal(selected?.miscellaneousRate ?? '0').toFixed(4);
+        const useCopiedRates = Boolean(copied && copied.offeringId === selected?.id);
+        const supplyRate = useCopiedRates ? new Decimal(copied!.supplyRate).toFixed(4) : defaultSupply;
+        const labourRate = useCopiedRates ? new Decimal(copied!.labourRate).toFixed(4) : defaultLabour;
+        const miscellaneousRate = useCopiedRates ? new Decimal(copied!.miscellaneousRate).toFixed(4) : defaultMisc;
+        const markupPercent = useCopiedRates
+          ? new Decimal(copied!.markupPercent).toFixed(4)
+          : new Decimal(selected?.markupPercent ?? '0').toFixed(4);
+
+        const isRateOverridden =
+          !new Decimal(supplyRate).eq(defaultSupply) ||
+          !new Decimal(labourRate).eq(defaultLabour) ||
+          !new Decimal(miscellaneousRate).eq(defaultMisc);
+
+        const calc = calculateQuotedLine({
+          quantity: line.quantity,
+          supplyRate,
+          labourRate,
+          miscellaneousRate,
+          markupPercent,
+        });
+        const unitRate = new Decimal(calc.quotedUnitRate).toFixed(2);
+
         await tx.createLine({
           companyId: principal.companyId, quotationRevisionId: revision.id, boqLineId: line.id,
           lineNumber: index + 1, sortOrder: line.sortOrder ?? index + 1, sectionSnapshot: line.section, itemCodeSnapshot: line.itemCodeSnapshot,
           itemNameSnapshot: line.itemNameSnapshot, specificationSnapshot: line.specificationSnapshot,
-          offeringId: selected?.offeringId, boqCostOptionId: selected?.costOptionId,
-          brandId: selected?.brandId, brandNameSnapshot: selected?.brandName,
-          manufacturerModelSnapshot: selected?.manufacturerModel, manufacturerSkuSnapshot: selected?.manufacturerSku,
-          unitSymbolSnapshot: line.unitSymbolSnapshot, quantity: line.quantity, unitRate: selected?.quotedUnitRate ?? '0',
-          supplyRate: selected?.supplyRate ?? '0', labourRate: selected?.labourRate ?? '0', miscellaneousRate: selected?.miscellaneousRate ?? '0',
-          markupPercent: selected?.markupPercent ?? '0', markupAmount: selected?.markupAmount ?? '0', quotedUnitRate: selected?.quotedUnitRate ?? '0',
-          discountAmount: '0', lineSubtotal, lineTotal: lineSubtotal,
-          notes: copied?.notes,
+          offeringId: selected?.id ?? null, boqCostOptionId: selected?.costOptionId ?? null,
+          brandId: selected?.brandId ?? null, brandNameSnapshot: selected?.brandName ?? null,
+          manufacturerModelSnapshot: selected?.manufacturerModel ?? null, manufacturerSkuSnapshot: selected?.manufacturerSku ?? null,
+          defaultRateVersionId: selected?.rateVersionId ?? null,
+          defaultSupplyRate: defaultSupply,
+          defaultLabourRate: defaultLabour,
+          defaultMiscRate: defaultMisc,
+          isRateOverridden,
+          unitSymbolSnapshot: line.unitSymbolSnapshot, quantity: line.quantity, unitRate,
+          supplyRate, labourRate, miscellaneousRate,
+          markupPercent, markupAmount: calc.markupAmount, quotedUnitRate: calc.quotedUnitRate,
+          discountAmount: '0', lineSubtotal: calc.lineAmount, lineTotal: calc.lineAmount,
+          notes: copied?.notes ?? null,
         });
       }
       const copiedLines = await tx.listLines(principal.companyId, revision.id);
@@ -259,8 +746,8 @@ export class QuotationService {
   }
 
   private resolveLinePricing(
-    line: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listLines']>>[number],
-    costOptions: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listCostOptionsForBoqLines']>>,
+    line: QuotationLineRow,
+    offeringOptions: UnifiedOfferingOption[],
     input: {
       offeringId?: string;
       supplyRate?: string;
@@ -270,28 +757,39 @@ export class QuotationService {
       notes?: string | null;
     },
   ) {
-    let selected: typeof costOptions[number] | undefined;
+    let selected: UnifiedOfferingOption | undefined;
     if (input.offeringId) {
-      selected = costOptions.find((option) => option.offeringId === input.offeringId && option.boqLineId === line.boqLineId);
-      if (
-        !selected ||
-        !selected.offeringId ||
-        selected.supplyRate === null ||
-        selected.labourRate === null ||
-        selected.miscellaneousRate === null ||
-        selected.markupPercent === null ||
-        selected.markupAmount === null ||
-        selected.quotedUnitRate === null
-      ) {
-        throw validationError('Choose a fully costed brand/model option approved with this BOQ.');
+      selected = offeringOptions.find((option) => option.id === input.offeringId && option.boqLineId === line.boqLineId);
+      if (!selected) {
+        throw validationError('Choose an active brand/model offering for this BOQ item.');
       }
     }
 
-    const switchingOffering = Boolean(selected && selected.offeringId !== line.offeringId);
-    const supplyRate = input.supplyRate ?? (switchingOffering ? selected!.supplyRate! : line.supplyRate);
-    const labourRate = input.labourRate ?? (switchingOffering ? selected!.labourRate! : line.labourRate);
-    const miscellaneousRate = input.miscellaneousRate ?? (switchingOffering ? selected!.miscellaneousRate! : line.miscellaneousRate);
-    const markupPercent = input.markupPercent ?? (switchingOffering ? selected!.markupPercent! : line.markupPercent);
+    const switchingOffering = Boolean(selected && selected.id !== line.offeringId);
+    const defaultRateVersionId = switchingOffering
+      ? selected!.rateVersionId
+      : (line.defaultRateVersionId ?? selected?.rateVersionId ?? null);
+    const defaultSupplyRate = switchingOffering
+      ? new Decimal(selected!.supplyRate).toFixed(4)
+      : new Decimal(line.defaultSupplyRate ?? line.supplyRate).toFixed(4);
+    const defaultLabourRate = switchingOffering
+      ? new Decimal(selected!.labourRate).toFixed(4)
+      : new Decimal(line.defaultLabourRate ?? line.labourRate).toFixed(4);
+    const defaultMiscRate = switchingOffering
+      ? new Decimal(selected!.miscellaneousRate).toFixed(4)
+      : new Decimal(line.defaultMiscRate ?? line.miscellaneousRate).toFixed(4);
+
+    const supplyRate = input.supplyRate ?? (switchingOffering ? selected!.supplyRate : line.supplyRate);
+    const labourRate = input.labourRate ?? (switchingOffering ? selected!.labourRate : line.labourRate);
+    const miscellaneousRate = input.miscellaneousRate ?? (switchingOffering ? selected!.miscellaneousRate : line.miscellaneousRate);
+    const markupPercent =
+      input.markupPercent ??
+      (switchingOffering ? (selected!.markupPercent ?? line.markupPercent) : line.markupPercent);
+
+    const isRateOverridden =
+      !new Decimal(supplyRate).eq(defaultSupplyRate) ||
+      !new Decimal(labourRate).eq(defaultLabourRate) ||
+      !new Decimal(miscellaneousRate).eq(defaultMiscRate);
 
     const calc = calculateQuotedLine({
       quantity: line.quantity,
@@ -304,12 +802,17 @@ export class QuotationService {
     const resolvedNotes = input.notes === undefined ? line.notes : (input.notes || null);
 
     return {
-      offeringId: selected ? selected.offeringId : line.offeringId,
-      boqCostOptionId: selected ? selected.id : line.boqCostOptionId,
+      offeringId: selected ? selected.id : line.offeringId,
+      boqCostOptionId: selected ? (selected.costOptionId ?? line.boqCostOptionId) : line.boqCostOptionId,
       brandId: selected ? selected.brandId : line.brandId,
       brandNameSnapshot: selected ? selected.brandName : line.brandNameSnapshot,
       manufacturerModelSnapshot: selected ? selected.manufacturerModel : line.manufacturerModelSnapshot,
       manufacturerSkuSnapshot: selected ? selected.manufacturerSku : line.manufacturerSkuSnapshot,
+      defaultRateVersionId,
+      defaultSupplyRate,
+      defaultLabourRate,
+      defaultMiscRate,
+      isRateOverridden,
       unitRate,
       supplyRate: new Decimal(supplyRate).toFixed(4),
       labourRate: new Decimal(labourRate).toFixed(4),
@@ -345,8 +848,13 @@ export class QuotationService {
     const repository = createQuotationRepository(this.database);
     const line = await repository.findLine(principal.companyId, revisionId, lineId);
     if (!line) throw new NotFoundError('Quotation line not found.');
-    const costOptions = await repository.listCostOptionsForBoqLines(principal.companyId, [line.boqLineId]);
-    const nextValues = this.resolveLinePricing(line, costOptions, {
+    const offeringOptions = await this.buildOfferingOptionsForLines(
+      repository,
+      principal.companyId,
+      [line.boqLineId],
+      found.revision.currency,
+    );
+    const nextValues = this.resolveLinePricing(line, offeringOptions, {
       offeringId: input.offeringId,
       supplyRate: input.supplyRate,
       labourRate: input.labourRate,
@@ -364,7 +872,7 @@ export class QuotationService {
       const updatedRevision = await tx.updateDraft(principal.companyId, revisionId, input.expectedRevisionVersion, calculated);
       if (!updatedRevision) throw new ConflictError('The quotation changed. Refresh and try again.');
       await tx.addContributor(principal.companyId, revisionId, principal.userId);
-      await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: 'engineering.quotation_line_configured', targetType: 'quotation_line', targetId: lineId, requestId, metadata: { designJobId: jobId, quotationRevisionId: revisionId, offeringId: nextValues.offeringId, brandId: nextValues.brandId, brandName: nextValues.brandNameSnapshot, manufacturerModel: nextValues.manufacturerModelSnapshot, quotedUnitRate: nextValues.quotedUnitRate, lineTotal: updatedLine.lineTotal } });
+      await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: 'engineering.quotation_line_configured', targetType: 'quotation_line', targetId: lineId, requestId, metadata: { designJobId: jobId, quotationRevisionId: revisionId, offeringId: nextValues.offeringId, brandId: nextValues.brandId, brandName: nextValues.brandNameSnapshot, manufacturerModel: nextValues.manufacturerModelSnapshot, quotedUnitRate: nextValues.quotedUnitRate, isRateOverridden: nextValues.isRateOverridden, lineTotal: updatedLine.lineTotal } });
       return updatedLine;
     });
   }
@@ -392,13 +900,18 @@ export class QuotationService {
     const repository = createQuotationRepository(this.database);
     const currentLines = await repository.listLines(principal.companyId, revisionId);
     const byId = new Map(currentLines.map((entry) => [entry.id, entry]));
-    const costOptions = await repository.listCostOptionsForBoqLines(principal.companyId, currentLines.map((entry) => entry.boqLineId));
+    const offeringOptions = await this.buildOfferingOptionsForLines(
+      repository,
+      principal.companyId,
+      currentLines.map((entry) => entry.boqLineId),
+      found.revision.currency,
+    );
 
     const patches = new Map<string, { expectedLineVersion: number; values: ReturnType<QuotationService['resolveLinePricing']> }>();
     for (const update of input.updates) {
       const existing = byId.get(update.lineId);
       if (!existing) throw new NotFoundError('Quotation line not found.');
-      const values = this.resolveLinePricing(existing, costOptions, update);
+      const values = this.resolveLinePricing(existing, offeringOptions, update);
       patches.set(update.lineId, {
         expectedLineVersion: update.expectedLineVersion ?? existing.rowVersion,
         values,
@@ -437,6 +950,65 @@ export class QuotationService {
     });
   }
 
+  async bulkMarkup(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    revisionId: string,
+    input: { expectedVersion: number; lineIds?: string[]; sectionName?: string; markupPercent: string },
+    requestId: string,
+  ) {
+    const found = await this.draft(principal, jobId, revisionId);
+    const repository = createQuotationRepository(this.database);
+    const currentLines = await repository.listLines(principal.companyId, revisionId);
+    const requestedSet = input.lineIds?.length ? new Set(input.lineIds) : null;
+    const targets = currentLines.filter((line) => {
+      if (requestedSet) return requestedSet.has(line.id);
+      if (input.sectionName) return line.sectionSnapshot === input.sectionName;
+      return true;
+    });
+    if (targets.length === 0) throw validationError('No matching quotation lines were found for bulk markup.');
+    const offeringOptions = await this.buildOfferingOptionsForLines(
+      repository,
+      principal.companyId,
+      targets.map((line) => line.boqLineId),
+      found.revision.currency,
+    );
+    const patches = new Map<string, { expectedLineVersion: number; values: ReturnType<QuotationService['resolveLinePricing']> }>();
+    for (const line of targets) {
+      const values = this.resolveLinePricing(line, offeringOptions, {
+        markupPercent: input.markupPercent,
+      });
+      patches.set(line.id, { expectedLineVersion: line.rowVersion, values });
+    }
+    const prospective = currentLines.map((entry) => {
+      const patch = patches.get(entry.id);
+      return patch ? { ...entry, lineSubtotal: patch.values.lineSubtotal, discountAmount: patch.values.discountAmount } : entry;
+    });
+    const calculated = totals(prospective, found.revision.additionalDiscount, found.revision.taxAmount, found.revision.roundingAdjustment);
+
+    return this.database.transaction(async (transaction) => {
+      const tx = createQuotationRepository(transaction);
+      const updatedRevision = await tx.updateDraft(principal.companyId, revisionId, input.expectedVersion, calculated);
+      if (!updatedRevision) throw new ConflictError('The quotation changed. Refresh and try again.');
+      for (const [lineId, patch] of patches.entries()) {
+        const updatedLine = await tx.updateLine(principal.companyId, revisionId, lineId, patch.expectedLineVersion, patch.values);
+        if (!updatedLine) throw new ConflictError('A quotation line changed concurrently. Refresh and try again.');
+      }
+      await tx.addContributor(principal.companyId, revisionId, principal.userId);
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'engineering.quotation_bulk_markup_updated',
+        targetType: 'quotation_revision',
+        targetId: revisionId,
+        requestId,
+        metadata: { designJobId: jobId, count: targets.length, markupPercent: input.markupPercent, sectionName: input.sectionName ?? null, grandTotal: calculated.grandTotal },
+      });
+      const lines = await tx.listLines(principal.companyId, revisionId);
+      return { revision: updatedRevision, lines };
+    });
+  }
+
   async updatePaymentPlan(principal: AuthenticatedPrincipal, jobId: string, revisionId: string, input: { cashPercentage: string; nonCashPercentage: string; expectedVersion: number }, requestId: string) {
     await this.job(principal, jobId, 'engineering.payment_plan.write');
     const found = await createQuotationRepository(this.database).findRevision(principal.companyId, jobId, revisionId);
@@ -459,9 +1031,14 @@ export class QuotationService {
     if (new Decimal(found.revision.grandTotal).lte(0)) throw validationError('Quotation grand total must be greater than zero before submission.');
     const repository = createQuotationRepository(this.database);
     const lines = await repository.listLines(principal.companyId, revisionId);
-    const allowedOptions = await repository.listCostOptionsForBoqLines(principal.companyId, lines.map((line) => line.boqLineId));
-    if (lines.some((line) => !line.offeringId || !line.boqCostOptionId || !allowedOptions.some((option) => option.id === line.boqCostOptionId && option.offeringId === line.offeringId && option.boqLineId === line.boqLineId))) {
-      throw validationError('Select an approved brand/model cost option for every quotation line before submission.');
+    const allowedOptions = await this.buildOfferingOptionsForLines(
+      repository,
+      principal.companyId,
+      lines.map((line) => line.boqLineId),
+      found.revision.currency,
+    );
+    if (lines.some((line) => !line.offeringId || !allowedOptions.some((option) => option.id === line.offeringId && option.boqLineId === line.boqLineId))) {
+      throw validationError('Select a Brand/Make offering for every quotation line before submission.');
     }
     return this.database.transaction(async (transaction) => {
       const tx = createQuotationRepository(transaction);
@@ -544,9 +1121,12 @@ export class QuotationService {
     if (await repository.findIssueDocument(principal.companyId, revisionId)) throw new ConflictError('This quotation revision already has an issued snapshot.');
     const lines = await repository.listLines(principal.companyId, revisionId);
     const pdf = await this.renderPdf(found.revision, found.quotation.quotationNumber, lines);
-    const storageName = `${randomUUID()}.pdf`;
-    await ensureUploadRoot();
-    await writeFile(resolvePrivateFile(storageName), pdf);
+    const { storageName, absolutePath } = await resolvePrivateDocumentPath({
+      entityName: context.customerName,
+      subfolder: 'quotations',
+      generatedFilename: `${randomUUID()}.pdf`,
+    });
+    await writeFile(absolutePath, pdf);
     const now = new Date();
     try {
       return await this.database.transaction(async (transaction) => {
@@ -696,7 +1276,7 @@ export class QuotationService {
     const repository = createQuotationRepository(this.database);
     const found = await repository.findRevision(principal.companyId, jobId, revisionId);
     if (!found) throw new NotFoundError('Quotation revision not found.');
-    if (found.revision.calculationVersion !== 'catalogue-markup-v1') {
+    if (!['catalogue-markup-v1', 'quotation-master-defaults-v1'].includes(found.revision.calculationVersion)) {
       throw new ConflictError('Excel breakdown export is available only for catalogue-rate quotation revisions.');
     }
     const lines = await repository.listLines(principal.companyId, revisionId);

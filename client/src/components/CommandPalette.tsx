@@ -266,7 +266,7 @@ export function CommandPalette({
               }
             >
               <ClipboardList className="mr-2 size-3.5" />
-              <span className="text-xs">Engineering · BOQ &amp; Estimates</span>
+              <span className="text-xs">Engineering · Technical BOQs</span>
             </CommandItem>
           )}
 
@@ -349,23 +349,35 @@ export function CommandPalette({
   );
 }
 
-/** Slim header trigger button showing the Cmd+K hint */
+/** Slim header trigger button: compact icon on mobile, Cmd+K input pill on desktop */
 export function CommandPaletteTrigger({ onClick }: { onClick: () => void }) {
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      onClick={onClick}
-      className="h-8 w-44 justify-between px-2.5 text-xs font-normal text-muted-foreground sm:w-56"
-    >
-      <span className="flex items-center gap-1.5 truncate">
-        <Search className="size-3.5 shrink-0" />
-        <span className="truncate">Search ERP...</span>
-      </span>
-      <kbd className="pointer-events-none hidden h-5 select-none items-center gap-0.5 rounded border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground sm:inline-flex">
-        <span>⌘</span>K
-      </kbd>
-    </Button>
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        onClick={onClick}
+        aria-label="Search ERP"
+        className="size-9 shrink-0 md:hidden"
+      >
+        <Search className="size-4" />
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={onClick}
+        className="hidden h-8 w-52 justify-between px-2.5 text-xs font-normal text-muted-foreground md:inline-flex lg:w-56"
+      >
+        <span className="flex items-center gap-1.5 truncate">
+          <Search className="size-3.5 shrink-0" />
+          <span className="truncate">Search ERP...</span>
+        </span>
+        <kbd className="pointer-events-none hidden h-5 select-none items-center gap-0.5 rounded border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground lg:inline-flex">
+          <span>⌘</span>K
+        </kbd>
+      </Button>
+    </>
   );
 }

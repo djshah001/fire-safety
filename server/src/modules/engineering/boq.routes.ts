@@ -8,13 +8,10 @@ import {
   boqApplyTemplateSchema,
   boqBatchQuantitiesSchema,
   boqBulkDeleteLinesSchema,
-  boqBulkMarkupSchema,
   boqBulkUpdateLinesSchema,
   boqLineParamsSchema,
-  boqMarkupInputSchema,
   boqParamsSchema,
   boqQuantityInputSchema,
-  boqReassignChainSchema,
   boqReorderLinesSchema,
   boqReviewSchema,
   boqRevisionLineParamsSchema,
@@ -170,77 +167,21 @@ export function createBoqRouter() {
     sendData(request, response, await boqService.removeLine(principal, jobId, boqId, lineId, expectedVersion, getRequestId(request)));
   });
 
-  router.patch('/design-jobs/:jobId/boqs/:boqId/costing/bulk-markup', requireCsrf, requirePermission('engineering.estimate.write'), async (request, response) => {
-    const { jobId, boqId } = boqParamsSchema.parse(request.params);
-    sendData(request, response, await boqService.bulkMarkup(getPrincipal(request), jobId, boqId, boqBulkMarkupSchema.parse(request.body), getRequestId(request)));
-  });
-
-  router.patch('/boqs/:boqId/costing/bulk-markup', requireCsrf, requirePermission('engineering.estimate.write'), async (request, response) => {
-    const principal = getPrincipal(request);
-    const { boqId } = boqRevisionParamsSchema.parse(request.params);
-    const jobId = await boqService.resolveJobIdForBoq(principal, boqId);
-    sendData(request, response, await boqService.bulkMarkup(principal, jobId, boqId, boqBulkMarkupSchema.parse(request.body), getRequestId(request)));
-  });
-
-  router.post('/design-jobs/:jobId/boqs/:boqId/costing/refresh-rates', requireCsrf, requirePermission('engineering.estimate.write'), async (request, response) => {
-    const { jobId, boqId } = boqParamsSchema.parse(request.params);
-    const { expectedVersion } = versionInputSchema.parse(request.body);
-    sendData(request, response, await boqService.refreshCostingRates(getPrincipal(request), jobId, boqId, expectedVersion, getRequestId(request)));
-  });
-
-  router.post('/boqs/:boqId/costing/refresh-rates', requireCsrf, requirePermission('engineering.estimate.write'), async (request, response) => {
-    const principal = getPrincipal(request);
-    const { boqId } = boqRevisionParamsSchema.parse(request.params);
-    const jobId = await boqService.resolveJobIdForBoq(principal, boqId);
-    const { expectedVersion } = versionInputSchema.parse(request.body);
-    sendData(request, response, await boqService.refreshCostingRates(principal, jobId, boqId, expectedVersion, getRequestId(request)));
-  });
-
-  router.patch('/design-jobs/:jobId/boqs/:boqId/reassign-chain', requireCsrf, requirePermission('system.access.all'), async (request, response) => {
-    const { jobId, boqId } = boqParamsSchema.parse(request.params);
-    sendData(request, response, { revision: await boqService.reassignChain(getPrincipal(request), jobId, boqId, boqReassignChainSchema.parse(request.body), getRequestId(request)) });
-  });
-
-  router.patch('/boqs/:boqId/reassign-chain', requireCsrf, requirePermission('system.access.all'), async (request, response) => {
-    const principal = getPrincipal(request);
-    const { boqId } = boqRevisionParamsSchema.parse(request.params);
-    const jobId = await boqService.resolveJobIdForBoq(principal, boqId);
-    sendData(request, response, { revision: await boqService.reassignChain(principal, jobId, boqId, boqReassignChainSchema.parse(request.body), getRequestId(request)) });
-  });
-
-  router.patch('/design-jobs/:jobId/boqs/:boqId/cost-lines/:lineId/markup', requireCsrf, requirePermission('engineering.estimate.write'), async (request, response) => {
-    const { jobId, boqId, lineId } = boqLineParamsSchema.parse(request.params);
-    const line = await boqService.saveMarkup(getPrincipal(request), jobId, boqId, lineId, boqMarkupInputSchema.parse(request.body), getRequestId(request));
-    sendData(request, response, { line });
-  });
-
   router.post('/design-jobs/:jobId/boqs/:boqId/submit', requireCsrf, requirePermission('engineering.design.write'), async (request, response) => {
     const { jobId, boqId } = boqParamsSchema.parse(request.params);
     const revision = await boqService.submitQuantities(getPrincipal(request), jobId, boqId, versionInputSchema.parse(request.body).expectedVersion, getRequestId(request));
     sendData(request, response, { revision });
   });
 
-  router.post('/design-jobs/:jobId/boqs/:boqId/submit-costing', requireCsrf, requirePermission('engineering.estimate.write'), async (request, response) => {
+  router.post('/design-jobs/:jobId/boqs/:boqId/design-head-review', requireCsrf, requirePermission('engineering.design.review'), async (request, response) => {
     const { jobId, boqId } = boqParamsSchema.parse(request.params);
-    const revision = await boqService.submitCosting(getPrincipal(request), jobId, boqId, versionInputSchema.parse(request.body).expectedVersion, getRequestId(request));
-    sendData(request, response, { revision });
-  });
-
-  router.post('/design-jobs/:jobId/boqs/:boqId/purchase-review', requireCsrf, requirePermission('engineering.boq.purchase_review'), async (request, response) => {
-    const { jobId, boqId } = boqParamsSchema.parse(request.params);
-    const revision = await boqService.purchaseReview(getPrincipal(request), jobId, boqId, boqReviewSchema.parse(request.body), getRequestId(request));
-    sendData(request, response, { revision });
-  });
-
-  router.post('/design-jobs/:jobId/boqs/:boqId/final-review', requireCsrf, requirePermission('engineering.boq.final_review'), async (request, response) => {
-    const { jobId, boqId } = boqParamsSchema.parse(request.params);
-    const revision = await boqService.finalReview(getPrincipal(request), jobId, boqId, boqReviewSchema.parse(request.body), getRequestId(request));
+    const revision = await boqService.reviewBoq(getPrincipal(request), jobId, boqId, boqReviewSchema.parse(request.body), getRequestId(request));
     sendData(request, response, { revision });
   });
 
   router.post('/design-jobs/:jobId/boqs/:boqId/review', requireCsrf, requirePermission('engineering.design.review'), async (request, response) => {
     const { jobId, boqId } = boqParamsSchema.parse(request.params);
-    const revision = await boqService.legacyReview(getPrincipal(request), jobId, boqId, boqReviewSchema.parse(request.body), getRequestId(request));
+    const revision = await boqService.reviewBoq(getPrincipal(request), jobId, boqId, boqReviewSchema.parse(request.body), getRequestId(request));
     sendData(request, response, { revision });
   });
 

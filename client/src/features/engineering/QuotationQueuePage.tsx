@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { FileText } from "lucide-react";
+import { ChevronDown, FileText } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { getApiErrorMessage } from "@/api/client";
@@ -21,6 +21,19 @@ import { StatusBadge } from "@/components/data-table/StatusBadge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -256,149 +269,238 @@ export function QuotationQueuePage() {
           }
           quickFilters={
             <div className="flex flex-wrap items-center gap-1.5">
-              {(["draft", "issued", "accepted"] as QuotationStatus[]).map(
-                (quick) => (
+              <Button
+                size="sm"
+                variant={!status ? "default" : "outline"}
+                className="h-7 text-xs"
+                onClick={() => update({ status: undefined })}
+              >
+                All
+              </Button>
+              {(
+                [
+                  "draft",
+                  "submitted",
+                  "approved",
+                  "issued",
+                  "accepted",
+                ] as QuotationStatus[]
+              ).map((quick) => (
+                <Button
+                  key={quick}
+                  size="sm"
+                  variant={status === quick ? "default" : "outline"}
+                  className="h-7 text-xs capitalize"
+                  onClick={() =>
+                    update({ status: status === quick ? undefined : quick })
+                  }
+                >
+                  {quick}
+                </Button>
+              ))}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
                   <Button
-                    key={quick}
                     size="sm"
-                    variant={status === quick ? "default" : "outline"}
-                    className="h-7 text-xs capitalize"
+                    variant={
+                      status === "returned" || status === "declined"
+                        ? "default"
+                        : "outline"
+                    }
+                    className="h-7 text-xs"
+                  >
+                    {status === "returned"
+                      ? "Returned"
+                      : status === "declined"
+                        ? "Declined"
+                        : "Returned / Declined"}
+                    <ChevronDown className="ml-1 size-3 opacity-70" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-40">
+                  <DropdownMenuItem
                     onClick={() =>
-                      update({ status: status === quick ? undefined : quick })
+                      update({
+                        status: status === "returned" ? undefined : "returned",
+                      })
                     }
                   >
-                    {quick}
-                  </Button>
-                ),
-              )}
+                    Returned
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() =>
+                      update({
+                        status: status === "declined" ? undefined : "declined",
+                      })
+                    }
+                  >
+                    Declined
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
           }
         >
           <div className="space-y-4">
-            <div className="space-y-2">
-              <Label className="text-xs font-semibold">Quotation status</Label>
-              <Select
-                value={status ?? "all"}
-                onValueChange={(value) => update({ status: value })}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All statuses</SelectItem>
-                  {statuses.map((value) => (
-                    <SelectItem key={value} value={value}>
-                      {value.replaceAll("_", " ")}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label className="text-xs font-semibold">Commercial state</Label>
-              <Select
-                value={commercialState ?? "all"}
-                onValueChange={(value) => update({ commercialState: value })}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All commercial states</SelectItem>
-                  {commercialStates.map((value) => (
-                    <SelectItem key={value} value={value}>
-                      {value.replaceAll("_", " ")}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+            <div className="space-y-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Status &amp; Commercial
+              </p>
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold">Quotation status</Label>
+                <Select
+                  value={status ?? "all"}
+                  onValueChange={(value) => update({ status: value })}
+                >
+                  <SelectTrigger className="h-9 w-full text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All statuses</SelectItem>
+                    {statuses.map((value) => (
+                      <SelectItem key={value} value={value}>
+                        {value.replaceAll("_", " ")}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold">Commercial state</Label>
+                <Select
+                  value={commercialState ?? "all"}
+                  onValueChange={(value) => update({ commercialState: value })}
+                >
+                  <SelectTrigger className="h-9 w-full text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All commercial states</SelectItem>
+                    {commercialStates.map((value) => (
+                      <SelectItem key={value} value={value}>
+                        {value.replaceAll("_", " ")}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
             <Separator />
-            <div className="space-y-2">
-              <Label className="text-xs font-semibold">Market sector</Label>
-              <Select
-                value={sectorId ?? "all"}
-                onValueChange={(value) => update({ sectorId: value })}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All sectors</SelectItem>
-                  {(filterOptions.data?.sectors ?? []).map((sector) => (
-                    <SelectItem key={sector.id} value={sector.id}>
-                      {sector.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label className="text-xs font-semibold">
-                Design engineer / head
-              </Label>
-              <Select
-                value={assigneeUserId ?? "all"}
-                onValueChange={(value) => update({ assigneeUserId: value })}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All assignees</SelectItem>
-                  {(filterOptions.data?.users ?? []).map((member) => (
-                    <SelectItem key={member.id} value={member.id}>
-                      {member.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+            <div className="space-y-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Scope &amp; Team
+              </p>
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold">Market sector</Label>
+                <Select
+                  value={sectorId ?? "all"}
+                  onValueChange={(value) => update({ sectorId: value })}
+                >
+                  <SelectTrigger className="h-9 w-full text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All sectors</SelectItem>
+                    {(filterOptions.data?.sectors ?? []).map((sector) => (
+                      <SelectItem key={sector.id} value={sector.id}>
+                        {sector.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold">
+                  Design engineer / head
+                </Label>
+                <Select
+                  value={assigneeUserId ?? "all"}
+                  onValueChange={(value) => update({ assigneeUserId: value })}
+                >
+                  <SelectTrigger className="h-9 w-full text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All assignees</SelectItem>
+                    {(filterOptions.data?.users ?? []).map((member) => (
+                      <SelectItem key={member.id} value={member.id}>
+                        {member.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
           </div>
         </ListToolbar>
       </div>
 
-      <section className="mt-4 overflow-hidden rounded-xl border bg-card shadow-sm">
-        {query.isError ? (
-          <Alert className="m-4" variant="destructive">
-            <AlertTitle>Quotations unavailable</AlertTitle>
-            <AlertDescription>
-              {getApiErrorMessage(
-                query.error,
-                "Quotations are unavailable or outside your assignment.",
-              )}
-            </AlertDescription>
-          </Alert>
-        ) : (
-          <ServerDataTable
-            columns={columns}
-            rows={query.data?.items ?? []}
-            rowKey={(row) => row.jobId}
-            loading={query.isPending}
-            empty={
-              <div>
-                <FileText className="mx-auto mb-2" />
-                No assigned quotation workspaces in this view.
-              </div>
-            }
-            sort={sort}
-            direction={direction}
-            onSort={(nextSort, nextDirection) =>
-              update({ sort: nextSort, direction: nextDirection })
-            }
-            page={page}
-            pageSize={pageSize}
-            total={query.data?.total ?? 0}
-            onPageChange={(nextPage) => update({ page: nextPage })}
-            onPageSizeChange={(nextSize) =>
-              update({ pageSize: nextSize, page: 1 })
-            }
-            onRowClick={(row) =>
-              navigate(`/engineering/design-jobs/${row.jobId}/quotations`)
-            }
-          />
-        )}
-      </section>
+      <Card className="mt-4 overflow-hidden shadow-xs">
+        <CardHeader className="flex-row items-center justify-between border-b bg-card/60 p-4 pb-3">
+          <div>
+            <CardTitle className="text-sm font-semibold">
+              Assigned Quotations
+            </CardTitle>
+            <CardDescription className="text-xs">
+              {query.data
+                ? `${query.data.total} visible record${query.data.total === 1 ? "" : "s"}`
+                : "Loading quotations…"}
+            </CardDescription>
+          </div>
+          <Badge variant="outline" className="font-mono text-[11px]">
+            Page {page}
+          </Badge>
+        </CardHeader>
+
+        <CardContent className="p-0">
+          {query.isError ? (
+            <Alert className="m-4" variant="destructive">
+              <AlertTitle>Quotations unavailable</AlertTitle>
+              <AlertDescription>
+                {getApiErrorMessage(
+                  query.error,
+                  "Quotations are unavailable or outside your assignment.",
+                )}
+              </AlertDescription>
+            </Alert>
+          ) : (
+            <ServerDataTable
+              columns={columns}
+              rows={query.data?.items ?? []}
+              rowKey={(row) => row.jobId}
+              loading={query.isPending}
+              empty={
+                <div className="grid min-h-48 place-items-center p-6 text-center">
+                  <div>
+                    <FileText className="mx-auto size-6 text-muted-foreground/40" />
+                    <p className="mt-2 text-xs font-semibold text-foreground">
+                      No assigned quotation workspaces in this view
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      Try clearing your active filters or search query.
+                    </p>
+                  </div>
+                </div>
+              }
+              sort={sort}
+              direction={direction}
+              onSort={(nextSort, nextDirection) =>
+                update({ sort: nextSort, direction: nextDirection })
+              }
+              page={page}
+              pageSize={pageSize}
+              total={query.data?.total ?? 0}
+              onPageChange={(nextPage) => update({ page: nextPage })}
+              onPageSizeChange={(nextSize) =>
+                update({ pageSize: nextSize, page: 1 })
+              }
+              onRowClick={(row) =>
+                navigate(`/engineering/design-jobs/${row.jobId}/quotations`)
+              }
+            />
+          )}
+        </CardContent>
+      </Card>
     </main>
   );
 }

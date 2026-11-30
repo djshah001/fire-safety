@@ -229,7 +229,7 @@ describe('P3 quotation revisions and commercial evidence', () => {
     expect(pdf.status).toBe(200);
     expect((pdf.body as Buffer).subarray(0, 5).toString()).toBe('%PDF-');
     expect((pdf.body as Buffer).byteLength).toBeGreaterThan(1_000);
-    expect(issued.body.data.document.templateVersion).toBe('boq-reference-v5-columns');
+    expect(issued.body.data.document.templateVersion).toBe('boq-reference-v6-customer');
 
     const copied = await buyer.agent.post(`/api/v1/engineering/design-jobs/${fixture.jobId}/quotations`)
       .set('Origin', origin).set('X-CSRF-Token', buyer.csrf)

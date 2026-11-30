@@ -78,6 +78,7 @@ export type PendingApprovalItem = {
   id: string;
   entityType:
     | 'design_package'
+    | 'boq_design_head_review'
     | 'boq_purchase_review'
     | 'boq_admin_review'
     | 'quotation_revision'
@@ -716,6 +717,62 @@ export class PlatformRepository {
             amount: null,
             currency: null,
             href: `/engineering/design-jobs/${r.designJobId}`,
+          });
+        }
+      }
+
+      if (this.has(ctx, 'engineering.design.review')) {
+        const boqDhRows = await db
+          .select({
+            id: boqRevisions.id,
+            designJobId: boqRevisions.designJobId,
+            revisionNumber: boqRevisions.revisionNumber,
+            title: boqRevisions.title,
+            createdByUserId: boqRevisions.createdByUserId,
+            submittedByUserId: boqRevisions.submittedByUserId,
+            submittedAt: boqRevisions.submittedAt,
+            createdAt: boqRevisions.createdAt,
+            leadNumber: leads.leadNumber,
+            inquiryName: leads.inquiryName,
+            submitterName: users.name,
+          })
+          .from(boqRevisions)
+          .innerJoin(designJobs, eq(designJobs.id, boqRevisions.designJobId))
+          .innerJoin(leads, eq(leads.id, designJobs.leadId))
+          .leftJoin(users, eq(users.id, boqRevisions.submittedByUserId))
+          .where(
+            and(
+              eq(boqRevisions.companyId, ctx.companyId),
+              eq(boqRevisions.status, 'design_head_review'),
+              ctx.isAdmin ? sql`true` : eq(designJobs.designHeadUserId, ctx.userId),
+            ),
+          )
+          .limit(50);
+
+        for (const r of boqDhRows) {
+          const isSelf =
+            r.createdByUserId === ctx.userId ||
+            r.submittedByUserId === ctx.userId;
+          if (isSelf && !ctx.isAdmin) continue;
+          const subAt = r.submittedAt ?? r.createdAt;
+          items.push({
+            id: r.id,
+            entityType: 'boq_design_head_review',
+            module: 'engineering',
+            documentNumber: `${r.leadNumber} · BOQ Rev ${r.revisionNumber}`,
+            title: r.title,
+            subtitle: `${r.inquiryName} · Design Head Review`,
+            projectOrLeadRef: r.leadNumber,
+            status: 'design_head_review',
+            submittedByUserId: r.submittedByUserId ?? r.createdByUserId,
+            submittedByName: r.submitterName ?? null,
+            submittedAt: subAt.toISOString(),
+            ageBusinessDays: countBusinessDaysBetween(subAt, now),
+            escalationState: getEscState('boq_design_head_review', r.id),
+            requiresAdminOverride: isSelf && ctx.isAdmin,
+            amount: null,
+            currency: null,
+            href: `/engineering/design-jobs/${r.designJobId}/boq`,
           });
         }
       }

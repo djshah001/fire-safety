@@ -3,8 +3,8 @@ import { writeFile } from 'node:fs/promises';
 import ExcelJS from 'exceljs';
 import { AppError, NotFoundError } from '../../core/errors/appError.js';
 import { escapeHtml } from '../../infrastructure/documents/purchaseOrder.template.js';
+import { resolvePrivateDocumentPath } from '../../infrastructure/storage/folderResolver.js';
 import {
-  ensureUploadRoot,
   removePrivateFile,
   resolvePrivateFile,
 } from '../../infrastructure/storage/localFileStorage.js';
@@ -387,10 +387,13 @@ ${messages.join('\n')}
       bytes = Buffer.from(xml, 'utf8');
     }
 
-    await ensureUploadRoot();
-    const storageName = `${randomUUID()}.${ext}`;
+    const { storageName, absolutePath } = await resolvePrivateDocumentPath({
+      entityName: 'Tally_Exports',
+      subfolder: 'finance',
+      generatedFilename: `${randomUUID()}.${ext}`,
+    });
     const checksumSha256 = createHash('sha256').update(bytes).digest('hex');
-    await writeFile(resolvePrivateFile(storageName), bytes);
+    await writeFile(absolutePath, bytes);
 
     try {
       return await this.repo.withTransaction(async (tx) => {

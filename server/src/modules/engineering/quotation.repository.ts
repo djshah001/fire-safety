@@ -5,17 +5,22 @@ import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
   boqLines,
   boqRevisions,
+  brands,
   customers,
   companies,
   designJobs,
+  designPackageRevisions,
   documentCounters,
   estimateCostLines,
+  itemBrandOfferings,
+  itemRateVersions,
   leads,
   leadMembers,
   marketSectors,
   opportunities,
   opportunityMembers,
   outboxJobs,
+  projects,
   quotationCustomerDecisions,
   quotationIssueDocuments,
   quotationLines,
@@ -23,7 +28,12 @@ import {
   quotationRevisionContributors,
   quotationRevisions,
   quotations,
+  rolePermissions,
+  scopedGrants,
+  userRoleAssignments,
+  users,
 } from '../../infrastructure/database/schema/index.js';
+import { lte } from 'drizzle-orm';
 
 export function createQuotationRepository(executor: DatabaseExecutor) {
   return {
@@ -108,6 +118,7 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
         jobTitle: designJobs.title,
         opportunityId: opportunities.id,
         opportunityCommercialState: opportunities.commercialState,
+        siteId: opportunities.siteId,
         leadId: leads.id,
         leadNumber: leads.leadNumber,
         leadStage: leads.stage,
@@ -177,6 +188,7 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
         brandName: estimateCostLines.brandNameSnapshot, manufacturerModel: estimateCostLines.manufacturerModelSnapshot,
         manufacturerSku: estimateCostLines.manufacturerSkuSnapshot,
         isPreferred: estimateCostLines.isPreferredOfferingSnapshot,
+        rateVersionId: estimateCostLines.rateVersionId,
         supplyRate: estimateCostLines.supplyRate, labourRate: estimateCostLines.labourRate,
         miscellaneousRate: estimateCostLines.miscellaneousRate, markupPercent: estimateCostLines.markupPercent,
         markupAmount: estimateCostLines.markupAmount, quotedUnitRate: estimateCostLines.quotedUnitRate,
@@ -184,6 +196,183 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
       }).from(estimateCostLines)
         .where(and(eq(estimateCostLines.companyId, companyId), inArray(estimateCostLines.boqLineId, boqLineIds)))
         .orderBy(desc(estimateCostLines.isPreferredOfferingSnapshot), asc(estimateCostLines.brandNameSnapshot), asc(estimateCostLines.manufacturerModelSnapshot));
+    },
+
+    async listMasterOfferingOptionsForBoqLines(
+      companyId: string,
+      boqLineIds: string[],
+      currency: string,
+      effectiveDate: string,
+    ) {
+      if (boqLineIds.length === 0) return [];
+      const boqLineRows = await executor.select({
+        boqLineId: boqLines.id,
+        itemId: boqLines.itemId,
+      }).from(boqLines).where(and(
+        eq(boqLines.companyId, companyId),
+        inArray(boqLines.id, boqLineIds),
+      ));
+      const itemIds = [...new Set(boqLineRows.map((row) => row.itemId))];
+      if (itemIds.length === 0) return [];
+
+      const offerings = await executor.select({
+        offeringId: itemBrandOfferings.id,
+        itemId: itemBrandOfferings.itemId,
+        brandId: itemBrandOfferings.brandId,
+        brandName: brands.name,
+        manufacturerModel: itemBrandOfferings.manufacturerModel,
+        manufacturerSku: itemBrandOfferings.manufacturerSku,
+        isPreferred: itemBrandOfferings.isPreferred,
+      }).from(itemBrandOfferings)
+        .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
+        .where(and(
+          eq(itemBrandOfferings.companyId, companyId),
+          inArray(itemBrandOfferings.itemId, itemIds),
+          eq(itemBrandOfferings.status, 'active'),
+        ))
+        .orderBy(
+          desc(itemBrandOfferings.isPreferred),
+          asc(brands.name),
+          asc(itemBrandOfferings.manufacturerModel),
+        );
+
+      const offeringIds = offerings.map((o) => o.offeringId);
+      const rateRows = offeringIds.length === 0
+        ? []
+        : await executor.select({
+            id: itemRateVersions.id,
+            offeringId: itemRateVersions.offeringId,
+            supplyRate: itemRateVersions.supplyRate,
+            labourRate: itemRateVersions.labourRate,
+            miscellaneousRate: itemRateVersions.miscellaneousRate,
+            effectiveFrom: itemRateVersions.effectiveFrom,
+            createdAt: itemRateVersions.createdAt,
+          }).from(itemRateVersions)
+            .where(and(
+              eq(itemRateVersions.companyId, companyId),
+              inArray(itemRateVersions.offeringId, offeringIds),
+              eq(itemRateVersions.currency, currency),
+              lte(itemRateVersions.effectiveFrom, effectiveDate),
+            ))
+            .orderBy(desc(itemRateVersions.effectiveFrom), desc(itemRateVersions.createdAt));
+
+      const latestRateByOffering = new Map<string, typeof rateRows[number]>();
+      for (const r of rateRows) {
+        if (!latestRateByOffering.has(r.offeringId)) {
+          latestRateByOffering.set(r.offeringId, r);
+        }
+      }
+
+      const offeringsByItem = new Map<string, typeof offerings>();
+      for (const o of offerings) {
+        const list = offeringsByItem.get(o.itemId) ?? [];
+        list.push(o);
+        offeringsByItem.set(o.itemId, list);
+      }
+
+      const result: Array<{
+        id: string;
+        boqLineId: string;
+        itemId: string;
+        costOptionId: string | null;
+        rateVersionId: string | null;
+        brandId: string | null;
+        brandName: string | null;
+        manufacturerModel: string;
+        manufacturerSku: string | null;
+        isPreferred: boolean;
+        supplyRate: string;
+        labourRate: string;
+        miscellaneousRate: string;
+      }> = [];
+
+      for (const line of boqLineRows) {
+        const itemOfferings = offeringsByItem.get(line.itemId) ?? [];
+        for (const o of itemOfferings) {
+          const rate = latestRateByOffering.get(o.offeringId);
+          result.push({
+            id: o.offeringId,
+            boqLineId: line.boqLineId,
+            itemId: line.itemId,
+            costOptionId: null,
+            rateVersionId: rate?.id ?? null,
+            brandId: o.brandId,
+            brandName: o.brandName,
+            manufacturerModel: o.manufacturerModel,
+            manufacturerSku: o.manufacturerSku,
+            isPreferred: o.isPreferred,
+            supplyRate: rate?.supplyRate ?? '0.0000',
+            labourRate: rate?.labourRate ?? '0.0000',
+            miscellaneousRate: rate?.miscellaneousRate ?? '0.0000',
+          });
+        }
+      }
+      return result;
+    },
+
+    async findRevisionById(companyId: string, revisionId: string) {
+      const [row] = await executor.select({ revision: quotationRevisions, quotation: quotations }).from(quotationRevisions)
+        .innerJoin(quotations, eq(quotations.id, quotationRevisions.quotationId))
+        .where(and(eq(quotationRevisions.companyId, companyId), eq(quotationRevisions.id, revisionId))).limit(1);
+      return row;
+    },
+
+    async hasCustomerApprovedDesignRevision(companyId: string, jobId: string) {
+      const [row] = await executor.select({ id: designPackageRevisions.id }).from(designPackageRevisions).where(and(
+        eq(designPackageRevisions.companyId, companyId),
+        eq(designPackageRevisions.designJobId, jobId),
+        eq(designPackageRevisions.status, 'customer_approved'),
+      )).limit(1);
+      return Boolean(row);
+    },
+
+    async hasStartedProjectForOpportunity(companyId: string, opportunityId: string) {
+      const [row] = await executor.select({ id: projects.id }).from(projects).where(and(
+        eq(projects.companyId, companyId),
+        eq(projects.opportunityId, opportunityId),
+      )).limit(1);
+      return Boolean(row);
+    },
+
+    async listPermittedApproverUserIds(companyId: string) {
+      const [roleUsers, directUsers] = await Promise.all([
+        executor.select({
+          userId: users.id,
+          permissionCode: rolePermissions.permissionCode,
+        }).from(users)
+          .innerJoin(userRoleAssignments, and(eq(userRoleAssignments.userId, users.id), eq(userRoleAssignments.companyId, companyId)))
+          .innerJoin(rolePermissions, eq(rolePermissions.roleId, userRoleAssignments.roleId))
+          .where(and(
+            eq(users.companyId, companyId),
+            eq(users.status, 'active'),
+            inArray(rolePermissions.permissionCode, ['engineering.quotation.approve', 'system.access.all']),
+          )),
+        executor.select({
+          userId: users.id,
+          permissionCode: scopedGrants.permissionCode,
+        }).from(users)
+          .innerJoin(scopedGrants, and(eq(scopedGrants.userId, users.id), eq(scopedGrants.companyId, companyId)))
+          .where(and(
+            eq(users.companyId, companyId),
+            eq(users.status, 'active'),
+            inArray(scopedGrants.permissionCode, ['engineering.quotation.approve', 'system.access.all']),
+          )),
+      ]);
+      const combined = new Map<string, boolean>();
+      for (const row of [...roleUsers, ...directUsers]) {
+        const prev = combined.get(row.userId) ?? false;
+        combined.set(row.userId, prev || row.permissionCode === 'system.access.all');
+      }
+      return [...combined.entries()].map(([userId, isSystemAdmin]) => ({ userId, isSystemAdmin }));
+    },
+
+    listContributorIds(companyId: string, revisionId: string) {
+      return executor.select({ userId: quotationRevisionContributors.userId })
+        .from(quotationRevisionContributors)
+        .where(and(
+          eq(quotationRevisionContributors.companyId, companyId),
+          eq(quotationRevisionContributors.quotationRevisionId, revisionId),
+        ));
     },
 
     async allocateQuotationNumber(companyId: string, now: Date) {

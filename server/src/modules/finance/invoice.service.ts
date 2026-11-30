@@ -6,8 +6,8 @@ import {
   renderCreditNotePdf,
   renderInvoicePdf,
 } from '../../infrastructure/documents/invoice.pdf.js';
+import { resolvePrivateDocumentPath } from '../../infrastructure/storage/folderResolver.js';
 import {
-  ensureUploadRoot,
   removePrivateFile,
   resolvePrivateFile,
 } from '../../infrastructure/storage/localFileStorage.js';
@@ -620,10 +620,13 @@ export class InvoiceService {
       })),
     }, principal.companyId);
 
-    await ensureUploadRoot();
-    const storageName = `${randomUUID()}.pdf`;
+    const { storageName, absolutePath } = await resolvePrivateDocumentPath({
+      entityName: detail.projectTitle || detail.customerLegalName || detail.customerDisplayName,
+      subfolder: 'finance',
+      generatedFilename: `${randomUUID()}.pdf`,
+    });
     const checksumSha256 = createHash('sha256').update(pdfBytes).digest('hex');
-    await writeFile(resolvePrivateFile(storageName), pdfBytes);
+    await writeFile(absolutePath, pdfBytes);
 
     try {
       return await this.repo.withTransaction(async (tx) => {
@@ -828,10 +831,13 @@ export class InvoiceService {
       totalAmount: cn.totalAmount,
     }, principal.companyId);
 
-    await ensureUploadRoot();
-    const storageName = `${randomUUID()}.pdf`;
+    const { storageName, absolutePath } = await resolvePrivateDocumentPath({
+      entityName: invDetail.projectTitle || invDetail.customerLegalName || invDetail.customerDisplayName,
+      subfolder: 'finance',
+      generatedFilename: `${randomUUID()}.pdf`,
+    });
     const checksumSha256 = createHash('sha256').update(pdfBytes).digest('hex');
-    await writeFile(resolvePrivateFile(storageName), pdfBytes);
+    await writeFile(absolutePath, pdfBytes);
 
     try {
       return await this.repo.withTransaction(async (tx) => {

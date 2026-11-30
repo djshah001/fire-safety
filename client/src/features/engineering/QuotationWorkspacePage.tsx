@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
@@ -33,11 +33,13 @@ import {
   Save,
   MessageSquareText,
   RefreshCw,
+  Percent,
 } from "lucide-react";
 
 import { QuotationTermsEditor } from "./QuotationTermsEditor";
 import { getApiErrorMessage } from "@/api/client";
 import {
+  bulkMarkupQuotation,
   calculateQuotationLinePreview,
   createQuotationRevision,
   issueQuotation,
@@ -68,6 +70,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Command,
   CommandEmpty,
@@ -84,6 +87,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -123,6 +132,8 @@ type Modal =
   | "create"
   | "header"
   | "payment"
+  | "bulk-markup"
+  | "bulk-edit-lines"
   | "return"
   | "accepted"
   | "declined";
@@ -306,22 +317,27 @@ function ExpandableText({
               </>
             )}
           </button>
-          <button
-            type="button"
-            onClick={copyToClipboard}
-            title="Copy text"
-            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground opacity-0 group-hover/text:opacity-100 transition-opacity"
-          >
-            {copied ? (
-              <span className="flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
-                <Check className="size-3" /> Copied
-              </span>
-            ) : (
-              <span className="flex items-center gap-0.5">
-                <Copy className="size-3" /> Copy
-              </span>
-            )}
-          </button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={copyToClipboard}
+                aria-label="Copy text"
+                className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground opacity-0 group-hover/text:opacity-100 transition-opacity"
+              >
+                {copied ? (
+                  <span className="flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
+                    <Check className="size-3" /> Copied
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-0.5">
+                    <Copy className="size-3" /> Copy
+                  </span>
+                )}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>Copy text</TooltipContent>
+          </Tooltip>
         </div>
       )}
     </div>
@@ -348,6 +364,15 @@ export function QuotationWorkspacePage() {
     Record<string, Record<string, LineDraftPatch>>
   >({});
   const [pricingSaveError, setPricingSaveError] = useState<string | null>(null);
+  const [readinessOpen, setReadinessOpen] = useState(true);
+  const [selectedLineIds, setSelectedLineIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const [bulkMarkupScope, setBulkMarkupScope] = useState<
+    "selected" | "section" | "all"
+  >("all");
+  const [bulkMarkupSection, setBulkMarkupSection] = useState("__all");
+  const pricingTableRef = useRef<HTMLDivElement | null>(null);
 
   // Customer decision state
   const [evidenceText, setEvidenceText] = useState("");
@@ -443,6 +468,71 @@ export function QuotationWorkspacePage() {
           nonCashPercentage: String(form.get("nonCashPercentage")),
           expectedVersion: revision.rowVersion,
         });
+      }
+
+      if (modal === "bulk-markup") {
+        const revId = revision.id;
+        await bulkMarkupQuotation(revId, {
+          expectedVersion: revision.rowVersion,
+          ...(bulkMarkupScope === "selected"
+            ? { lineIds: [...selectedLineIds] }
+            : bulkMarkupScope === "section" && bulkMarkupSection !== "__all"
+              ? { sectionName: bulkMarkupSection }
+              : {}),
+          markupPercent: String(form.get("markupPercent")).trim(),
+        });
+        setSelectedLineIds(new Set());
+        setLineDrafts((prev) => {
+          if (!prev[revId]) return prev;
+          const next = { ...prev };
+          delete next[revId];
+          return next;
+        });
+        return;
+      }
+
+      if (modal === "bulk-edit-lines") {
+        const revId = revision.id;
+        const supplyRaw = String(form.get("supplyRate") ?? "").trim();
+        const labourRaw = String(form.get("labourRate") ?? "").trim();
+        const miscRaw = String(form.get("miscellaneousRate") ?? "").trim();
+        const markupRaw = String(form.get("markupPercent") ?? "").trim();
+        const notesRaw = String(form.get("notes") ?? "").trim();
+        const updates: QuotationLinePricingUpdate[] = revision.lines
+          .filter((item) => selectedLineIds.has(item.id))
+          .map((item) => ({
+            lineId: item.id,
+            expectedLineVersion: item.rowVersion,
+            ...(supplyRaw ? { supplyRate: supplyRaw } : {}),
+            ...(labourRaw ? { labourRate: labourRaw } : {}),
+            ...(miscRaw ? { miscellaneousRate: miscRaw } : {}),
+            ...(markupRaw ? { markupPercent: markupRaw } : {}),
+            ...(notesRaw ? { notes: notesRaw } : {}),
+          }));
+        if (updates.length === 0) {
+          throw new Error("Select at least one quotation line to update.");
+        }
+        if (
+          !supplyRaw &&
+          !labourRaw &&
+          !miscRaw &&
+          !markupRaw &&
+          !notesRaw
+        ) {
+          throw new Error("Enter at least one rate, markup, or note value.");
+        }
+        await updateQuotationLinesPricing(jobId, revId, {
+          expectedVersion: revision.rowVersion,
+          updates,
+        });
+        setSelectedLineIds(new Set());
+        setLineDrafts((prev) => {
+          if (!prev[revId]) return prev;
+          const next = { ...prev };
+          delete next[revId];
+          return next;
+        });
+        return;
       }
 
       if (modal === "return") {
@@ -615,6 +705,16 @@ export function QuotationWorkspacePage() {
 
     return { updates, invalidCount, projectedGrandTotal };
   }, [activeDraftRevision, lineDrafts]);
+
+  useEffect(() => {
+    if (activeDirtyState.updates.length === 0) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [activeDirtyState.updates.length]);
 
   if (workspace.isPending) {
     return (
@@ -970,6 +1070,10 @@ export function QuotationWorkspacePage() {
                 sectionFilter !== "all" ||
                 brandFilter !== "all" ||
                 selectionFilter !== "all";
+              const allVisibleSelected =
+                isEditableDraft &&
+                filteredLines.length > 0 &&
+                filteredLines.every((item) => selectedLineIds.has(item.id));
 
               return (
                 <Card key={current.id} className="overflow-hidden shadow-xs">
@@ -1175,55 +1279,54 @@ export function QuotationWorkspacePage() {
                             </>
                           )}
 
-                        {current.issueDocument && (
-                          <Button
-                            asChild
-                            variant="outline"
-                            size="sm"
-                            className="h-8 text-xs"
-                          >
-                            <a
-                              href={quotationDocumentUrl(
-                                job.id,
-                                current.id,
-                                current.issueDocument.id,
-                              )}
-                              target="_blank"
-                              rel="noreferrer"
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-8 text-xs"
                             >
-                              <Download className="mr-1 size-3.5" />
-                              PDF Snapshot
-                            </a>
-                          </Button>
-                        )}
-
-                        <Button
-                          asChild
-                          variant="outline"
-                          size="sm"
-                          className="h-8 text-xs"
-                        >
-                          <a
-                            href={quotationPreviewUrl(job.id, current.id)}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            <FileText className="mr-1 size-3.5" />
-                            Preview PDF
-                          </a>
-                        </Button>
-
-                        <Button
-                          asChild
-                          variant="outline"
-                          size="sm"
-                          className="h-8 text-xs"
-                        >
-                          <a href={quotationExcelUrl(job.id, current.id)}>
-                            <FileSpreadsheet className="mr-1 size-3.5" />
-                            Excel
-                          </a>
-                        </Button>
+                              <Download className="mr-1.5 size-3.5" />
+                              Export / Preview
+                              <ChevronDown className="ml-1 size-3.5 opacity-60" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-48">
+                            <DropdownMenuItem asChild>
+                              <a
+                                href={quotationPreviewUrl(job.id, current.id)}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                <FileText className="mr-2 size-3.5" />
+                                Preview PDF
+                              </a>
+                            </DropdownMenuItem>
+                            {current.issueDocument && (
+                              <DropdownMenuItem asChild>
+                                <a
+                                  href={quotationDocumentUrl(
+                                    job.id,
+                                    current.id,
+                                    current.issueDocument.id,
+                                  )}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  <Download className="mr-2 size-3.5" />
+                                  PDF Snapshot
+                                </a>
+                              </DropdownMenuItem>
+                            )}
+                            <DropdownMenuItem asChild>
+                              <a href={quotationExcelUrl(job.id, current.id)}>
+                                <FileSpreadsheet className="mr-2 size-3.5" />
+                                Excel Workbook
+                              </a>
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       </div>
                     </div>
                   </CardHeader>
@@ -1278,6 +1381,179 @@ export function QuotationWorkspacePage() {
                             </Alert>
                           )}
 
+                          {/* Next-Step Readiness Checklist */}
+                          {current.nextStepReadiness && (
+                            <div className="rounded-lg border bg-card/80 shadow-2xs">
+                              <button
+                                type="button"
+                                onClick={() => setReadinessOpen((v) => !v)}
+                                className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left"
+                              >
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <CheckCircle2
+                                    className={cn(
+                                      "size-4 shrink-0",
+                                      current.nextStepReadiness.isReady
+                                        ? "text-emerald-600 dark:text-emerald-400"
+                                        : "text-amber-600 dark:text-amber-400",
+                                    )}
+                                  />
+                                  <span className="text-xs font-semibold text-foreground">
+                                    Next Step:{" "}
+                                    {current.nextStepReadiness.nextStageLabel}
+                                  </span>
+                                  <Badge
+                                    variant={
+                                      current.nextStepReadiness.isReady
+                                        ? "secondary"
+                                        : "outline"
+                                    }
+                                    className={cn(
+                                      "text-[10px] font-mono tabular-nums",
+                                      current.nextStepReadiness.isReady
+                                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                        : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+                                    )}
+                                  >
+                                    {current.nextStepReadiness.completedCount} of{" "}
+                                    {current.nextStepReadiness.totalCount} ready
+                                  </Badge>
+                                  {(current.overriddenLineCount ?? 0) > 0 && (
+                                    <Badge
+                                      variant="outline"
+                                      className="border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
+                                    >
+                                      {current.overriddenLineCount} rate
+                                      override(s)
+                                    </Badge>
+                                  )}
+                                </div>
+                                <ChevronDown
+                                  className={cn(
+                                    "size-4 text-muted-foreground transition-transform duration-200",
+                                    !readinessOpen && "-rotate-90",
+                                  )}
+                                />
+                              </button>
+                              {readinessOpen && (
+                                <div className="divide-y border-t px-4 py-1.5">
+                                  {current.nextStepReadiness.items.map(
+                                    (rItem) => (
+                                      <div
+                                        key={rItem.key}
+                                        className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
+                                      >
+                                        <div className="flex items-start gap-2 min-w-0 flex-1">
+                                          {rItem.status === "complete" ? (
+                                            <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                                          ) : (
+                                            <AlertCircle
+                                              className={cn(
+                                                "mt-0.5 size-3.5 shrink-0",
+                                                rItem.status === "warning"
+                                                  ? "text-amber-600 dark:text-amber-400"
+                                                  : "text-destructive",
+                                              )}
+                                            />
+                                          )}
+                                          <div className="min-w-0">
+                                            <p className="font-medium text-foreground">
+                                              {rItem.label}
+                                            </p>
+                                            <p className="text-[11px] text-muted-foreground">
+                                              {rItem.detail}
+                                            </p>
+                                          </div>
+                                        </div>
+                                        {rItem.status !== "complete" && (
+                                          <>
+                                            {rItem.actionTarget ===
+                                            "project_start" ? (
+                                              <Button
+                                                asChild
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-7 text-[11px]"
+                                              >
+                                                <Link
+                                                  to={`/engineering/design-jobs/${job.id}`}
+                                                >
+                                                  Open Design Job
+                                                </Link>
+                                              </Button>
+                                            ) : (
+                                              <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-7 text-[11px]"
+                                                onClick={() => {
+                                                  if (
+                                                    rItem.actionTarget ===
+                                                    "lines"
+                                                  ) {
+                                                    pricingTableRef.current?.scrollIntoView(
+                                                      {
+                                                        behavior: "smooth",
+                                                        block: "start",
+                                                      },
+                                                    );
+                                                  } else if (
+                                                    rItem.actionTarget ===
+                                                    "document_details"
+                                                  ) {
+                                                    openModal(
+                                                      "document",
+                                                      current,
+                                                    );
+                                                  } else if (
+                                                    rItem.actionTarget ===
+                                                    "terms"
+                                                  ) {
+                                                    openModal(
+                                                      "header",
+                                                      current,
+                                                    );
+                                                  } else if (
+                                                    rItem.actionTarget ===
+                                                    "payment_plan"
+                                                  ) {
+                                                    openModal(
+                                                      "payment",
+                                                      current,
+                                                    );
+                                                  } else if (
+                                                    rItem.actionTarget ===
+                                                    "issue"
+                                                  ) {
+                                                    action.mutate({
+                                                      revision: current,
+                                                      type: "issue",
+                                                    });
+                                                  } else if (
+                                                    rItem.actionTarget ===
+                                                    "customer_decision"
+                                                  ) {
+                                                    openModal(
+                                                      "accepted",
+                                                      current,
+                                                    );
+                                                  }
+                                                }}
+                                              >
+                                                Fix now
+                                              </Button>
+                                            )}
+                                          </>
+                                        )}
+                                      </div>
+                                    ),
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                           {/* Commercial Metrics Strip */}
                           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                             <MetricCard
@@ -1324,7 +1600,7 @@ export function QuotationWorkspacePage() {
                           </div>
 
                           {/* 11-Column In-Place Commercial Pricing Table */}
-                          <div className="space-y-2.5">
+                          <div ref={pricingTableRef} className="space-y-2.5 scroll-mt-16">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div>
                                 <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
@@ -1337,7 +1613,30 @@ export function QuotationWorkspacePage() {
                                     : "Internal Supply, Labour, Markup, and Misc breakdown shown here; customer PDFs show all-inclusive Unit Rate only."}
                                 </p>
                               </div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                {isEditableDraft && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 text-xs"
+                                    disabled={hasPendingEdits}
+                                    onClick={() => {
+                                      setBulkMarkupScope(
+                                        selectedLineIds.size > 0
+                                          ? "selected"
+                                          : "all",
+                                      );
+                                      setBulkMarkupSection(
+                                        sections[0] ?? "__all",
+                                      );
+                                      openModal("bulk-markup", current);
+                                    }}
+                                  >
+                                    <Percent className="mr-1 size-3" />
+                                    Apply Bulk Markup %
+                                  </Button>
+                                )}
                                 {isEditableDraft && hasPendingEdits && (
                                   <Badge className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px]">
                                     Unsaved edits
@@ -1457,6 +1756,27 @@ export function QuotationWorkspacePage() {
                               <Table>
                                 <TableHeader className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur-xs">
                                   <TableRow className="hover:bg-transparent">
+                                    {isEditableDraft && (
+                                      <TableHead className="w-10 px-2 py-2 text-center">
+                                        <Checkbox
+                                          aria-label="Select all visible quotation lines"
+                                          checked={allVisibleSelected}
+                                          onCheckedChange={(checked) => {
+                                            setSelectedLineIds((prev) => {
+                                              const next = new Set(prev);
+                                              for (const line of filteredLines) {
+                                                if (checked === true) {
+                                                  next.add(line.id);
+                                                } else {
+                                                  next.delete(line.id);
+                                                }
+                                              }
+                                              return next;
+                                            });
+                                          }}
+                                        />
+                                      </TableHead>
+                                    )}
                                     <TableHead className="w-10 px-2.5 py-2 text-center text-xs font-semibold">
                                       #
                                     </TableHead>
@@ -1499,7 +1819,7 @@ export function QuotationWorkspacePage() {
                                   {filteredLines.length === 0 ? (
                                     <TableRow>
                                       <TableCell
-                                        colSpan={isEditableDraft ? 11 : 10}
+                                        colSpan={isEditableDraft ? 12 : 10}
                                         className="h-24 text-center text-xs text-muted-foreground"
                                       >
                                         No quotation lines match the current
@@ -1587,17 +1907,103 @@ export function QuotationWorkspacePage() {
                                               ? "bg-amber-500/[0.06]"
                                               : !isConfigured
                                                 ? "bg-destructive/[0.03]"
-                                                : "hover:bg-muted/40",
+                                                : selectedLineIds.has(item.id)
+                                                  ? "bg-primary/[0.04]"
+                                                  : "hover:bg-muted/40",
                                           )}
                                         >
+                                          {isEditableDraft && (
+                                            <TableCell className="px-2 py-2.5 text-center">
+                                              <Checkbox
+                                                aria-label={`Select quotation line ${item.lineNumber}`}
+                                                checked={selectedLineIds.has(
+                                                  item.id,
+                                                )}
+                                                onCheckedChange={(checked) => {
+                                                  setSelectedLineIds((prev) => {
+                                                    const next = new Set(prev);
+                                                    if (checked === true) {
+                                                      next.add(item.id);
+                                                    } else {
+                                                      next.delete(item.id);
+                                                    }
+                                                    return next;
+                                                  });
+                                                }}
+                                              />
+                                            </TableCell>
+                                          )}
                                           <TableCell className="px-2.5 py-2.5 text-center font-mono text-xs text-muted-foreground">
                                             {item.lineNumber}
                                           </TableCell>
 
                                           <TableCell className="max-w-[300px] px-3 py-2.5">
-                                            <p className="text-xs font-semibold text-foreground">
-                                              {item.itemName}
-                                            </p>
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <p className="text-xs font-semibold text-foreground">
+                                                {item.itemName}
+                                              </p>
+                                              {(() => {
+                                                const refSupply =
+                                                  selectedOption?.supplyRate ??
+                                                  item.defaultSupplyRate ??
+                                                  item.supplyRate;
+                                                const refLabour =
+                                                  selectedOption?.labourRate ??
+                                                  item.defaultLabourRate ??
+                                                  item.labourRate;
+                                                const refMisc =
+                                                  selectedOption?.miscellaneousRate ??
+                                                  item.defaultMiscRate ??
+                                                  item.miscellaneousRate;
+                                                const overriddenNow =
+                                                  !sameDecimal(
+                                                    effective.supplyRate,
+                                                    refSupply,
+                                                  ) ||
+                                                  !sameDecimal(
+                                                    effective.labourRate,
+                                                    refLabour,
+                                                  ) ||
+                                                  !sameDecimal(
+                                                    effective.miscellaneousRate,
+                                                    refMisc,
+                                                  ) ||
+                                                  Boolean(
+                                                    !patch &&
+                                                      item.isRateOverridden,
+                                                  );
+                                                if (!overriddenNow) return null;
+                                                return (
+                                                  <Tooltip>
+                                                    <TooltipTrigger asChild>
+                                                      <Badge
+                                                        variant="outline"
+                                                        className="h-4 border-amber-500/40 bg-amber-500/10 px-1.5 py-0 text-[9px] font-medium text-amber-700 dark:text-amber-300"
+                                                      >
+                                                        Edited
+                                                      </Badge>
+                                                    </TooltipTrigger>
+                                                    <TooltipContent className="text-xs">
+                                                      Master default: Supply{" "}
+                                                      {money(
+                                                        current.currency,
+                                                        refSupply,
+                                                      )}{" "}
+                                                      · Labour{" "}
+                                                      {money(
+                                                        current.currency,
+                                                        refLabour,
+                                                      )}{" "}
+                                                      · Misc{" "}
+                                                      {money(
+                                                        current.currency,
+                                                        refMisc,
+                                                      )}
+                                                    </TooltipContent>
+                                                  </Tooltip>
+                                                );
+                                              })()}
+                                            </div>
                                             <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
                                               <span>{item.section}</span>
                                               <span>•</span>
@@ -2190,6 +2596,107 @@ export function QuotationWorkspacePage() {
               </div>
             </motion.div>
           )}
+
+          {activeDraftRevision &&
+            capabilities.canWrite &&
+            selectedLineIds.size > 0 &&
+            activeDirtyState.updates.length === 0 && (
+              <motion.div
+                {...FLOATING_BAR}
+                className="fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-border/80 bg-background/95 px-4 py-2.5 shadow-2xl backdrop-blur-md"
+              >
+                <Badge
+                  variant="secondary"
+                  className="font-mono text-xs font-semibold"
+                >
+                  {selectedLineIds.size} line(s) selected
+                </Badge>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs"
+                  onClick={() => {
+                    setBulkMarkupScope("selected");
+                    openModal("bulk-markup", activeDraftRevision);
+                  }}
+                >
+                  <Percent className="mr-1.5 size-3.5" />
+                  Apply Bulk Markup %
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs"
+                  onClick={() => openModal("bulk-edit-lines", activeDraftRevision)}
+                >
+                  <Pencil className="mr-1.5 size-3.5" />
+                  Bulk Edit Rates / Notes
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs"
+                  disabled={saveLinesPricing.isPending}
+                  onClick={() => {
+                    const updates: QuotationLinePricingUpdate[] =
+                      activeDraftRevision.lines
+                        .filter((item) => selectedLineIds.has(item.id))
+                        .map((item) => {
+                          const opt = item.offeringId
+                            ? item.offeringOptions.find(
+                                (o) => o.id === item.offeringId,
+                              )
+                            : undefined;
+                          const defSupply =
+                            opt?.supplyRate ??
+                            item.defaultSupplyRate ??
+                            item.supplyRate;
+                          const defLabour =
+                            opt?.labourRate ??
+                            item.defaultLabourRate ??
+                            item.labourRate;
+                          const defMisc =
+                            opt?.miscellaneousRate ??
+                            item.defaultMiscRate ??
+                            item.miscellaneousRate;
+                          return {
+                            lineId: item.id,
+                            expectedLineVersion: item.rowVersion,
+                            supplyRate: trimDecimalInput(defSupply),
+                            labourRate: trimDecimalInput(defLabour),
+                            miscellaneousRate: trimDecimalInput(defMisc),
+                          };
+                        });
+                    if (updates.length === 0) return;
+                    saveLinesPricing.mutate(
+                      {
+                        revisionId: activeDraftRevision.id,
+                        expectedVersion: activeDraftRevision.rowVersion,
+                        updates,
+                      },
+                      {
+                        onSuccess: () => setSelectedLineIds(new Set()),
+                      },
+                    );
+                  }}
+                >
+                  <RotateCcw className="mr-1.5 size-3.5" />
+                  Reset to Master Defaults
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 text-xs"
+                  onClick={() => setSelectedLineIds(new Set())}
+                >
+                  Clear
+                </Button>
+              </motion.div>
+            )}
         </AnimatePresence>
 
         {/* Modal Controller */}
@@ -2203,6 +2710,11 @@ export function QuotationWorkspacePage() {
           setBoqRevisionId={setBoqRevisionId}
           sourceRevisionId={sourceRevisionId}
           setSourceRevisionId={setSourceRevisionId}
+          selectedCount={selectedLineIds.size}
+          bulkMarkupScope={bulkMarkupScope}
+          setBulkMarkupScope={setBulkMarkupScope}
+          bulkMarkupSection={bulkMarkupSection}
+          setBulkMarkupSection={setBulkMarkupSection}
           evidenceText={evidenceText}
           setEvidenceText={setEvidenceText}
           notesText={notesText}
@@ -2490,6 +3002,11 @@ function QuotationDialog({
   setBoqRevisionId,
   sourceRevisionId,
   setSourceRevisionId,
+  selectedCount,
+  bulkMarkupScope,
+  setBulkMarkupScope,
+  bulkMarkupSection,
+  setBulkMarkupSection,
   evidenceText,
   setEvidenceText,
   notesText,
@@ -2510,6 +3027,11 @@ function QuotationDialog({
   setBoqRevisionId: (value: string) => void;
   sourceRevisionId: string;
   setSourceRevisionId: (value: string) => void;
+  selectedCount: number;
+  bulkMarkupScope: "selected" | "section" | "all";
+  setBulkMarkupScope: (value: "selected" | "section" | "all") => void;
+  bulkMarkupSection: string;
+  setBulkMarkupSection: (value: string) => void;
   evidenceText: string;
   setEvidenceText: (v: string) => void;
   notesText: string;
@@ -2521,6 +3043,10 @@ function QuotationDialog({
   onClose: () => void;
   onSubmit: (form: FormData) => void;
 }) {
+  const revisionSections = [
+    ...new Set((revision?.lines ?? []).map((l) => l.section)),
+  ].sort();
+
   const title =
     modal === "document"
       ? "Edit Quotation Document Details"
@@ -2530,9 +3056,13 @@ function QuotationDialog({
           ? "Edit Commercial Terms & Totals"
           : modal === "payment"
             ? "Configure Payment Plan Breakdown"
-            : modal === "return"
-              ? "Return Quotation for Revision"
-              : `Record Customer ${modal === "accepted" ? "Acceptance" : "Rejection"}`;
+            : modal === "bulk-markup"
+              ? "Apply Bulk Markup %"
+              : modal === "bulk-edit-lines"
+                ? `Bulk Edit Commercial Lines (${selectedCount})`
+                : modal === "return"
+                  ? "Return Quotation for Revision"
+                  : `Record Customer ${modal === "accepted" ? "Acceptance" : "Rejection"}`;
 
   return (
     <Dialog
@@ -2549,13 +3079,17 @@ function QuotationDialog({
               ? "All approved technical lines from the chosen BOQ will be snapshotted into this revision."
               : modal === "payment"
                 ? "Cash and non-cash percentages must total exactly 100%. This is an internal forecast, not a receipt."
-                : modal === "header"
-                  ? "Taxes and adjustments recalculate billable amounts using authoritative intermediate decimals."
-                  : modal === "return"
-                    ? "The submitted revision remains immutable; corrective work creates a fresh numbered revision."
-                    : modal === "document"
-                      ? "Preserve configurable sender and customer letterhead details for generated PDFs."
-                      : "Identify traceable proof of the customer's decision (3–1,000 characters required)."}
+                : modal === "bulk-markup"
+                  ? "Apply a percentage markup across selected lines, a section, or all quotation lines while keeping master defaults intact."
+                  : modal === "bulk-edit-lines"
+                    ? "Fill only the fields you want to overwrite across all selected lines; blank fields stay unchanged."
+                    : modal === "header"
+                      ? "Taxes and adjustments recalculate billable amounts using authoritative intermediate decimals."
+                      : modal === "return"
+                        ? "The submitted revision remains immutable; corrective work creates a fresh numbered revision."
+                        : modal === "document"
+                          ? "Preserve configurable sender and customer letterhead details for generated PDFs."
+                          : "Identify traceable proof of the customer's decision (3–1,000 characters required)."}
           </DialogDescription>
         </DialogHeader>
 
@@ -2567,6 +3101,120 @@ function QuotationDialog({
           }}
         >
           <div className="flex-1 space-y-4 overflow-y-auto p-5">
+            {modal === "bulk-markup" && revision && (
+              <>
+                <SelectField
+                  label="Apply Markup To"
+                  value={bulkMarkupScope}
+                  onValueChange={(v) =>
+                    setBulkMarkupScope(v as "selected" | "section" | "all")
+                  }
+                  items={[
+                    ...(selectedCount > 0
+                      ? [
+                          {
+                            value: "selected",
+                            label: `Selected lines (${selectedCount})`,
+                          },
+                        ]
+                      : []),
+                    {
+                      value: "all",
+                      label: `All quotation lines (${revision.lines.length})`,
+                    },
+                    ...(revisionSections.length > 0
+                      ? [{ value: "section", label: "Specific section" }]
+                      : []),
+                  ]}
+                />
+                {bulkMarkupScope === "section" && (
+                  <SelectField
+                    label="Target Section"
+                    value={
+                      revisionSections.includes(bulkMarkupSection)
+                        ? bulkMarkupSection
+                        : (revisionSections[0] ?? "__all")
+                    }
+                    onValueChange={setBulkMarkupSection}
+                    items={revisionSections.map((sec) => ({
+                      value: sec,
+                      label: `Section: ${sec}`,
+                    }))}
+                  />
+                )}
+                <Field
+                  label="Markup Percentage (%)"
+                  name="markupPercent"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  max="1000"
+                  step="0.0001"
+                  required
+                  placeholder="e.g. 18.00"
+                />
+              </>
+            )}
+
+            {modal === "bulk-edit-lines" && revision && (
+              <>
+                <Alert>
+                  <AlertTitle className="text-xs font-semibold">
+                    Updating {selectedCount} selected quotation line(s)
+                  </AlertTitle>
+                  <AlertDescription className="text-xs">
+                    Master Data rates are never modified; line overrides are
+                    flagged for reviewer visibility.
+                  </AlertDescription>
+                </Alert>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field
+                    label="Supply Rate (optional)"
+                    name="supplyRate"
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.0001"
+                    placeholder="Leave blank to keep existing"
+                  />
+                  <Field
+                    label="Labour Rate (optional)"
+                    name="labourRate"
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.0001"
+                    placeholder="Leave blank to keep existing"
+                  />
+                  <Field
+                    label="Miscellaneous Rate (optional)"
+                    name="miscellaneousRate"
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.0001"
+                    placeholder="Leave blank to keep existing"
+                  />
+                  <Field
+                    label="Markup % (optional)"
+                    name="markupPercent"
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    max="1000"
+                    step="0.0001"
+                    placeholder="Leave blank to keep existing"
+                  />
+                </div>
+                <TextField
+                  label="Commercial Line Note (optional)"
+                  name="notes"
+                  maxLength={1000}
+                  placeholder="Leave blank to keep each line's current note…"
+                />
+              </>
+            )}
+
             {/* Modal: Document Details */}
             {modal === "document" && revision && (
               <>

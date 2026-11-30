@@ -1,5 +1,12 @@
 # Fire Safety — Product Requirements Document
 
+## Technical-Only BOQ, Editable-Default Quotation, Hierarchical Document Folders & Mobile App Bar — 2026-11-29
+
+- **Technical-Only BOQ & Design Head Approval**: Engineers prepare and reorder BOQ scope/quantities with zero pricing exposure (`draft` -> `design_head_review` -> `approved` or `returned`), eliminating BOQ costing/purchase/admin review gates (`0039_bent_king_cobra.sql`).
+- **Master-Default Auto-Fetch, Rate Override Flagging & Quotation Readiness**: Creating a Quotation automatically loads active master `item_brand_offerings` and effective `item_rate_versions` (`default_supply_rate`, `default_labour_rate`, `default_misc_rate`). Draft supply/labour/misc edits and brand switching recalculate cleanly (`is_rate_overridden`, `PATCH /quotations/:id/bulk-markup`) without altering Master Data, accompanied by a collapsible `nextStepReadiness` checklist with direct fix actions.
+- **Hierarchical Document Folders & Explorer**: Attachments and rendered PDFs across CRM, Engineering, Procurement, Store, Execution, Quality, Finance, and AMC store into `<entity_slug>/<subfolder>/<uuid>.<ext>` and surface through permission-scoped **Documents** tabs (`DocumentFolderBrowser`) on Project and Customer workspaces.
+- **Mobile App Bar**: Single-row sticky top bar (`h-14`) with a dedicated 40px drawer trigger, truncated responsive title, icon-only mobile Search button (`⌘K`), and compact avatar menu housing theme switching with zero horizontal overflow (`375px+`).
+
 ## Platform Finalization — 2026-11-29
 
 - **Scoped Global Search (`Cmd+K`) & Unified Approvals Inbox (`/approvals`)**: Authorized staff search across leads, customers, sites, design jobs, projects, vendors, purchase orders, delivery challans, invoices, and AMC contracts within their role scope and field-level redaction rules (`invoices` and commercial PO/AMC amounts omitted when lacking corresponding read grants). Eligible approvals across Engineering, Procurement, Execution, Finance, and AMC appear in one queue enforcing non-admin self-approval exclusions, business-day aging, and 1-day/2-day supervisor escalation alerts.

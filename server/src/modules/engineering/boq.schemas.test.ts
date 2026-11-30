@@ -38,14 +38,18 @@ describe('BOQ and estimate validation', () => {
     expect(() => boqReviewSchema.parse({ decision: 'returned', expectedVersion: 1 })).toThrow();
   });
 
-  it('requires independent BOQ workflow assignees', () => {
+  it('accepts technical-only BOQ templates without legacy costing or purchase approver chains', () => {
+    const parsed = boqTemplateInputSchema.parse({
+      sectorId: id,
+      name: 'Industrial technical template',
+      items: [{ itemId: id, section: 'Detection' }],
+    });
+    expect(parsed.name).toBe('Industrial technical template');
+    expect(parsed.items).toHaveLength(1);
     expect(() => boqTemplateInputSchema.parse({
       sectorId: id,
-      name: 'Industrial template',
-      costingUserId: id,
-      purchaseHeadUserId: id,
-      adminApproverUserId: id2,
-      items: [{ itemId: id, section: 'Detection' }],
+      name: 'Empty template',
+      items: [],
     })).toThrow();
   });
 

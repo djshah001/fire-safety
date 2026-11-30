@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { Decimal } from 'decimal.js';
 import { AppError, ConflictError, NotFoundError } from '../../core/errors/appError.js';
-import { resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
+import { relocateUploadedFileIfPresent } from '../../infrastructure/storage/folderResolver.js';
+import { removePrivateFile, resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { FinanceRepository } from './finance.repository.js';
 import {
@@ -89,8 +90,15 @@ export class ReceiptService {
 
     const amount = new Decimal(parsed.amount).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
     const paymentBucket = parsed.paymentMethod === 'cash' ? 'cash' : 'non_cash';
+    const proofStorageName = proof?.storageName
+      ? await relocateUploadedFileIfPresent(proof.storageName, {
+          entityName: projectCtx.projectTitle || projectCtx.customerDisplayName || 'Finance',
+          subfolder: 'finance',
+        })
+      : null;
 
-    return this.repo.withTransaction(async (tx) => {
+    try {
+      return await this.repo.withTransaction(async (tx) => {
       const receiptNumber = await this.repo.allocateDocumentNumber(
         principal.companyId,
         'CUSTOMER_RECEIPT',
@@ -112,7 +120,7 @@ export class ReceiptService {
           allocatedAmount: '0.00',
           unallocatedAmount: amount.toFixed(2),
           referenceNumber: parsed.referenceNumber ?? null,
-          evidenceStorageName: proof?.storageName ?? null,
+          evidenceStorageName: proofStorageName,
           evidenceChecksumSha256: proof?.checksumSha256 ?? null,
           evidenceMimeType: proof?.mimeType ?? null,
           evidenceOriginalName: proof?.originalName ?? null,
@@ -146,7 +154,11 @@ export class ReceiptService {
         evidenceStorageName: undefined,
         hasEvidence: Boolean(created.evidenceStorageName),
       };
-    });
+      });
+    } catch (error) {
+      if (proofStorageName) await removePrivateFile(proofStorageName).catch(() => {});
+      throw error;
+    }
   }
 
   async verifyReceipt(

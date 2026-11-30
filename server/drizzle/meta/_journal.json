@@ -274,6 +274,27 @@
       "when": 1795954491920,
       "tag": "0038_special_praxagora",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1795964803955,
+      "tag": "0039_bent_king_cobra",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796010732612,
+      "tag": "0040_wide_sharon_ventura",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796015390362,
+      "tag": "0041_mean_wong",
+      "breakpoints": true
     }
   ]
 }

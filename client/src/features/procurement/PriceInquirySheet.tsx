@@ -56,6 +56,12 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import {
+  COLLAPSIBLE_PANEL,
+  STAGGER_CONTAINER,
+  STAGGER_ITEM,
+  TRANSITION_FAST,
+} from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import {
   masterLookupsQuery,
@@ -150,8 +156,14 @@ export function PriceInquirySheet({
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
   // Queries
-  const itemsQuery = useQuery(masterLookupsQuery("items"));
-  const vendorsQuery = useQuery(vendorLookupsQuery());
+  const itemsQuery = useQuery({
+    ...masterLookupsQuery("items"),
+    enabled: open,
+  });
+  const vendorsQuery = useQuery({
+    ...vendorLookupsQuery(),
+    enabled: open && step === "invite",
+  });
 
   // Mutations
   const createMutation = useCreatePriceInquiry();
@@ -351,28 +363,13 @@ export function PriceInquirySheet({
     window.open(href, "_blank", "noopener,noreferrer");
   }
 
-  // Framer motion variants for staggered vendor list
-  const containerVariants = {
-    hidden: { opacity: 0 },
-    show: {
-      opacity: 1,
-      transition: {
-        staggerChildren: 0.08,
-      },
-    },
-  };
-
-  const cardVariants = {
-    hidden: { opacity: 0, y: 12 },
-    show: { opacity: 1, y: 0, transition: { duration: 0.25 } },
-  };
-
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="w-full sm:max-w-5xl sm:max-h-none h-full flex flex-col p-0 gap-0 border-l bg-background shadow-2xl"
+        className="flex h-full w-full flex-col gap-0 border-l bg-background p-0 shadow-2xl sm:max-h-none sm:max-w-5xl"
       >
+        <TooltipProvider delayDuration={150}>
         {/* Pinned Header */}
         <SheetHeader className="px-6 py-4 border-b bg-card shrink-0 pr-14">
           <div className="flex items-center justify-between">
@@ -400,13 +397,22 @@ export function PriceInquirySheet({
         </SheetHeader>
 
         {/* Scrollable Form Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
-          {step === "create" ? (
-            <form
-              id="price-inquiry-form"
-              onSubmit={form.handleSubmit(onSubmit)}
-              className="space-y-6"
-            >
+        <div className="flex-1 overflow-y-auto px-6 py-5">
+          <AnimatePresence mode="wait" initial={false}>
+            {step === "create" ? (
+              <motion.div
+                key="create"
+                initial={{ opacity: 0, x: 12 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -12 }}
+                transition={TRANSITION_FAST}
+                className="space-y-6"
+              >
+                <form
+                  id="price-inquiry-form"
+                  onSubmit={form.handleSubmit(onSubmit)}
+                  className="space-y-6"
+                >
               {/* Inquiry Basic Details */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="md:col-span-2 space-y-1.5">
@@ -599,10 +605,7 @@ export function PriceInquirySheet({
                         return (
                           <motion.div
                             key={field.id}
-                            initial={{ opacity: 0, height: 0, y: -8 }}
-                            animate={{ opacity: 1, height: "auto", y: 0 }}
-                            exit={{ opacity: 0, height: 0, y: -8 }}
-                            transition={{ duration: 0.2, ease: "easeInOut" }}
+                            {...COLLAPSIBLE_PANEL}
                             className="overflow-hidden"
                           >
                             <div className="rounded-lg border bg-card/70 p-3.5 space-y-2.5 transition-all hover:border-primary/40 focus-within:border-primary/50 shadow-2xs">
@@ -675,27 +678,25 @@ export function PriceInquirySheet({
                                   )}
                                 </div>
 
-                                <div className="pt-6 shrink-0">
-                                  <TooltipProvider>
-                                    <Tooltip>
-                                      <TooltipTrigger asChild>
-                                        <Button
-                                          type="button"
-                                          variant="ghost"
-                                          size="icon"
-                                          className="h-9 w-9 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
-                                          onClick={() => remove(index)}
-                                          disabled={fields.length <= 1}
-                                          aria-label="Remove item"
-                                        >
-                                          <Trash2 className="h-4 w-4" />
-                                        </Button>
-                                      </TooltipTrigger>
-                                      <TooltipContent>
-                                        Remove item
-                                      </TooltipContent>
-                                    </Tooltip>
-                                  </TooltipProvider>
+                                <div className="shrink-0 pt-6">
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon"
+                                        className="h-9 w-9 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                        onClick={() => remove(index)}
+                                        disabled={fields.length <= 1}
+                                        aria-label="Remove item"
+                                      >
+                                        <Trash2 className="size-4" />
+                                      </Button>
+                                    </TooltipTrigger>
+                                    <TooltipContent>
+                                      Remove item
+                                    </TooltipContent>
+                                  </Tooltip>
                                 </div>
                               </div>
 
@@ -728,9 +729,17 @@ export function PriceInquirySheet({
                 )}
               </div>
             </form>
+            </motion.div>
           ) : (
             /* Step 2: Invite Vendors */
-            <div className="space-y-6">
+            <motion.div
+              key="invite"
+              initial={{ opacity: 0, x: 12 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -12 }}
+              transition={TRANSITION_FAST}
+              className="space-y-6"
+            >
               {/* Summary card */}
               {createdInquiry && (
                 <div className="rounded-xl bg-primary/5 border border-primary/20 p-4 space-y-1.5">
@@ -895,17 +904,17 @@ export function PriceInquirySheet({
                   </div>
 
                   <motion.div
-                    variants={containerVariants}
+                    variants={STAGGER_CONTAINER}
                     initial="hidden"
                     animate="show"
-                    className="space-y-2 max-h-72 overflow-y-auto pr-1"
+                    className="max-h-72 space-y-2 overflow-y-auto pr-1"
                   >
                     {invitations.map(
                       ({ invitation, vendorName, submissionUrl }) => (
                         <motion.div
                           key={invitation.id}
-                          variants={cardVariants}
-                          className="flex flex-col sm:flex-row sm:items-center justify-between rounded-lg border p-3 text-sm gap-2 bg-card hover:bg-muted/10 transition-colors"
+                          variants={STAGGER_ITEM}
+                          className="flex flex-col justify-between gap-2 rounded-lg border bg-card p-3 text-sm transition-colors hover:bg-muted/10 sm:flex-row sm:items-center"
                         >
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex items-center gap-2">
@@ -947,107 +956,99 @@ export function PriceInquirySheet({
                           </div>
 
                           {/* Accessible Action Buttons wrapped with Tooltips */}
-                          <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
-                            <TooltipProvider>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() =>
-                                      copyLink(submissionUrl, invitation.token)
-                                    }
-                                    className="h-8 text-xs px-2.5"
-                                  >
-                                    {copiedToken === invitation.token ? (
-                                      <>
-                                        <CheckCircle2 className="h-3.5 w-3.5 mr-1 text-emerald-600" />{" "}
-                                        Copied
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="h-3.5 w-3.5 mr-1" />{" "}
-                                        Copy Link
-                                      </>
-                                    )}
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>
-                                  Copy self-submission link to clipboard
-                                </TooltipContent>
-                              </Tooltip>
-                            </TooltipProvider>
+                          <div className="flex shrink-0 items-center gap-1.5 self-end sm:self-center">
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() =>
+                                    copyLink(submissionUrl, invitation.token)
+                                  }
+                                  className="h-8 px-2.5 text-xs"
+                                >
+                                  {copiedToken === invitation.token ? (
+                                    <>
+                                      <CheckCircle2 className="mr-1 size-3.5 text-emerald-600" />{" "}
+                                      Copied
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="mr-1 size-3.5" /> Copy
+                                      Link
+                                    </>
+                                  )}
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                Copy self-submission link to clipboard
+                              </TooltipContent>
+                            </Tooltip>
 
-                            <TooltipProvider>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-8 w-8 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950"
-                                    aria-label="Open in WhatsApp Web"
-                                    onClick={() =>
-                                      openWhatsAppWeb(
-                                        vendorName,
-                                        invitation.whatsappNumber,
-                                        submissionUrl,
-                                      )
-                                    }
-                                  >
-                                    <MessageSquare className="h-4 w-4" />
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>
-                                  Open chat in WhatsApp Web
-                                </TooltipContent>
-                              </Tooltip>
-                            </TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-8 text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950"
+                                  aria-label="Open in WhatsApp Web"
+                                  onClick={() =>
+                                    openWhatsAppWeb(
+                                      vendorName,
+                                      invitation.whatsappNumber,
+                                      submissionUrl,
+                                    )
+                                  }
+                                >
+                                  <MessageSquare className="size-4" />
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                Open chat in WhatsApp Web
+                              </TooltipContent>
+                            </Tooltip>
 
-                            <TooltipProvider>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                    aria-label="Preview public price submission page"
-                                    onClick={() =>
-                                      window.open(submissionUrl, "_blank")
-                                    }
-                                  >
-                                    <ExternalLink className="h-4 w-4" />
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>
-                                  Preview vendor submission page
-                                </TooltipContent>
-                              </Tooltip>
-                            </TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-8 text-muted-foreground hover:text-foreground"
+                                  aria-label="Preview public price submission page"
+                                  onClick={() =>
+                                    window.open(submissionUrl, "_blank")
+                                  }
+                                >
+                                  <ExternalLink className="size-4" />
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                Preview vendor submission page
+                              </TooltipContent>
+                            </Tooltip>
 
                             {invitation.whatsappNumber && (
-                              <TooltipProvider>
-                                <Tooltip>
-                                  <TooltipTrigger asChild>
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="icon"
-                                      className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                      aria-label="Retry automated MSG91 send"
-                                      onClick={() => retryMsg91(invitation.id)}
-                                      disabled={sendMsg91Mutation.isPending}
-                                    >
-                                      <Send className="h-4 w-4" />
-                                    </Button>
-                                  </TooltipTrigger>
-                                  <TooltipContent>
-                                    Retry MSG91 WhatsApp send
-                                  </TooltipContent>
-                                </Tooltip>
-                              </TooltipProvider>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="size-8 text-muted-foreground hover:text-foreground"
+                                    aria-label="Retry automated MSG91 send"
+                                    onClick={() => retryMsg91(invitation.id)}
+                                    disabled={sendMsg91Mutation.isPending}
+                                  >
+                                    <Send className="size-4" />
+                                  </Button>
+                                </TooltipTrigger>
+                                <TooltipContent>
+                                  Retry MSG91 WhatsApp send
+                                </TooltipContent>
+                              </Tooltip>
                             )}
                           </div>
                         </motion.div>
@@ -1056,8 +1057,9 @@ export function PriceInquirySheet({
                   </motion.div>
                 </div>
               )}
-            </div>
+            </motion.div>
           )}
+          </AnimatePresence>
         </div>
 
         {/* Pinned Footer */}
@@ -1100,6 +1102,7 @@ export function PriceInquirySheet({
             </>
           )}
         </SheetFooter>
+        </TooltipProvider>
       </SheetContent>
     </Sheet>
   );

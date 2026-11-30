@@ -791,7 +791,7 @@ export const masterImportBatches = pgTable(
     type: masterImportTypeEnum("type").notNull(),
     status: masterImportBatchStatusEnum("status").notNull().default("staged"),
     originalName: varchar("original_name", { length: 255 }).notNull(),
-    storageName: varchar("storage_name", { length: 64 }).notNull(),
+    storageName: varchar("storage_name", { length: 255 }).notNull(),
     mimeType: varchar("mime_type", { length: 100 }).notNull(),
     sizeBytes: integer("size_bytes").notNull(),
     checksumSha256: varchar("checksum_sha256", { length: 64 }).notNull(),

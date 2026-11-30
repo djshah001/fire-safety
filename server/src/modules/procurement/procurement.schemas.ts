@@ -6,6 +6,7 @@ const version = z.coerce.number().int().positive();
 const date = z.iso.date();
 const quantity = z.string().trim().regex(/^\d{1,14}(?:\.\d{1,4})?$/, 'Enter a positive quantity with at most four decimal places.')
   .refine((value) => new Decimal(value).gt(0), 'Quantity must be greater than zero.');
+const nonNegativeQuantity = z.string().trim().regex(/^\d{1,14}(?:\.\d{1,4})?$/, 'Enter a non-negative quantity with at most four decimal places.');
 const money = z.string().trim().regex(/^\d{1,16}(?:\.\d{1,2})?$/, 'Enter a non-negative amount with at most two decimal places.');
 
 export const requisitionListQuerySchema = z.object({
@@ -19,20 +20,44 @@ export const requisitionListQuerySchema = z.object({
 
 export const projectParamsSchema = z.object({ projectId: uuid });
 export const requisitionParamsSchema = z.object({ requisitionId: uuid });
+export const requisitionOptionsQuerySchema = z.object({
+  projectId: uuid.optional(),
+  warehouseId: uuid.optional(),
+});
 
 export const createRequisitionSchema = z.object({
   projectId: uuid,
-  boqRevisionId: uuid,
+  quotationRevisionId: uuid,
+  warehouseId: uuid.optional(),
   title: z.string().trim().min(2).max(200),
   purchaseManagerUserId: uuid,
   requiredBy: date,
   deliveryLocation: z.string().trim().min(3).max(500),
   notes: z.string().trim().max(2_000).optional(),
-  lines: z.array(z.object({ boqLineId: uuid, quantity })).min(1).max(200),
+  lines: z.array(z.object({
+    quotationLineId: uuid,
+    quantity,
+    projectAllocationQty: nonNegativeQuantity.optional(),
+    storeReplenishmentQty: nonNegativeQuantity.optional(),
+  })).min(1).max(200),
 }).superRefine((value, context) => {
-  if (new Set(value.lines.map((line) => line.boqLineId)).size !== value.lines.length) {
-    context.addIssue({ code: 'custom', path: ['lines'], message: 'Each BOQ line can appear only once.' });
+  if (new Set(value.lines.map((line) => line.quotationLineId)).size !== value.lines.length) {
+    context.addIssue({ code: 'custom', path: ['lines'], message: 'Each quotation line can appear only once.' });
   }
+  value.lines.forEach((line, index) => {
+    if (line.projectAllocationQty !== undefined || line.storeReplenishmentQty !== undefined) {
+      const proj = new Decimal(line.projectAllocationQty ?? '0');
+      const store = new Decimal(line.storeReplenishmentQty ?? '0');
+      const total = new Decimal(line.quantity);
+      if (!proj.plus(store).eq(total)) {
+        context.addIssue({
+          code: 'custom',
+          path: ['lines', index, 'quantity'],
+          message: 'Project allocation plus store replenishment must equal total order quantity.',
+        });
+      }
+    }
+  });
 });
 
 export const createRfqSchema = z.object({

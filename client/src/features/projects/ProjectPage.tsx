@@ -9,6 +9,7 @@ import {
   Clock,
   FileCheck2,
   FileText,
+  FolderOpen,
   Gauge,
   GitPullRequest,
   Image as ImageIcon,
@@ -28,6 +29,8 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { currentUserQuery } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
+import { projectDocumentsTreeQuery } from "@/api/platform";
+import { ConnectedDocumentFolderBrowser } from "@/components/DocumentFolderBrowser";
 import {
   createSiteReturn,
   deliveryChallanPdfUrl,
@@ -126,6 +129,7 @@ const PROJECT_TABS = [
   { value: "tests", label: "Tests", icon: Gauge },
   { value: "snags", label: "Punch List", icon: Wrench },
   { value: "handover", label: "Handover", icon: ShieldCheck },
+  { value: "documents", label: "Documents", icon: FolderOpen },
   {
     value: "finance",
     label: "Finance",
@@ -1008,6 +1012,18 @@ export function ProjectPage() {
                 </Card>
               )}
             </motion.div>
+          </TabsContent>
+
+          {/* Tab 11.5: Documents */}
+          <TabsContent value="documents">
+            <ConnectedDocumentFolderBrowser
+              queryOptionsFn={projectDocumentsTreeQuery(
+                project.id,
+                currentTab === "documents",
+              )}
+              title="Project Document Repository"
+              description="Permission-scoped project attachments and immutable PDFs organized by module folder."
+            />
           </TabsContent>
 
           {/* Tab 12: Finance (RBAC-Gated) */}

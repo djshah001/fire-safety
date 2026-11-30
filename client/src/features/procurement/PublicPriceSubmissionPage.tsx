@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { motion } from 'framer-motion';
 import { CheckCircle2, Loader2, AlertCircle, Calendar, Package, ArrowRight, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -17,6 +18,12 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { publicPriceInquiryQuery, useSubmitPublicPriceResponse, type InquiryItem } from '@/api/priceInquiry';
+import {
+  FLOATING_BAR,
+  STAGGER_CONTAINER,
+  STAGGER_ITEM,
+  TRANSITION_BASE,
+} from '@/lib/motion';
 
 type ResponseRow = {
   itemRef: InquiryItem;
@@ -140,27 +147,34 @@ export function PublicPriceSubmissionPage() {
   if (submitted) {
     return (
       <main className="min-h-screen bg-muted/20 flex items-center justify-center p-6">
-        <Card className="max-w-lg w-full shadow-xl border-emerald-500/30 text-center">
-          <CardHeader className="space-y-3 pb-4">
-            <div className="h-16 w-16 bg-emerald-100 dark:bg-emerald-950/60 rounded-full flex items-center justify-center mx-auto text-emerald-600">
-              <CheckCircle2 className="h-10 w-10" />
-            </div>
-            <CardTitle className="text-2xl">Quotation Submitted Successfully!</CardTitle>
-            <CardDescription className="text-base text-foreground/80">
-              Thank you, <strong>{data.vendor.displayName}</strong>.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4 text-sm text-muted-foreground">
-            <p>
-              Your prices for <strong>{data.inquiry.title}</strong> have been recorded in our system.
-              Our purchase department will review your quotes and contact you regarding the purchase order.
-            </p>
-            <div className="rounded-lg bg-muted p-3 text-xs text-muted-foreground flex items-center justify-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-emerald-600" />
-              <span>Reference Code: {data.inquiry.inquiryCode}</span>
-            </div>
-          </CardContent>
-        </Card>
+        <motion.div
+          initial={{ opacity: 0, scale: 0.96 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={TRANSITION_BASE}
+          className="w-full max-w-lg"
+        >
+          <Card className="w-full shadow-xl border-emerald-500/30 text-center">
+            <CardHeader className="space-y-3 pb-4">
+              <div className="h-16 w-16 bg-emerald-100 dark:bg-emerald-950/60 rounded-full flex items-center justify-center mx-auto text-emerald-600">
+                <CheckCircle2 className="h-10 w-10" />
+              </div>
+              <CardTitle className="text-2xl">Quotation Submitted Successfully!</CardTitle>
+              <CardDescription className="text-base text-foreground/80">
+                Thank you, <strong>{data.vendor.displayName}</strong>.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4 text-sm text-muted-foreground">
+              <p>
+                Your prices for <strong>{data.inquiry.title}</strong> have been recorded in our system.
+                Our purchase department will review your quotes and contact you regarding the purchase order.
+              </p>
+              <div className="rounded-lg bg-muted p-3 text-xs text-muted-foreground flex items-center justify-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                <span className="font-mono">Reference Code: {data.inquiry.inquiryCode}</span>
+              </div>
+            </CardContent>
+          </Card>
+        </motion.div>
       </main>
     );
   }
@@ -186,11 +200,24 @@ export function PublicPriceSubmissionPage() {
 
   const items = (data.inquiry.items as InquiryItem[]) || [];
 
+  const quotedCount = rows.filter(
+    (r) => r.unitRate.trim() !== '' && !isNaN(Number(r.unitRate)) && Number(r.unitRate) >= 0,
+  ).length;
+
+  const estimatedGrandTotal = rows.reduce((sum, r, idx) => {
+    const rate = Number(r.unitRate);
+    if (r.unitRate.trim() === '' || isNaN(rate) || rate < 0) return sum;
+    const item = items[idx] ?? r.itemRef;
+    const qty = Number(item.quantity);
+    const effectiveQty = !isNaN(qty) && qty > 0 ? qty : 1;
+    return sum + rate * effectiveQty;
+  }, 0);
+
   return (
-    <main className="min-h-screen bg-muted/20 py-10 px-4">
-      <div className="max-w-3xl mx-auto space-y-6">
+    <main className="min-h-screen bg-muted/20 px-4 py-10 pb-28">
+      <div className="mx-auto max-w-3xl space-y-6">
         {/* Header banner */}
-        <div className="text-center space-y-2">
+        <div className="space-y-2 text-center">
           <Badge variant="outline" className="px-3 py-1 text-xs uppercase tracking-wider">
             Vendor Self-Service Price Portal
           </Badge>
@@ -199,7 +226,9 @@ export function PublicPriceSubmissionPage() {
           </h1>
           <p className="text-sm text-muted-foreground">
             Invited Vendor: <strong className="text-foreground">{data.vendor.displayName}</strong>
-            {data.vendor.code && ` (${data.vendor.code})`}
+            {data.vendor.code && (
+              <span className="font-mono"> ({data.vendor.code})</span>
+            )}
           </p>
         </div>
 
@@ -208,20 +237,20 @@ export function PublicPriceSubmissionPage() {
           <CardHeader className="pb-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
-                <span className="text-xs font-mono font-medium text-primary uppercase">
+                <span className="font-mono text-xs font-medium uppercase text-primary">
                   {data.inquiry.inquiryCode}
                 </span>
-                <CardTitle className="text-xl mt-0.5">{data.inquiry.title}</CardTitle>
+                <CardTitle className="mt-0.5 text-xl">{data.inquiry.title}</CardTitle>
               </div>
               {data.inquiry.responseDueDate && (
-                <div className="flex items-center text-xs text-muted-foreground bg-muted rounded-md px-2.5 py-1">
-                  <Calendar className="h-3.5 w-3.5 mr-1.5 text-primary" />
+                <div className="flex items-center rounded-md bg-muted px-2.5 py-1 font-mono text-xs tabular-nums text-muted-foreground">
+                  <Calendar className="mr-1.5 size-3.5 text-primary" />
                   Due: {new Date(`${data.inquiry.responseDueDate}T00:00:00`).toLocaleDateString()}
                 </div>
               )}
             </div>
             {data.inquiry.description && (
-              <p className="text-sm text-muted-foreground mt-2 leading-relaxed">
+              <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
                 {data.inquiry.description}
               </p>
             )}
@@ -230,7 +259,7 @@ export function PublicPriceSubmissionPage() {
 
         {validationError && (
           <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
+            <AlertCircle className="size-4" />
             <AlertTitle>Validation Notice</AlertTitle>
             <AlertDescription>{validationError}</AlertDescription>
           </Alert>
@@ -239,198 +268,281 @@ export function PublicPriceSubmissionPage() {
         {/* Price Entry List */}
         <div className="space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold flex items-center gap-2">
-              <Package className="h-5 w-5 text-primary" />
-              Requested Items ({items.length})
+            <h2 className="flex items-center gap-2 text-lg font-semibold">
+              <Package className="size-5 text-primary" />
+              Requested Items (<span className="font-mono tabular-nums">{items.length}</span>)
             </h2>
             <p className="text-xs text-muted-foreground">
               Enter rates for items you can supply
             </p>
           </div>
 
-          {rows.map((row, idx) => {
-            const item = items[idx] ?? row.itemRef;
-            return (
-              <Card key={idx} className="shadow-xs border-muted-foreground/20">
-                <CardContent className="p-4 sm:p-5 space-y-4">
-                  {/* Item header */}
-                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary/10 text-[11px] font-bold text-primary">
-                          {idx + 1}
-                        </span>
-                        <h3 className="font-semibold text-base text-foreground">{item.itemName}</h3>
+          <motion.div
+            variants={STAGGER_CONTAINER}
+            initial="hidden"
+            animate="show"
+            className="space-y-4"
+          >
+            {rows.map((row, idx) => {
+              const item = items[idx] ?? row.itemRef;
+              const numericRate = Number(row.unitRate);
+              const hasValidRate =
+                row.unitRate.trim() !== '' && !isNaN(numericRate) && numericRate > 0;
+              const numericQty = Number(item.quantity);
+              const lineTotal = hasValidRate
+                ? numericRate * (!isNaN(numericQty) && numericQty > 0 ? numericQty : 1)
+                : null;
+
+              return (
+                <motion.div key={idx} variants={STAGGER_ITEM}>
+                  <Card className="border-muted-foreground/20 shadow-xs">
+                    <CardContent className="space-y-4 p-4 sm:p-5">
+                      {/* Item header */}
+                      <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="flex size-5 items-center justify-center rounded-full bg-primary/10 font-mono text-[11px] font-bold tabular-nums text-primary">
+                              {idx + 1}
+                            </span>
+                            <h3 className="text-base font-semibold text-foreground">
+                              {item.itemName}
+                            </h3>
+                          </div>
+                          {item.specification && (
+                            <p className="pl-7 text-xs text-muted-foreground">
+                              {item.specification}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 self-start pl-7 sm:pl-0">
+                          {lineTotal !== null && (
+                            <Badge
+                              variant="outline"
+                              className="border-emerald-500/20 bg-emerald-500/10 font-mono text-xs tabular-nums text-emerald-700 dark:text-emerald-400"
+                            >
+                              Est: ₹
+                              {lineTotal.toLocaleString('en-IN', {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </Badge>
+                          )}
+                          {item.quantity && (
+                            <Badge
+                              variant="secondary"
+                              className="font-mono text-xs font-medium tabular-nums"
+                            >
+                              Qty: {item.quantity} {item.unit || ''}
+                            </Badge>
+                          )}
+                          {item.itemCode && (
+                            <Badge variant="outline" className="font-mono text-xs">
+                              {item.itemCode}
+                            </Badge>
+                          )}
+                        </div>
                       </div>
-                      {item.specification && (
-                        <p className="text-xs text-muted-foreground pl-7">{item.specification}</p>
-                      )}
-                    </div>
 
-                    <div className="flex gap-1.5 self-start pl-7 sm:pl-0">
-                      {item.quantity && (
-                        <Badge variant="secondary" className="text-xs font-medium">
-                          Qty: {item.quantity} {item.unit || ''}
-                        </Badge>
-                      )}
-                      {item.itemCode && (
-                        <Badge variant="outline" className="text-xs">
-                          {item.itemCode}
-                        </Badge>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Input Fields */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 pt-1">
-                    {/* Brand / Make Selection */}
-                    {row.itemRef.eligibleBrands && row.itemRef.eligibleBrands.length > 0 ? (
-                      <div className="sm:col-span-2 space-y-1">
-                        <Label className="text-xs font-medium">
-                          Brand / Make <span className="text-muted-foreground text-[11px]">(from catalogue)</span>
-                        </Label>
-                        <Select
-                          value={row.isCustomBrand ? "__other__" : (row.brandOffered || row.itemRef.eligibleBrands[0]?.name || "")}
-                          onValueChange={(val) => {
-                            if (val === "__other__") {
-                              setRows((prev) =>
-                                prev.map((r, i) =>
-                                  i === idx ? { ...r, isCustomBrand: true, brandOffered: "" } : r,
-                                ),
-                              );
-                            } else {
-                              setRows((prev) =>
-                                prev.map((r, i) =>
-                                  i === idx ? { ...r, isCustomBrand: false, brandOffered: val } : r,
-                                ),
-                              );
-                            }
-                          }}
-                        >
-                          <SelectTrigger className="text-xs">
-                            <SelectValue placeholder="Select Brand / Make" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {row.itemRef.eligibleBrands.map((b) => (
-                              <SelectItem key={b.id} value={b.name} className="text-xs">
-                                {b.name} {b.model ? `· ${b.model}` : ""} {b.isPreferred ? "★ (Preferred)" : ""}
-                              </SelectItem>
-                            ))}
-                            <SelectItem value="__other__" className="text-xs">
-                              Other / Alternative Make…
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                        {row.isCustomBrand && (
-                          <Input
-                            placeholder="Type alternative brand / manufacturer…"
-                            value={row.brandOffered}
-                            onChange={(e) => updateRow(idx, "brandOffered", e.target.value)}
-                            className="text-xs mt-1.5"
-                          />
+                      {/* Input Fields */}
+                      <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2 md:grid-cols-4">
+                        {/* Brand / Make Selection */}
+                        {row.itemRef.eligibleBrands && row.itemRef.eligibleBrands.length > 0 ? (
+                          <div className="space-y-1 sm:col-span-2">
+                            <Label className="text-xs font-medium">
+                              Brand / Make{' '}
+                              <span className="text-[11px] text-muted-foreground">
+                                (from catalogue)
+                              </span>
+                            </Label>
+                            <Select
+                              value={
+                                row.isCustomBrand
+                                  ? '__other__'
+                                  : row.brandOffered || row.itemRef.eligibleBrands[0]?.name || ''
+                              }
+                              onValueChange={(val) => {
+                                if (val === '__other__') {
+                                  setRows((prev) =>
+                                    prev.map((r, i) =>
+                                      i === idx
+                                        ? { ...r, isCustomBrand: true, brandOffered: '' }
+                                        : r,
+                                    ),
+                                  );
+                                } else {
+                                  setRows((prev) =>
+                                    prev.map((r, i) =>
+                                      i === idx
+                                        ? { ...r, isCustomBrand: false, brandOffered: val }
+                                        : r,
+                                    ),
+                                  );
+                                }
+                              }}
+                            >
+                              <SelectTrigger className="h-9 text-xs">
+                                <SelectValue placeholder="Select Brand / Make" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {row.itemRef.eligibleBrands.map((b) => (
+                                  <SelectItem key={b.id} value={b.name} className="text-xs">
+                                    {b.name} {b.model ? `· ${b.model}` : ''}{' '}
+                                    {b.isPreferred ? '★ (Preferred)' : ''}
+                                  </SelectItem>
+                                ))}
+                                <SelectItem value="__other__" className="text-xs">
+                                  Other / Alternative Make…
+                                </SelectItem>
+                              </SelectContent>
+                            </Select>
+                            {row.isCustomBrand && (
+                              <Input
+                                placeholder="Type alternative brand / manufacturer…"
+                                value={row.brandOffered}
+                                onChange={(e) =>
+                                  updateRow(idx, 'brandOffered', e.target.value)
+                                }
+                                className="mt-1.5 h-9 text-xs"
+                              />
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-1 sm:col-span-2">
+                            <Label className="text-xs font-medium">Brand / Make</Label>
+                            <Input
+                              placeholder="e.g. Manufacturer / Make"
+                              value={row.brandOffered}
+                              onChange={(e) =>
+                                updateRow(idx, 'brandOffered', e.target.value)
+                              }
+                              className="h-9 text-xs"
+                            />
+                          </div>
                         )}
+
+                        <div className="space-y-1">
+                          <Label className="text-xs font-medium">
+                            Unit Rate (₹) <span className="text-destructive">*</span>
+                          </Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="0.00"
+                            value={row.unitRate}
+                            onChange={(e) => updateRow(idx, 'unitRate', e.target.value)}
+                            className="h-9 font-mono text-sm font-semibold tabular-nums"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <Label className="text-xs font-medium">Lead Time (days)</Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            placeholder="e.g. 5"
+                            value={row.leadTimeDays}
+                            onChange={(e) =>
+                              updateRow(idx, 'leadTimeDays', e.target.value)
+                            }
+                            className="h-9 font-mono text-sm tabular-nums"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <Label className="text-xs font-medium">Min Order Qty (MOQ)</Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="e.g. 1"
+                            value={row.moq}
+                            onChange={(e) => updateRow(idx, 'moq', e.target.value)}
+                            className="h-9 font-mono text-sm tabular-nums"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <Label className="text-xs font-medium">Rate Valid Until</Label>
+                          <Input
+                            type="date"
+                            value={row.validUntil}
+                            onChange={(e) => updateRow(idx, 'validUntil', e.target.value)}
+                            className="h-9 font-mono text-xs tabular-nums"
+                          />
+                        </div>
+
+                        <div className="space-y-1 sm:col-span-2 md:col-span-4">
+                          <Label className="text-xs font-medium">
+                            Warranty & Commercial Notes (optional)
+                          </Label>
+                          <Textarea
+                            placeholder="Specify warranty terms, exclusions, delivery conditions…"
+                            value={row.notes}
+                            onChange={(e) => updateRow(idx, 'notes', e.target.value)}
+                            rows={1}
+                            className="text-xs"
+                          />
+                        </div>
                       </div>
-                    ) : (
-                      <div className="sm:col-span-2 space-y-1">
-                        <Label className="text-xs font-medium">Brand / Make</Label>
-                        <Input
-                          placeholder="e.g. Manufacturer / Make"
-                          value={row.brandOffered}
-                          onChange={(e) => updateRow(idx, "brandOffered", e.target.value)}
-                          className="text-xs"
-                        />
-                      </div>
-                    )}
-
-                    <div className="space-y-1">
-                      <Label className="text-xs font-medium">
-                        Unit Rate (₹) <span className="text-destructive">*</span>
-                      </Label>
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        placeholder="0.00"
-                        value={row.unitRate}
-                        onChange={(e) => updateRow(idx, 'unitRate', e.target.value)}
-                        className="font-semibold"
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <Label className="text-xs font-medium">Lead Time (days)</Label>
-                      <Input
-                        type="number"
-                        min="0"
-                        placeholder="e.g. 5"
-                        value={row.leadTimeDays}
-                        onChange={(e) => updateRow(idx, 'leadTimeDays', e.target.value)}
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <Label className="text-xs font-medium">Min Order Qty (MOQ)</Label>
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        placeholder="e.g. 1"
-                        value={row.moq}
-                        onChange={(e) => updateRow(idx, 'moq', e.target.value)}
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <Label className="text-xs font-medium">Rate Valid Until</Label>
-                      <Input
-                        type="date"
-                        value={row.validUntil}
-                        onChange={(e) => updateRow(idx, 'validUntil', e.target.value)}
-                      />
-                    </div>
-
-                    <div className="sm:col-span-2 md:col-span-4 space-y-1">
-                      <Label className="text-xs font-medium">
-                        Warranty & Commercial Notes (optional)
-                      </Label>
-                      <Textarea
-                        placeholder="Specify warranty terms, exclusions, delivery conditions…"
-                        value={row.notes}
-                        onChange={(e) => updateRow(idx, 'notes', e.target.value)}
-                        rows={1}
-                        className="text-xs"
-                      />
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-
-          {/* Submission button */}
-          <div className="pt-2">
-            <Button
-              className="w-full h-12 text-base font-semibold shadow-md"
-              size="lg"
-              onClick={handleSubmit}
-              disabled={submitMutation.isPending}
-            >
-              {submitMutation.isPending ? (
-                <>
-                  <Loader2 className="h-5 w-5 mr-2 animate-spin" /> Submitting Your Rates…
-                </>
-              ) : (
-                <>
-                  Submit Quotation Rates <ArrowRight className="h-5 w-5 ml-2" />
-                </>
-              )}
-            </Button>
-            <p className="text-center text-xs text-muted-foreground mt-2">
-              By submitting, you confirm that these prices are valid and applicable as quoted.
-            </p>
-          </div>
+                    </CardContent>
+                  </Card>
+                </motion.div>
+              );
+            })}
+          </motion.div>
         </div>
       </div>
+
+      {/* Floating Bottom Summary & Submission Bar */}
+      <motion.div
+        {...FLOATING_BAR}
+        className="fixed bottom-4 left-1/2 z-30 w-[calc(100%-2rem)] max-w-3xl -translate-x-1/2 rounded-2xl border border-border/80 bg-background/95 px-4 py-3 shadow-2xl backdrop-blur-md"
+      >
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            <span className="font-medium text-muted-foreground">
+              Quoted{' '}
+              <strong className="font-mono tabular-nums text-foreground">
+                {quotedCount}
+              </strong>{' '}
+              of{' '}
+              <strong className="font-mono tabular-nums text-foreground">
+                {items.length}
+              </strong>{' '}
+              items
+            </span>
+            <span className="text-muted-foreground">
+              Est. Total:{' '}
+              <strong className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                ₹
+                {estimatedGrandTotal.toLocaleString('en-IN', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}
+              </strong>
+            </span>
+          </div>
+          <Button
+            className="h-10 px-5 text-sm font-semibold"
+            onClick={handleSubmit}
+            disabled={submitMutation.isPending}
+          >
+            {submitMutation.isPending ? (
+              <>
+                <Loader2 className="mr-2 size-4 animate-spin" />
+                Submitting Rates…
+              </>
+            ) : (
+              <>
+                Submit Quotation Rates
+                <ArrowRight className="ml-2 size-4" />
+              </>
+            )}
+          </Button>
+        </div>
+      </motion.div>
     </main>
   );
 }

@@ -8,7 +8,6 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
-  Calculator,
   Check,
   ChevronDown,
   ChevronUp,
@@ -18,18 +17,13 @@ import {
   GripVertical,
   Hash,
   Layers,
-  Pencil,
-  Percent,
   Plus,
   RefreshCw,
   Save,
   Search,
   Send,
   ShieldCheck,
-  Sparkles,
-  Star,
   Trash2,
-  UserRoundCheck,
   Wand2,
   X,
 } from "lucide-react";
@@ -42,22 +36,15 @@ import {
   boqPdfUrl,
   boqWorkspaceQuery,
   bulkDeleteBoqLines,
-  bulkMarkupBoq,
   bulkUpdateBoqLines,
   createBoqRevision,
-  reassignBoqChain,
-  refreshBoqCostingRates,
   removeBoqLine,
   reorderBoqLines,
   reviewBoq,
-  saveBoqMarkup,
   saveBoqQuantitiesBatch,
   submitBoq,
-  submitBoqCosting,
-  type BoqChainUser,
   type BoqRevision,
   type BoqTemplateSummary,
-  type EstimateLine,
 } from "@/api/engineering";
 import { StatusBadge } from "@/components/data-table/StatusBadge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -111,14 +98,10 @@ type Modal =
   | "create"
   | "add-item"
   | "switch-template"
-  | "reassign-chain"
   | "bulk-section"
   | "bulk-quantity"
   | "bulk-delete"
-  | "bulk-markup"
-  | "markup"
-  | "return-purchase"
-  | "return-final";
+  | "return-design-head";
 
 function formatQtyDisplay(qty: string) {
   if (!qty.includes(".")) return qty;
@@ -219,7 +202,6 @@ export function BoqWorkspacePage() {
 
   const [modal, setModal] = useState<Modal>();
   const [boq, setBoq] = useState<BoqRevision>();
-  const [estimateLine, setEstimateLine] = useState<EstimateLine>();
   const [designRevisionId, setDesignRevisionId] = useState("");
   const [conflictBanner, setConflictBanner] = useState<string | null>(null);
 
@@ -230,9 +212,6 @@ export function BoqWorkspacePage() {
   const [selectedLineIds, setSelectedLineIds] = useState<Set<string>>(
     new Set(),
   );
-  const [selectedCostIds, setSelectedCostIds] = useState<Set<string>>(
-    new Set(),
-  );
 
   // Drag-and-drop state
   const [draggedLineId, setDraggedLineId] = useState<string | null>(null);
@@ -241,26 +220,12 @@ export function BoqWorkspacePage() {
   const [switchTemplateId, setSwitchTemplateId] = useState("");
   const [switchMode, setSwitchMode] = useState<"append" | "replace">("append");
 
-  // Bulk markup scope state
-  const [bulkMarkupScope, setBulkMarkupScope] = useState<
-    "selected" | "section" | "all"
-  >("selected");
-  const [bulkMarkupSection, setBulkMarkupSection] = useState("");
-
-  // Admin chain reassignment state
-  const [chainCostingId, setChainCostingId] = useState("");
-  const [chainPurchaseHeadId, setChainPurchaseHeadId] = useState("");
-  const [chainAdminApproverId, setChainAdminApproverId] = useState("");
-
   // In-workspace search & filter state
   const [searchTerm, setSearchTerm] = useState("");
   const [sectionFilter, setSectionFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [qtyStatusFilter, setQtyStatusFilter] = useState<
     "all" | "missing" | "entered"
-  >("all");
-  const [costStatusFilter, setCostStatusFilter] = useState<
-    "all" | "missing_markup" | "stale_rate" | "complete"
   >("all");
 
   const invalidate = () =>
@@ -286,7 +251,6 @@ export function BoqWorkspacePage() {
   const close = () => {
     setModal(undefined);
     setBoq(undefined);
-    setEstimateLine(undefined);
   };
 
   const batchQtyMutation = useMutation({
@@ -383,21 +347,6 @@ export function BoqWorkspacePage() {
     onError: handleMutationError,
   });
 
-  const refreshRatesMutation = useMutation({
-    mutationFn: async (revision: BoqRevision) => {
-      if (!jobId) throw new Error("BOQ workspace unavailable.");
-      return refreshBoqCostingRates(jobId, revision.id, revision.rowVersion);
-    },
-    async onSuccess() {
-      setConflictBanner(null);
-      await invalidate();
-      toast.success(
-        "Costing snapshots refreshed from latest active catalogue rates.",
-      );
-    },
-    onError: handleMutationError,
-  });
-
   const formMutation = useMutation({
     mutationFn: async (form: FormData) => {
       if (!jobId || !workspace.data || !modal) {
@@ -425,15 +374,6 @@ export function BoqWorkspacePage() {
         });
       }
 
-      if (modal === "reassign-chain") {
-        return reassignBoqChain(jobId, boq.id, {
-          expectedVersion: boq.rowVersion,
-          costingUserId: chainCostingId,
-          purchaseHeadUserId: chainPurchaseHeadId,
-          adminApproverUserId: chainAdminApproverId,
-        });
-      }
-
       if (modal === "bulk-section") {
         return bulkUpdateBoqLines(jobId, boq.id, {
           expectedVersion: boq.rowVersion,
@@ -457,30 +397,7 @@ export function BoqWorkspacePage() {
         });
       }
 
-      if (modal === "bulk-markup") {
-        return bulkMarkupBoq(jobId, boq.id, {
-          expectedVersion: boq.rowVersion,
-          markupPercent: String(form.get("markupPercent")).trim(),
-          ...(bulkMarkupScope === "selected"
-            ? { lineIds: [...selectedCostIds] }
-            : bulkMarkupScope === "section"
-              ? { sectionName: bulkMarkupSection }
-              : {}),
-        });
-      }
-
-      if (modal === "markup" && estimateLine) {
-        return saveBoqMarkup(
-          jobId,
-          boq.id,
-          estimateLine,
-          String(form.get("markupPercent")),
-          boq.rowVersion,
-        );
-      }
-
-      const stage = modal === "return-purchase" ? "purchase" : "final";
-      return reviewBoq(jobId, boq.id, stage, {
+      return reviewBoq(jobId, boq.id, {
         decision: "returned",
         reason: String(form.get("reason")),
         expectedVersion: boq.rowVersion,
@@ -497,7 +414,6 @@ export function BoqWorkspacePage() {
         setSelectedLineIds(new Set());
         if (modal === "switch-template") setQtyEdits({});
       }
-      if (modal === "bulk-markup") setSelectedCostIds(new Set());
       await invalidate();
       close();
       toast.success("BOQ updated.");
@@ -511,25 +427,16 @@ export function BoqWorkspacePage() {
       action,
     }: {
       revision: BoqRevision;
-      action:
-        | "submit-quantity"
-        | "submit-costing"
-        | "approve-purchase"
-        | "approve-final";
+      action: "submit-quantity" | "approve-design-head";
     }) => {
       if (!jobId) return;
       if (action === "submit-quantity") {
         return submitBoq(jobId, revision.id, revision.rowVersion);
       }
-      if (action === "submit-costing") {
-        return submitBoqCosting(jobId, revision.id, revision.rowVersion);
-      }
-      return reviewBoq(
-        jobId,
-        revision.id,
-        action === "approve-purchase" ? "purchase" : "final",
-        { decision: "approved", expectedVersion: revision.rowVersion },
-      );
+      return reviewBoq(jobId, revision.id, {
+        decision: "approved",
+        expectedVersion: revision.rowVersion,
+      });
     },
     async onSuccess() {
       setConflictBanner(null);
@@ -543,15 +450,13 @@ export function BoqWorkspacePage() {
     Boolean(searchTerm.trim()) ||
     sectionFilter !== "all" ||
     categoryFilter !== "all" ||
-    qtyStatusFilter !== "all" ||
-    costStatusFilter !== "all";
+    qtyStatusFilter !== "all";
 
   const clearFilters = () => {
     setSearchTerm("");
     setSectionFilter("all");
     setCategoryFilter("all");
     setQtyStatusFilter("all");
-    setCostStatusFilter("all");
   };
 
   const activeDraftRevision = useMemo(
@@ -615,7 +520,6 @@ export function BoqWorkspacePage() {
     eligibleDesignRevisions,
     availableTemplates,
     canCreateBoq,
-    chainOptions,
   } = workspace.data;
   const latestDesignId = eligibleDesignRevisions[0]?.id;
   const isAdmin = user.permissions.includes("system.access.all");
@@ -675,11 +579,12 @@ export function BoqWorkspacePage() {
               Engineering · {job.leadNumber}
             </p>
             <h1 className="mt-1 text-2xl sm:text-3xl font-semibold tracking-tight">
-              Technical BOQ & Costing
+              Technical BOQ
             </h1>
             <p className="mt-1.5 max-w-3xl text-sm text-muted-foreground leading-relaxed">
-              Edit draft quantities inline, reorder or customize scope items,
-              switch templates, and let purchase configure brand/model markups.
+              Manage technical scope quantities, sections, and item ordering.
+              Submit directly to the Design Head for approval — pricing and
+              brand defaults are handled in Quotation.
             </p>
           </div>
           {canCreate && (
@@ -752,8 +657,6 @@ export function BoqWorkspacePage() {
               const allCategories = [
                 ...new Set(revision.technicalLines.map((l) => l.categoryName)),
               ].sort();
-              const staleLineSet = new Set(revision.staleLineIds ?? []);
-              const staleEstSet = new Set(revision.staleEstimateLineIds ?? []);
               const needle = searchTerm.trim().toLowerCase();
 
               const filteredTechLines = revision.technicalLines.filter(
@@ -780,55 +683,10 @@ export function BoqWorkspacePage() {
                 },
               );
 
-              const techById = new Map(
-                revision.technicalLines.map((l) => [l.id, l]),
-              );
-              const filteredEstLines = (revision.estimateLines ?? []).filter(
-                (est) => {
-                  const parent = est.boqLineId
-                    ? techById.get(est.boqLineId)
-                    : undefined;
-                  if (
-                    sectionFilter !== "all" &&
-                    parent?.section !== sectionFilter
-                  )
-                    return false;
-                  if (
-                    categoryFilter !== "all" &&
-                    parent?.categoryName !== categoryFilter
-                  )
-                    return false;
-                  const isStale = staleEstSet.has(est.id);
-                  if (
-                    costStatusFilter === "missing_markup" &&
-                    est.markupPercent !== null
-                  )
-                    return false;
-                  if (costStatusFilter === "stale_rate" && !isStale)
-                    return false;
-                  if (
-                    costStatusFilter === "complete" &&
-                    (est.markupPercent === null || isStale)
-                  )
-                    return false;
-                  if (needle) {
-                    const hay =
-                      `${est.description} ${parent?.itemCode ?? ""} ${parent?.section ?? ""} ${est.brandName ?? ""} ${est.manufacturerModel ?? ""} ${est.manufacturerSku ?? ""}`.toLowerCase();
-                    if (!hay.includes(needle)) return false;
-                  }
-                  return true;
-                },
-              );
-
               const allVisibleSelected =
                 revision.canEditQuantity &&
                 filteredTechLines.length > 0 &&
                 filteredTechLines.every((l) => selectedLineIds.has(l.id));
-
-              const allVisibleCostSelected =
-                revision.canEditCosting &&
-                filteredEstLines.length > 0 &&
-                filteredEstLines.every((e) => selectedCostIds.has(e.id));
 
               return (
                 <Card key={revision.id} className="shadow-xs overflow-hidden">
@@ -843,15 +701,6 @@ export function BoqWorkspacePage() {
                             BOQ R{revision.revisionNumber}
                           </Badge>
                           <StatusBadge status={revision.status} />
-                          {revision.hasStaleRates && (
-                            <Badge
-                              variant="outline"
-                              className="text-xs border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
-                            >
-                              <AlertTriangle className="mr-1 h-3 w-3" />
-                              Stale rates ({revision.staleLineIds?.length ?? 0})
-                            </Badge>
-                          )}
                         </div>
                         <CardTitle className="text-lg font-semibold pt-1">
                           {revision.title}
@@ -860,25 +709,51 @@ export function BoqWorkspacePage() {
                           {revision.templateNameSnapshot ?? "Legacy BOQ"} ·{" "}
                           {revision.changeSummary}
                         </CardDescription>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-muted-foreground">
+                          <Badge
+                            variant={
+                              revision.status === "draft"
+                                ? "default"
+                                : "secondary"
+                            }
+                            className="text-[10px]"
+                          >
+                            1. Draft
+                          </Badge>
+                          <span>→</span>
+                          <Badge
+                            variant={
+                              revision.status === "design_head_review" ||
+                              revision.status === "submitted"
+                                ? "default"
+                                : revision.status === "approved"
+                                  ? "secondary"
+                                  : "outline"
+                            }
+                            className="text-[10px]"
+                          >
+                            2. Design Head Review
+                          </Badge>
+                          <span>→</span>
+                          <Badge
+                            variant={
+                              revision.status === "approved"
+                                ? "default"
+                                : revision.status === "returned"
+                                  ? "destructive"
+                                  : "outline"
+                            }
+                            className="text-[10px]"
+                          >
+                            3.{" "}
+                            {revision.status === "returned"
+                              ? "Returned"
+                              : "Approved"}
+                          </Badge>
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        {revision.canReassignChain && chainOptions && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setBoq(revision);
-                              setChainCostingId(revision.costingUserId ?? "");
-                              setChainPurchaseHeadId(revision.purchaseHeadUserId ?? "");
-                              setChainAdminApproverId(revision.adminApproverUserId ?? "");
-                              setModal("reassign-chain");
-                            }}
-                          >
-                            <UserRoundCheck className="h-3.5 w-3.5 mr-1.5" />
-                            Reassign Chain
-                          </Button>
-                        )}
                         {revision.canEditQuantity && (
                           <>
                             <Button
@@ -941,99 +816,34 @@ export function BoqWorkspacePage() {
                             }
                           >
                             <Send className="h-3.5 w-3.5 mr-1.5" />
-                            Send to Costing
+                            Send to Design Head
                           </Button>
                         )}
 
-                        {revision.canEditCosting && (
+                        {revision.canDesignHeadReview && (
                           <>
                             <Button
                               size="sm"
                               variant="outline"
                               onClick={() => {
                                 setBoq(revision);
-                                setBulkMarkupScope(
-                                  selectedCostIds.size > 0 ? "selected" : "all",
-                                );
-                                setBulkMarkupSection(allSections[0] ?? "");
-                                setModal("bulk-markup");
-                              }}
-                            >
-                              <Percent className="h-3.5 w-3.5 mr-1.5" />
-                              Bulk Markup
-                            </Button>
-                            <Button
-                              size="sm"
-                              disabled={
-                                workflow.isPending ||
-                                (revision.estimateLines?.length ?? 0) === 0 ||
-                                revision.estimateLines?.some(
-                                  (line) => line.markupPercent === null,
-                                )
-                              }
-                              onClick={() =>
-                                workflow.mutate({
-                                  revision,
-                                  action: "submit-costing",
-                                })
-                              }
-                            >
-                              <Send className="h-3.5 w-3.5 mr-1.5" />
-                              Send to Purchase Head
-                            </Button>
-                          </>
-                        )}
-
-                        {revision.canPurchaseReview && (
-                          <>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setBoq(revision);
-                                setModal("return-purchase");
+                                setModal("return-design-head");
                               }}
                             >
                               Return
                             </Button>
                             <Button
                               size="sm"
+                              disabled={workflow.isPending}
                               onClick={() =>
                                 workflow.mutate({
                                   revision,
-                                  action: "approve-purchase",
+                                  action: "approve-design-head",
                                 })
                               }
                             >
                               <ShieldCheck className="h-3.5 w-3.5 mr-1.5" />
-                              Purchase Approve
-                            </Button>
-                          </>
-                        )}
-
-                        {revision.canFinalReview && (
-                          <>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setBoq(revision);
-                                setModal("return-final");
-                              }}
-                            >
-                              Return
-                            </Button>
-                            <Button
-                              size="sm"
-                              onClick={() =>
-                                workflow.mutate({
-                                  revision,
-                                  action: "approve-final",
-                                })
-                              }
-                            >
-                              <ShieldCheck className="h-3.5 w-3.5 mr-1.5" />
-                              Final Approve
+                              Approve BOQ
                             </Button>
                           </>
                         )}
@@ -1042,33 +852,6 @@ export function BoqWorkspacePage() {
                   </CardHeader>
 
                   <CardContent className="space-y-6 p-4 sm:p-6">
-                    {/* Stale Rates Alert Banner in Costing */}
-                    {revision.hasStaleRates && revision.canEditCosting && (
-                      <Alert className="border-amber-500/30 bg-amber-500/10">
-                        <AlertTriangle className="h-4 w-4 text-amber-600" />
-                        <AlertTitle className="text-xs font-semibold text-amber-800 dark:text-amber-300">
-                          Newer active catalogue rates are available
-                        </AlertTitle>
-                        <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span>
-                            {revision.staleLineIds?.length ?? 0} item(s) have
-                            newer effective rates in Item Master. Refresh to
-                            re-snapshot while keeping your entered markups.
-                          </span>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={refreshRatesMutation.isPending}
-                            onClick={() =>
-                              refreshRatesMutation.mutate(revision)
-                            }
-                          >
-                            <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                            Refresh Stale Rates
-                          </Button>
-                        </AlertDescription>
-                      </Alert>
-                    )}
 
                     {/* In-Workspace Search & Filter Bar */}
                     <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-2.5">
@@ -1145,38 +928,6 @@ export function BoqWorkspacePage() {
                           </SelectItem>
                         </SelectContent>
                       </Select>
-
-                      {revision.canViewEstimate &&
-                        revision.status === "costing" && (
-                          <Select
-                            value={costStatusFilter}
-                            onValueChange={(v) =>
-                              setCostStatusFilter(
-                                v as
-                                  | "all"
-                                  | "missing_markup"
-                                  | "stale_rate"
-                                  | "complete",
-                              )
-                            }
-                          >
-                            <SelectTrigger className="h-8 w-[160px] text-xs bg-background">
-                              <SelectValue placeholder="Pricing status" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="all">
-                                All costing states
-                              </SelectItem>
-                              <SelectItem value="missing_markup">
-                                Missing markup
-                              </SelectItem>
-                              <SelectItem value="stale_rate">
-                                Stale rate
-                              </SelectItem>
-                              <SelectItem value="complete">Complete</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        )}
 
                       {hasActiveFilter && (
                         <Button
@@ -1312,8 +1063,6 @@ export function BoqWorkspacePage() {
                                     className={cn(
                                       "hover:bg-muted/40 transition-colors align-top",
                                       isDirty && "bg-primary/[0.04]",
-                                      staleLineSet.has(line.id) &&
-                                        "bg-amber-500/[0.04]",
                                     )}
                                   >
                                     {revision.canEditQuantity && (
@@ -1536,273 +1285,6 @@ export function BoqWorkspacePage() {
                       </div>
                     </div>
 
-                    {/* Table 2: Brand/Model Costing Matrix Table */}
-                    {revision.canViewEstimate ? (
-                      <div className="space-y-2.5 pt-2">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div>
-                            <h3 className="text-sm font-semibold text-foreground flex items-center gap-1.5">
-                              <Sparkles className="h-4 w-4 text-primary" />
-                              Brand / Model Costing Matrix
-                            </h3>
-                            <p className="text-xs text-muted-foreground mt-0.5">
-                              Internal breakdown: Supply, Labour, Misc, and
-                              Markup % per offering. Customer quotation PDFs
-                              omit Supply, Markup, and Misc.
-                            </p>
-                          </div>
-                          <Badge
-                            variant="outline"
-                            className="text-xs tabular-nums"
-                          >
-                            Showing {filteredEstLines.length} of{" "}
-                            {revision.estimateLines?.length ?? 0} options
-                          </Badge>
-                        </div>
-
-                        {(revision.estimateLines?.length ?? 0) === 0 && (
-                          <Alert variant="destructive">
-                            <AlertTitle className="text-xs font-semibold">
-                              Pricing is incomplete
-                            </AlertTitle>
-                            <AlertDescription className="text-xs">
-                              Configure offerings and effective rates in
-                              Masters, then submit quantities or refresh rates.
-                            </AlertDescription>
-                          </Alert>
-                        )}
-
-                        <div className="overflow-x-auto rounded-lg border bg-card max-h-[32rem] overflow-y-auto">
-                          <Table>
-                            <TableHeader className="sticky top-0 z-10 bg-muted/90 backdrop-blur-xs border-b">
-                              <TableRow className="hover:bg-transparent">
-                                {revision.canEditCosting && (
-                                  <TableHead className="w-10 text-center">
-                                    <Checkbox
-                                      aria-label="Select all visible costing rows"
-                                      checked={allVisibleCostSelected}
-                                      onCheckedChange={(checked) => {
-                                        setSelectedCostIds((prev) => {
-                                          const next = new Set(prev);
-                                          for (const est of filteredEstLines) {
-                                            if (checked === true)
-                                              next.add(est.id);
-                                            else next.delete(est.id);
-                                          }
-                                          return next;
-                                        });
-                                      }}
-                                    />
-                                  </TableHead>
-                                )}
-                                <TableHead className="w-12 text-center text-xs font-semibold">
-                                  #
-                                </TableHead>
-                                <TableHead className="min-w-[260px] max-w-[380px] text-xs font-semibold">
-                                  Description / Offering
-                                </TableHead>
-                                <TableHead className="text-right text-xs font-semibold min-w-[70px]">
-                                  Qty
-                                </TableHead>
-                                <TableHead className="text-right text-xs font-semibold min-w-[85px]">
-                                  Supply
-                                </TableHead>
-                                <TableHead className="text-right text-xs font-semibold min-w-[85px]">
-                                  Labour
-                                </TableHead>
-                                <TableHead className="text-right text-xs font-semibold min-w-[85px]">
-                                  Misc.
-                                </TableHead>
-                                <TableHead className="text-right text-xs font-semibold min-w-[125px]">
-                                  Markup
-                                </TableHead>
-                                <TableHead className="text-right text-xs font-semibold min-w-[95px]">
-                                  Unit Rate
-                                </TableHead>
-                                <TableHead className="text-right text-xs font-semibold min-w-[105px]">
-                                  Amount
-                                </TableHead>
-                                {revision.canEditCosting && (
-                                  <TableHead className="w-14 text-center text-xs font-semibold">
-                                    Action
-                                  </TableHead>
-                                )}
-                              </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                              {filteredEstLines.length === 0 ? (
-                                <TableRow>
-                                  <TableCell
-                                    colSpan={revision.canEditCosting ? 11 : 9}
-                                    className="h-28 text-center text-xs text-muted-foreground"
-                                  >
-                                    {(revision.estimateLines ?? []).length === 0
-                                      ? "Costing rows are generated when design submits quantities."
-                                      : "No costing rows match current filters."}
-                                  </TableCell>
-                                </TableRow>
-                              ) : (
-                                filteredEstLines.map((line) => {
-                                  const isPreferred = line.isPreferredOffering;
-                                  const isStale = staleEstSet.has(line.id);
-                                  return (
-                                    <TableRow
-                                      key={line.id}
-                                      className={cn(
-                                        "transition-colors align-top",
-                                        isPreferred
-                                          ? "bg-primary/[0.03] hover:bg-primary/[0.06]"
-                                          : "hover:bg-muted/40",
-                                      )}
-                                    >
-                                      {revision.canEditCosting && (
-                                        <TableCell className="pt-3 text-center">
-                                          <Checkbox
-                                            aria-label={`Select costing option ${line.description} ${line.manufacturerModel ?? ""}`}
-                                            checked={selectedCostIds.has(
-                                              line.id,
-                                            )}
-                                            onCheckedChange={(checked) => {
-                                              setSelectedCostIds((prev) => {
-                                                const next = new Set(prev);
-                                                if (checked === true)
-                                                  next.add(line.id);
-                                                else next.delete(line.id);
-                                                return next;
-                                              });
-                                            }}
-                                          />
-                                        </TableCell>
-                                      )}
-                                      <TableCell className="text-center font-mono text-xs text-muted-foreground pt-3">
-                                        {line.lineNumber}
-                                      </TableCell>
-                                      <TableCell className="pt-3 max-w-[380px]">
-                                        <ExpandableText
-                                          text={line.description}
-                                          limit={85}
-                                        />
-                                        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                                          <span className="text-[11px] font-medium text-foreground/80">
-                                            {line.brandName ?? "Unbranded"} ·{" "}
-                                            {line.manufacturerModel}
-                                          </span>
-                                          {line.manufacturerSku && (
-                                            <span className="text-[10px] font-mono text-muted-foreground">
-                                              [{line.manufacturerSku}]
-                                            </span>
-                                          )}
-                                          {isPreferred && (
-                                            <Badge
-                                              variant="secondary"
-                                              className="text-[10px] px-1.5 py-0 h-4 bg-primary/10 text-primary border-primary/20 font-medium flex items-center gap-1"
-                                            >
-                                              <Star className="h-2.5 w-2.5 fill-primary" />
-                                              Preferred
-                                            </Badge>
-                                          )}
-                                          {isStale && (
-                                            <Badge
-                                              variant="outline"
-                                              className="text-[10px] px-1.5 py-0 h-4 border-amber-500/40 text-amber-700 dark:text-amber-300"
-                                            >
-                                              Stale rate
-                                            </Badge>
-                                          )}
-                                        </div>
-                                      </TableCell>
-                                      <TableCell className="text-right tabular-nums text-xs text-muted-foreground font-mono pt-3">
-                                        {formatQtyDisplay(line.quantity)}
-                                      </TableCell>
-                                      <TableCell className="text-right tabular-nums text-xs pt-3">
-                                        ₹{line.supplyRate}
-                                      </TableCell>
-                                      <TableCell className="text-right tabular-nums text-xs pt-3">
-                                        ₹{line.labourRate}
-                                      </TableCell>
-                                      <TableCell className="text-right tabular-nums text-xs pt-3">
-                                        ₹{line.miscellaneousRate}
-                                      </TableCell>
-                                      <TableCell className="text-right text-xs pt-3">
-                                        {line.markupPercent === null ? (
-                                          <Badge
-                                            variant="outline"
-                                            className="text-[10px] text-destructive border-destructive/30 bg-destructive/5 font-normal"
-                                          >
-                                            Not confirmed
-                                          </Badge>
-                                        ) : (
-                                          <span className="tabular-nums font-mono text-[11px]">
-                                            {line.markupPercent}% · ₹
-                                            {line.markupAmount}
-                                          </span>
-                                        )}
-                                      </TableCell>
-                                      <TableCell className="text-right tabular-nums text-xs pt-3">
-                                        {line.quotedUnitRate === null
-                                          ? "—"
-                                          : `₹${line.quotedUnitRate}`}
-                                      </TableCell>
-                                      <TableCell className="text-right font-semibold text-xs tabular-nums text-foreground pt-3">
-                                        ₹{line.lineTotal}
-                                      </TableCell>
-                                      {revision.canEditCosting && (
-                                        <TableCell className="text-center pt-2">
-                                          <Tooltip>
-                                            <TooltipTrigger asChild>
-                                              <Button
-                                                size="icon-sm"
-                                                variant="ghost"
-                                                className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                                aria-label={`Set markup for ${line.description} ${line.manufacturerModel ?? ""}`}
-                                                onClick={() => {
-                                                  setBoq(revision);
-                                                  setEstimateLine(line);
-                                                  setModal("markup");
-                                                }}
-                                              >
-                                                <Pencil className="h-3.5 w-3.5" />
-                                              </Button>
-                                            </TooltipTrigger>
-                                            <TooltipContent>
-                                              Set Markup
-                                            </TooltipContent>
-                                          </Tooltip>
-                                        </TableCell>
-                                      )}
-                                    </TableRow>
-                                  );
-                                })
-                              )}
-                            </TableBody>
-                          </Table>
-                        </div>
-
-                        <div className="mt-3 flex justify-end">
-                          <div className="inline-flex items-center gap-2 rounded-lg border bg-card px-3.5 py-1.5 shadow-2xs">
-                            <Calculator className="h-4 w-4 text-primary" />
-                            <span className="text-xs text-muted-foreground font-medium">
-                              Preferred-Option Total:
-                            </span>
-                            <span className="text-sm font-semibold tabular-nums text-foreground">
-                              ₹{revision.estimateTotals?.total ?? "0.00"}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      <Alert>
-                        <AlertTitle className="text-xs font-semibold">
-                          Commercial costing is restricted
-                        </AlertTitle>
-                        <AlertDescription className="text-xs">
-                          You can see complete technical quantities, but costing
-                          is visible only to the explicitly assigned purchase
-                          and approval users.
-                        </AlertDescription>
-                      </Alert>
-                    )}
-
                     {/* Reviews Banner */}
                     {revision.reviews.length > 0 && (
                       <div className="grid gap-3 sm:grid-cols-2 pt-2">
@@ -1922,43 +1404,6 @@ export function BoqWorkspacePage() {
               </motion.div>
             )}
 
-          {!activeDraftRevision &&
-            selectedCostIds.size > 0 &&
-            (() => {
-              const costingBoq = boqs.find((b) => b.canEditCosting);
-              if (!costingBoq) return null;
-              return (
-                <motion.div
-                  initial={{ opacity: 0, y: 16 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 16 }}
-                  transition={{ duration: 0.18 }}
-                  className="fixed bottom-4 left-1/2 z-40 -translate-x-1/2 rounded-xl border bg-card px-4 py-2.5 shadow-lg flex flex-wrap items-center gap-2"
-                >
-                  <Badge variant="secondary" className="font-mono text-xs mr-1">
-                    {selectedCostIds.size} option(s) selected
-                  </Badge>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      setBoq(costingBoq);
-                      setBulkMarkupScope("selected");
-                      setModal("bulk-markup");
-                    }}
-                  >
-                    <Percent className="mr-1.5 h-3.5 w-3.5" />
-                    Apply Bulk Markup %
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setSelectedCostIds(new Set())}
-                  >
-                    Clear
-                  </Button>
-                </motion.div>
-              );
-            })()}
         </AnimatePresence>
 
         {jobId && (
@@ -1981,7 +1426,6 @@ export function BoqWorkspacePage() {
 
         <BoqDialog
           modal={modal === "add-item" ? undefined : modal}
-          estimate={estimateLine}
           eligible={eligibleDesignRevisions}
           designRevisionId={designRevisionId}
           setDesignRevisionId={setDesignRevisionId}
@@ -1990,25 +1434,7 @@ export function BoqWorkspacePage() {
           setSwitchTemplateId={setSwitchTemplateId}
           switchMode={switchMode}
           setSwitchMode={setSwitchMode}
-          chainOptions={chainOptions}
-          chainCostingId={chainCostingId}
-          setChainCostingId={setChainCostingId}
-          chainPurchaseHeadId={chainPurchaseHeadId}
-          setChainPurchaseHeadId={setChainPurchaseHeadId}
-          chainAdminApproverId={chainAdminApproverId}
-          setChainAdminApproverId={setChainAdminApproverId}
-          selectedCount={
-            modal === "bulk-markup"
-              ? selectedCostIds.size
-              : selectedLineIds.size
-          }
-          sections={[
-            ...new Set((boq?.technicalLines ?? []).map((l) => l.section)),
-          ]}
-          bulkMarkupScope={bulkMarkupScope}
-          setBulkMarkupScope={setBulkMarkupScope}
-          bulkMarkupSection={bulkMarkupSection}
-          setBulkMarkupSection={setBulkMarkupSection}
+          selectedCount={selectedLineIds.size}
           error={
             formMutation.isError
               ? getApiErrorMessage(formMutation.error)
@@ -2025,7 +1451,6 @@ export function BoqWorkspacePage() {
 
 function BoqDialog({
   modal,
-  estimate,
   eligible,
   designRevisionId,
   setDesignRevisionId,
@@ -2034,26 +1459,13 @@ function BoqDialog({
   setSwitchTemplateId,
   switchMode,
   setSwitchMode,
-  chainOptions,
-  chainCostingId,
-  setChainCostingId,
-  chainPurchaseHeadId,
-  setChainPurchaseHeadId,
-  chainAdminApproverId,
-  setChainAdminApproverId,
   selectedCount,
-  sections,
-  bulkMarkupScope,
-  setBulkMarkupScope,
-  bulkMarkupSection,
-  setBulkMarkupSection,
   error,
   busy,
   onClose,
   onSubmit,
 }: {
   modal?: Exclude<Modal, "add-item">;
-  estimate?: EstimateLine;
   eligible: Array<{ id: string; revisionNumber: number; title: string }>;
   designRevisionId: string;
   setDesignRevisionId: (value: string) => void;
@@ -2062,36 +1474,20 @@ function BoqDialog({
   setSwitchTemplateId: (value: string) => void;
   switchMode: "append" | "replace";
   setSwitchMode: (value: "append" | "replace") => void;
-  chainOptions?: { costingUsers: BoqChainUser[]; purchaseHeads: BoqChainUser[]; adminApprovers: BoqChainUser[] };
-  chainCostingId: string;
-  setChainCostingId: (value: string) => void;
-  chainPurchaseHeadId: string;
-  setChainPurchaseHeadId: (value: string) => void;
-  chainAdminApproverId: string;
-  setChainAdminApproverId: (value: string) => void;
   selectedCount: number;
-  sections: string[];
-  bulkMarkupScope: "selected" | "section" | "all";
-  setBulkMarkupScope: (value: "selected" | "section" | "all") => void;
-  bulkMarkupSection: string;
-  setBulkMarkupSection: (value: string) => void;
   error?: string;
   busy: boolean;
   onClose: () => void;
   onSubmit: (form: FormData) => void;
 }) {
-  const returning = modal === "return-purchase" || modal === "return-final";
+  const returning = modal === "return-design-head";
   const titleMap: Record<Exclude<Modal, "add-item">, string> = {
-    create: "Create BOQ from Sector Template",
+    create: "Create Technical BOQ from Template",
     "switch-template": "Switch or Append BOQ Template",
-    "reassign-chain": "Reassign BOQ Workflow Chain",
     "bulk-section": `Assign Section (${selectedCount} items)`,
     "bulk-quantity": `Set Quantity (${selectedCount} items)`,
     "bulk-delete": `Remove ${selectedCount} Selected Item(s)?`,
-    "bulk-markup": "Apply Bulk Markup %",
-    markup: `Confirm Markup · ${estimate?.description ?? ""}`,
-    "return-purchase": "Return BOQ",
-    "return-final": "Return BOQ",
+    "return-design-head": "Return BOQ to Designer",
   };
 
   return (
@@ -2112,7 +1508,7 @@ function BoqDialog({
             <DialogTitle>{modal ? titleMap[modal] : ""}</DialogTitle>
             <DialogDescription>
               {modal === "create"
-                ? "The lead market sector selects the initial template and assigned costing/review chain."
+                ? "The lead market sector selects the initial template for technical scope and quantities."
                 : modal === "switch-template"
                   ? "Choose an active company BOQ template to replace current draft lines or append missing items."
                   : returning
@@ -2166,8 +1562,7 @@ function BoqDialog({
                     },
                     {
                       value: "replace",
-                      label:
-                        "Replace existing items (reset lines & costing chain)",
+                      label: "Replace existing items (reset draft lines)",
                     },
                   ]}
                 />
@@ -2184,38 +1579,6 @@ function BoqDialog({
                     </AlertDescription>
                   </Alert>
                 )}
-              </>
-            )}
-
-            {modal === "reassign-chain" && chainOptions && (
-              <>
-                <SelectField
-                  label="Costing Employee (Purchase)"
-                  value={chainCostingId}
-                  onValueChange={setChainCostingId}
-                  items={chainOptions.costingUsers.map((u) => ({
-                    value: u.id,
-                    label: `${u.name} (${u.email})${u.isOnLeave ? " · On Leave" : ""}`,
-                  }))}
-                />
-                <SelectField
-                  label="Purchase Head"
-                  value={chainPurchaseHeadId}
-                  onValueChange={setChainPurchaseHeadId}
-                  items={chainOptions.purchaseHeads.map((u) => ({
-                    value: u.id,
-                    label: `${u.name} (${u.email})${u.isOnLeave ? " · On Leave" : ""}`,
-                  }))}
-                />
-                <SelectField
-                  label="Final Administrative Approver"
-                  value={chainAdminApproverId}
-                  onValueChange={setChainAdminApproverId}
-                  items={chainOptions.adminApprovers.map((u) => ({
-                    value: u.id,
-                    label: `${u.name} (${u.email})${u.isOnLeave ? " · On Leave" : ""}`,
-                  }))}
-                />
               </>
             )}
 
@@ -2245,73 +1608,6 @@ function BoqDialog({
                   renumbers remaining rows sequentially.
                 </AlertDescription>
               </Alert>
-            )}
-
-            {modal === "bulk-markup" && (
-              <>
-                <SelectField
-                  label="Apply To"
-                  value={bulkMarkupScope}
-                  onValueChange={(v) =>
-                    setBulkMarkupScope(v as "selected" | "section" | "all")
-                  }
-                  items={[
-                    ...(selectedCount > 0
-                      ? [
-                          {
-                            value: "selected",
-                            label: `Selected rows (${selectedCount})`,
-                          },
-                        ]
-                      : []),
-                    { value: "section", label: "Entire section" },
-                    { value: "all", label: "All costing rows in BOQ" },
-                  ]}
-                />
-                {bulkMarkupScope === "section" && (
-                  <SelectField
-                    label="Target Section"
-                    value={bulkMarkupSection}
-                    onValueChange={setBulkMarkupSection}
-                    items={sections.map((s) => ({ value: s, label: s }))}
-                  />
-                )}
-                <Field
-                  label="Markup Percentage (%)"
-                  name="markupPercent"
-                  inputMode="decimal"
-                  min="0"
-                  max="1000"
-                  step="0.0001"
-                  required
-                />
-              </>
-            )}
-
-            {modal === "markup" && (
-              <>
-                <Alert>
-                  <AlertTitle className="text-xs font-semibold">
-                    Fixed Rate Snapshot
-                  </AlertTitle>
-                  <AlertDescription className="text-xs">
-                    Supply ₹{estimate?.supplyRate} + Labour ₹
-                    {estimate?.labourRate}. Miscellaneous ₹
-                    {estimate?.miscellaneousRate} is added after markup and is
-                    not part of the markup base.
-                  </AlertDescription>
-                </Alert>
-                <Field
-                  label="Markup Percentage (%)"
-                  name="markupPercent"
-                  inputMode="decimal"
-                  min="0"
-                  max="1000"
-                  step="0.0001"
-                  required
-                  defaultValue={estimate?.markupPercent ?? ""}
-                />
-              </>
             )}
 
             {returning && (
