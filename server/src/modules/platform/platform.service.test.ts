@@ -289,4 +289,54 @@ describe('Platform Finalization — Unit & Security Invariants', () => {
     expect(buildAmcReportHtml({ ...amcBase, isProductionCommercialEnabled: true })).not.toContain('Demonstration / Local Development Output');
     expect(amcReportFooter({ ...amcBase, isProductionCommercialEnabled: true })).not.toContain('PROVISIONAL DEMO');
   });
+
+  it('redacts sensitive company fields on unauthenticated bootstrap and exposes capabilities when authenticated', async () => {
+    vi.spyOn(platformRepository, 'getBootstrapBranding').mockResolvedValue({
+      company: { id: '22222222-2222-4222-8222-222222222222', name: 'Kanha Fire Safety' },
+      settings: {
+        legalName: 'Kanha Fire Safety Pvt Ltd',
+        tradeName: 'Kanha Fire Safety',
+        tagline: 'Industrial Fire Protection',
+        logoStorageName: 'private/kanha/logo.png',
+        isProductionCommercialEnabled: true,
+      },
+    });
+
+    const anonBootstrap = await platformService.getBootstrap(null);
+    expect(anonBootstrap).toEqual({
+      companyName: 'Kanha Fire Safety Pvt Ltd',
+      tradeName: 'Kanha Fire Safety',
+      tagline: 'Industrial Fire Protection',
+      profileKey: 'fire_relief',
+      themeKey: 'default',
+      hasLogo: true,
+      csrfCookieName: 'fs_csrf',
+    });
+    expect('sessionCookieName' in anonBootstrap).toBe(false);
+    expect('enabledModules' in anonBootstrap).toBe(false);
+    expect('capabilities' in anonBootstrap).toBe(false);
+    expect('logoStorageName' in anonBootstrap).toBe(false);
+    expect('gstin' in anonBootstrap).toBe(false);
+    expect('bankAccountDetailsJson' in anonBootstrap).toBe(false);
+    expect(JSON.stringify(anonBootstrap)).not.toContain('private/kanha/logo.png');
+
+    const authPrincipal = makePrincipal();
+    const authBootstrap = await platformService.getBootstrap(authPrincipal);
+    expect(authBootstrap).toMatchObject({
+      companyName: 'Kanha Fire Safety Pvt Ltd',
+      tradeName: 'Kanha Fire Safety',
+      hasLogo: true,
+      csrfCookieName: 'fs_csrf',
+      capabilities: {
+        hasLogo: true,
+        isProductionCommercialEnabled: true,
+      },
+    });
+    expect('enabledModules' in authBootstrap && authBootstrap.enabledModules).toMatchObject({
+      crm: true,
+      finance: true,
+    });
+    expect('sessionCookieName' in authBootstrap).toBe(false);
+    expect(JSON.stringify(authBootstrap)).not.toContain('private/kanha/logo.png');
+  });
 });

@@ -26,6 +26,7 @@ export const logger = pino({
   base: {
     service: 'fire-safety-api',
     environment: env.NODE_ENV,
+    companyProfileKey: env.COMPANY_PROFILE_KEY,
   },
 
   timestamp: pino.stdTimeFunctions.isoTime,

@@ -65,7 +65,8 @@ import {
 import { createNotificationRepository } from "../notifications/notification.repository.js";
 import { createAuthRepository } from "../auth/auth.repository.js";
 import { isAdministrator } from "../../core/security/administrator.js";
-import { renderDeliveryChallanPdf } from "../../infrastructure/documents/deliveryChallan.pdf.js";
+import { activeCompanyProfile } from "../../config/profiles/index.js";
+import { getPdfTemplates } from "../../infrastructure/documents/templates/registry.js";
 import {
   relocateUploadedFileIfPresent,
   resolvePrivateDocumentPath,
@@ -2489,7 +2490,8 @@ export class InventoryService {
           dcNumber,
           mirNumber: mir.mirNumber,
           dispatchedAt: dc.dispatchedAt.toISOString(),
-          companyName: companyRow?.name ?? "Fire Safety Operations",
+          companyName:
+            companyRow?.name ?? activeCompanyProfile.defaults.defaultOperationsName,
           project: {
             number: projectRow?.projectNumber ?? "",
             title: projectRow?.title ?? "",
@@ -2520,7 +2522,7 @@ export class InventoryService {
     });
 
     // Generate immutable Delivery Challan PDF outside DB locks
-    const pdfBytes = await renderDeliveryChallanPdf(
+    const pdfBytes = await getPdfTemplates().deliveryChallanPdf(
       txResult.pdfData,
       principal.companyId,
     );

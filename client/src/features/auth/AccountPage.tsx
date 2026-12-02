@@ -4,8 +4,7 @@ import { LoaderCircle } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { useNavigate, useOutletContext } from "react-router-dom";
 import { z } from "zod";
-import type { CurrentUser } from "@/api/auth";
-import { changePassword } from "@/api/auth";
+import { changePassword, clearSessionCache, type CurrentUser } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -27,7 +26,7 @@ export function AccountPage() {
   const form = useForm<Fields>({ resolver: zodResolver(schema), defaultValues: { currentPassword: "", password: "", confirmPassword: "" } });
   const mutation = useMutation({
     mutationFn: ({ currentPassword, password }: Fields) => changePassword({ currentPassword, password }),
-    onSuccess() { queryClient.clear(); navigate("/login", { replace: true, state: { passwordChanged: true } }); },
+    async onSuccess() { await clearSessionCache(queryClient); navigate("/login", { replace: true, state: { passwordChanged: true } }); },
   });
 
   return (

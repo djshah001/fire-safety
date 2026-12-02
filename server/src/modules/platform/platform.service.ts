@@ -1,4 +1,5 @@
-import { hasCompanyPermission } from '../auth/auth.middleware.js';
+import { activeCompanyProfile } from '../../config/profiles/index.js';
+import { csrfCookieName, hasCompanyPermission } from '../auth/auth.middleware.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import {
   platformRepository,
@@ -16,6 +17,42 @@ function toScopeContext(principal: AuthenticatedPrincipal): ScopeContext {
 }
 
 export class PlatformService {
+  async getBootstrap(principal: AuthenticatedPrincipal | null) {
+    const { company, settings } = await platformRepository.getBootstrapBranding(
+      principal?.companyId,
+    );
+    const companyName =
+      settings?.legalName?.trim() ||
+      settings?.tradeName?.trim() ||
+      company?.name?.trim() ||
+      activeCompanyProfile.defaults.defaultLegalName;
+    const tradeName =
+      settings?.tradeName?.trim() ||
+      settings?.legalName?.trim() ||
+      company?.name?.trim() ||
+      activeCompanyProfile.defaults.defaultTradeName;
+    const base = {
+      companyName,
+      tradeName,
+      tagline: settings?.tagline?.trim() || null,
+      profileKey: activeCompanyProfile.key,
+      themeKey: activeCompanyProfile.themeKey,
+      hasLogo: Boolean(settings?.logoStorageName),
+      csrfCookieName,
+    };
+    if (!principal) {
+      return base;
+    }
+    return {
+      ...base,
+      enabledModules: { ...activeCompanyProfile.enabledModules },
+      capabilities: {
+        hasLogo: base.hasLogo,
+        isProductionCommercialEnabled: Boolean(settings?.isProductionCommercialEnabled),
+      },
+    };
+  }
+
   async search(
     principal: AuthenticatedPrincipal,
     query: string,

@@ -35,8 +35,10 @@ import {
   warehouseItemThresholds,
 } from '../../infrastructure/database/schema/inventory.js';
 import { vendors } from '../../infrastructure/database/schema/masters.js';
+import { companies } from '../../infrastructure/database/schema/organizations.js';
 import {
   approvalEscalationLogs,
+  companyCommercialSettings,
   notificationDeliveries,
 } from '../../infrastructure/database/schema/platform.js';
 import {
@@ -1945,6 +1947,32 @@ export class PlatformRepository {
       updatedDeliveries: updatedDeliveries.length,
       updatedDispatches: updatedDispatches.length,
     };
+  }
+
+  async getBootstrapBranding(companyId?: string) {
+    const baseCompanyQuery = db
+      .select({ id: companies.id, name: companies.name })
+      .from(companies);
+    const [company] = companyId
+      ? await baseCompanyQuery.where(eq(companies.id, companyId)).limit(1)
+      : await baseCompanyQuery.limit(1);
+
+    const settingsCompanyId = companyId ?? company?.id;
+    const [settings] = settingsCompanyId
+      ? await db
+          .select({
+            legalName: companyCommercialSettings.legalName,
+            tradeName: companyCommercialSettings.tradeName,
+            tagline: companyCommercialSettings.tagline,
+            logoStorageName: companyCommercialSettings.logoStorageName,
+            isProductionCommercialEnabled: companyCommercialSettings.isProductionCommercialEnabled,
+          })
+          .from(companyCommercialSettings)
+          .where(eq(companyCommercialSettings.companyId, settingsCompanyId))
+          .limit(1)
+      : [undefined];
+
+    return { company, settings };
   }
 }
 

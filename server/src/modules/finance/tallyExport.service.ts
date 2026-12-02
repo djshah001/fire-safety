@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import ExcelJS from 'exceljs';
+import { activeCompanyProfile } from '../../config/profiles/index.js';
 import { AppError, NotFoundError } from '../../core/errors/appError.js';
 import { escapeHtml } from '../../infrastructure/documents/purchaseOrder.template.js';
 import { resolvePrivateDocumentPath } from '../../infrastructure/storage/folderResolver.js';
@@ -117,7 +118,7 @@ export class TallyExportService {
     if (parsed.format === 'xlsx') {
       ext = 'xlsx';
       const workbook = new ExcelJS.Workbook();
-      workbook.creator = 'Fire Safety ERP';
+      workbook.creator = activeCompanyProfile.defaults.defaultErpName;
       workbook.created = new Date();
 
       const addSheet = (

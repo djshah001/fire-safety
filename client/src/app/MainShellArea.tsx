@@ -5,7 +5,8 @@ import { motion, AnimatePresence } from "framer-motion";
 import { useAtom } from "jotai";
 import { ChevronRight, Home, Laptop, LogOut, Moon, Sun, UserRound } from "lucide-react";
 
-import { logout, type CurrentUser } from "@/api/auth";
+import { clearSessionCache, logout, type CurrentUser } from "@/api/auth";
+import { useCompanyProfile } from "@/hooks/useCompanyProfile";
 import { CommandPaletteTrigger } from "@/components/CommandPalette";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -152,6 +153,7 @@ export function MainShellArea({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [theme, setTheme] = useAtom(themeAtom);
+  const { tradeName } = useCompanyProfile(user.id);
   const [isOnline, setIsOnline] = React.useState(
     typeof navigator !== "undefined" ? navigator.onLine : true,
   );
@@ -159,7 +161,7 @@ export function MainShellArea({
   const logoutMutation = useMutation({
     mutationFn: logout,
     onSuccess: async () => {
-      queryClient.clear();
+      await clearSessionCache(queryClient);
       await navigate("/login", { replace: true });
     },
   });
@@ -219,7 +221,9 @@ export function MainShellArea({
               </TooltipTrigger>
               <TooltipContent side="bottom" className="text-xs">
                 {isOnline
-                  ? "Connected to Fire Safety backend"
+                  ? tradeName
+                    ? `Connected to ${tradeName} backend`
+                    : "Connected to backend"
                   : "Disconnected — Reconnecting…"}
               </TooltipContent>
             </Tooltip>

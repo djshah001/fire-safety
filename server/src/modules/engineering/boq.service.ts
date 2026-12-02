@@ -11,7 +11,7 @@ import { createNotificationRepository } from '../notifications/notification.repo
 import { createBoqRepository } from './boq.repository.js';
 import { createEngineeringRepository } from './engineering.repository.js';
 import { createQuotationRepository } from './quotation.repository.js';
-import { renderDemoQuotationPdf } from './quotation.pdf.js';
+import { getPdfTemplates } from '../../infrastructure/documents/templates/registry.js';
 import { quotationDefaults } from './quotation.defaults.js';
 
 type TemplateInput = {
@@ -79,7 +79,7 @@ export class BoqService {
       discountAmount: '0',
       lineTotal: '0',
     }));
-    return renderDemoQuotationPdf({
+    return getPdfTemplates().boqPdf({
       documentTitle: 'BILL OF QUANTITIES - TECHNICAL',
       quotationNumber: `BOQ R${boq.revisionNumber}`,
       revisionNumber: boq.revisionNumber,

@@ -41,9 +41,10 @@ import {
 import type { CSSProperties } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 
-import type { CurrentUser } from "@/api/auth";
-import { logout } from "@/api/auth";
+import { clearSessionCache, logout, type CurrentUser } from "@/api/auth";
 import { pendingApprovalsQuery } from "@/api/platform";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useCompanyProfile } from "@/hooks/useCompanyProfile";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Input } from "@/components/ui/input";
 import {
@@ -172,7 +173,7 @@ export function currentPageTitle(pathname: string) {
     .filter(([path]) => isPathActive(pathname, path))
     .sort(([left], [right]) => right.length - left.length)[0];
 
-  return match?.[1] ?? "Fire Safety";
+  return match?.[1] ?? "Operations Portal";
 }
 
 function NavigationLink({
@@ -415,6 +416,12 @@ export function AppShell({ user }: { user: CurrentUser }) {
   const [commandOpen, setCommandOpen] = React.useState(false);
 
   const [searchQuery, setSearchQuery] = React.useState("");
+  const { tradeName, isLoaded, isModuleEnabled } = useCompanyProfile(user.id);
+  const pageTitle = currentPageTitle(location.pathname);
+
+  React.useEffect(() => {
+    document.title = tradeName ? `${pageTitle} — ${tradeName}` : pageTitle;
+  }, [pageTitle, tradeName]);
 
   const pendingApprovals = useQuery({
     ...pendingApprovalsQuery("all", 1),
@@ -423,8 +430,8 @@ export function AppShell({ user }: { user: CurrentUser }) {
 
   const logoutMutation = useMutation({
     mutationFn: logout,
-    onSettled() {
-      queryClient.clear();
+    async onSettled() {
+      await clearSessionCache(queryClient);
       navigate("/login", { replace: true });
     },
   });
@@ -434,25 +441,25 @@ export function AppShell({ user }: { user: CurrentUser }) {
       to: "/crm/leads",
       label: "Leads",
       icon: Target,
-      visible: user.permissions.includes("crm.lead.read"),
+      visible: isModuleEnabled("crm") && user.permissions.includes("crm.lead.read"),
     },
     {
       to: "/crm/follow-ups",
       label: "My follow-ups",
       icon: ListTodo,
-      visible: user.permissions.includes("crm.lead.read"),
+      visible: isModuleEnabled("crm") && user.permissions.includes("crm.lead.read"),
     },
     {
       to: "/crm/customers",
       label: "Customers",
       icon: Building2,
-      visible: user.permissions.includes("crm.customer.read"),
+      visible: isModuleEnabled("crm") && user.permissions.includes("crm.customer.read"),
     },
     {
       to: "/crm/opportunities",
       label: "Opportunities",
       icon: BriefcaseBusiness,
-      visible: user.permissions.includes("crm.opportunity.read"),
+      visible: isModuleEnabled("crm") && user.permissions.includes("crm.opportunity.read"),
     },
   ];
 
@@ -510,30 +517,36 @@ export function AppShell({ user }: { user: CurrentUser }) {
       to: "/engineering/design-jobs",
       label: "Design jobs",
       icon: ClipboardPenLine,
-      visible: [
-        "engineering.design.write",
-        "engineering.design.review",
-        "engineering.design.customer_decision",
-        "engineering.estimate.read",
-        "project.start",
-      ].some((permission) => user.permissions.includes(permission)),
+      visible:
+        isModuleEnabled("engineering") &&
+        [
+          "engineering.design.write",
+          "engineering.design.review",
+          "engineering.design.customer_decision",
+          "engineering.estimate.read",
+          "project.start",
+        ].some((permission) => user.permissions.includes(permission)),
     },
     {
       to: "/engineering/boqs",
       label: "BOQ & estimates",
       icon: ClipboardList,
-      visible: [
-        "engineering.design.write",
-        "engineering.design.review",
-        "engineering.design.customer_decision",
-        "engineering.estimate.read",
-      ].some((permission) => user.permissions.includes(permission)),
+      visible:
+        isModuleEnabled("engineering") &&
+        [
+          "engineering.design.write",
+          "engineering.design.review",
+          "engineering.design.customer_decision",
+          "engineering.estimate.read",
+        ].some((permission) => user.permissions.includes(permission)),
     },
     {
       to: "/engineering/quotations",
       label: "Quotations",
       icon: FileText,
-      visible: user.permissions.includes("engineering.quotation.read"),
+      visible:
+        isModuleEnabled("engineering") &&
+        user.permissions.includes("engineering.quotation.read"),
     },
   ];
 
@@ -542,43 +555,58 @@ export function AppShell({ user }: { user: CurrentUser }) {
       to: "/masters/vendors",
       label: "Vendors",
       icon: Truck,
-      visible: user.permissions.includes("procurement.vendor.read"),
+      visible:
+        isModuleEnabled("masters") &&
+        user.permissions.includes("procurement.vendor.read"),
     },
     {
       to: "/masters/items",
       label: "Items",
       icon: Boxes,
-      visible: user.permissions.includes("procurement.item.read"),
+      visible:
+        isModuleEnabled("masters") &&
+        user.permissions.includes("procurement.item.read"),
     },
     {
       to: "/masters/item-families",
       label: "Item families",
       icon: Boxes,
-      visible: user.permissions.includes("procurement.item.read"),
+      visible:
+        isModuleEnabled("masters") &&
+        user.permissions.includes("procurement.item.read"),
     },
     {
       to: "/masters/brands",
       label: "Brands & makes",
       icon: Factory,
-      visible: user.permissions.includes("procurement.item.read"),
+      visible:
+        isModuleEnabled("masters") &&
+        user.permissions.includes("procurement.item.read"),
     },
     {
       to: "/masters/item-categories",
       label: "Item categories",
       icon: Tags,
-      visible: user.permissions.includes("procurement.item.read"),
+      visible:
+        isModuleEnabled("masters") &&
+        user.permissions.includes("procurement.item.read"),
     },
     {
       to: "/masters/units",
       label: "Units",
       icon: Ruler,
-      visible: user.permissions.includes("procurement.item.read"),
+      visible:
+        isModuleEnabled("masters") &&
+        user.permissions.includes("procurement.item.read"),
     },
     {
       to: "/masters/boq-templates",
       label: "BOQ templates",
       icon: ClipboardList,
-      visible: user.permissions.includes("engineering.boq.template.manage"),
+      visible:
+        isModuleEnabled("masters") &&
+        isModuleEnabled("engineering") &&
+        user.permissions.includes("engineering.boq.template.manage"),
     },
   ];
 
@@ -588,21 +616,26 @@ export function AppShell({ user }: { user: CurrentUser }) {
       label: "Quotation fulfillment",
       icon: ShoppingCart,
       visible:
-        user.permissions.includes("system.access.all") ||
-        user.permissions.includes("procurement.sourcing.read") ||
-        user.permissions.includes("inventory.request.create"),
+        isModuleEnabled("procurement") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("procurement.sourcing.read") ||
+          user.permissions.includes("inventory.request.create")),
     },
     {
       to: "/procurement/requisitions",
       label: "Requisitions & sourcing",
       icon: ClipboardList,
-      visible: user.permissions.includes("procurement.sourcing.read"),
+      visible:
+        isModuleEnabled("procurement") &&
+        user.permissions.includes("procurement.sourcing.read"),
     },
     {
       to: "/procurement/purchase-orders",
       label: "Purchase orders (PO)",
       icon: FileCheck2,
-      visible: user.permissions.includes("procurement.purchase_order.read"),
+      visible:
+        isModuleEnabled("procurement") &&
+        user.permissions.includes("procurement.purchase_order.read"),
     },
   ];
 
@@ -611,25 +644,33 @@ export function AppShell({ user }: { user: CurrentUser }) {
       to: "/finance/invoices",
       label: "Invoices",
       icon: FileText,
-      visible: user.permissions.includes("finance.invoice.read"),
+      visible:
+        isModuleEnabled("finance") &&
+        user.permissions.includes("finance.invoice.read"),
     },
     {
       to: "/finance/receipts",
       label: "Receipts",
       icon: Wallet,
-      visible: user.permissions.includes("finance.receipt.read"),
+      visible:
+        isModuleEnabled("finance") &&
+        user.permissions.includes("finance.receipt.read"),
     },
     {
       to: "/finance/vendor-bills",
       label: "Vendor bills",
       icon: FileSpreadsheet,
-      visible: user.permissions.includes("finance.vendor_bill.read"),
+      visible:
+        isModuleEnabled("finance") &&
+        user.permissions.includes("finance.vendor_bill.read"),
     },
     {
       to: "/finance/tally-exports",
       label: "Tally exports",
       icon: IndianRupee,
-      visible: user.permissions.includes("finance.export.execute"),
+      visible:
+        isModuleEnabled("finance") &&
+        user.permissions.includes("finance.export.execute"),
     },
   ];
   const amc: NavItem[] = [
@@ -638,24 +679,27 @@ export function AppShell({ user }: { user: CurrentUser }) {
       label: "AMC Contracts",
       icon: ShieldCheck,
       visible:
-        user.permissions.includes("system.access.all") ||
-        user.permissions.includes("amc.contract.read"),
+        isModuleEnabled("amc") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("amc.contract.read")),
     },
     {
       to: "/amc/visits",
       label: "PM Visits",
       icon: CalendarCheck2,
       visible:
-        user.permissions.includes("system.access.all") ||
-        user.permissions.includes("amc.visit.read"),
+        isModuleEnabled("amc") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("amc.visit.read")),
     },
     {
       to: "/amc/tickets",
       label: "Breakdown Tickets",
       icon: Wrench,
       visible:
-        user.permissions.includes("system.access.all") ||
-        user.permissions.includes("amc.ticket.read"),
+        isModuleEnabled("amc") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("amc.ticket.read")),
     },
   ];
 
@@ -685,16 +729,17 @@ export function AppShell({ user }: { user: CurrentUser }) {
     to: "/projects",
     label: "Projects",
     icon: FolderKanban,
-    visible: user.permissions.includes("project.read"),
+    visible: isModuleEnabled("projects") && user.permissions.includes("project.read"),
   };
   const inventory: NavItem = {
     to: "/inventory",
     label: "Inventory & Warehouses",
     icon: Boxes,
     visible:
-      user.permissions.includes("system.access.all") ||
-      user.permissions.includes("inventory.stock.read") ||
-      user.permissions.includes("inventory.warehouse.read"),
+      isModuleEnabled("inventory") &&
+      (user.permissions.includes("system.access.all") ||
+        user.permissions.includes("inventory.stock.read") ||
+        user.permissions.includes("inventory.warehouse.read")),
   };
 
   // Filter Items based on live search query
@@ -709,8 +754,8 @@ export function AppShell({ user }: { user: CurrentUser }) {
   const filteredNotifications = matchesSearch(notifications)
     ? notifications
     : null;
-  const filteredProjects = matchesSearch(projects) ? projects : null;
-  const filteredInventory = matchesSearch(inventory) ? inventory : null;
+  const filteredProjects = projects.visible && matchesSearch(projects) ? projects : null;
+  const filteredInventory = inventory.visible && matchesSearch(inventory) ? inventory : null;
 
   const filterGroupItems = (items: NavItem[]) =>
     items.filter((item) => item.visible && matchesSearch(item));
@@ -737,8 +782,6 @@ export function AppShell({ user }: { user: CurrentUser }) {
     filteredAmc.length +
     filteredAdmin.length;
 
-  const _pageTitle = currentPageTitle(location.pathname);
-
   return (
     <SidebarProvider
       style={
@@ -760,7 +803,7 @@ export function AppShell({ user }: { user: CurrentUser }) {
               <SidebarMenuButton
                 size="lg"
                 asChild
-                tooltip="Fire Safety Operations"
+                tooltip={tradeName ? `${tradeName} Operations` : "Operations Portal"}
                 className="h-11 rounded-xl transition-colors hover:bg-sidebar-accent/80 group-data-[collapsible=icon]:p-0"
               >
                 <NavLink to="/" className="flex items-center gap-3">
@@ -768,9 +811,13 @@ export function AppShell({ user }: { user: CurrentUser }) {
                     <Flame className="size-5" />
                   </div>
                   <div className="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
-                    <span className="truncate text-sm font-semibold tracking-tight text-sidebar-foreground">
-                      Fire Safety
-                    </span>
+                    {isLoaded ? (
+                      <span className="truncate text-sm font-semibold tracking-tight text-sidebar-foreground">
+                        {tradeName}
+                      </span>
+                    ) : (
+                      <Skeleton className="h-4 w-24" />
+                    )}
                     <span className="truncate text-[11px] font-medium text-muted-foreground flex items-center gap-1.5 mt-0.5">
                       <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" />
                       Operations Portal
@@ -1003,7 +1050,7 @@ export function AppShell({ user }: { user: CurrentUser }) {
       {/* Main Content Area */}
       <MainShellArea
         user={user}
-        pageTitle={currentPageTitle(location.pathname)}
+        pageTitle={pageTitle}
         onOpenCommand={() => setCommandOpen(true)}
       />
     </SidebarProvider>

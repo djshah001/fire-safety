@@ -1,4 +1,5 @@
 import { and, count, desc, eq, gte, ilike, inArray, lte, ne, or, sql } from 'drizzle-orm';
+import { activeCompanyProfile } from '../../config/profiles/index.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
 import { isAdministrator } from '../../core/security/administrator.js';
 import { db } from '../../infrastructure/database/db.js';
@@ -895,8 +896,9 @@ export class AdminOpsService {
       .insert(companyCommercialSettings)
       .values({
         companyId,
-        legalName: company?.name ?? 'Fire Safety',
-        tradeName: company?.name ?? 'Fire Safety',
+        legalName: company?.name ?? activeCompanyProfile.defaults.defaultLegalName,
+        tradeName: company?.name ?? activeCompanyProfile.defaults.defaultTradeName,
+        documentNumberPrefix: activeCompanyProfile.defaults.defaultDocumentPrefix,
       })
       .onConflictDoNothing()
       .returning();

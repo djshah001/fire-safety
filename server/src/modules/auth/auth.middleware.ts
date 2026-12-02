@@ -1,4 +1,4 @@
-import type { RequestHandler } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 import { env } from '../../config/env.js';
 import { ForbiddenError, UnauthorizedError } from '../../core/errors/appError.js';
 import { constantTimeEqual } from '../../core/security/tokens.js';
@@ -7,13 +7,14 @@ import type { AuthenticatedRequest } from './auth.types.js';
 import { getPrincipal } from './auth.types.js';
 import type { AuthenticatedPrincipal } from './auth.types.js';
 
-export const sessionCookieName = 'fs_session';
-export const csrfCookieName = 'fs_csrf';
+export const sessionCookieName = env.SESSION_COOKIE_NAME;
+export const csrfCookieName = env.CSRF_COOKIE_NAME;
 
 export const cookieOptions = {
   secure: env.NODE_ENV === 'production',
   sameSite: 'strict' as const,
   path: '/',
+  ...(env.COOKIE_DOMAIN ? { domain: env.COOKIE_DOMAIN } : {}),
 };
 
 export const requireAuthentication: RequestHandler = async (request, response, next) => {
@@ -28,6 +29,23 @@ export const requireAuthentication: RequestHandler = async (request, response, n
     next(error);
   }
 };
+
+export async function resolveOptionalPrincipal(
+  request: Request,
+  response: Response,
+): Promise<AuthenticatedPrincipal | null> {
+  const token = request.cookies?.[sessionCookieName] as string | undefined;
+  if (!token) return null;
+  try {
+    const principal = await authService.authenticateToken(token);
+    (request as AuthenticatedRequest).principal = principal;
+    return principal;
+  } catch {
+    response.clearCookie(sessionCookieName, cookieOptions);
+    response.clearCookie(csrfCookieName, cookieOptions);
+    return null;
+  }
+}
 
 export const requireCsrf: RequestHandler = (request, _response, next) => {
   const cookieToken = request.cookies?.[csrfCookieName] as string | undefined;

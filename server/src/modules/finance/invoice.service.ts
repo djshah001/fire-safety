@@ -2,10 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { Decimal } from 'decimal.js';
 import { AppError, ConflictError, NotFoundError } from '../../core/errors/appError.js';
-import {
-  renderCreditNotePdf,
-  renderInvoicePdf,
-} from '../../infrastructure/documents/invoice.pdf.js';
+import { getPdfTemplates } from '../../infrastructure/documents/templates/registry.js';
 import { resolvePrivateDocumentPath } from '../../infrastructure/storage/folderResolver.js';
 import {
   removePrivateFile,
@@ -581,7 +578,7 @@ export class InvoiceService {
       'approve and issue',
     );
 
-    const pdfBytes = await renderInvoicePdf({
+    const pdfBytes = await getPdfTemplates().invoicePdf({
       invoiceNumber: inv.invoiceNumber,
       status: 'issued',
       invoiceDate: inv.invoiceDate,
@@ -814,7 +811,7 @@ export class InvoiceService {
     const invDetail = await this.repo.findInvoiceDetail(principal.companyId, cn.invoiceId);
     if (!invDetail) throw new NotFoundError('Parent invoice not found.');
 
-    const pdfBytes = await renderCreditNotePdf({
+    const pdfBytes = await getPdfTemplates().creditNotePdf({
       creditNoteNumber: cn.creditNoteNumber,
       status: 'issued',
       creditDate: cn.creditDate,

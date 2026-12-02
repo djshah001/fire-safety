@@ -1,4 +1,5 @@
 import { Decimal } from "decimal.js";
+import { activeCompanyProfile } from "../../config/profiles/index.js";
 import type { CommercialDocumentDetails } from "../../core/documents/commercialDocument.js";
 import {
   describeQuotationLine,
@@ -272,7 +273,7 @@ export function buildQuotationHtml(
       .signatory strong { display: block; margin-top: 25px; }
     </style></head><body>
     <header class="letterhead"><div class="brand">${safeLogo ? `<img alt="Company logo" src="${safeLogo}">` : ""}<div>
-      <h1>${escapeHtml(details.senderName || "Fire Safety")}</h1>${details.senderTagline ? `<div class="tagline">${escapeHtml(details.senderTagline)}</div>` : ""}</div></div>
+      <h1>${escapeHtml(details.senderName || activeCompanyProfile.defaults.defaultTradeName)}</h1>${details.senderTagline ? `<div class="tagline">${escapeHtml(details.senderTagline)}</div>` : ""}</div></div>
       <div class="company-contact">${[
         details.senderAddress,
         details.senderContact,

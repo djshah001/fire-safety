@@ -7,6 +7,7 @@ import { isAdministrator } from '../../core/security/administrator.js';
 import { normalizeEmail, normalizeName, normalizePhone } from '../../core/text/normalize.js';
 import { db, type Database } from '../../infrastructure/database/db.js';
 import { type MasterImportIssue } from '../../infrastructure/database/schema/index.js';
+import { resolveCompanyCommercialBranding } from '../../infrastructure/documents/commercialBranding.js';
 import { msg91WhatsAppService } from '../../infrastructure/notifications/msg91.js';
 import { removePrivateFile, resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import { hasPermission } from '../auth/auth.middleware.js';
@@ -855,8 +856,9 @@ export class MastersService {
 
       const appOrigin = process.env.APP_ORIGIN || 'http://localhost:5173';
       const registrationUrl = `${appOrigin}/vendor-registration/${token}`;
+      const branding = await resolveCompanyCommercialBranding(principal.companyId);
       const cleanPhoneForWa = phoneNormalized.replace(/\D/g, '');
-      const messageText = `Hello ${input.contactName}, please complete your vendor registration for Fire Safety by opening this link: ${registrationUrl}\nThank you!`;
+      const messageText = `Hello ${input.contactName}, please complete your vendor registration for ${branding.companyName} by opening this link: ${registrationUrl}\nThank you!`;
       const whatsappUrl = `https://wa.me/${cleanPhoneForWa}?text=${encodeURIComponent(messageText)}`;
 
       let msg91Delivery: { success: boolean; status: string; messageId?: string; error?: string } | undefined;

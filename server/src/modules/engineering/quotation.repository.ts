@@ -3,6 +3,10 @@ import { and, asc, count, desc, eq, exists, ilike, inArray, max, or, sql } from 
 import { alias } from 'drizzle-orm/pg-core';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
+  formatCompanyPrefixedCode,
+  resolveCompanyDocumentPrefix,
+} from '../../infrastructure/documents/documentNumberPrefix.js';
+import {
   boqLines,
   boqRevisions,
   brands,
@@ -377,13 +381,14 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
 
     async allocateQuotationNumber(companyId: string, now: Date) {
       const periodKey = String(now.getUTCFullYear());
+      const companyPrefix = await resolveCompanyDocumentPrefix(executor, companyId);
       const [counter] = await executor.insert(documentCounters).values({
         companyId, documentType: 'QUOTATION', periodKey, nextValue: 2, updatedAt: now,
       }).onConflictDoUpdate({
         target: [documentCounters.companyId, documentCounters.documentType, documentCounters.periodKey],
         set: { nextValue: sql`${documentCounters.nextValue} + 1`, updatedAt: now },
       }).returning({ allocated: sql<number>`${documentCounters.nextValue} - 1` });
-      return `FS-QUO-${periodKey}-${String(counter!.allocated).padStart(6, '0')}`;
+      return `${formatCompanyPrefixedCode(companyPrefix, 'QUO')}-${periodKey}-${String(counter!.allocated).padStart(6, '0')}`;
     },
 
     async findQuotation(companyId: string, jobId: string) {

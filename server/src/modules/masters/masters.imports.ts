@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { activeCompanyProfile } from '../../config/profiles/index.js';
 import type { MasterImportPayload } from '../../infrastructure/database/schema/index.js';
 
 export type MasterImportType = 'items' | 'vendors';
@@ -77,7 +78,7 @@ export const masterImportDefinitions: Record<MasterImportType, ImportDefinition>
 export async function buildMasterImportTemplate(type: MasterImportType) {
   const definition = masterImportDefinitions[type];
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Fire Safety ERP';
+  workbook.creator = activeCompanyProfile.defaults.defaultErpName;
   workbook.created = new Date();
   const worksheet = workbook.addWorksheet(definition.sheetName, {
     views: [{ state: 'frozen', ySplit: 1 }],

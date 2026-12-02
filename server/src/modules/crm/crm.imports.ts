@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { activeCompanyProfile } from '../../config/profiles/index.js';
 import type { CrmImportPayload } from '../../infrastructure/database/schema/index.js';
 
 export type CrmImportType = 'customers' | 'open_leads';
@@ -58,7 +59,7 @@ export const importDefinitions: Record<CrmImportType, ImportDefinition> = {
 export async function buildImportTemplate(type: CrmImportType) {
   const definition = importDefinitions[type];
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Fire Safety ERP';
+  workbook.creator = activeCompanyProfile.defaults.defaultErpName;
   workbook.created = new Date();
   const worksheet = workbook.addWorksheet(definition.sheetName, {
     views: [{ state: 'frozen', ySplit: 1 }],

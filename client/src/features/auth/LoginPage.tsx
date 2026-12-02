@@ -4,7 +4,7 @@ import { Flame, LoaderCircle } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { z } from "zod";
-import { currentUserQuery, login } from "@/api/auth";
+import { completeLoginSession, login } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -12,6 +12,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useCompanyProfile } from "@/hooks/useCompanyProfile";
 
 const schema = z.object({
   email: z.email("Enter a valid email address."),
@@ -23,14 +25,15 @@ export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
+  const { tradeName, tagline, isLoaded } = useCompanyProfile(null);
   const form = useForm<Fields>({
     resolver: zodResolver(schema),
     defaultValues: { email: "", password: "" },
   });
   const mutation = useMutation({
     mutationFn: login,
-    onSuccess(user) {
-      queryClient.setQueryData(currentUserQuery.queryKey, user);
+    async onSuccess(user) {
+      await completeLoginSession(queryClient, user);
       const destination = (location.state as { from?: string } | null)?.from ?? "/";
       navigate(destination, { replace: true });
     },
@@ -41,10 +44,16 @@ export function LoginPage() {
       <section className="hidden bg-primary p-12 text-primary-foreground lg:flex lg:flex-col lg:justify-between">
         <div className="flex items-center gap-3 font-semibold">
           <span className="grid size-11 place-items-center rounded-xl bg-primary-foreground/15"><Flame size={22} /></span>
-          Fire Safety
+          {isLoaded ? (
+            <span>{tradeName}</span>
+          ) : (
+            <Skeleton className="h-5 w-32 bg-primary-foreground/20" />
+          )}
         </div>
         <div className="max-w-xl">
-          <p className="text-sm font-semibold uppercase tracking-[0.22em] opacity-75">Internal operations</p>
+          <p className="text-sm font-semibold uppercase tracking-[0.22em] opacity-75">
+            {tagline || "Internal operations"}
+          </p>
           <h1 className="mt-4 text-5xl font-semibold leading-tight">One accountable path from enquiry to safe delivery.</h1>
           <p className="mt-5 text-lg leading-8 opacity-80">Employee access is assigned by an administrator and checked on every request.</p>
         </div>
@@ -56,7 +65,11 @@ export function LoginPage() {
         <div className="m-auto w-full max-w-md px-5 pb-24">
           <div className="mb-8 flex items-center gap-3 lg:hidden">
             <span className="grid size-11 place-items-center rounded-xl bg-primary text-primary-foreground"><Flame size={22} /></span>
-            <span className="font-semibold">Fire Safety</span>
+            {isLoaded ? (
+              <span className="font-semibold">{tradeName}</span>
+            ) : (
+              <Skeleton className="h-5 w-28" />
+            )}
           </div>
           <Card>
             <CardHeader>

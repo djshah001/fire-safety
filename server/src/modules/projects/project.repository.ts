@@ -2,6 +2,10 @@ import { administratorScope } from '../../core/security/administrator.js';
 import { and, asc, count, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
+  formatCompanyPrefixedCode,
+  resolveCompanyDocumentPrefix,
+} from '../../infrastructure/documents/documentNumberPrefix.js';
+import {
   boqRevisions, companies, customers, designCustomerDecisions, designJobs, designPackageRevisions, documentCounters,
   idempotencyRecords, opportunities, projectCommercialBaselines, projectDesignBaselines, projectMembers,
   projects, quotationCustomerDecisions, quotationRevisions, sites, users,
@@ -89,8 +93,9 @@ export function createProjectRepository(executor: DatabaseExecutor) {
 
     async allocateNumber(companyId: string, now: Date) {
       const periodKey = String(now.getUTCFullYear());
+      const companyPrefix = await resolveCompanyDocumentPrefix(executor, companyId);
       const [counter] = await executor.insert(documentCounters).values({ companyId, documentType: 'PROJECT', periodKey, nextValue: 2, updatedAt: now }).onConflictDoUpdate({ target: [documentCounters.companyId, documentCounters.documentType, documentCounters.periodKey], set: { nextValue: sql`${documentCounters.nextValue} + 1`, updatedAt: now } }).returning({ allocated: sql<number>`${documentCounters.nextValue} - 1` });
-      return `FS-PRJ-${periodKey}-${String(counter!.allocated).padStart(6, '0')}`;
+      return `${formatCompanyPrefixedCode(companyPrefix, 'PRJ')}-${periodKey}-${String(counter!.allocated).padStart(6, '0')}`;
     },
 
     async create(input: typeof projects.$inferInsert) { const [row] = await executor.insert(projects).values(input).returning(); return row!; },

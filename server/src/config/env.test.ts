@@ -43,8 +43,89 @@ describe('environment validation', () => {
     const parsed = envSchema.safeParse({
       ...baseEnvironment,
       NODE_ENV: 'production',
+      COMPANY_PROFILE_KEY: 'fire_relief',
+      UPLOAD_ROOT: '/var/lib/fire-relief/uploads',
       MAIL_DELIVERY_MODE: 'local-file',
     });
     expect(parsed.success).toBe(false);
+  });
+
+  it('provides safe non-production defaults for profile key and cookie names', () => {
+    const parsed = envSchema.safeParse(baseEnvironment);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.COMPANY_PROFILE_KEY).toBe('fire_relief');
+      expect(parsed.data.SESSION_COOKIE_NAME).toBe('fs_session');
+      expect(parsed.data.CSRF_COOKIE_NAME).toBe('fs_csrf');
+      expect(parsed.data.COOKIE_DOMAIN).toBeUndefined();
+    }
+  });
+
+  it('requires COMPANY_PROFILE_KEY and absolute UPLOAD_ROOT in production', () => {
+    const missingProfile = envSchema.safeParse({
+      ...baseEnvironment,
+      NODE_ENV: 'production',
+      UPLOAD_ROOT: '/var/lib/kanha/uploads',
+      MAIL_DELIVERY_MODE: 'disabled',
+    });
+    expect(missingProfile.success).toBe(false);
+    if (!missingProfile.success) {
+      expect(missingProfile.error.issues.map((issue) => issue.path.join('.'))).toContain('COMPANY_PROFILE_KEY');
+    }
+
+    const relativeUploads = envSchema.safeParse({
+      ...baseEnvironment,
+      NODE_ENV: 'production',
+      COMPANY_PROFILE_KEY: 'kanha_fire_safety',
+      UPLOAD_ROOT: './uploads',
+      MAIL_DELIVERY_MODE: 'disabled',
+    });
+    expect(relativeUploads.success).toBe(false);
+    if (!relativeUploads.success) {
+      expect(relativeUploads.error.issues.map((issue) => issue.path.join('.'))).toContain('UPLOAD_ROOT');
+    }
+
+    const validProd = envSchema.safeParse({
+      ...baseEnvironment,
+      NODE_ENV: 'production',
+      COMPANY_PROFILE_KEY: 'kanha_fire_safety',
+      UPLOAD_ROOT: '/var/lib/kanha/uploads',
+      SESSION_COOKIE_NAME: 'kanha_session',
+      CSRF_COOKIE_NAME: 'kanha_csrf',
+      MAIL_DELIVERY_MODE: 'disabled',
+    });
+    expect(validProd.success).toBe(true);
+    if (validProd.success) {
+      expect(validProd.data.COMPANY_PROFILE_KEY).toBe('kanha_fire_safety');
+      expect(validProd.data.SESSION_COOKIE_NAME).toBe('kanha_session');
+      expect(validProd.data.CSRF_COOKIE_NAME).toBe('kanha_csrf');
+    }
+  });
+
+  it('validates safe distinct cookie names and optional COOKIE_DOMAIN', () => {
+    expect(envSchema.safeParse({
+      ...baseEnvironment,
+      SESSION_COOKIE_NAME: 'bad;name',
+    }).success).toBe(false);
+
+    expect(envSchema.safeParse({
+      ...baseEnvironment,
+      SESSION_COOKIE_NAME: 'same_cookie',
+      CSRF_COOKIE_NAME: 'same_cookie',
+    }).success).toBe(false);
+
+    expect(envSchema.safeParse({
+      ...baseEnvironment,
+      COOKIE_DOMAIN: 'https://bad.example.com',
+    }).success).toBe(false);
+
+    const parsedDomain = envSchema.safeParse({
+      ...baseEnvironment,
+      COOKIE_DOMAIN: 'erp.kanha.example',
+    });
+    expect(parsedDomain.success).toBe(true);
+    if (parsedDomain.success) {
+      expect(parsedDomain.data.COOKIE_DOMAIN).toBe('erp.kanha.example');
+    }
   });
 });

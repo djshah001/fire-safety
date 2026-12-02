@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import { Decimal } from 'decimal.js';
+import { activeCompanyProfile } from '../../config/profiles/index.js';
 import { AppError } from '../../core/errors/appError.js';
 import { describeQuotationLine, groupQuotationLines, quotationTerms } from './quotation.layout.js';
 import type { PdfQuotation } from './quotation.template.js';
@@ -23,7 +24,7 @@ const fill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb:
 
 export async function renderQuotationExcel(quotation: PdfQuotation) {
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Fire Safety'; workbook.calcProperties.fullCalcOnLoad = true;
+  workbook.creator = quotation.details?.senderName || activeCompanyProfile.defaults.defaultTradeName; workbook.calcProperties.fullCalcOnLoad = true;
   const sheet = workbook.addWorksheet('Quotation', {
     pageSetup: { orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 },
     views: [{ state: 'frozen', ySplit: 5, xSplit: 2, showGridLines: false }],

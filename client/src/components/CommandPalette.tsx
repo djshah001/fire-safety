@@ -33,6 +33,7 @@ import {
 } from "@/api/search";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useCompanyProfile } from "@/hooks/useCompanyProfile";
 import {
   CommandDialog,
   CommandEmpty,
@@ -81,6 +82,7 @@ export function CommandPalette({
   onOpenChange,
 }: CommandPaletteProps) {
   const navigate = useNavigate();
+  const { isModuleEnabled } = useCompanyProfile(user.id);
   const [query, setQuery] = React.useState("");
   const [debouncedQuery, setDebouncedQuery] = React.useState("");
 
@@ -196,7 +198,7 @@ export function CommandPalette({
             <ClipboardCheck className="mr-2 size-3.5 text-primary" />
             <span className="text-xs">Open Approvals Inbox</span>
           </CommandItem>
-          {hasPerm("crm.lead.write") && (
+          {isModuleEnabled("crm") && hasPerm("crm.lead.write") && (
             <CommandItem
               onSelect={() =>
                 runAction(() => navigate("/crm/leads?action=create"))
@@ -223,14 +225,14 @@ export function CommandPalette({
             <span className="text-xs">Operational Dashboard</span>
           </CommandItem>
 
-          {hasPerm("crm.lead.read") && (
+          {isModuleEnabled("crm") && hasPerm("crm.lead.read") && (
             <CommandItem onSelect={() => runAction(() => navigate("/crm/leads"))}>
               <Target className="mr-2 size-3.5" />
               <span className="text-xs">CRM · Leads</span>
             </CommandItem>
           )}
 
-          {hasPerm("crm.customer.read") && (
+          {isModuleEnabled("crm") && hasPerm("crm.customer.read") && (
             <CommandItem
               onSelect={() => runAction(() => navigate("/crm/customers"))}
             >
@@ -239,7 +241,7 @@ export function CommandPalette({
             </CommandItem>
           )}
 
-          {hasPerm("crm.opportunity.read") && (
+          {isModuleEnabled("crm") && hasPerm("crm.opportunity.read") && (
             <CommandItem
               onSelect={() => runAction(() => navigate("/crm/opportunities"))}
             >
@@ -248,7 +250,7 @@ export function CommandPalette({
             </CommandItem>
           )}
 
-          {canAccessDesignJobs(user.permissions) && (
+          {isModuleEnabled("engineering") && canAccessDesignJobs(user.permissions) && (
             <CommandItem
               onSelect={() =>
                 runAction(() => navigate("/engineering/design-jobs"))
@@ -259,7 +261,7 @@ export function CommandPalette({
             </CommandItem>
           )}
 
-          {canAccessBoqs(user.permissions) && (
+          {isModuleEnabled("engineering") && canAccessBoqs(user.permissions) && (
             <CommandItem
               onSelect={() =>
                 runAction(() => navigate("/engineering/boqs"))
@@ -270,7 +272,7 @@ export function CommandPalette({
             </CommandItem>
           )}
 
-          {hasPerm("engineering.quotation.read") && (
+          {isModuleEnabled("engineering") && hasPerm("engineering.quotation.read") && (
             <CommandItem
               onSelect={() =>
                 runAction(() => navigate("/engineering/quotations"))
@@ -281,14 +283,14 @@ export function CommandPalette({
             </CommandItem>
           )}
 
-          {hasPerm("project.read") && (
+          {isModuleEnabled("projects") && hasPerm("project.read") && (
             <CommandItem onSelect={() => runAction(() => navigate("/projects"))}>
               <FolderKanban className="mr-2 size-3.5" />
               <span className="text-xs">Projects</span>
             </CommandItem>
           )}
 
-          {hasPerm("procurement.sourcing.read") && (
+          {isModuleEnabled("procurement") && hasPerm("procurement.sourcing.read") && (
             <CommandItem
               onSelect={() =>
                 runAction(() => navigate("/procurement/requisitions"))
@@ -299,7 +301,7 @@ export function CommandPalette({
             </CommandItem>
           )}
 
-          {hasPerm("procurement.purchase_order.read") && (
+          {isModuleEnabled("procurement") && hasPerm("procurement.purchase_order.read") && (
             <CommandItem
               onSelect={() =>
                 runAction(() => navigate("/procurement/purchase-orders"))
@@ -310,14 +312,14 @@ export function CommandPalette({
             </CommandItem>
           )}
 
-          {hasPerm("inventory.stock.read") && (
+          {isModuleEnabled("inventory") && hasPerm("inventory.stock.read") && (
             <CommandItem onSelect={() => runAction(() => navigate("/inventory"))}>
               <Boxes className="mr-2 size-3.5" />
               <span className="text-xs">Inventory &amp; Warehouses</span>
             </CommandItem>
           )}
 
-          {hasPerm("finance.invoice.read") && (
+          {isModuleEnabled("finance") && hasPerm("finance.invoice.read") && (
             <CommandItem
               onSelect={() => runAction(() => navigate("/finance/invoices"))}
             >
@@ -326,7 +328,7 @@ export function CommandPalette({
             </CommandItem>
           )}
 
-          {hasPerm("amc.contract.read") && (
+          {isModuleEnabled("amc") && hasPerm("amc.contract.read") && (
             <CommandItem
               onSelect={() => runAction(() => navigate("/amc/contracts"))}
             >

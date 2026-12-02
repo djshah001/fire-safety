@@ -1,3 +1,4 @@
+import { activeCompanyProfile } from '../../config/profiles/index.js';
 import { isAdministrator } from '../../core/security/administrator.js';
 import type { CommercialDocumentDetails } from '../../core/documents/commercialDocument.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -5,6 +6,7 @@ import { writeFile } from 'node:fs/promises';
 import { Decimal } from 'decimal.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
 import { db, type Database } from '../../infrastructure/database/db.js';
+import { getPdfTemplates } from '../../infrastructure/documents/templates/registry.js';
 import { resolvePrivateDocumentPath } from '../../infrastructure/storage/folderResolver.js';
 import { removePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
@@ -16,7 +18,6 @@ import { calculateQuotedLine } from './boq.calculation.js';
 import { createEngineeringRepository } from './engineering.repository.js';
 import { renderQuotationExcel } from './quotation.excel.js';
 import { quotationDefaults } from './quotation.defaults.js';
-import { quotationPdfTemplateVersion, renderDemoQuotationPdf } from './quotation.pdf.js';
 import type { PdfQuotation } from './quotation.template.js';
 import { createQuotationRepository } from './quotation.repository.js';
 
@@ -1086,7 +1087,7 @@ export class QuotationService {
   }
 
   private renderPdf(revision: RevisionRow, quotationNumber: string, lines: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listLines']>>, preview = false) {
-    return renderDemoQuotationPdf(this.document(revision, quotationNumber, lines, preview), revision.companyId);
+    return getPdfTemplates().quotationPdf(this.document(revision, quotationNumber, lines, preview), revision.companyId);
   }
 
   async previewPdf(principal: AuthenticatedPrincipal, jobId: string, revisionId: string) {
@@ -1133,16 +1134,17 @@ export class QuotationService {
         const tx = createQuotationRepository(transaction);
         const updated = await tx.transition(principal.companyId, revisionId, expectedVersion, 'approved', { status: 'issued', issuedByUserId: principal.userId, issuedAt: now });
         if (!updated) throw new ConflictError('The quotation changed or is no longer approved.');
+        const templateVersion = activeCompanyProfile.templates.quotationPdf;
         const document = await tx.createIssueDocument({
           companyId: principal.companyId, quotationRevisionId: revisionId,
           originalName: `${found.quotation.quotationNumber}-R${found.revision.revisionNumber}-DEMO.pdf`, storageName,
           mimeType: 'application/pdf', sizeBytes: pdf.byteLength,
-          checksumSha256: createHash('sha256').update(pdf).digest('hex'), templateVersion: quotationPdfTemplateVersion, isDemo: true,
+          checksumSha256: createHash('sha256').update(pdf).digest('hex'), templateVersion, isDemo: true,
           createdByUserId: principal.userId,
         });
         await tx.setCommercialState(principal.companyId, context.opportunityId, 'quoted');
         await tx.setLeadStage(principal.companyId, context.leadId, 'commercial_negotiation', { updatedByUserId: principal.userId });
-        await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: 'engineering.quotation_issued_demo', targetType: 'quotation_revision', targetId: revisionId, requestId, metadata: { designJobId: jobId, documentId: document.id, templateVersion: quotationPdfTemplateVersion, grandTotal: found.revision.grandTotal } });
+        await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: 'engineering.quotation_issued_demo', targetType: 'quotation_revision', targetId: revisionId, requestId, metadata: { designJobId: jobId, documentId: document.id, templateVersion, grandTotal: found.revision.grandTotal } });
         return { revision: updated, document: {
           id: document.id, originalName: document.originalName, mimeType: document.mimeType,
           sizeBytes: document.sizeBytes, templateVersion: document.templateVersion,

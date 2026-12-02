@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { Decimal } from 'decimal.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
+import { activeCompanyProfile } from '../../config/profiles/index.js';
 import { db, type Database } from '../../infrastructure/database/db.js';
 import { env } from '../../config/env.js';
 import { resolvePrivateDocumentPath } from '../../infrastructure/storage/folderResolver.js';
@@ -12,7 +13,7 @@ import {
 } from '../../infrastructure/storage/localFileStorage.js';
 import { deliverMail } from '../../infrastructure/mail/mailDelivery.js';
 import { msg91WhatsAppService } from '../../infrastructure/notifications/msg91.js';
-import { renderSupplierReturnPdf } from '../../infrastructure/documents/supplierReturn.pdf.js';
+import { getPdfTemplates } from '../../infrastructure/documents/templates/registry.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
 import { hasPermission } from '../auth/auth.middleware.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
@@ -22,7 +23,6 @@ import { InventoryService } from '../inventory/inventory.service.js';
 import { createProcurementRepository } from './procurement.repository.js';
 import { createPurchaseOrderRepository } from './purchaseOrder.repository.js';
 import { procurementService } from './procurement.service.js';
-import { renderPurchaseOrderPdf } from '../../infrastructure/documents/purchaseOrder.pdf.js';
 import {
   companies,
   goodsReceiptLines,
@@ -904,14 +904,14 @@ export class PurchaseOrderService {
 
     // Build PDF outside database locks
     const now = new Date();
-    const pdfBytes = await renderPurchaseOrderPdf({
+    const pdfBytes = await getPdfTemplates().purchaseOrderPdf({
       poNumber: po.poNumber,
       revisionNumber: revision.revisionNumber,
       date: now.toISOString().split('T')[0]!,
       title: po.title,
       currency: po.currency,
       status: 'issued',
-      companyName: 'Fire Safety Operations',
+      companyName: activeCompanyProfile.defaults.defaultOperationsName,
       vendor: {
         name: po.vendorName,
         code: po.vendorCode,
@@ -2083,13 +2083,13 @@ export class PurchaseOrderService {
         .where(and(eq(supplierReturnLines.companyId, principal.companyId), eq(supplierReturnLines.supplierReturnId, rtvId))),
     ]);
 
-    const pdfBytes = await renderSupplierReturnPdf({
+    const pdfBytes = await getPdfTemplates().supplierReturnPdf({
       rtvNumber: rtvRow.rtvNumber,
       poNumber: poRow?.poNumber ?? 'PO',
       grnNumber: grnRow?.grnNumber ?? 'GRN',
       resolutionType: rtvRow.resolutionType,
       dispatchDate: input.dispatchDate,
-      companyName: companyRow?.name ?? 'Fire Safety Operations',
+      companyName: companyRow?.name ?? activeCompanyProfile.defaults.defaultOperationsName,
       vendor: {
         name: vendorRow?.displayName ?? 'Vendor',
         code: vendorRow?.code ?? '',

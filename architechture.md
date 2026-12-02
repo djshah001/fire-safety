@@ -49,27 +49,27 @@ API and worker run the same domain services. Provider calls happen after databas
 
 ## 2. Stack and compatibility
 
-| Layer | Choice | Usage |
-| --- | --- | --- |
-| Frontend | React 19.x, Vite, strict TypeScript | Client-rendered ERP; pin supported compatible patch versions at setup |
-| Router | React Router | Authenticated layouts, lazy feature routes, URL filters |
-| Server state | TanStack Query v5 object API | Typed `queryOptions`, `useQuery`, `useMutation`, precise invalidation |
-| UI state | Jotai | Theme/sidebar/UI preferences; no duplicated business cache |
-| HTTP | Axios | Shared credentialled client, AbortSignal, bounded refresh/error handling |
-| Forms | React Hook Form, Zod resolver | Conditional forms and line-item editors |
-| Components | shadcn/ui, Radix base, Tailwind | User preset and exact tokens in design.md |
-| Icons / tables / charts | Preset icon library, TanStack Table, Recharts when needed | Keep preset choices; server tables; real scoped metrics |
-| API runtime | Supported Node LTS, Express, TypeScript, ESM | Pin runtime after compatibility check; no claim of installed versions |
-| Persistence | PostgreSQL, pg, Drizzle, drizzle-kit | Typed SQL, pooling, reviewed versioned migrations |
-| Validation / decimals | Zod, decimal.js or reviewed equivalent | Request/env/job contracts, exact quantities/currency |
-| Sessions | Reviewed JWT/cookie pattern, bcrypt | Revocable database sessions, secure cookie and CSRF/origin controls |
-| Middleware | Helmet, CORS, rate limiting, cookie parser | Deliberate HTTP and authentication configuration |
-| Files | Multer + private object-storage adapter | Controlled upload transport; durable storage separate |
-| Notifications | Nodemailer + React Email; provider adapters for WhatsApp/SMS | Versioned internal notification templates and job delivery |
-| Jobs | PostgreSQL outbox/jobs + worker process | Recurrence, retries, leases and visible failures |
-| Documents | Controlled HTML-to-PDF renderer selected at setup | Evaluate on target host; fixed snapshots/templates |
-| Imports | Maintained XLSX reader selected after package review | Stream/stage/limit workbook data; CSV can be supported too |
-| Quality | Existing compatible lint/test tools; Vitest, Supertest, Playwright where absent | Critical domain/API/browser journeys |
+| Layer                   | Choice                                                                          | Usage                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Frontend                | React 19.x, Vite, strict TypeScript                                             | Client-rendered ERP; pin supported compatible patch versions at setup    |
+| Router                  | React Router                                                                    | Authenticated layouts, lazy feature routes, URL filters                  |
+| Server state            | TanStack Query v5 object API                                                    | Typed `queryOptions`, `useQuery`, `useMutation`, precise invalidation    |
+| UI state                | Jotai                                                                           | Theme/sidebar/UI preferences; no duplicated business cache               |
+| HTTP                    | Axios                                                                           | Shared credentialled client, AbortSignal, bounded refresh/error handling |
+| Forms                   | React Hook Form, Zod resolver                                                   | Conditional forms and line-item editors                                  |
+| Components              | shadcn/ui, Radix base, Tailwind                                                 | User preset and exact tokens in design.md                                |
+| Icons / tables / charts | Preset icon library, TanStack Table, Recharts when needed                       | Keep preset choices; server tables; real scoped metrics                  |
+| API runtime             | Supported Node LTS, Express, TypeScript, ESM                                    | Pin runtime after compatibility check; no claim of installed versions    |
+| Persistence             | PostgreSQL, pg, Drizzle, drizzle-kit                                            | Typed SQL, pooling, reviewed versioned migrations                        |
+| Validation / decimals   | Zod, decimal.js or reviewed equivalent                                          | Request/env/job contracts, exact quantities/currency                     |
+| Sessions                | Reviewed JWT/cookie pattern, bcrypt                                             | Revocable database sessions, secure cookie and CSRF/origin controls      |
+| Middleware              | Helmet, CORS, rate limiting, cookie parser                                      | Deliberate HTTP and authentication configuration                         |
+| Files                   | Multer + private object-storage adapter                                         | Controlled upload transport; durable storage separate                    |
+| Notifications           | Nodemailer + React Email; provider adapters for WhatsApp/SMS                    | Versioned internal notification templates and job delivery               |
+| Jobs                    | PostgreSQL outbox/jobs + worker process                                         | Recurrence, retries, leases and visible failures                         |
+| Documents               | Controlled HTML-to-PDF renderer selected at setup                               | Evaluate on target host; fixed snapshots/templates                       |
+| Imports                 | Maintained XLSX reader selected after package review                            | Stream/stage/limit workbook data; CSV can be supported too               |
+| Quality                 | Existing compatible lint/test tools; Vitest, Supertest, Playwright where absent | Critical domain/API/browser journeys                                     |
 
 React modern features are optional tools, not migration goals. `useActionState` may simplify a small form action; complex BOQ/PO forms stay in React Hook Form. Pick one mutation owner: an action can call `mutateAsync`, but do not duplicate pending/error state machines. `Activity` is optional for measured benefit preserving tabs; require installed React support (introduced in 19.2), disable unnecessary hidden queries and keep authorization outside component visibility. Hidden content is not an access boundary. `useTransition`/deferred rendering may improve expensive filters. The SPA does not acquire Server Functions merely by adopting React 19; no React Server Components architecture is required.
 
@@ -114,19 +114,19 @@ Within a nontrivial module use `*.routes.ts`, `*.controller.ts`, `*.service.ts`,
 
 ## 4. Modules and boundaries
 
-| Module | Owned records / boundary |
-| --- | --- |
-| Identity / organization | Users, sessions, permissions, roles, branches, assignments |
-| Masters | Customers/contacts/sites, vendors, items/categories/units, later warehouses |
-| CRM | Leads, opportunities, activities, membership and recurrence rules |
-| Engineering | Design jobs/packages, drawings, revisions, BOQ, estimate, pilot quotation workflow |
-| Projects | Minimal register/membership/baselines in pilot; planning/execution later |
-| Procurement | Requisitions, RFQ/offers, inquiry-to-offer import, split-award comparisons, multi-PO generation, PO short-close, deliberate Email/WhatsApp vendor dispatch, GRNs with manager overdelivery exceptions, RTV supplier returns (`RTV-YYYY-XXXXX`), quotation fulfillment planner, SRR->requisition conversion |
-| Documents / approvals / audit | Private versioned bytes/links, policy versions, decisions, append-only events |
-| Notifications | Durable outbox/jobs, in-app delivery and external delivery records |
-| Inventory | Authoritative stock documents/ledger, brand-exact balances, Min/Max thresholds, SRR/MIR/DC/POD/Site-Return workflows, and project reservations |
-| Quality / handover / finance | Later tests/evidence and commercial accounting records |
-| Reporting / import | Scoped read models and staged import runs; no direct bypass writes |
+| Module                        | Owned records / boundary                                                                                                                                                                                                                                                                                   |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity / organization       | Users, sessions, permissions, roles, branches, assignments                                                                                                                                                                                                                                                 |
+| Masters                       | Customers/contacts/sites, vendors, items/categories/units, later warehouses                                                                                                                                                                                                                                |
+| CRM                           | Leads, opportunities, activities, membership and recurrence rules                                                                                                                                                                                                                                          |
+| Engineering                   | Design jobs/packages, drawings, revisions, BOQ, estimate, pilot quotation workflow                                                                                                                                                                                                                         |
+| Projects                      | Minimal register/membership/baselines in pilot; planning/execution later                                                                                                                                                                                                                                   |
+| Procurement                   | Requisitions, RFQ/offers, inquiry-to-offer import, split-award comparisons, multi-PO generation, PO short-close, deliberate Email/WhatsApp vendor dispatch, GRNs with manager overdelivery exceptions, RTV supplier returns (`RTV-YYYY-XXXXX`), quotation fulfillment planner, SRR->requisition conversion |
+| Documents / approvals / audit | Private versioned bytes/links, policy versions, decisions, append-only events                                                                                                                                                                                                                              |
+| Notifications                 | Durable outbox/jobs, in-app delivery and external delivery records                                                                                                                                                                                                                                         |
+| Inventory                     | Authoritative stock documents/ledger, brand-exact balances, Min/Max thresholds, SRR/MIR/DC/POD/Site-Return workflows, and project reservations                                                                                                                                                             |
+| Quality / handover / finance  | Later tests/evidence and commercial accounting records                                                                                                                                                                                                                                                     |
+| Reporting / import            | Scoped read models and staged import runs; no direct bypass writes                                                                                                                                                                                                                                         |
 
 Engineering decides specification approval; purchasing cannot silently substitute approved items. Procurement owns receipt quantities. Later inventory posting references a stable receipt line and posts exactly once; purchasing does not directly edit arbitrary stock balances. Finance does not change technical BOQ quantities to match payment methods.
 
@@ -136,19 +136,19 @@ Implemented Vendor Price Inquiry subsystem (2026-11-03): enables purchasing staf
 
 ## 5. Persistence model
 
-| Phase | Tables (logical names; finalize in ERD) |
-| --- | --- |
-| Foundation | companies, branches, users, employees, auth_sessions, roles, permissions, role_permissions, user_role_assignments, scoped_grants, document_counters |
-| Foundation shared | documents, document_versions, explicit_document_links, approval_policy_versions, approval_requests, approval_steps, approval_actions, audit_logs, outbox_jobs, notifications, notification_deliveries, idempotency_records, import_runs, import_rows |
-| Masters / CRM | customers, customer_contacts, customer_addresses, sites, vendors, vendor_contacts, items, item_categories, brands, item_brands, units, leads, opportunities, opportunity_members, activities, reminder_rules, reminder_occurrences |
-| Engineering | design_jobs, design_job_members, survey_revisions, survey_revision_files, design_packages, design_package_revisions, drawings, drawing_revisions, design_customer_decisions, boq_revisions, boq_lines, estimate_revisions, estimate_lines, quotations, quotation_revisions, quotation_lines, customer_orders |
-| Project pilot | projects, project_members, project_design_baselines, project_commercial_baselines, project_payment_plans |
-| Purchasing | requisitions, requisition_lines, rfqs, rfq_lines, vendor_offers, vendor_offer_lines, purchase_comparisons, selection_decisions, procurement_selection_line_awards, purchase_orders, purchase_order_revisions, purchase_order_lines, purchase_order_dispatches, goods_receipts, goods_receipt_lines, receipt_inspections, supplier_returns, supplier_return_lines, vendor_price_inquiries, vendor_price_inquiry_invitations, vendor_price_inquiry_responses |
-| Inventory (implemented M1–M6, 2026-11-27) | warehouses, stock_locations, stock_documents, stock_document_lines, stock_ledger_entries, stock_balances, stock_reservations, stock_transfers, stock_transfer_lines, warehouse_item_thresholds, store_replenishment_requests, material_issue_requests, material_issue_request_lines, delivery_challans, delivery_challan_lines, site_returns, site_return_lines (future: item_batches, item_serials) |
-| Execution later | project_tasks, milestones, daily_reports, report_revisions, material_consumption_links, delays, variations, expenses |
-| Quality later | checklist_templates, inspections, test_reports, punch_items, handover_requirements, handover_evidence |
-| Finance (implemented P9, 2026-11-29, migration `0036_last_lake.sql`) | invoices, invoice_lines, credit_notes, receipts, receipt_allocations, vendor_bills, vendor_bill_lines, vendor_payments, accounting_export_runs (Tally remains accounting ledger; no standalone GL) |
-| AMC & Service (implemented P10, 2026-11-29, migration `0037_condemned_nico_minoru.sql`) | amc_contracts, amc_installed_assets, amc_billing_schedules, amc_visits, amc_service_tickets, amc_spare_consumptions (connects to inventory stock_ledger_entries `amc_spare_issue`, Finance invoices, CRM renewal leads & daily worker alerts) |
+| Phase                                                                                   | Tables (logical names; finalize in ERD)                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Foundation                                                                              | companies, branches, users, employees, auth_sessions, roles, permissions, role_permissions, user_role_assignments, scoped_grants, document_counters                                                                                                                                                                                                                                                                                                        |
+| Foundation shared                                                                       | documents, document_versions, explicit_document_links, approval_policy_versions, approval_requests, approval_steps, approval_actions, audit_logs, outbox_jobs, notifications, notification_deliveries, idempotency_records, import_runs, import_rows                                                                                                                                                                                                       |
+| Masters / CRM                                                                           | customers, customer_contacts, customer_addresses, sites, vendors, vendor_contacts, items, item_categories, brands, item_brands, units, leads, opportunities, opportunity_members, activities, reminder_rules, reminder_occurrences                                                                                                                                                                                                                         |
+| Engineering                                                                             | design_jobs, design_job_members, survey_revisions, survey_revision_files, design_packages, design_package_revisions, drawings, drawing_revisions, design_customer_decisions, boq_revisions, boq_lines, estimate_revisions, estimate_lines, quotations, quotation_revisions, quotation_lines, customer_orders                                                                                                                                               |
+| Project pilot                                                                           | projects, project_members, project_design_baselines, project_commercial_baselines, project_payment_plans                                                                                                                                                                                                                                                                                                                                                   |
+| Purchasing                                                                              | requisitions, requisition_lines, rfqs, rfq_lines, vendor_offers, vendor_offer_lines, purchase_comparisons, selection_decisions, procurement_selection_line_awards, purchase_orders, purchase_order_revisions, purchase_order_lines, purchase_order_dispatches, goods_receipts, goods_receipt_lines, receipt_inspections, supplier_returns, supplier_return_lines, vendor_price_inquiries, vendor_price_inquiry_invitations, vendor_price_inquiry_responses |
+| Inventory (implemented M1–M6, 2026-11-27)                                               | warehouses, stock_locations, stock_documents, stock_document_lines, stock_ledger_entries, stock_balances, stock_reservations, stock_transfers, stock_transfer_lines, warehouse_item_thresholds, store_replenishment_requests, material_issue_requests, material_issue_request_lines, delivery_challans, delivery_challan_lines, site_returns, site_return_lines (future: item_batches, item_serials)                                                       |
+| Execution later                                                                         | project_tasks, milestones, daily_reports, report_revisions, material_consumption_links, delays, variations, expenses                                                                                                                                                                                                                                                                                                                                       |
+| Quality later                                                                           | checklist_templates, inspections, test_reports, punch_items, handover_requirements, handover_evidence                                                                                                                                                                                                                                                                                                                                                      |
+| Finance (implemented P9, 2026-11-29, migration `0036_last_lake.sql`)                    | invoices, invoice_lines, credit_notes, receipts, receipt_allocations, vendor_bills, vendor_bill_lines, vendor_payments, accounting_export_runs (Tally remains accounting ledger; no standalone GL)                                                                                                                                                                                                                                                         |
+| AMC & Service (implemented P10, 2026-11-29, migration `0037_condemned_nico_minoru.sql`) | amc_contracts, amc_installed_assets, amc_billing_schedules, amc_visits, amc_service_tickets, amc_spare_consumptions (connects to inventory stock_ledger_entries `amc_spare_issue`, Finance invoices, CRM renewal leads & daily worker alerts)                                                                                                                                                                                                              |
 
 Pilot project creation has nullable customer order/accepted quotation. A required immutable design baseline references exact customer-approved package/BOQ. Commercial baseline is recorded independently when accepted later. A design authorization date, actual start date and commercial acceptance date are separate fields.
 
@@ -180,45 +180,45 @@ Repositories must use the transaction connection throughout. Short transactions 
 
 REST `/api/v1` remains the default; no new query protocol is necessary. Representative routes:
 
-| Method/path | Purpose |
-| --- | --- |
-| GET /auth/me | Current user, effective permissions/scopes |
-| POST /auth/login, /auth/logout, /auth/refresh | Revocable sessions and rotation |
-| POST /auth/password-reset/request, /confirm | Rate-limited token reset |
-| GET/POST /crm/leads/:leadId/activities | Scoped immutable call/meeting/note timeline |
-| GET/POST /crm/leads/:leadId/reminders | Scoped reminder rule and first occurrence |
-| GET /crm/reminders; POST /crm/reminders/:id/complete | Current-assignee queue and versioned completion |
-| GET/POST /crm/leads/:leadId/attachments | Scoped private attachment metadata/upload |
-| GET /crm/leads/:leadId/attachments/:attachmentId/download | Reauthorize lead scope before private streaming |
-| GET /crm/design-assignees; POST /crm/leads/:id/authorize-design | Eligible design assignments and replay-safe free-design handoff, not award |
-| POST /design-package-revisions/:id/submit | Freeze/review exact package |
-| POST /design-package-revisions/:id/customer-decisions | Sales records evidence and customer decision |
-| GET /projects; GET /projects/:id | Membership-scoped project register and immutable baseline detail |
-| GET /projects/start-options/:jobId; POST /projects/from-design/:jobId | Idempotent project creation from approved design; commercial award optional |
-| GET /procurement/requisitions/options; GET/POST /procurement/requisitions; GET /procurement/requisitions/:id | Accepted-quotation & live Store-stock requisition preview, assigned sourcing directory, quotation-bound demand creation and normalized workspace |
-| POST /procurement/requisitions/:id/rfq, /offers, /select | Internal RFQ creation, complete offer capture and reasoned manager selection |
-| GET /procurement/substitution-reviews; GET /procurement/substitution-reviews/:id | Assigned design-head queue and commercial-redacted technical comparison |
-| POST /procurement/substitution-reviews/:id/lines/:lineId/decision | Immutable exact-line engineering approve/reject reason |
-| POST /quotation-revisions/:id/submit, /issue, /accept | Explicit commercial transitions |
-| POST /approval-requests/:id/approve, /return, /reject | Authorized revision-bound decisions |
-| POST /purchase-comparisons/:id/select | Supplier choice + justified exceptions |
-| POST /purchase-order-revisions/:id/submit, /issue | Purchase review and immutable issue |
-| POST /purchase-orders/:id/goods-receipts | Partial delivery with PO-line references |
-| POST /goods-receipts/:id/inspect | Acceptance/rejection by assigned reviewer |
-| POST /execution/projects/:projectId/variations/:variationId/trigger-material-plan | Allocate Store stock MIR and/or supplementary procurement requisition for customer-approved variation extras |
-| GET /quality/projects/:projectId/handover/closure-readiness | Live commercial closure reconciliation of open POs, unverified DCs, leftover project site stock, unpaid customer invoices, and unpaid vendor bills |
-| POST /quality/projects/:projectId/punch-items/from-quality-failure | Spawn a punch item linked to a failed quality inspection or rejected protocol test report |
-| GET/POST /finance/invoices, /invoices/from-milestone/:milestoneId, /invoices/:id/approve-and-issue, /credit-notes | Milestone/direct customer billing, anti-self-approval, immutable demo PDFs, and credit notes |
-| GET/POST /finance/receipts, /receipts/:id/verify, /receipts/:id/allocate, /receipts/:id/reverse | Cash/non-cash receipts, independent verification, idempotent invoice allocation, and reversals |
-| GET/POST /finance/vendor-bills, /vendor-bills/:id/approve, /vendor-payments, /vendor-payments/:id/verify | 3-way PO/GRN bill matching, variance approvals, and vendor payment verification |
-| GET /finance/projects/:projectId/pnl; GET/POST /finance/exports/tally | Exact decimal Project P&L + Cash/Non-Cash Plan vs. Actuals and audited Tally exports |
-| GET /search | Scope and field-filtered metadata search |
-| GET /crm/imports/:type/template; POST /crm/imports/:type/stage | Controlled customer/open-lead workbook and server-side staging |
-| GET /crm/imports/:id; POST /crm/imports/:id/commit | Creator-scoped preview and restart-safe row-result commit |
-| POST /crm/leads/bulk/assign; POST /crm/leads/bulk/reminders | Versioned, scope-checked permitted bulk actions (maximum 100 selected leads) |
-| GET/POST/PUT /masters/vendors, /items, /item-categories, /units | Permissioned operational masters with allowlisted lists and versioned updates |
-| POST /masters/:resource/:id/deactivate | Audited deactivation; no destructive master deletion |
-| GET /documents/:id/download | Authorization followed by expiring file access |
+| Method/path                                                                                                       | Purpose                                                                                                                                            |
+| ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET /auth/me                                                                                                      | Current user, effective permissions/scopes                                                                                                         |
+| POST /auth/login, /auth/logout, /auth/refresh                                                                     | Revocable sessions and rotation                                                                                                                    |
+| POST /auth/password-reset/request, /confirm                                                                       | Rate-limited token reset                                                                                                                           |
+| GET/POST /crm/leads/:leadId/activities                                                                            | Scoped immutable call/meeting/note timeline                                                                                                        |
+| GET/POST /crm/leads/:leadId/reminders                                                                             | Scoped reminder rule and first occurrence                                                                                                          |
+| GET /crm/reminders; POST /crm/reminders/:id/complete                                                              | Current-assignee queue and versioned completion                                                                                                    |
+| GET/POST /crm/leads/:leadId/attachments                                                                           | Scoped private attachment metadata/upload                                                                                                          |
+| GET /crm/leads/:leadId/attachments/:attachmentId/download                                                         | Reauthorize lead scope before private streaming                                                                                                    |
+| GET /crm/design-assignees; POST /crm/leads/:id/authorize-design                                                   | Eligible design assignments and replay-safe free-design handoff, not award                                                                         |
+| POST /design-package-revisions/:id/submit                                                                         | Freeze/review exact package                                                                                                                        |
+| POST /design-package-revisions/:id/customer-decisions                                                             | Sales records evidence and customer decision                                                                                                       |
+| GET /projects; GET /projects/:id                                                                                  | Membership-scoped project register and immutable baseline detail                                                                                   |
+| GET /projects/start-options/:jobId; POST /projects/from-design/:jobId                                             | Idempotent project creation from approved design; commercial award optional                                                                        |
+| GET /procurement/requisitions/options; GET/POST /procurement/requisitions; GET /procurement/requisitions/:id      | Accepted-quotation & live Store-stock requisition preview, assigned sourcing directory, quotation-bound demand creation and normalized workspace   |
+| POST /procurement/requisitions/:id/rfq, /offers, /select                                                          | Internal RFQ creation, complete offer capture and reasoned manager selection                                                                       |
+| GET /procurement/substitution-reviews; GET /procurement/substitution-reviews/:id                                  | Assigned design-head queue and commercial-redacted technical comparison                                                                            |
+| POST /procurement/substitution-reviews/:id/lines/:lineId/decision                                                 | Immutable exact-line engineering approve/reject reason                                                                                             |
+| POST /quotation-revisions/:id/submit, /issue, /accept                                                             | Explicit commercial transitions                                                                                                                    |
+| POST /approval-requests/:id/approve, /return, /reject                                                             | Authorized revision-bound decisions                                                                                                                |
+| POST /purchase-comparisons/:id/select                                                                             | Supplier choice + justified exceptions                                                                                                             |
+| POST /purchase-order-revisions/:id/submit, /issue                                                                 | Purchase review and immutable issue                                                                                                                |
+| POST /purchase-orders/:id/goods-receipts                                                                          | Partial delivery with PO-line references                                                                                                           |
+| POST /goods-receipts/:id/inspect                                                                                  | Acceptance/rejection by assigned reviewer                                                                                                          |
+| POST /execution/projects/:projectId/variations/:variationId/trigger-material-plan                                 | Allocate Store stock MIR and/or supplementary procurement requisition for customer-approved variation extras                                       |
+| GET /quality/projects/:projectId/handover/closure-readiness                                                       | Live commercial closure reconciliation of open POs, unverified DCs, leftover project site stock, unpaid customer invoices, and unpaid vendor bills |
+| POST /quality/projects/:projectId/punch-items/from-quality-failure                                                | Spawn a punch item linked to a failed quality inspection or rejected protocol test report                                                          |
+| GET/POST /finance/invoices, /invoices/from-milestone/:milestoneId, /invoices/:id/approve-and-issue, /credit-notes | Milestone/direct customer billing, anti-self-approval, immutable demo PDFs, and credit notes                                                       |
+| GET/POST /finance/receipts, /receipts/:id/verify, /receipts/:id/allocate, /receipts/:id/reverse                   | Cash/non-cash receipts, independent verification, idempotent invoice allocation, and reversals                                                     |
+| GET/POST /finance/vendor-bills, /vendor-bills/:id/approve, /vendor-payments, /vendor-payments/:id/verify          | 3-way PO/GRN bill matching, variance approvals, and vendor payment verification                                                                    |
+| GET /finance/projects/:projectId/pnl; GET/POST /finance/exports/tally                                             | Exact decimal Project P&L + Cash/Non-Cash Plan vs. Actuals and audited Tally exports                                                               |
+| GET /search                                                                                                       | Scope and field-filtered metadata search                                                                                                           |
+| GET /crm/imports/:type/template; POST /crm/imports/:type/stage                                                    | Controlled customer/open-lead workbook and server-side staging                                                                                     |
+| GET /crm/imports/:id; POST /crm/imports/:id/commit                                                                | Creator-scoped preview and restart-safe row-result commit                                                                                          |
+| POST /crm/leads/bulk/assign; POST /crm/leads/bulk/reminders                                                       | Versioned, scope-checked permitted bulk actions (maximum 100 selected leads)                                                                       |
+| GET/POST/PUT /masters/vendors, /items, /item-categories, /units                                                   | Permissioned operational masters with allowlisted lists and versioned updates                                                                      |
+| POST /masters/:resource/:id/deactivate                                                                            | Audited deactivation; no destructive master deletion                                                                                               |
+| GET /documents/:id/download                                                                                       | Authorization followed by expiring file access                                                                                                     |
 
 Collections use bounded page/limit, filter and sort allowlists, stable tie-breaking ID and matching scoped total queries. Default page size 20, limit cap 100. Query keys include identity/scope/filter/pagination. Service derives actor/company from authenticated context, not user-supplied ownership.
 
@@ -235,19 +235,21 @@ Proposed envelope: success `{ data, meta?, requestId }`; error `{ error: { code,
 ### Query API example (illustrative contract)
 
 ```ts
-import { queryOptions } from '@tanstack/react-query';
+import { queryOptions } from "@tanstack/react-query";
 
 export const projectQueries = {
-  detail: (sessionKey: string, projectId: string) => queryOptions({
-    queryKey: ['session', sessionKey, 'projects', 'detail', projectId],
-    queryFn: async ({ signal }) => {
-      const response = await api.get<ProjectEnvelope>(
-        `/projects/${projectId}`, { signal },
-      );
-      return response.data.data;
-    },
-    staleTime: 30_000,
-  }),
+  detail: (sessionKey: string, projectId: string) =>
+    queryOptions({
+      queryKey: ["session", sessionKey, "projects", "detail", projectId],
+      queryFn: async ({ signal }) => {
+        const response = await api.get<ProjectEnvelope>(
+          `/projects/${projectId}`,
+          { signal },
+        );
+        return response.data.data;
+      },
+      staleTime: 30_000,
+    }),
 };
 ```
 
@@ -269,9 +271,16 @@ Record in-app notification separately from each channel delivery. Persist queued
 
 ## 10. Deployment and operations
 
-Hosting/provider selections remain open. Provisional topology: same-origin HTTPS reverse proxy, static Vite build, supervised API and worker, PostgreSQL with connection pooling/backups, private S3-compatible storage and SMTP. Local Docker Compose can provide PostgreSQL and test mail. Keep separate local/staging/production secrets/data. Stateless/serverless hosting must have a separately supported worker/scheduler; an unattended in-process interval is insufficient.
+Provisional multi-company single-repo VPS topology (`deploy/clients.json`, `ecosystem.config.cjs`, `deploy/nginx/client-site.conf.template`, `deploy/scripts/`): shared code and build artifacts (`server/dist`, `client/dist`, Drizzle migrations) are deployed per client under `/srv/erp/clients/<clientKey>/current`, with isolated `.env` (setting `COMPANY_PROFILE_KEY`, `PORT`, `SESSION_COOKIE_NAME`, `CSRF_COOKIE_NAME`, optional `COOKIE_DOMAIN`, `DATABASE_URL`, and absolute `UPLOAD_ROOT`), separate PostgreSQL database, separate Nginx vhost proxying `/api/` to `127.0.0.1:<apiPort>`, and separate PM2 fork pairs (`api-<clientKey>` defaulting to `750M` because only the API spawns headless Chromium for PDF generation, and `worker-<clientKey>` defaulting to `350M`). Pair PM2 memory thresholds (Node RSS only, excluding Chromium children) with systemd/cgroup limits, swap, and `PDF_RENDER_CONCURRENCY=1` on constrained hosts; use AlmaLinux 8 SELinux (`httpd_can_network_connect`, `httpd_sys_content_t` on `client/dist`). Previously: single-instance topology via `ecosystem.config.cjs` fallback when `deploy/clients.json` is absent.
 
-Current implemented environment contracts include `NODE_ENV`, `PORT`, `DATABASE_URL`, `APP_ORIGIN`, `BUSINESS_TIMEZONE`, upload/log/session settings, and mail delivery mode. SMTP mode conditionally requires host and sender, validates port/secure mode and requires username/password as a pair; local-file delivery is forbidden in production. Future storage drivers and additional channel/provider settings follow the same conditional validation rule. `.env.example` has placeholders only; never put secrets in Vite variables.
+Multi-company runtime boundaries:
+
+- **Profile Registry (`server/src/config/profiles/`):** Zod-validated deployment profiles (`fire_relief`, `kanha_fire_safety`) enforcing module dependency graphs at boot with zero circular imports into `core/`.
+- **Module Gate (`server/src/core/http/moduleGate.ts`, `client/src/app/ModuleRoute.tsx`):** Authoritative server `requireEnabledModule(key)` returns `404 MODULE_DISABLED` on disabled feature routers while leaving `/api/v1/health`, `/api/v1/auth`, `/api/v1/notifications`, `/api/v1/admin`, and `/api/v1/platform/*` ungated; React client uses `GET /api/v1/platform/bootstrap` (`useCompanyProfile`, user-scoped `platformBootstrapQuery`) for neutral-until-loaded branding, dynamic runtime `CSRF_COOKIE_NAME`, nav hiding, and route guards.
+- **Template Registry (`server/src/infrastructure/documents/templates/registry.ts`):** Lookup table mapping `activeCompanyProfile.templates.*` slots (`boqPdf`, `quotationPdf`, `purchaseOrderPdf`, `deliveryChallanPdf`, `invoicePdf`, `creditNotePdf`, `amcReportPdf`, `supplierReturnPdf`) to concrete PDF renderers without conditional client branching in services.
+- **Document Prefixing (`server/src/infrastructure/documents/documentNumberPrefix.ts`):** Generators that historically emitted `FS-` (`CRM`, `QUOTATION`, `PROJECT`, `REQUISITION`/`RFQ`, finance `INV`/`CN`/`RCP`/`VB`/`VP`) resolve `company_commercial_settings.document_number_prefix` within the active transaction (falling back to `activeCompanyProfile.defaults.defaultDocumentPrefix`), leaving bare operational sequences (`PO`, `GRN`, `RTV`, `AMC`, `DC`, `MIR`, `SRR`, `DPR`, `INS`, `TR`, `PCH`, `EXP-TALLY`, `PRI`) untouched.
+
+Current implemented environment contracts include `NODE_ENV`, `PORT`, `COMPANY_PROFILE_KEY` (required in production), `SESSION_COOKIE_NAME`, `CSRF_COOKIE_NAME`, optional `COOKIE_DOMAIN`, `DATABASE_URL`, `APP_ORIGIN`, `BUSINESS_TIMEZONE`, `UPLOAD_ROOT` (required absolute path in production), upload/PDF/log/session settings, and mail delivery mode. SMTP mode conditionally requires host and sender, validates port/secure mode and requires username/password as a pair; local-file delivery is forbidden in production. Future storage drivers and additional channel/provider settings follow the same conditional validation rule. `.env.example` has placeholders only; never put secrets in Vite variables.
 
 CI installs lockfiles, typechecks, lints, builds, runs relevant isolated domain/API tests, and checks migrations. One controlled migration job deploys reviewed SQL; no automatic production schema push. Health distinguishes live process from ready database/provider dependencies. Monitor API errors, permission failures, worker lag, failed jobs, storage operations and later stock reconciliation.
 

@@ -3,16 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Fire Safety internal operations platform" />
+    <meta name="description" content="Internal operations ERP platform" />
     <script>
       (() => {
-        const preference = localStorage.getItem('fire-safety-theme') || 'system';
-        const dark = preference === 'dark' || (preference === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
-        document.documentElement.classList.toggle('dark', dark);
-        document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+        const preference =
+          localStorage.getItem("fire-safety-theme") || "system";
+        const dark =
+          preference === "dark" ||
+          (preference === "system" &&
+            matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.classList.toggle("dark", dark);
+        document.documentElement.style.colorScheme = dark ? "dark" : "light";
+        const brandTheme = localStorage.getItem("fire-safety-brand-theme");
+        if (brandTheme && brandTheme !== "default") {
+          document.documentElement.dataset.brandTheme = brandTheme;
+        }
       })();
     </script>
-    <title>Fire Safety</title>
+    <title>Operations Portal</title>
   </head>
   <body>
     <div id="root"></div>

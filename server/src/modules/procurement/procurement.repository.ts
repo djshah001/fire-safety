@@ -2,6 +2,10 @@ import { administratorScope } from '../../core/security/administrator.js';
 import { and, asc, count, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
+  formatCompanyPrefixedCode,
+  resolveCompanyDocumentPrefix,
+} from '../../infrastructure/documents/documentNumberPrefix.js';
+import {
   brands,
   designJobs,
   documentCounters,
@@ -216,10 +220,11 @@ export function createProcurementRepository(executor: DatabaseExecutor) {
 
     async allocateNumber(companyId: string, type: 'REQUISITION' | 'RFQ', prefix: 'REQ' | 'RFQ', now: Date) {
       const periodKey = String(now.getUTCFullYear());
+      const companyPrefix = await resolveCompanyDocumentPrefix(executor, companyId);
       const [counter] = await executor.insert(documentCounters).values({ companyId, documentType: type, periodKey, nextValue: 2, updatedAt: now })
         .onConflictDoUpdate({ target: [documentCounters.companyId, documentCounters.documentType, documentCounters.periodKey], set: { nextValue: sql`${documentCounters.nextValue} + 1`, updatedAt: now } })
         .returning({ allocated: sql<number>`${documentCounters.nextValue} - 1` });
-      return `FS-${prefix}-${periodKey}-${String(counter!.allocated).padStart(6, '0')}`;
+      return `${formatCompanyPrefixedCode(companyPrefix, prefix)}-${periodKey}-${String(counter!.allocated).padStart(6, '0')}`;
     },
 
     async createRequisition(input: typeof procurementRequisitions.$inferInsert) {

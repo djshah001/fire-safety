@@ -1,0 +1,52 @@
+# Nginx per-company site template
+# Placeholders: __CLIENT_KEY__, __DOMAIN__, __CLIENT_DIST_ROOT__, __API_PORT__
+#
+# AlmaLinux 8 / RHEL SELinux notes:
+# 1. Allow Nginx (httpd) to proxy to local Node API ports:
+#      sudo setsebool -P httpd_can_network_connect 1
+# 2. Label client SPA static roots under /srv so Nginx can read them without disabling SELinux:
+#      sudo semanage fcontext -a -t httpd_sys_content_t "/srv/erp/clients(/.*)?/current/client/dist(/.*)?"
+#      sudo restorecon -Rv /srv/erp/clients
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name __DOMAIN__;
+
+    # Terminate TLS on 443 via Certbot / managed certificate and redirect HTTP -> HTTPS in production:
+    # return 301 https://$host$request_uri;
+
+    root __CLIENT_DIST_ROOT__;
+    index index.html;
+
+    client_max_body_size 105M;
+
+    # Never cache index.html so updated hashed bundles deploy cleanly
+    location = /index.html {
+        add_header Cache-Control "no-store, no-cache, must-revalidate";
+        try_files $uri =404;
+    }
+
+    # Long-term cache for Vite content-hashed static assets
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+    }
+
+    # Reverse proxy backend API requests to this client's isolated Node API port
+    location /api/ {
+        proxy_pass http://127.0.0.1:__API_PORT__;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 90s;
+        proxy_send_timeout 90s;
+    }
+
+    # SPA history fallback
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

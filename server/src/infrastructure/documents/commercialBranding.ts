@@ -1,4 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
+import { activeCompanyProfile } from '../../config/profiles/index.js';
+import { sanitizeDocumentNumberPrefix } from './documentNumberPrefix.js';
 import { eq } from 'drizzle-orm';
 import { env } from '../../config/env.js';
 import { db } from '../database/db.js';
@@ -87,7 +89,7 @@ export async function resolveCompanyCommercialBranding(
     logoDataUrl = await readLogoAsDataUrl(env.PDF_LOGO_PATH);
   }
 
-  const fallbackName = companyRow?.name ?? 'Fire Safety';
+  const fallbackName = companyRow?.name ?? activeCompanyProfile.defaults.defaultTradeName;
   return {
     isProductionCommercialEnabled: settingsRow?.isProductionCommercialEnabled ?? false,
     companyName: settingsRow?.tradeName || settingsRow?.legalName || fallbackName,
@@ -100,7 +102,10 @@ export async function resolveCompanyCommercialBranding(
     contactPhone: settingsRow?.contactPhone ?? null,
     contactEmail: settingsRow?.contactEmail ?? null,
     bankDetailsText: formatBankDetailsText(settingsRow?.bankAccountDetailsJson),
-    documentNumberPrefix: settingsRow?.documentNumberPrefix ?? 'FS',
+    documentNumberPrefix: sanitizeDocumentNumberPrefix(
+      settingsRow?.documentNumberPrefix,
+      activeCompanyProfile.defaults.defaultDocumentPrefix,
+    ),
     logoDataUrl,
   };
 }

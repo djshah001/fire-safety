@@ -1,0 +1,26 @@
+[
+  {
+    "clientKey": "fire-relief",
+    "profileKey": "fire_relief",
+    "pinnedTag": "v1.0.0",
+    "apiPort": 5001,
+    "domain": "erp.firerelief.example",
+    "envFile": "/srv/erp/clients/fire-relief/shared/server.env",
+    "uploadRoot": "/srv/erp/clients/fire-relief/uploads",
+    "databaseEnvKey": "DATABASE_URL",
+    "apiMaxMemory": "750M",
+    "workerMaxMemory": "350M"
+  },
+  {
+    "clientKey": "kanha-fire-safety",
+    "profileKey": "kanha_fire_safety",
+    "pinnedTag": "v1.0.0",
+    "apiPort": 5002,
+    "domain": "erp.kanhafiresafety.example",
+    "envFile": "/srv/erp/clients/kanha-fire-safety/shared/server.env",
+    "uploadRoot": "/srv/erp/clients/kanha-fire-safety/uploads",
+    "databaseEnvKey": "DATABASE_URL",
+    "apiMaxMemory": "750M",
+    "workerMaxMemory": "350M"
+  }
+]

@@ -1,5 +1,52 @@
 import { queryOptions } from '@tanstack/react-query';
-import { apiClient, type ApiEnvelope } from '@/api/client';
+import { apiClient, setRuntimeCsrfCookieName, type ApiEnvelope } from '@/api/client';
+
+export type CompanyProfileKey = 'fire_relief' | 'kanha_fire_safety';
+export type BrandThemeKey = 'default' | 'crimson';
+
+export type ModuleKey =
+  | 'crm'
+  | 'masters'
+  | 'engineering'
+  | 'projects'
+  | 'procurement'
+  | 'inventory'
+  | 'execution'
+  | 'quality'
+  | 'finance'
+  | 'amc';
+
+export type PlatformBootstrapData = {
+  companyName: string;
+  tradeName: string;
+  tagline: string | null;
+  profileKey: CompanyProfileKey;
+  themeKey?: BrandThemeKey;
+  hasLogo: boolean;
+  csrfCookieName: string;
+  enabledModules?: Record<ModuleKey, boolean>;
+  capabilities?: {
+    hasLogo: boolean;
+    isProductionCommercialEnabled: boolean;
+  };
+};
+
+export async function fetchPlatformBootstrap(signal?: AbortSignal): Promise<PlatformBootstrapData> {
+  const response = await apiClient.get<ApiEnvelope<PlatformBootstrapData>>(
+    '/platform/bootstrap',
+    { signal },
+  );
+  const data = response.data.data;
+  setRuntimeCsrfCookieName(data.csrfCookieName);
+  return data;
+}
+
+export const platformBootstrapQuery = (userId?: string | null) =>
+  queryOptions({
+    queryKey: ['platform', 'bootstrap', userId ?? 'anon'] as const,
+    queryFn: ({ signal }) => fetchPlatformBootstrap(signal),
+    staleTime: 60_000,
+  });
 
 export type PendingApprovalItem = {
   id: string;

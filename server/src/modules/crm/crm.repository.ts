@@ -18,6 +18,10 @@ import {
 } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
+  formatCompanyPrefixedCode,
+  resolveCompanyDocumentPrefix,
+} from '../../infrastructure/documents/documentNumberPrefix.js';
+import {
   customerAddresses,
   customerContacts,
   customerMembers,
@@ -385,6 +389,7 @@ export function createCrmRepository(executor: DatabaseExecutor) {
 
     async allocateLeadNumber(companyId: string, now: Date) {
       const periodKey = String(now.getUTCFullYear());
+      const companyPrefix = await resolveCompanyDocumentPrefix(executor, companyId);
       const [counter] = await executor.insert(documentCounters).values({
         companyId,
         documentType: 'LEAD',
@@ -395,7 +400,7 @@ export function createCrmRepository(executor: DatabaseExecutor) {
         target: [documentCounters.companyId, documentCounters.documentType, documentCounters.periodKey],
         set: { nextValue: sql`${documentCounters.nextValue} + 1`, updatedAt: now },
       }).returning({ allocated: sql<number>`${documentCounters.nextValue} - 1` });
-      return `FS-LEAD-${periodKey}-${String(counter!.allocated).padStart(6, '0')}`;
+      return `${formatCompanyPrefixedCode(companyPrefix, 'LEAD')}-${periodKey}-${String(counter!.allocated).padStart(6, '0')}`;
     },
 
     async findActiveUser(companyId: string, userId: string, now = new Date()) {

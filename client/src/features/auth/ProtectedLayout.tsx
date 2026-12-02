@@ -1,17 +1,23 @@
 import axios from "axios";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { Navigate, useLocation } from "react-router-dom";
 import { currentUserQuery } from "@/api/auth";
+import { platformBootstrapQuery } from "@/api/platform";
 import { AppShell } from "@/app/AppShell";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export function ProtectedLayout() {
+  const queryClient = useQueryClient();
   const session = useQuery(currentUserQuery);
+  const bootstrap = useQuery({
+    ...platformBootstrapQuery(session.data?.id ?? null),
+    enabled: session.isSuccess,
+  });
   const location = useLocation();
-  if (session.isPending)
+  if (session.isPending || (session.isSuccess && bootstrap.isPending))
     return (
       <main className="grid min-h-screen place-items-center bg-background text-foreground">
         <div className="flex items-center gap-3 text-sm text-muted-foreground">
@@ -43,7 +49,17 @@ export function ProtectedLayout() {
               <AlertTitle>Connection failed</AlertTitle>
               <AlertDescription>Check that the API and database are running, then try again.</AlertDescription>
             </Alert>
-            <Button className="w-full" onClick={() => session.refetch()} size="lg" type="button">Try again</Button>
+            <Button
+              className="w-full"
+              onClick={() => {
+                void session.refetch();
+                void queryClient.invalidateQueries({ queryKey: ["platform", "bootstrap"] });
+              }}
+              size="lg"
+              type="button"
+            >
+              Try again
+            </Button>
           </CardContent>
         </Card>
       </main>

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import type { Request, Response } from 'express';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hasCompanyPermission, hasExplicitCompanyGrant, hasPermission, isValidCsrfToken } from './auth.middleware.js';
 import type { AuthenticatedPrincipal } from './auth.types.js';
 
@@ -50,5 +51,37 @@ describe('authentication guards', () => {
         source: 'direct',
       }],
     }, 'crm.lead.read')).toBe(true);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it('wires custom cookie names and optional domain from environment configuration', async () => {
+    vi.resetModules();
+    vi.stubEnv('SESSION_COOKIE_NAME', 'kanha_session');
+    vi.stubEnv('CSRF_COOKIE_NAME', 'kanha_csrf');
+    vi.stubEnv('COOKIE_DOMAIN', 'erp.kanha.example');
+
+    const dynamicAuth = await import('./auth.middleware.js');
+    expect(dynamicAuth.sessionCookieName).toBe('kanha_session');
+    expect(dynamicAuth.csrfCookieName).toBe('kanha_csrf');
+    expect(dynamicAuth.cookieOptions).toMatchObject({
+      domain: 'erp.kanha.example',
+      sameSite: 'strict',
+      path: '/',
+    });
+
+    const next = vi.fn();
+    dynamicAuth.requireCsrf(
+      {
+        cookies: { kanha_csrf: 'kanha-token' },
+        get: (header: string) => (header.toLowerCase() === 'x-csrf-token' ? 'kanha-token' : undefined),
+      } as unknown as Request,
+      {} as Response,
+      next,
+    );
+    expect(next).toHaveBeenCalledWith();
   });
 });

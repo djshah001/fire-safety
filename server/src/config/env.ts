@@ -1,12 +1,37 @@
+import path from 'node:path';
 import { config } from 'dotenv';
 import { z } from 'zod';
 
 config();
 
+const cookieNameRegex = /^[a-zA-Z0-9_-]{3,40}$/;
+
+const optionalDomainSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : typeof value === 'string' ? value.trim() : value),
+  z
+    .string()
+    .regex(/^[a-zA-Z0-9.-]+$/, 'COOKIE_DOMAIN must contain only valid hostname characters.')
+    .refine(
+      (value) => !value.includes('..') && !value.startsWith('-') && !value.endsWith('-'),
+      'COOKIE_DOMAIN must be a valid domain.',
+    )
+    .optional(),
+);
+
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65_535).default(5_000),
   APP_ORIGIN: z.url().default('http://localhost:5173'),
+  COMPANY_PROFILE_KEY: z.enum(['fire_relief', 'kanha_fire_safety']).optional(),
+  SESSION_COOKIE_NAME: z
+    .string()
+    .regex(cookieNameRegex, 'SESSION_COOKIE_NAME must be 3-40 alphanumeric, underscore, or hyphen characters.')
+    .default('fs_session'),
+  CSRF_COOKIE_NAME: z
+    .string()
+    .regex(cookieNameRegex, 'CSRF_COOKIE_NAME must be 3-40 alphanumeric, underscore, or hyphen characters.')
+    .default('fs_csrf'),
+  COOKIE_DOMAIN: optionalDomainSchema,
   DATABASE_URL: z.string().min(1).refine(
     (value) => value.startsWith('postgresql://') || value.startsWith('postgres://'),
     'DATABASE_URL must be a PostgreSQL connection URL.',
@@ -37,6 +62,27 @@ export const envSchema = z.object({
   BOOTSTRAP_ADMIN_EMAIL: z.email().optional(),
   BOOTSTRAP_ADMIN_PASSWORD: z.string().min(12).max(200).optional(),
 }).superRefine((value, context) => {
+  if (value.NODE_ENV === 'production' && !value.COMPANY_PROFILE_KEY) {
+    context.addIssue({
+      code: 'custom',
+      path: ['COMPANY_PROFILE_KEY'],
+      message: 'COMPANY_PROFILE_KEY is required in production.',
+    });
+  }
+  if (value.NODE_ENV === 'production' && !path.isAbsolute(value.UPLOAD_ROOT)) {
+    context.addIssue({
+      code: 'custom',
+      path: ['UPLOAD_ROOT'],
+      message: 'UPLOAD_ROOT must be an absolute path in production.',
+    });
+  }
+  if (value.SESSION_COOKIE_NAME === value.CSRF_COOKIE_NAME) {
+    context.addIssue({
+      code: 'custom',
+      path: ['CSRF_COOKIE_NAME'],
+      message: 'SESSION_COOKIE_NAME and CSRF_COOKIE_NAME must be distinct.',
+    });
+  }
   if (value.NODE_ENV === 'production' && value.MAIL_DELIVERY_MODE === 'local-file') {
     context.addIssue({
       code: 'custom',
@@ -59,7 +105,10 @@ export const envSchema = z.object({
       });
     }
   }
-});
+}).transform((value) => ({
+  ...value,
+  COMPANY_PROFILE_KEY: value.COMPANY_PROFILE_KEY ?? ('fire_relief' as const),
+}));
 
 const parsed = envSchema.safeParse(process.env);
 

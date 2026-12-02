@@ -1,5 +1,6 @@
-import { queryOptions } from '@tanstack/react-query';
+import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { apiClient, type ApiEnvelope } from '@/api/client';
+import { platformBootstrapQuery } from '@/api/platform';
 
 export type CurrentUser = {
   id: string;
@@ -25,6 +26,20 @@ export const currentUserQuery = queryOptions({
 export async function login(input: { email: string; password: string }) {
   const response = await apiClient.post<ApiEnvelope<SessionData>>('/auth/login', input);
   return response.data.data.user;
+}
+
+export async function completeLoginSession(queryClient: QueryClient, user: CurrentUser) {
+  queryClient.removeQueries({ queryKey: ['platform', 'bootstrap'] });
+  queryClient.setQueryData(currentUserQuery.queryKey, user);
+  await queryClient.fetchQuery({
+    ...platformBootstrapQuery(user.id),
+    staleTime: 0,
+  });
+}
+
+export async function clearSessionCache(queryClient: QueryClient) {
+  queryClient.clear();
+  await queryClient.invalidateQueries({ queryKey: ['platform', 'bootstrap'] });
 }
 
 export async function logout() {

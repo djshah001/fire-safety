@@ -5,7 +5,7 @@ import {
   ConflictError,
   NotFoundError,
 } from '../../core/errors/appError.js';
-import { renderAmcServiceReportPdf } from '../../infrastructure/documents/amcReport.pdf.js';
+import { getPdfTemplates } from '../../infrastructure/documents/templates/registry.js';
 import {
   relocateUploadedFileIfPresent,
   resolvePrivateDocumentPath,
@@ -361,7 +361,7 @@ export class AmcVisitService {
       'verify',
     );
 
-    const pdfBytes = await renderAmcServiceReportPdf({
+    const pdfBytes = await getPdfTemplates().amcReportPdf({
       visitNumber: v.visitNumber,
       amcNumber: reportCtx.amcNumber,
       contractType: reportCtx.contractType,

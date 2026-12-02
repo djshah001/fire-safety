@@ -12,6 +12,10 @@ import {
 } from 'drizzle-orm';
 import { db, type DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
+  applyCompanyDocumentPrefix,
+  resolveCompanyDocumentPrefix,
+} from '../../infrastructure/documents/documentNumberPrefix.js';
+import {
   accountingExportRuns,
   amcBillingSchedules,
   amcContracts,
@@ -73,6 +77,12 @@ export class FinanceRepository {
     const year = new Date().getFullYear();
     const periodKey = String(year);
     const now = new Date();
+    const effectivePrefix = prefix.startsWith('FS-')
+      ? applyCompanyDocumentPrefix(
+          prefix,
+          await resolveCompanyDocumentPrefix(executor, companyId),
+        )
+      : prefix;
     const [counter] = await executor
       .insert(documentCounters)
       .values({ companyId, documentType, periodKey, nextValue: 2, updatedAt: now })
@@ -83,7 +93,7 @@ export class FinanceRepository {
       .returning({ allocated: sql<number>`${documentCounters.nextValue} - 1` });
 
     const seq = Number(counter?.allocated ?? 1);
-    return `${prefix}-${year}-${String(seq).padStart(padDigits, '0')}`;
+    return `${effectivePrefix}-${year}-${String(seq).padStart(padDigits, '0')}`;
   }
 
   async checkProjectMembership(

@@ -1,5 +1,6 @@
 import { count, eq } from "drizzle-orm";
 import { env } from "../config/env.js";
+import { activeCompanyProfile } from "../config/profiles/index.js";
 import {
   accountantPermissionCodes,
   permissionCatalog,
@@ -22,6 +23,7 @@ import { closeDatabase, db } from "../infrastructure/database/db.js";
 import {
   branches,
   companies,
+  companyCommercialSettings,
   leadPurposes,
   marketSectors,
   permissions,
@@ -170,17 +172,28 @@ async function bootstrap() {
       )
       .onConflictDoNothing();
 
+    const companyName =
+      env.BOOTSTRAP_COMPANY_NAME?.trim() ||
+      activeCompanyProfile.defaults.defaultTradeName;
     const [company] = await transaction
       .insert(companies)
       .values({
-        name: env.BOOTSTRAP_COMPANY_NAME!,
+        name: companyName,
         timezone: env.BUSINESS_TIMEZONE,
       })
       .returning();
+    await transaction.insert(companyCommercialSettings).values({
+      companyId: company!.id,
+      legalName: companyName,
+      tradeName: companyName,
+      documentNumberPrefix: activeCompanyProfile.defaults.defaultDocumentPrefix,
+    });
     await transaction.insert(branches).values({
       companyId: company!.id,
       code: "MAIN",
-      name: env.BOOTSTRAP_BRANCH_NAME!,
+      name:
+        env.BOOTSTRAP_BRANCH_NAME?.trim() ||
+        activeCompanyProfile.defaults.defaultBranchName,
     });
     const createdRoles = await transaction
       .insert(roles)

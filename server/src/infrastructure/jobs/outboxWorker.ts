@@ -2,6 +2,7 @@ import { hostname } from 'node:os';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { env } from '../../config/env.js';
+import { activeCompanyProfile } from '../../config/profiles/index.js';
 import { logger } from '../../core/logger/logger.js';
 import {
   deliverMail,
@@ -50,6 +51,7 @@ const nocExpiryAlertPayloadSchema = z.object({
 export type OutboxHandlerOptions = Omit<MailDeliveryOptions, 'mode'> & {
   mailDeliveryMode?: MailDeliveryMode;
   appOrigin?: string;
+  companyDisplayName?: string;
 };
 
 export function createWorkerId() {
@@ -127,9 +129,10 @@ export async function handleOutboxJob(job: ClaimedJob, options: OutboxHandlerOpt
     const payload = passwordResetPayloadSchema.parse(job.payload);
     const resetUrl = new URL('/reset-password', options.appOrigin ?? env.APP_ORIGIN);
     resetUrl.searchParams.set('token', payload.token);
+    const companyName = options.companyDisplayName?.trim() || activeCompanyProfile.defaults.defaultTradeName;
     await deliverMail(job.id, {
       to: payload.email,
-      subject: 'Fire Safety password reset',
+      subject: `${companyName} password reset`,
       text: `Open this reset link: ${resetUrl.toString()}`,
     }, { ...options, mode });
     return;
@@ -293,6 +296,22 @@ async function markFailed(pool: Pool, job: ClaimedJob, workerId: string, error: 
   `, [job.id, workerId, permanent ? 'failed' : 'pending', retryDelaySeconds, message]);
 }
 
+async function resolveCompanyDisplayName(pool: Pool, companyId: string): Promise<string> {
+  try {
+    const result = await pool.query<{ displayName: string | null }>(
+      `select coalesce(nullif(trim(s.trade_name), ''), nullif(trim(s.legal_name), ''), nullif(trim(c.name), '')) as "displayName"
+       from companies c
+       left join company_commercial_settings s on s.company_id = c.id
+       where c.id = $1
+       limit 1`,
+      [companyId],
+    );
+    return result.rows[0]?.displayName || activeCompanyProfile.defaults.defaultTradeName;
+  } catch {
+    return activeCompanyProfile.defaults.defaultTradeName;
+  }
+}
+
 export async function processOneOutboxJob(
   pool: Pool,
   workerId: string,
@@ -301,7 +320,11 @@ export async function processOneOutboxJob(
   const job = await claimNextJob(pool, workerId);
   if (!job) return false;
   try {
-    await handleOutboxJob(job, options);
+    const effectiveOptions =
+      job.type === 'identity.password_reset_requested' && !options.companyDisplayName
+        ? { ...options, companyDisplayName: await resolveCompanyDisplayName(pool, job.companyId) }
+        : options;
+    await handleOutboxJob(job, effectiveOptions);
     if (job.type === 'crm.reminder_due') {
       // Recurrence is durable before any external call, so a provider outage cannot break the series.
       await materializeNextReminder(pool, job);

@@ -1,7 +1,12 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { getRequestId } from '../../core/http/requestContext.js';
 import { getPrincipal } from '../auth/auth.types.js';
-import { requireAuthentication, requireCsrf, requirePermission } from '../auth/auth.middleware.js';
+import {
+  requireAuthentication,
+  requireCsrf,
+  requirePermission,
+  resolveOptionalPrincipal,
+} from '../auth/auth.middleware.js';
 import { quotationBulkMarkupSchema, quotationParamsSchema } from '../engineering/quotation.schemas.js';
 import { quotationService } from '../engineering/quotation.service.js';
 import { sendData } from '../../core/http/response.js';
@@ -15,6 +20,17 @@ import { platformService } from './platform.service.js';
 
 export function createPlatformRouter() {
   const router = Router();
+
+  // Public/session-aware instance bootstrap (must remain outside requireAuthentication)
+  router.get('/platform/bootstrap', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const principal = await resolveOptionalPrincipal(req, res);
+      const result = await platformService.getBootstrap(principal);
+      sendData(req, res, result);
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // Messaging provider delivery webhook (exempt from session auth)
   router.post(

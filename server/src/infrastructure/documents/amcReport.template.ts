@@ -1,3 +1,4 @@
+import { activeCompanyProfile } from '../../config/profiles/index.js';
 import { escapeHtml } from './purchaseOrder.template.js';
 
 export type PdfAmcVisitReport = {
@@ -123,7 +124,7 @@ export function buildAmcReportHtml(report: PdfAmcVisitReport) {
       ${report.logoDataUrl ? `<img src="${report.logoDataUrl}" alt="Logo" style="max-height:48px;max-width:120px;object-fit:contain;" />` : ''}
       <div>
         <div class="brand">${escapeHtml(report.companyName)}</div>
-        <div class="sub">Fire Safety Preventive Maintenance & Inspection Report</div>
+        <div class="sub">${escapeHtml(activeCompanyProfile.defaults.defaultReportSubtitle)}</div>
         ${report.companyAddress ? `<div class="sub">${escapeHtml(report.companyAddress)}</div>` : ''}
       </div>
     </div>
