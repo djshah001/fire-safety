@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
 import { hashPassword } from './core/security/password.js';
 import { closeDatabase, pool } from './infrastructure/database/db.js';
+import { cleanupTestAuditEvents } from './test-helpers/cleanupAuditEvents.js';
 import { removePrivateFile } from './infrastructure/storage/localFileStorage.js';
 import { closePdfBrowser } from './infrastructure/documents/pdfBrowser.js';
 
@@ -45,7 +46,9 @@ async function cleanup() {
   ]) await pool.query(`delete from ${table}`);
   await pool.query("delete from document_counters where document_type in ('LEAD', 'QUOTATION')");
   await pool.query('delete from auth_sessions');
-  await pool.query('delete from audit_events');
+  await pool.query('delete from notifications');
+  await pool.query('delete from outbox_jobs');
+  await cleanupTestAuditEvents(pool);
   await pool.query('delete from users where email_normalized = any($1)', [Object.values(emails)]);
 }
 

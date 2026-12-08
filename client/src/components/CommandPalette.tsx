@@ -6,6 +6,7 @@ import {
   Boxes,
   BriefcaseBusiness,
   Building2,
+  CalendarDays,
   ClipboardCheck,
   ClipboardList,
   DraftingCompass,
@@ -343,6 +344,15 @@ export function CommandPalette({
             >
               <Users className="mr-2 size-3.5" />
               <span className="text-xs">Administration · Employees</span>
+            </CommandItem>
+          )}
+
+          {hasPerm("configuration.manage") && (
+            <CommandItem
+              onSelect={() => runAction(() => navigate("/admin/holidays"))}
+            >
+              <CalendarDays className="mr-2 size-3.5" />
+              <span className="text-xs">Administration · Holidays</span>
             </CommandItem>
           )}
         </CommandGroup>

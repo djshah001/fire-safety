@@ -2,7 +2,10 @@ import { Router } from 'express';
 import { AppError } from '../../core/errors/appError.js';
 import { getRequestId } from '../../core/http/requestContext.js';
 import { sendData } from '../../core/http/response.js';
-import { createPrivateUpload, resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
+import {
+  createPrivateUpload,
+  sendPrivateFile,
+} from '../../infrastructure/storage/localFileStorage.js';
 import { requireAuthentication, requireCsrf, requirePermission } from '../auth/auth.middleware.js';
 import { getPrincipal } from '../auth/auth.types.js';
 import {
@@ -10,7 +13,6 @@ import {
   approveVendorSchema,
   brandCreateSchema,
   brandUpdateSchema,
-  commitMasterImportSchema,
   createVendorInvitationSchema,
   deactivateMasterSchema,
   itemCategoryCreateSchema,
@@ -24,30 +26,26 @@ import {
   itemRateCreateSchema,
   itemUpdateSchema,
   masterIdParamsSchema,
-  masterImportTypeParamsSchema,
   masterListQuerySchema,
   unitCreateSchema,
   unitUpdateSchema,
+  vendorBankAccountParamsSchema,
   vendorCreateSchema,
   vendorDuplicateCheckSchema,
   vendorPriceListCreateSchema,
   vendorPriceListParamsSchema,
   vendorPriceListUpdateSchema,
+  verifyVendorBankAccountSchema,
   vendorUpdateSchema,
 } from './masters.schemas.js';
 import { mastersService } from './masters.service.js';
 
 const vendorDocUpload = createPrivateUpload({
-  allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']),
-  maxFileBytes: 20 * 1024 * 1024,
-});
-
-const importUpload = createPrivateUpload({
-  allowedMimeTypes: new Set([
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    'application/octet-stream',
-  ]),
-  maxFileBytes: 5 * 1024 * 1024,
+  policy: 'vendorDocument',
+  preValidate: async (request) => {
+    const { id } = masterIdParamsSchema.parse(request.params);
+    await mastersService.assertVendorUploadTargetExists(getPrincipal(request), id);
+  },
 });
 
 export function createMastersRouter() {
@@ -184,7 +182,7 @@ export function createMastersRouter() {
     const { id } = masterIdParamsSchema.parse(request.params);
     sendData(request, response, { vendor: await mastersService.getVendor(getPrincipal(request), id) });
   });
-  router.post('/vendors/check-duplicates', requirePermission('procurement.vendor.read'), async (request, response) => {
+  router.post('/vendors/check-duplicates', requireCsrf, requirePermission('procurement.vendor.read'), async (request, response) => {
     const input = vendorDuplicateCheckSchema.parse(request.body);
     sendData(request, response, await mastersService.checkVendorDuplicates(getPrincipal(request), input));
   });
@@ -238,25 +236,15 @@ export function createMastersRouter() {
   });
 
   // Vendor Documents
-  router.get('/vendors/:id/documents/:documentId/download', requirePermission('procurement.vendor.read'), async (request, response, next) => {
+  router.get('/vendors/:id/documents/:documentId/download', requirePermission('procurement.vendor.read'), async (request, response) => {
     const { id } = masterIdParamsSchema.parse(request.params);
     const documentId = request.params.documentId as string;
     const doc = await mastersService.getVendorDocument(getPrincipal(request), id, documentId);
-    const filePath = resolvePrivateFile(doc.storageName);
-    if (request.query.inline === '1') {
-      response
-        .status(200)
-        .setHeader('Content-Type', doc.mimeType)
-        .setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(doc.originalFileName)}"`)
-        .setHeader('X-Content-Type-Options', 'nosniff')
-        .setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; object-src 'self'; frame-ancestors 'self'; sandbox")
-        .sendFile(filePath, { dotfiles: 'allow' }, (error) => {
-          if (error && !response.headersSent) next(error);
-        });
-      return;
-    }
-    response.download(filePath, doc.originalFileName, (error) => {
-      if (error && !response.headersSent) next(error);
+    await sendPrivateFile(request, response, {
+      storageName: doc.storageName,
+      mimeType: doc.mimeType,
+      originalName: doc.originalFileName,
+      inline: request.query.inline === '1',
     });
   });
   router.post('/vendors/:id/documents', requireCsrf, requirePermission('procurement.vendor.manage'), vendorDocUpload.single('file'), async (request, response) => {
@@ -273,6 +261,13 @@ export function createMastersRouter() {
     sendData(request, response, { document });
   });
 
+  router.post('/vendors/:id/bank-accounts/:bankAccountId/verify', requireCsrf, requirePermission('procurement.vendor.manage'), async (request, response) => {
+    const { id, bankAccountId } = vendorBankAccountParamsSchema.parse(request.params);
+    const { makeDefault } = verifyVendorBankAccountSchema.parse(request.body ?? {});
+    const bankAccount = await mastersService.verifyVendorBankAccount(getPrincipal(request), id, bankAccountId, makeDefault, getRequestId(request));
+    sendData(request, response, { bankAccount });
+  });
+
   // Vendor Onboarding WhatsApp Invitations
   router.post('/vendors/invitations', requireCsrf, requirePermission('procurement.vendor.manage'), async (request, response) => {
     const input = createVendorInvitationSchema.parse(request.body);
@@ -284,51 +279,6 @@ export function createMastersRouter() {
     const id = request.params.id as string;
     const result = await mastersService.sendVendorInvitationViaMsg91(getPrincipal(request), id, getRequestId(request));
     sendData(request, response, { result });
-  });
-
-  // Master Imports (Items & Vendors)
-  router.get('/imports/:type/template', async (request, response) => {
-    const { type } = masterImportTypeParamsSchema.parse(request.params);
-    mastersService.assertImportPermission(getPrincipal(request), type);
-    const workbook = await mastersService.getImportTemplate(type);
-    response
-      .status(200)
-      .setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-      .setHeader('Content-Disposition', `attachment; filename="fire-safety-${type}-import.xlsx"`)
-      .send(workbook);
-  });
-
-  router.post(
-    '/imports/:type/stage',
-    requireCsrf,
-    async (request, _response, next) => {
-      try {
-        const { type } = masterImportTypeParamsSchema.parse(request.params);
-        mastersService.assertImportPermission(getPrincipal(request), type);
-        next();
-      } catch (error) {
-        next(error);
-      }
-    },
-    importUpload.single('file'),
-    async (request, response) => {
-      const { type } = masterImportTypeParamsSchema.parse(request.params);
-      if (!request.file) throw new AppError('VALIDATION_ERROR', 'Choose an Excel workbook to upload.', 422);
-      const batch = await mastersService.stageImport(getPrincipal(request), type, request.file, getRequestId(request));
-      sendData(request, response, { batch }, 201);
-    },
-  );
-
-  router.get('/imports/:id', async (request, response) => {
-    const { id } = masterIdParamsSchema.parse(request.params);
-    sendData(request, response, { batch: await mastersService.getImportBatch(getPrincipal(request), id) });
-  });
-
-  router.post('/imports/:id/commit', requireCsrf, async (request, response) => {
-    const { id } = masterIdParamsSchema.parse(request.params);
-    const { expectedVersion } = commitMasterImportSchema.parse(request.body);
-    const batch = await mastersService.commitImport(getPrincipal(request), id, expectedVersion, getRequestId(request));
-    sendData(request, response, { batch });
   });
 
   return router;

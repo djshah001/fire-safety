@@ -58,7 +58,7 @@ export type CrmAccess = {
   unrestrictedOpportunities: boolean;
 };
 
-function customerAccessCondition(executor: DatabaseExecutor, access: CrmAccess) {
+export function customerAccessCondition(executor: DatabaseExecutor, access: CrmAccess) {
   if (access.unrestrictedCustomers) return undefined;
   return or(
     exists(executor.select({ value: sql`1` }).from(customerMembers).where(and(
@@ -83,7 +83,7 @@ function customerAccessCondition(executor: DatabaseExecutor, access: CrmAccess) 
   );
 }
 
-function leadAccessCondition(executor: DatabaseExecutor, access: CrmAccess) {
+export function leadAccessCondition(executor: DatabaseExecutor, access: CrmAccess) {
   if (access.unrestrictedLeads) return undefined;
   return or(
     eq(leads.ownerUserId, access.userId),
@@ -95,7 +95,7 @@ function leadAccessCondition(executor: DatabaseExecutor, access: CrmAccess) {
   );
 }
 
-function opportunityAccessCondition(executor: DatabaseExecutor, access: CrmAccess) {
+export function opportunityAccessCondition(executor: DatabaseExecutor, access: CrmAccess) {
   if (access.unrestrictedOpportunities) return undefined;
   return exists(executor.select({ value: sql`1` }).from(opportunityMembers).where(and(
     eq(opportunityMembers.opportunityId, opportunities.id),
@@ -228,6 +228,7 @@ export function createCrmRepository(executor: DatabaseExecutor) {
     }) {
       const scope = customerAccessCondition(executor, access);
       const search = input.search ? or(
+        ilike(customers.code, `%${input.search.toUpperCase()}%`),
         ilike(customers.displayName, `%${input.search}%`),
         ilike(customers.legalName, `%${input.search}%`),
         ilike(customers.gstin, `%${input.search.toUpperCase()}%`),
@@ -241,6 +242,7 @@ export function createCrmRepository(executor: DatabaseExecutor) {
       );
       const selection = {
         id: customers.id,
+        code: customers.code,
         displayName: customers.displayName,
         legalName: customers.legalName,
         customerType: customers.customerType,
@@ -263,6 +265,7 @@ export function createCrmRepository(executor: DatabaseExecutor) {
     async findCustomer(access: CrmAccess, customerId: string) {
       const [customer] = await executor.select({
         id: customers.id,
+        code: customers.code,
         displayName: customers.displayName,
         legalName: customers.legalName,
         customerType: customers.customerType,
@@ -329,6 +332,102 @@ export function createCrmRepository(executor: DatabaseExecutor) {
     async createCustomer(input: typeof customers.$inferInsert) {
       const [customer] = await executor.insert(customers).values(input).returning();
       return customer;
+    },
+
+    async updateCustomer(
+      access: CrmAccess,
+      customerId: string,
+      expectedVersion: number,
+      values: Partial<Pick<typeof customers.$inferInsert, 'code' | 'displayName' | 'displayNameNormalized' | 'legalName' | 'customerType' | 'gstin' | 'pan' | 'status'>>,
+      now: Date,
+    ) {
+      const visible = await this.findCustomer(access, customerId);
+      if (!visible) return undefined;
+      const [customer] = await executor.update(customers).set({
+        ...values,
+        rowVersion: sql`${customers.rowVersion} + 1`,
+        updatedAt: now,
+      }).where(and(
+        eq(customers.companyId, access.companyId),
+        eq(customers.id, customerId),
+        eq(customers.rowVersion, expectedVersion),
+      )).returning();
+      return customer;
+    },
+
+    async updatePrimaryContact(
+      companyId: string,
+      customerId: string,
+      values: Partial<Pick<typeof customerContacts.$inferInsert, 'name' | 'jobTitle' | 'phone' | 'phoneNormalized' | 'email' | 'emailNormalized'>>,
+      now: Date,
+    ) {
+      const [contact] = await executor.update(customerContacts).set({
+        ...values,
+        rowVersion: sql`${customerContacts.rowVersion} + 1`,
+        updatedAt: now,
+      }).where(and(
+        eq(customerContacts.companyId, companyId),
+        eq(customerContacts.customerId, customerId),
+        eq(customerContacts.isPrimary, true),
+        eq(customerContacts.status, 'active'),
+      )).returning();
+      return contact;
+    },
+
+    async upsertAddressByLabel(
+      companyId: string,
+      customerId: string,
+      values: typeof customerAddresses.$inferInsert,
+      now: Date,
+    ) {
+      const [existing] = await executor.select({ id: customerAddresses.id }).from(customerAddresses).where(and(
+        eq(customerAddresses.companyId, companyId),
+        eq(customerAddresses.customerId, customerId),
+        eq(customerAddresses.label, values.label),
+      )).limit(1);
+      if (existing) {
+        const [updated] = await executor.update(customerAddresses).set({
+          addressLine1: values.addressLine1,
+          addressLine2: values.addressLine2,
+          city: values.city,
+          state: values.state,
+          postalCode: values.postalCode,
+          country: values.country,
+          rowVersion: sql`${customerAddresses.rowVersion} + 1`,
+          updatedAt: now,
+        }).where(eq(customerAddresses.id, existing.id)).returning();
+        return updated;
+      }
+      const [created] = await executor.insert(customerAddresses).values(values).returning();
+      return created;
+    },
+
+    async upsertSiteByName(
+      companyId: string,
+      customerId: string,
+      values: typeof sites.$inferInsert,
+      now: Date,
+    ) {
+      const [existing] = await executor.select({ id: sites.id }).from(sites).where(and(
+        eq(sites.companyId, companyId),
+        eq(sites.customerId, customerId),
+        eq(sites.name, values.name),
+      )).limit(1);
+      if (existing) {
+        const [updated] = await executor.update(sites).set({
+          addressLine1: values.addressLine1,
+          addressLine2: values.addressLine2,
+          city: values.city,
+          state: values.state,
+          postalCode: values.postalCode,
+          country: values.country,
+          rowVersion: sql`${sites.rowVersion} + 1`,
+          updatedAt: now,
+        }).where(eq(sites.id, existing.id)).returning();
+        return updated;
+      }
+      const [created] = await executor.insert(sites).values(values).returning();
+      return created;
     },
 
     async addCustomerMember(companyId: string, customerId: string, userId: string, role: string) {

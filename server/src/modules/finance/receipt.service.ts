@@ -4,6 +4,7 @@ import { AppError, ConflictError, NotFoundError } from '../../core/errors/appErr
 import { relocateUploadedFileIfPresent } from '../../infrastructure/storage/folderResolver.js';
 import { removePrivateFile, resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
+import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
 import { FinanceRepository } from './finance.repository.js';
 import {
   allocateReceiptSchema,
@@ -188,6 +189,26 @@ export class ReceiptService {
         'verify',
       );
 
+      let countersignId: string | null = null;
+      if (administratorOverride) {
+        const dualApproval = await assertAdminDualApprovalInTx(tx, {
+          companyId: principal.companyId,
+          initiatorUserId: principal.userId,
+          entityType: 'receipt',
+          entityId: receiptId,
+          action: 'finance.receipt_verified',
+          amount: locked.amount,
+          currency: 'INR',
+          payload: {
+            receiptId,
+            rowVersion: locked.rowVersion,
+            amount: locked.amount,
+          },
+          requestId,
+        });
+        countersignId = dualApproval.countersignId;
+      }
+
       const updated = await this.repo.updateReceipt(
         principal.companyId,
         receiptId,
@@ -214,6 +235,7 @@ export class ReceiptService {
             paymentBucket: locked.paymentBucket,
             amount: locked.amount,
             administratorOverride,
+            countersignId,
           },
         },
         tx,
@@ -470,6 +492,28 @@ export class ReceiptService {
         'reverse',
       );
 
+      let countersignId: string | null = null;
+      if (administratorOverride) {
+        const dualApproval = await assertAdminDualApprovalInTx(tx, {
+          companyId: principal.companyId,
+          initiatorUserId: principal.userId,
+          entityType: 'receipt',
+          entityId: receiptId,
+          action: 'finance.receipt_reversed',
+          amount: lockedReceipt.amount,
+          currency: 'INR',
+          payload: {
+            receiptId,
+            rowVersion: lockedReceipt.rowVersion,
+            reversalReason: parsed.reversalReason,
+            amount: lockedReceipt.amount,
+          },
+          reason: parsed.reversalReason,
+          requestId,
+        });
+        countersignId = dualApproval.countersignId;
+      }
+
       const deletedAllocs = await this.repo.deleteReceiptAllocations(
         principal.companyId,
         receiptId,
@@ -538,6 +582,7 @@ export class ReceiptService {
             reversalReason: parsed.reversalReason,
             reversedAllocationsCount: sortedAllocs.length,
             administratorOverride,
+            countersignId,
           },
         },
         tx,

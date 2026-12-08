@@ -2,7 +2,11 @@ import { Router } from 'express';
 import { AppError } from '../../core/errors/appError.js';
 import { getRequestId } from '../../core/http/requestContext.js';
 import { sendData } from '../../core/http/response.js';
-import { createPrivateUpload, resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
+import {
+  createPrivateUpload,
+  removePrivateFile,
+  sendPrivateFile,
+} from '../../infrastructure/storage/localFileStorage.js';
 import { requireAuthentication, requireCsrf, requirePermission } from '../auth/auth.middleware.js';
 import { getPrincipal } from '../auth/auth.types.js';
 import {
@@ -26,13 +30,25 @@ import {
 import { engineeringService } from './engineering.service.js';
 
 const cadUpload = createPrivateUpload({
-  allowedMimeTypes: new Set(['application/acad', 'application/x-acad', 'application/autocad_dwg', 'application/dwg', 'application/dxf', 'image/vnd.dwg', 'image/vnd.dxf', 'application/octet-stream']),
-  maxFileBytes: 100 * 1024 * 1024,
+  policy: 'engineeringCad',
+  preValidate: async (request) => {
+    const { jobId, revisionId } = revisionParamsSchema.parse(request.params);
+    await engineeringService.assertDesignFileUploadAllowed(getPrincipal(request), jobId, revisionId);
+  },
 });
-const pdfUpload = createPrivateUpload({ allowedMimeTypes: new Set(['application/pdf']), maxFileBytes: 20 * 1024 * 1024 });
+const pdfUpload = createPrivateUpload({
+  policy: 'engineeringPdf',
+  preValidate: async (request) => {
+    const { jobId, revisionId } = revisionParamsSchema.parse(request.params);
+    await engineeringService.assertDesignFileUploadAllowed(getPrincipal(request), jobId, revisionId);
+  },
+});
 const surveyUpload = createPrivateUpload({
-  allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']),
-  maxFileBytes: 20 * 1024 * 1024,
+  policy: 'engineeringSurvey',
+  preValidate: async (request) => {
+    const { jobId, surveyRevisionId } = surveyRevisionParamsSchema.parse(request.params);
+    await engineeringService.assertSurveyFileUploadAllowed(getPrincipal(request), jobId, surveyRevisionId);
+  },
 });
 
 export function createEngineeringRouter() {
@@ -99,8 +115,13 @@ export function createEngineeringRouter() {
     async (request: Parameters<Parameters<typeof router.post>[1]>[0], response: Parameters<Parameters<typeof router.post>[1]>[1]) => {
       const { jobId, revisionId } = revisionParamsSchema.parse(request.params);
       if (!request.file) throw new AppError('VALIDATION_ERROR', 'Choose a file to upload.', 422);
-      const file = await engineeringService.uploadFile(getPrincipal(request), jobId, revisionId, kind, request.file, getRequestId(request));
-      sendData(request, response, { file }, 201);
+      try {
+        const file = await engineeringService.uploadFile(getPrincipal(request), jobId, revisionId, kind, request.file, getRequestId(request));
+        sendData(request, response, { file }, 201);
+      } catch (error) {
+        await removePrivateFile(request.file.filename).catch(() => undefined);
+        throw error;
+      }
     },
   ] as const;
 
@@ -123,10 +144,15 @@ export function createEngineeringRouter() {
     async (request, response) => {
       const { jobId, surveyRevisionId } = surveyRevisionParamsSchema.parse(request.params);
       if (!request.file) throw new AppError('VALIDATION_ERROR', 'Choose a survey file to upload.', 422);
-      const file = await engineeringService.uploadSurveyFile(
-        getPrincipal(request), jobId, surveyRevisionId, request.file, getRequestId(request),
-      );
-      sendData(request, response, { file }, 201);
+      try {
+        const file = await engineeringService.uploadSurveyFile(
+          getPrincipal(request), jobId, surveyRevisionId, request.file, getRequestId(request),
+        );
+        sendData(request, response, { file }, 201);
+      } catch (error) {
+        await removePrivateFile(request.file.filename).catch(() => undefined);
+        throw error;
+      }
     },
   );
 
@@ -164,29 +190,26 @@ export function createEngineeringRouter() {
     sendData(request, response, { revision });
   });
 
-  router.get('/design-jobs/:jobId/revisions/:revisionId/files/:fileId', async (request, response, next) => {
+  router.get('/design-jobs/:jobId/revisions/:revisionId/files/:fileId', async (request, response) => {
     const { jobId, revisionId, fileId } = designFileParamsSchema.parse(request.params);
     const file = await engineeringService.getFile(getPrincipal(request), jobId, revisionId, fileId);
-    const filePath = resolvePrivateFile(file.storageName);
-    if (file.kind === 'pdf') {
-      response.setHeader('Content-Type', 'application/pdf');
-      response.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(file.originalName)}"`);
-      response.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'self'; sandbox");
-      response.sendFile(filePath, (error) => { if (error && !response.headersSent) next(error); });
-      return;
-    }
-    response.download(filePath, file.originalName, (error) => { if (error && !response.headersSent) next(error); });
+    await sendPrivateFile(request, response, {
+      storageName: file.storageName,
+      mimeType: file.kind === 'pdf' ? 'application/pdf' : file.mimeType,
+      originalName: file.originalName,
+      inline: file.kind === 'pdf',
+    });
   });
 
-  router.get('/design-jobs/:jobId/surveys/:surveyRevisionId/files/:fileId', async (request, response, next) => {
+  router.get('/design-jobs/:jobId/surveys/:surveyRevisionId/files/:fileId', async (request, response) => {
     const { jobId, surveyRevisionId, fileId } = surveyFileParamsSchema.parse(request.params);
     const file = await engineeringService.getSurveyFile(getPrincipal(request), jobId, surveyRevisionId, fileId);
-    const filePath = resolvePrivateFile(file.storageName);
-    response.setHeader('Content-Type', file.mimeType);
-    response.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(file.originalName)}"`);
-    response.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; object-src 'self'; frame-ancestors 'self'; sandbox");
-    response.setHeader('X-Content-Type-Options', 'nosniff');
-    response.sendFile(filePath, { dotfiles: 'allow' }, (error) => { if (error && !response.headersSent) next(error); });
+    await sendPrivateFile(request, response, {
+      storageName: file.storageName,
+      mimeType: file.mimeType,
+      originalName: file.originalName,
+      inline: true,
+    });
   });
 
   return router;

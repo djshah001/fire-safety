@@ -42,7 +42,7 @@ export const priceInquiryInvitationParamsSchema = z.object({
 });
 
 export const priceInquiryTokenParamsSchema = z.object({
-  token: z.string().min(10).max(64),
+  token: z.string().trim().regex(/^[0-9a-f]{32,128}$/i, 'Invalid price inquiry token.'),
 });
 
 export const submitPriceResponseSchema = z.object({

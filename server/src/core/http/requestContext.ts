@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Request, RequestHandler, Response } from 'express';
 import { pinoHttp } from 'pino-http';
-import { logger } from '../logger/logger.js';
+import { logger, sanitizeLoggedPath } from '../logger/logger.js';
 
 type RequestWithId = Request & { requestId: string; id?: string };
 const validRequestId = /^[A-Za-z0-9_.:-]{1,100}$/;
@@ -16,10 +16,10 @@ const httpLogger = pinoHttp<Request, Response>({
     responseTime: 'durationMs',
   },
   customSuccessMessage(request, response) {
-    return `${request.method} ${request.originalUrl.split('?')[0]} → ${response.statusCode}`;
+    return `${request.method} ${sanitizeLoggedPath(request.originalUrl) ?? '/'} → ${response.statusCode}`;
   },
   customErrorMessage(request, response) {
-    return `${request.method} ${request.originalUrl.split('?')[0]} → ${response.statusCode} failed`;
+    return `${request.method} ${sanitizeLoggedPath(request.originalUrl) ?? '/'} → ${response.statusCode} failed`;
   },
   customSuccessObject(_request, response, loggableObject) {
     return {

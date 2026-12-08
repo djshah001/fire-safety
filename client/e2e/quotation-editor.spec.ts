@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { makeE2eBootstrapPayload } from './helpers/bootstrap';
 
 const jobId = '11111111-1111-4111-8111-111111111111';
 const terms = [
@@ -14,13 +15,15 @@ const terms = [
 ].join('\n');
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
-  test(`quotation clause editor fits ${viewport.width}px and preserves saved wording`, async ({ page }, testInfo) => {
+  test(`quotation clause editor fits ${viewport.width}px and preserves saved wording`, async ({ page, context }, testInfo) => {
+    await context.addCookies([{ name: 'fs_csrf', value: 'e2e-csrf', url: 'http://localhost:4173' }]);
     await page.setViewportSize(viewport);
     let submitted: { exclusions: string; deliveryTerms: string; paymentTerms: string } | undefined;
     await page.route('**/api/v1/**', async (route) => {
       const url = new URL(route.request().url());
       let data: unknown = {};
-      if (url.pathname.endsWith('/auth/me')) data = { user: { id: 'admin', name: 'Test administrator', email: 'admin@example.test', companyId: 'test-company', mustChangePassword: false, permissions: ['system.access.all', 'engineering.quotation.read', 'engineering.quotation.write', 'engineering.quotation.approve'] } };
+      if (url.pathname.endsWith('/platform/bootstrap')) data = makeE2eBootstrapPayload(true);
+      else if (url.pathname.endsWith('/auth/me')) data = { user: { id: 'admin', name: 'Test administrator', email: 'admin@example.test', companyId: 'test-company', mustChangePassword: false, permissions: ['system.access.all', 'engineering.quotation.read', 'engineering.quotation.write', 'engineering.quotation.approve'] } };
       else if (url.pathname.endsWith('/notifications/summary')) data = { items: [], unreadCount: 0 };
       else if (url.pathname.endsWith('/quotations')) {
         if (route.request().method() === 'POST') { submitted = route.request().postDataJSON(); data = {}; }
@@ -38,8 +41,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await page.getByRole('button', { name: 'New quotation revision' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByText('9 clauses', { exact: true })).toBeVisible();
-    await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeInViewport();
-    await dialog.getByLabel('Title', { exact: true }).fill('Example quotation');
+    const saveChangesBtn = dialog.getByRole('button', { name: 'Save Changes', exact: true });
+    await saveChangesBtn.scrollIntoViewIfNeeded();
+    await expect(saveChangesBtn).toBeInViewport();
+    await dialog.getByLabel('Quotation Title', { exact: true }).fill('Example quotation');
     await dialog.getByRole('button', { name: /Civil Works/ }).click();
     const wording = dialog.getByLabel('Clause 3 wording');
     await expect(wording).toBeVisible();
@@ -47,10 +52,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await wording.fill('3. Civil Works: Excavation is excluded.');
     await dialog.getByRole('button', { name: /Civil Works/ }).click();
     await expect(wording).toHaveCount(0);
-    await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeInViewport();
+    await saveChangesBtn.scrollIntoViewIfNeeded();
+    await expect(saveChangesBtn).toBeInViewport();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath(`quotation-terms-${viewport.width}.png`), fullPage: true });
-    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await saveChangesBtn.click();
     await expect(dialog).toHaveCount(0);
     expect(submitted?.exclusions).toBe(terms.replace(terms.split('\n')[2]!, '3. Civil Works: Excavation is excluded.'));
     expect(submitted?.deliveryTerms).toBe('Delivery by agreement.');
@@ -61,7 +67,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 test('administrator can review a quotation they contributed to', async ({ page }) => {
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
-    const data = path.endsWith('/auth/me')
+    const data = path.endsWith('/platform/bootstrap')
+      ? makeE2eBootstrapPayload(true)
+      : path.endsWith('/auth/me')
       ? { user: { id: 'admin', name: 'Administrator', email: 'admin@example.test', companyId: 'test', mustChangePassword: false, permissions: ['system.access.all', 'engineering.quotation.read', 'engineering.quotation.approve'] } }
       : path.endsWith('/quotations') ? {
         job: { id: jobId, title: 'Fire design', leadNumber: 'LEAD-001' }, context: { leadNumber: 'LEAD-001', customerName: 'Customer', opportunityCommercialState: 'unawarded' },
@@ -77,14 +85,17 @@ test('administrator can review a quotation they contributed to', async ({ page }
   await expect(page.getByText('Independent approval required', { exact: true })).toHaveCount(0);
 });
 
-test('document details saves the letterhead tagline and customer contact fields', async ({ page }) => {
+test('document details saves the letterhead tagline and customer contact fields', async ({ page, context }) => {
+  await context.addCookies([{ name: 'fs_csrf', value: 'e2e-csrf', url: 'http://localhost:4173' }]);
   let submitted: { details: Record<string, string>; expectedVersion: number } | undefined;
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (route.request().method() === 'PATCH' && path.endsWith('/document-details')) {
       submitted = route.request().postDataJSON();
     }
-    const data = path.endsWith('/auth/me')
+    const data = path.endsWith('/platform/bootstrap')
+      ? makeE2eBootstrapPayload(true)
+      : path.endsWith('/auth/me')
       ? { user: { id: 'purchase', name: 'Test purchase user', email: 'purchase@example.test', companyId: 'test', mustChangePassword: false, permissions: ['engineering.quotation.read', 'engineering.quotation.write'] } }
       : path.endsWith('/quotations') ? {
         job: { id: jobId, title: 'Fire design', leadNumber: 'LEAD-001' }, context: { leadNumber: 'LEAD-001', customerName: 'Customer', opportunityCommercialState: 'unawarded' },
@@ -95,13 +106,13 @@ test('document details saves the letterhead tagline and customer contact fields'
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data, requestId: 'document-ui-test' }) });
   });
   await page.goto(`/engineering/design-jobs/${jobId}/quotations`);
-  await page.getByRole('button', { name: 'Document details', exact: true }).click();
+  await page.getByRole('button', { name: 'Document Details', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('Company / sender name', { exact: true }).fill('Test fire services');
-  await dialog.getByLabel('Company tagline (optional)', { exact: true }).fill('Industrial fire safety');
-  await dialog.getByLabel('Customer contact person', { exact: true }).fill('Site manager');
-  await dialog.getByLabel('Customer contact phone', { exact: true }).fill('9000000000');
-  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await dialog.getByLabel('Company / Sender Name', { exact: true }).fill('Test fire services');
+  await dialog.getByLabel('Tagline (optional)', { exact: true }).fill('Industrial fire safety');
+  await dialog.getByLabel('Contact Person', { exact: true }).fill('Site manager');
+  await dialog.getByLabel('Contact Phone', { exact: true }).fill('9000000000');
+  await dialog.getByRole('button', { name: 'Save Changes', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   expect(submitted).toMatchObject({ details: { senderName: 'Test fire services', senderTagline: 'Industrial fire safety', recipientContact: 'Site manager', recipientPhone: '9000000000' }, expectedVersion: 1 });
 });

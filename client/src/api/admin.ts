@@ -1,5 +1,6 @@
 import { queryOptions } from '@tanstack/react-query';
 import { apiClient, type ApiEnvelope } from '@/api/client';
+import type { WeekdayCode } from '@/api/platform';
 
 export type Employee = {
   id: string;
@@ -332,6 +333,57 @@ export const auditLogsQuery = (filters: {
     },
   });
 
+export type MonthlyOverrideReport = {
+  companyId: string;
+  month: string;
+  windowStartIso: string;
+  windowEndExclusiveIso: string;
+  totalOverrides: number;
+  byActor: Array<{
+    actorUserId: string | null;
+    actorName: string;
+    actorEmail: string | null;
+    count: number;
+  }>;
+  byAction: Array<{
+    action: string;
+    count: number;
+  }>;
+  rows: Array<{
+    id: string;
+    occurredAt: string;
+    istTimestamp: string;
+    actorUserId: string | null;
+    actorName: string | null;
+    actorEmail: string | null;
+    action: string;
+    targetType: string;
+    targetId: string | null;
+    reason: string | null;
+    requestId: string;
+  }>;
+};
+
+export const monthlyOverrideReportQuery = (month?: string) =>
+  queryOptions({
+    queryKey: ['admin', 'audit-logs', 'override-report', month ?? 'latest-completed'] as const,
+    queryFn: async ({ signal }) => {
+      const response = await apiClient.get<ApiEnvelope<{ report: MonthlyOverrideReport }>>(
+        '/admin/audit-logs/override-report',
+        { params: { month: month || undefined, format: 'json' }, signal },
+      );
+      return response.data.data.report;
+    },
+  });
+
+export async function downloadOverrideReport(month: string | undefined, format: 'csv' | 'xlsx') {
+  const response = await apiClient.get<Blob>('/admin/audit-logs/override-report', {
+    params: { month: month || undefined, format },
+    responseType: 'blob',
+  });
+  return response.data;
+}
+
 export type OutboxJobRecord = {
   id: string;
   type: string;
@@ -399,6 +451,7 @@ export type CompanyCommercialSettings = {
   isProductionCommercialEnabled: boolean;
   documentNumberPrefix: string;
   defaultSupervisorUserId: string | null;
+  adminOverrideDualApprovalThreshold: string | null;
   rowVersion: number;
   updatedAt: string;
 };
@@ -429,6 +482,7 @@ export async function updateCompanySettings(input: {
   isProductionCommercialEnabled: boolean;
   documentNumberPrefix: string;
   defaultSupervisorUserId?: string | null;
+  adminOverrideDualApprovalThreshold?: string | null;
 }) {
   const response = await apiClient.put<ApiEnvelope<{ settings: CompanyCommercialSettings }>>(
     '/admin/company-settings',
@@ -445,4 +499,82 @@ export async function uploadCompanyLogo(file: File) {
     form,
   );
   return response.data.data.settings;
+}
+
+export type HolidayType = 'national' | 'regional' | 'company';
+
+export type HolidayRecord = {
+  id: string;
+  companyId: string;
+  holidayDate: string;
+  name: string;
+  holidayType: HolidayType;
+  isActive: boolean;
+  notes: string | null;
+  rowVersion: number;
+  createdByUserId: string | null;
+  updatedByUserId: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type HolidaysListResponse = {
+  items: HolidayRecord[];
+  availableYears: number[];
+  workWeekDays: WeekdayCode[];
+};
+
+export const adminHolidaysQuery = (year?: number | null, includeInactive = true) =>
+  queryOptions({
+    queryKey: ['admin', 'holidays', { year: year ?? null, includeInactive }] as const,
+    queryFn: async ({ signal }) => {
+      const params: Record<string, string | number | boolean> = { includeInactive };
+      if (year !== undefined && year !== null) {
+        params.year = year;
+      }
+      const response = await apiClient.get<ApiEnvelope<HolidaysListResponse>>(
+        '/admin/holidays',
+        { params, signal },
+      );
+      return response.data.data;
+    },
+  });
+
+export async function createHoliday(input: {
+  holidayDate: string;
+  name: string;
+  holidayType: HolidayType;
+  notes?: string | null;
+}) {
+  const response = await apiClient.post<ApiEnvelope<{ holiday: HolidayRecord }>>(
+    '/admin/holidays',
+    input,
+  );
+  return response.data.data.holiday;
+}
+
+export async function updateHoliday(
+  holidayId: string,
+  input: {
+    expectedVersion: number;
+    holidayDate?: string;
+    name?: string;
+    holidayType?: HolidayType;
+    notes?: string | null;
+    isActive?: boolean;
+  },
+) {
+  const response = await apiClient.patch<ApiEnvelope<{ holiday: HolidayRecord }>>(
+    `/admin/holidays/${holidayId}`,
+    input,
+  );
+  return response.data.data.holiday;
+}
+
+export async function seedDefaultHolidays(year: 2026 | 2027) {
+  const response = await apiClient.post<ApiEnvelope<{ insertedCount: number; skippedCount: number }>>(
+    '/admin/holidays/seed-defaults',
+    { year },
+  );
+  return response.data.data;
 }

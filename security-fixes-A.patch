@@ -1,0 +1,679 @@
+diff -ruN orig/server/src/modules/engineering/quotation.repository.ts new/server/src/modules/engineering/quotation.repository.ts
+--- orig/server/src/modules/engineering/quotation.repository.ts	2026-12-05 03:07:52.009785289 +0000
++++ new/server/src/modules/engineering/quotation.repository.ts	2026-12-05 03:07:52.074548084 +0000
+@@ -39,6 +39,22 @@
+ } from '../../infrastructure/database/schema/index.js';
+ import { lte } from 'drizzle-orm';
+ 
++/** Single source of truth for quotation record scope (queue, detail, approvals inbox). */
++export function quotationAccessFilter(executor: DatabaseExecutor, access: { companyId: string; userId: string }) {
++  return or(
++    administratorScope(access.companyId, access.userId),
++    exists(executor.select({ value: sql`1` }).from(boqRevisions).where(and(eq(boqRevisions.designJobId, designJobs.id), eq(boqRevisions.companyId, access.companyId), or(eq(boqRevisions.costingUserId, access.userId), eq(boqRevisions.purchaseHeadUserId, access.userId))))),
++    eq(designJobs.designerUserId, access.userId),
++    eq(designJobs.designHeadUserId, access.userId),
++    exists(executor.select({ value: sql`1` }).from(leadMembers).where(and(
++      eq(leadMembers.leadId, designJobs.leadId), eq(leadMembers.companyId, access.companyId), eq(leadMembers.userId, access.userId),
++    ))),
++    exists(executor.select({ value: sql`1` }).from(opportunityMembers).where(and(
++      eq(opportunityMembers.opportunityId, designJobs.opportunityId), eq(opportunityMembers.companyId, access.companyId), eq(opportunityMembers.userId, access.userId),
++    ))),
++  );
++}
++
+ export function createQuotationRepository(executor: DatabaseExecutor) {
+   return {
+     async listQueue(access: { companyId: string; userId: string }, input: { search?: string; status?: typeof quotationRevisions.$inferSelect.status; commercialState?: typeof opportunities.$inferSelect.commercialState; sectorId?: string; assigneeUserId?: string; limit: number; offset: number; sort: 'quotationNumber' | 'title' | 'status' | 'updatedAt' | 'grandTotal'; direction: 'asc' | 'desc' }) {
+@@ -47,18 +63,7 @@
+         revisionNumber: max(quotationRevisions.revisionNumber).as('latest_revision_number'),
+       }).from(quotationRevisions).groupBy(quotationRevisions.quotationId).as('latest_quotation_numbers');
+       const latest = alias(quotationRevisions, 'latest_quotation_revision');
+-      const accessFilter = or(
+-        administratorScope(access.companyId, access.userId),
+-        exists(executor.select({ value: sql`1` }).from(boqRevisions).where(and(eq(boqRevisions.designJobId, designJobs.id), eq(boqRevisions.companyId, access.companyId), or(eq(boqRevisions.costingUserId, access.userId), eq(boqRevisions.purchaseHeadUserId, access.userId))))),
+-        eq(designJobs.designerUserId, access.userId),
+-        eq(designJobs.designHeadUserId, access.userId),
+-        exists(executor.select({ value: sql`1` }).from(leadMembers).where(and(
+-          eq(leadMembers.leadId, designJobs.leadId), eq(leadMembers.companyId, access.companyId), eq(leadMembers.userId, access.userId),
+-        ))),
+-        exists(executor.select({ value: sql`1` }).from(opportunityMembers).where(and(
+-          eq(opportunityMembers.opportunityId, designJobs.opportunityId), eq(opportunityMembers.companyId, access.companyId), eq(opportunityMembers.userId, access.userId),
+-        ))),
+-      );
++      const accessFilter = quotationAccessFilter(executor, access);
+       const filters = [eq(designJobs.companyId, access.companyId), accessFilter!];
+       if (input.status) filters.push(eq(latest.status, input.status));
+       if (input.commercialState) filters.push(eq(opportunities.commercialState, input.commercialState));
+diff -ruN orig/server/src/modules/platform/platform.repository.ts new/server/src/modules/platform/platform.repository.ts
+--- orig/server/src/modules/platform/platform.repository.ts	2026-12-05 03:07:52.002714656 +0000
++++ new/server/src/modules/platform/platform.repository.ts	2026-12-05 03:08:21.412456637 +0000
+@@ -1,4 +1,4 @@
+-import { and, desc, eq, ilike, inArray, lt, lte, or, sql } from 'drizzle-orm';
++import { and, desc, eq, ilike, inArray, lt, lte, notInArray, or, sql } from 'drizzle-orm';
+ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
+ import { db } from '../../infrastructure/database/db.js';
+ import {
+@@ -51,6 +51,13 @@
+   projectPunchItems,
+ } from '../../infrastructure/database/schema/quality.js';
+ import { auditEvents } from '../../infrastructure/database/schema/shared.js';
++import {
++  purchaseOrderRevisions,
++  quotationRevisionContributors,
++} from '../../infrastructure/database/schema/index.js';
++import { customerAccessCondition } from '../crm/crm.repository.js';
++import { quotationAccessFilter } from '../engineering/quotation.repository.js';
++import { purchaseOrderAccess } from '../procurement/purchaseOrder.repository.js';
+ import type { SearchEntityType } from './platform.schemas.js';
+ 
+ export type ScopeContext = {
+@@ -158,6 +165,17 @@
+     return ctx.isAdmin || codes.some((c) => ctx.permissions.has(c));
+   }
+ 
++  /**
++   * One AMC contract scope for search AND the approvals inbox.
++   * TODO: replace with the exports of amc/amcScope.ts (hasCompanyAmcVisibility / listAllowedContractIds)
++   * so the module and platform can never diverge.
++   */
++  private amcContractScope(ctx: ScopeContext) {
++    return ctx.isAdmin || this.has(ctx, 'amc.contract.manage')
++      ? sql`true`
++      : sql`(${amcContracts.assignedManagerUserId} = ${ctx.userId} or ${amcContracts.defaultTechnicianUserId} = ${ctx.userId})`;
++  }
++
+   async globalSearch(
+     ctx: ScopeContext,
+     rawQuery: string,
+@@ -218,13 +236,17 @@
+     }
+ 
+     if (typeSet.has('customers') && this.has(ctx, 'crm.customer.read') && remainingBudget > 0) {
+-      const custScope = ctx.isAdmin
+-        ? sql`true`
+-        : sql`(
+-            exists (select 1 from customer_members cm where cm.customer_id = ${customers.id} and cm.user_id = ${ctx.userId})
+-            or exists (select 1 from leads l where l.customer_id = ${customers.id} and l.owner_user_id = ${ctx.userId})
+-            or exists (select 1 from projects p join project_members pm on pm.project_id = p.id where p.customer_id = ${customers.id} and pm.user_id = ${ctx.userId})
+-          )`;
++      // Same predicate as the CRM module (customer_members, lead_members, opportunity_members).
++      // TODO: have platform.service pass the real CrmAccess (crmAccess(principal)) so explicit
++      // company-wide CRM grants are honoured; until then only administrators are unrestricted.
++      const custScope =
++        customerAccessCondition(db, {
++          companyId: ctx.companyId,
++          userId: ctx.userId,
++          unrestrictedCustomers: ctx.isAdmin,
++          unrestrictedLeads: ctx.isAdmin,
++          unrestrictedOpportunities: ctx.isAdmin,
++        }) ?? sql`true`;
+       const rows = await db
+         .select({
+           id: customers.id,
+@@ -438,16 +460,7 @@
+     }
+ 
+     if (typeSet.has('purchase_orders') && this.has(ctx, 'procurement.purchase_order.read') && remainingBudget > 0) {
+-      const canSeePoCompanyWide = this.hasAny(
+-        ctx,
+-        'procurement.purchase_order.approve',
+-        'procurement.purchase_order.issue',
+-        'procurement.purchase_order.amend',
+-        'finance.vendor_bill.read',
+-      );
+-      const poScope = canSeePoCompanyWide
+-        ? sql`true`
+-        : sql`(${purchaseOrders.createdByUserId} = ${ctx.userId} or exists (select 1 from project_members pm where pm.project_id = ${purchaseOrders.projectId} and pm.user_id = ${ctx.userId}))`;
++      const poScope = purchaseOrderAccess(ctx.companyId, ctx.userId);
+       const canViewCommercial = this.hasAny(
+         ctx,
+         'procurement.purchase_order.approve',
+@@ -581,10 +594,7 @@
+     }
+ 
+     if (typeSet.has('amc_contracts') && this.has(ctx, 'amc.contract.read') && remainingBudget > 0) {
+-      const amcScope =
+-        ctx.isAdmin || this.has(ctx, 'amc.contract.manage')
+-          ? sql`true`
+-          : sql`(${amcContracts.assignedManagerUserId} = ${ctx.userId} or ${amcContracts.defaultTechnicianUserId} = ${ctx.userId})`;
++      const amcScope = this.amcContractScope(ctx);
+       const canSeeAmcValue = this.hasAny(ctx, 'finance.invoice.read', 'finance.pnl.read', 'amc.contract.manage');
+       const rows = await db
+         .select({
+@@ -917,17 +927,44 @@
+           })
+           .from(quotationRevisions)
+           .innerJoin(quotations, eq(quotations.id, quotationRevisions.quotationId))
++          .innerJoin(designJobs, eq(designJobs.id, quotations.designJobId))
+           .leftJoin(users, eq(users.id, quotationRevisions.submittedByUserId))
+           .where(
+             and(
+               eq(quotationRevisions.companyId, ctx.companyId),
+               eq(quotationRevisions.status, 'submitted'),
++              quotationAccessFilter(db, { companyId: ctx.companyId, userId: ctx.userId }),
+             ),
+           )
+           .limit(50);
+ 
++        // Any contributor is blocked from approving (same rule as QuotationService).
++        const contributorRows = rows.length
++          ? await db
++              .select({
++                revisionId: quotationRevisionContributors.quotationRevisionId,
++                userId: quotationRevisionContributors.userId,
++              })
++              .from(quotationRevisionContributors)
++              .where(
++                and(
++                  eq(quotationRevisionContributors.companyId, ctx.companyId),
++                  inArray(
++                    quotationRevisionContributors.quotationRevisionId,
++                    rows.map((r) => r.id),
++                  ),
++                ),
++              )
++          : [];
++        const contributedByMe = new Set(
++          contributorRows.filter((c) => c.userId === ctx.userId).map((c) => c.revisionId),
++        );
++
+         for (const r of rows) {
+-          const isSelf = r.createdByUserId === ctx.userId || r.submittedByUserId === ctx.userId;
++          const isSelf =
++            contributedByMe.has(r.id) ||
++            r.createdByUserId === ctx.userId ||
++            r.submittedByUserId === ctx.userId;
+           if (isSelf && !ctx.isAdmin) continue;
+           const subAt = r.submittedAt ?? r.createdAt;
+           items.push({
+@@ -963,23 +1000,32 @@
+           grandTotal: purchaseOrders.grandTotal,
+           currency: purchaseOrders.currency,
+           createdByUserId: purchaseOrders.createdByUserId,
++          preparedByUserId: purchaseOrderRevisions.preparedByUserId,
+           updatedAt: purchaseOrders.updatedAt,
+           vendorName: vendors.displayName,
+           creatorName: users.name,
+         })
+         .from(purchaseOrders)
++        .innerJoin(
++          purchaseOrderRevisions,
++          and(
++            eq(purchaseOrderRevisions.purchaseOrderId, purchaseOrders.id),
++            eq(purchaseOrderRevisions.status, 'submitted'),
++          ),
++        )
+         .innerJoin(vendors, eq(vendors.id, purchaseOrders.vendorId))
+         .leftJoin(users, eq(users.id, purchaseOrders.createdByUserId))
+         .where(
+           and(
+-            eq(purchaseOrders.companyId, ctx.companyId),
+             eq(purchaseOrders.status, 'pending_approval'),
++            purchaseOrderAccess(ctx.companyId, ctx.userId),
+           ),
+         )
+         .limit(50);
+ 
+       for (const r of rows) {
+-        const isSelf = r.createdByUserId === ctx.userId;
++        // approveRevision blocks the revision preparer; the PO creator is blocked here too (stricter).
++        const isSelf = r.preparedByUserId === ctx.userId || r.createdByUserId === ctx.userId;
+         if (isSelf && !ctx.isAdmin) continue;
+         items.push({
+           id: r.id,
+@@ -1349,6 +1395,7 @@
+           and(
+             eq(amcVisits.companyId, ctx.companyId),
+             eq(amcVisits.status, 'completed'),
++            this.amcContractScope(ctx),
+           ),
+         )
+         .limit(50);
+@@ -1894,53 +1941,71 @@
+           )
+         : null;
+ 
+-    const updatedDeliveries = await db
+-      .update(notificationDeliveries)
+-      .set({
+-        status: mappedStatus,
+-        deliveredAt: deliveredTimestamp ?? undefined,
+-        errorMessage: errorMsg ?? undefined,
+-        providerWebhookPayloadJson: rawPayload,
+-        updatedAt: new Date(),
+-      })
+-      .where(eq(notificationDeliveries.providerMessageId, providerMsgId))
+-      .returning({ id: notificationDeliveries.id });
+-
++    // Never let a late/duplicate/spoofed event regress a terminal state.
++    const blockedFrom: Array<'delivered' | 'failed'> =
++      mappedStatus === 'delivered' ? ['delivered'] : ['delivered', 'failed'];
++    const storedPayload =
++      JSON.stringify(rawPayload).length > 8_000 ? { truncated: true } : rawPayload;
+     const dispatchStatus: 'sent' | 'delivered' | 'failed' =
+       mappedStatus === 'delivered' ? 'delivered' : mappedStatus === 'failed' ? 'failed' : 'sent';
+ 
+-    const updatedDispatches = await db
+-      .update(purchaseOrderDispatches)
+-      .set({
+-        status: dispatchStatus,
+-        deliveredAt: deliveredTimestamp ?? undefined,
+-        errorMessage: errorMsg ?? undefined,
+-        providerWebhookPayloadJson: rawPayload,
+-      })
+-      .where(eq(purchaseOrderDispatches.providerMessageId, providerMsgId))
+-      .returning({
+-        id: purchaseOrderDispatches.id,
+-        companyId: purchaseOrderDispatches.companyId,
+-        purchaseOrderId: purchaseOrderDispatches.purchaseOrderId,
+-      });
+-
+-    for (const dispatch of updatedDispatches) {
+-      await db.insert(auditEvents).values({
+-        companyId: dispatch.companyId,
+-        actorUserId: null,
+-        action: `procurement.po_dispatch.${dispatchStatus}`,
+-        targetType: 'purchase_order_dispatch',
+-        targetId: dispatch.id,
+-        requestId: `webhook:${provider}`,
+-        metadata: {
+-          provider,
+-          providerMessageId: providerMsgId,
+-          purchaseOrderId: dispatch.purchaseOrderId,
++    const { updatedDeliveries, updatedDispatches } = await db.transaction(async (tx) => {
++      const deliveries = await tx
++        .update(notificationDeliveries)
++        .set({
++          status: mappedStatus,
++          deliveredAt: deliveredTimestamp ?? undefined,
++          errorMessage: errorMsg ?? undefined,
++          providerWebhookPayloadJson: storedPayload,
++          updatedAt: new Date(),
++        })
++        .where(
++          and(
++            eq(notificationDeliveries.providerMessageId, providerMsgId),
++            notInArray(notificationDeliveries.status, blockedFrom as never[]),
++          ),
++        )
++        .returning({ id: notificationDeliveries.id });
++
++      const dispatches = await tx
++        .update(purchaseOrderDispatches)
++        .set({
+           status: dispatchStatus,
+-          errorMessage: errorMsg,
+-        },
+-      });
+-    }
++          deliveredAt: deliveredTimestamp ?? undefined,
++          errorMessage: errorMsg ?? undefined,
++          providerWebhookPayloadJson: storedPayload,
++        })
++        .where(
++          and(
++            eq(purchaseOrderDispatches.providerMessageId, providerMsgId),
++            notInArray(purchaseOrderDispatches.status, blockedFrom as never[]),
++          ),
++        )
++        .returning({
++          id: purchaseOrderDispatches.id,
++          companyId: purchaseOrderDispatches.companyId,
++          purchaseOrderId: purchaseOrderDispatches.purchaseOrderId,
++        });
++
++      for (const dispatch of dispatches) {
++        await tx.insert(auditEvents).values({
++          companyId: dispatch.companyId,
++          actorUserId: null,
++          action: `procurement.po_dispatch.${dispatchStatus}`,
++          targetType: 'purchase_order_dispatch',
++          targetId: dispatch.id,
++          requestId: `webhook:${provider}`,
++          metadata: {
++            provider,
++            providerMessageId: providerMsgId,
++            purchaseOrderId: dispatch.purchaseOrderId,
++            status: dispatchStatus,
++            errorMessage: errorMsg,
++          },
++        });
++      }
++      return { updatedDeliveries: deliveries, updatedDispatches: dispatches };
++    });
+ 
+     return {
+       matched: updatedDeliveries.length > 0 || updatedDispatches.length > 0,
+diff -ruN orig/server/src/modules/platform/platform.routes.ts new/server/src/modules/platform/platform.routes.ts
+--- orig/server/src/modules/platform/platform.routes.ts	2026-12-05 03:07:52.000092601 +0000
++++ new/server/src/modules/platform/platform.routes.ts	2026-12-05 03:08:21.414486781 +0000
+@@ -1,4 +1,6 @@
+ import { Router, type NextFunction, type Request, type Response } from 'express';
++import { rateLimit } from 'express-rate-limit';
++import { requireEnabledModule } from '../../core/http/moduleGate.js';
+ import { getRequestId } from '../../core/http/requestContext.js';
+ import { getPrincipal } from '../auth/auth.types.js';
+ import {
+@@ -17,6 +19,15 @@
+   searchQuerySchema,
+ } from './platform.schemas.js';
+ import { platformService } from './platform.service.js';
++import { verifyMessagingWebhook } from './webhookAuth.js';
++
++// Providers retry from a handful of IPs; keep a dedicated, tighter budget than the global limiter.
++const webhookLimiter = rateLimit({
++  windowMs: 60_000,
++  limit: 120,
++  standardHeaders: 'draft-8',
++  legacyHeaders: false,
++});
+ 
+ export function createPlatformRouter() {
+   const router = Router();
+@@ -32,9 +43,11 @@
+     }
+   });
+ 
+-  // Messaging provider delivery webhook (exempt from session auth)
++  // Messaging provider delivery webhook: no session, so it MUST authenticate the caller itself.
+   router.post(
+     '/webhooks/messaging/:provider',
++    webhookLimiter,
++    verifyMessagingWebhook,
+     async (req: Request, res: Response, next: NextFunction) => {
+       try {
+         const { provider } = messagingWebhookParamsSchema.parse(req.params);
+@@ -86,7 +99,7 @@
+     }
+   });
+ 
+-  router.get('/quotations/:revisionId', requirePermission('engineering.quotation.read'), async (req: Request, res: Response, next: NextFunction) => {
++  router.get('/quotations/:revisionId', requireEnabledModule('engineering'), requirePermission('engineering.quotation.read'), async (req: Request, res: Response, next: NextFunction) => {
+     try {
+       const { revisionId } = quotationParamsSchema.pick({ revisionId: true }).parse(req.params);
+       sendData(req, res, await quotationService.getRevisionDetail(getPrincipal(req), revisionId));
+@@ -95,7 +108,7 @@
+     }
+   });
+ 
+-  router.patch('/quotations/:revisionId/bulk-markup', requireCsrf, requirePermission('engineering.quotation.write'), async (req: Request, res: Response, next: NextFunction) => {
++  router.patch('/quotations/:revisionId/bulk-markup', requireCsrf, requireEnabledModule('engineering'), requirePermission('engineering.quotation.write'), async (req: Request, res: Response, next: NextFunction) => {
+     try {
+       const principal = getPrincipal(req);
+       const { revisionId } = quotationParamsSchema.pick({ revisionId: true }).parse(req.params);
+diff -ruN orig/server/src/modules/platform/webhookAuth.test.ts new/server/src/modules/platform/webhookAuth.test.ts
+--- orig/server/src/modules/platform/webhookAuth.test.ts	1970-01-01 00:00:00.000000000 +0000
++++ new/server/src/modules/platform/webhookAuth.test.ts	2026-12-05 03:08:40.137278880 +0000
+@@ -0,0 +1,49 @@
++import type { Request, Response } from 'express';
++import { describe, expect, it, vi } from 'vitest';
++import { constantTimeEquals, resolveWebhookSecret, verifyMessagingWebhook } from './webhookAuth.js';
++
++const SECRET = 'a'.repeat(32);
++
++function run(headers: Record<string, string>, provider = 'msg91') {
++  const req = {
++    params: { provider },
++    get: (name: string) => headers[name.toLowerCase()],
++  } as unknown as Request;
++  const json = vi.fn();
++  const res = { status: vi.fn().mockReturnThis(), json } as unknown as Response;
++  const next = vi.fn();
++  verifyMessagingWebhook(req, res, next);
++  return { res, next, json };
++}
++
++describe('messaging webhook authentication', () => {
++  it('rejects every call (503) when no secret is configured', () => {
++    delete process.env.MESSAGING_WEBHOOK_SECRET;
++    delete process.env.MESSAGING_WEBHOOK_SECRET_MSG91;
++    const { res, next } = run({ 'x-webhook-secret': SECRET });
++    expect(res.status).toHaveBeenCalledWith(503);
++    expect(next).not.toHaveBeenCalled();
++  });
++
++  it('rejects missing and wrong credentials (401) and accepts the configured secret', () => {
++    process.env.MESSAGING_WEBHOOK_SECRET_MSG91 = SECRET;
++    expect(run({}).res.status).toHaveBeenCalledWith(401);
++    expect(run({ 'x-webhook-secret': 'b'.repeat(32) }).res.status).toHaveBeenCalledWith(401);
++    expect(run({ 'x-webhook-secret': SECRET }).next).toHaveBeenCalledOnce();
++    expect(run({ authorization: `Bearer ${SECRET}` }).next).toHaveBeenCalledOnce();
++    delete process.env.MESSAGING_WEBHOOK_SECRET_MSG91;
++  });
++
++  it('does not let one provider secret authenticate another provider', () => {
++    process.env.MESSAGING_WEBHOOK_SECRET_MSG91 = SECRET;
++    delete process.env.MESSAGING_WEBHOOK_SECRET;
++    expect(run({ 'x-webhook-secret': SECRET }, 'other').res.status).toHaveBeenCalledWith(503);
++    delete process.env.MESSAGING_WEBHOOK_SECRET_MSG91;
++  });
++
++  it('ignores secrets shorter than 16 characters and compares in constant time', () => {
++    expect(resolveWebhookSecret('msg91', { MESSAGING_WEBHOOK_SECRET: 'short' })).toBeUndefined();
++    expect(constantTimeEquals('x', 'xx')).toBe(false);
++    expect(constantTimeEquals(SECRET, SECRET)).toBe(true);
++  });
++});
+diff -ruN orig/server/src/modules/platform/webhookAuth.ts new/server/src/modules/platform/webhookAuth.ts
+--- orig/server/src/modules/platform/webhookAuth.ts	1970-01-01 00:00:00.000000000 +0000
++++ new/server/src/modules/platform/webhookAuth.ts	2026-12-05 03:08:40.136311716 +0000
+@@ -0,0 +1,58 @@
++import { createHash, timingSafeEqual } from 'node:crypto';
++import type { NextFunction, Request, RequestHandler, Response } from 'express';
++import { getRequestId } from '../../core/http/requestContext.js';
++
++/**
++ * Shared-secret authentication for provider delivery webhooks (no session cookie exists on these calls).
++ *
++ * Secret lookup (first match wins):
++ *   MESSAGING_WEBHOOK_SECRET_<PROVIDER>   e.g. MESSAGING_WEBHOOK_SECRET_MSG91
++ *   MESSAGING_WEBHOOK_SECRET
++ * Presented as `X-Webhook-Secret: <secret>` or `Authorization: Bearer <secret>`.
++ *
++ * Fails CLOSED: with no secret configured the endpoint answers 503 and accepts nothing.
++ * TODO: move the two variables into config/env.ts (z.string().min(32), required in production).
++ * If the provider cannot send custom headers, put a long random token in the callback URL
++ * path behind HTTPS and add an nginx IP allow-list; check the provider's documented scheme first.
++ */
++const digest = (value: string) => createHash('sha256').update(value).digest();
++
++export function constantTimeEquals(presented: string, expected: string): boolean {
++  // Hash first so differing lengths do not leak through timingSafeEqual's length requirement.
++  return timingSafeEqual(digest(presented), digest(expected));
++}
++
++export function resolveWebhookSecret(
++  provider: string,
++  environment: NodeJS.ProcessEnv = process.env,
++): string | undefined {
++  const key = provider.toUpperCase().replace(/[^A-Z0-9]/g, '_');
++  const secret = environment[`MESSAGING_WEBHOOK_SECRET_${key}`] ?? environment.MESSAGING_WEBHOOK_SECRET;
++  return secret && secret.length >= 16 ? secret : undefined;
++}
++
++function presentedSecret(req: Request): string | undefined {
++  const header = req.get('x-webhook-secret');
++  if (header) return header;
++  const auth = req.get('authorization');
++  return auth?.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : undefined;
++}
++
++function reject(req: Request, res: Response, status: 401 | 503, code: string, message: string) {
++  res.status(status).json({ error: { code, message }, requestId: getRequestId(req) });
++}
++
++export const verifyMessagingWebhook: RequestHandler = (req: Request, res: Response, next: NextFunction) => {
++  const provider = String(req.params.provider ?? '');
++  const expected = resolveWebhookSecret(provider);
++  if (!expected) {
++    reject(req, res, 503, 'WEBHOOK_NOT_CONFIGURED', 'Webhook authentication is not configured.');
++    return;
++  }
++  const presented = presentedSecret(req);
++  if (!presented || !constantTimeEquals(presented, expected)) {
++    reject(req, res, 401, 'WEBHOOK_UNAUTHORIZED', 'Invalid webhook credentials.');
++    return;
++  }
++  next();
++};
+diff -ruN orig/server/src/modules/procurement/purchaseOrder.repository.ts new/server/src/modules/procurement/purchaseOrder.repository.ts
+--- orig/server/src/modules/procurement/purchaseOrder.repository.ts	2026-12-05 03:07:52.004937082 +0000
++++ new/server/src/modules/procurement/purchaseOrder.repository.ts	2026-12-05 03:07:52.072641938 +0000
+@@ -18,7 +18,8 @@
+ } from '../../infrastructure/database/schema/index.js';
+ import { administratorScope } from '../../core/security/administrator.js';
+ 
+-const access = (companyId: string, userId: string) =>
++/** Single source of truth for purchase-order record scope. Reused by services, search and the approvals inbox. */
++export const purchaseOrderAccess = (companyId: string, userId: string) =>
+   and(
+     eq(purchaseOrders.companyId, companyId),
+     or(
+@@ -109,7 +110,7 @@
+         direction: 'asc' | 'desc';
+       },
+     ) {
+-      const filters = [access(companyId, userId)];
++      const filters = [purchaseOrderAccess(companyId, userId)];
+       if (input.status) filters.push(eq(purchaseOrders.status, input.status as never));
+       if (input.vendorId) filters.push(eq(purchaseOrders.vendorId, input.vendorId));
+       if (input.projectId) filters.push(eq(purchaseOrders.projectId, input.projectId));
+@@ -220,7 +221,7 @@
+         .innerJoin(vendors, eq(vendors.id, purchaseOrders.vendorId))
+         .innerJoin(users, eq(users.id, purchaseOrders.createdByUserId))
+         .leftJoin(procurementRequisitions, eq(procurementRequisitions.id, purchaseOrders.requisitionId))
+-        .where(and(eq(purchaseOrders.id, poId), access(companyId, userId)));
++        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(companyId, userId)));
+ 
+       return po ?? null;
+     },
+diff -ruN orig/server/src/modules/procurement/purchaseOrder.service.ts new/server/src/modules/procurement/purchaseOrder.service.ts
+--- orig/server/src/modules/procurement/purchaseOrder.service.ts	2026-12-05 03:07:52.007357054 +0000
++++ new/server/src/modules/procurement/purchaseOrder.service.ts	2026-12-05 03:07:52.074183854 +0000
+@@ -21,7 +21,7 @@
+ import { InventoryRepository } from '../inventory/inventory.repository.js';
+ import { InventoryService } from '../inventory/inventory.service.js';
+ import { createProcurementRepository } from './procurement.repository.js';
+-import { createPurchaseOrderRepository } from './purchaseOrder.repository.js';
++import { createPurchaseOrderRepository, purchaseOrderAccess } from './purchaseOrder.repository.js';
+ import { procurementService } from './procurement.service.js';
+ import {
+   companies,
+@@ -67,6 +67,20 @@
+     }
+   }
+ 
++  /** Fails with 404 unless the PO is inside the caller's scope (same predicate as list/get). */
++  private async assertPoInScope(
++    executor: Pick<Database, 'select'>,
++    principal: AuthenticatedPrincipal,
++    poId: string,
++  ) {
++    const [row] = await executor
++      .select({ id: purchaseOrders.id })
++      .from(purchaseOrders)
++      .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)))
++      .limit(1);
++    if (!row) throw new NotFoundError('Purchase order not found or not in your scope.');
++  }
++
+   async list(
+     principal: AuthenticatedPrincipal,
+     input: {
+@@ -736,7 +750,7 @@
+       const [po] = await tx
+         .select()
+         .from(purchaseOrders)
+-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, poId)));
++        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)));
+       if (!po) throw new NotFoundError('Purchase order not found.');
+ 
+       const [revision] = await tx
+@@ -803,7 +817,7 @@
+       const [po] = await tx
+         .select()
+         .from(purchaseOrders)
+-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, poId)));
++        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)));
+       if (!po) throw new NotFoundError('Purchase order not found.');
+ 
+       const [revision] = await tx
+@@ -1017,7 +1031,7 @@
+       const [po] = await tx
+         .select()
+         .from(purchaseOrders)
+-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, poId)));
++        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)));
+       if (!po) throw new NotFoundError('Purchase order not found.');
+       if (!['issued', 'partially_delivered'].includes(po.status)) {
+         throw validation('Only an issued or partially delivered purchase order can be amended.');
+@@ -1139,7 +1153,7 @@
+       const [po] = await tx
+         .select()
+         .from(purchaseOrders)
+-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, poId)));
++        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)));
+       if (!po) throw new NotFoundError('Purchase order not found.');
+       if (po.rowVersion !== expectedVersion) {
+         throw new ConflictError('The purchase order was updated by another process. Please reload.');
+@@ -1219,7 +1233,7 @@
+       const [po] = await tx
+         .select()
+         .from(purchaseOrders)
+-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, poId)));
++        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)));
+       if (!po) throw new NotFoundError('Purchase order not found.');
+       if (po.rowVersion !== input.expectedVersion) {
+         throw new ConflictError('The purchase order was updated by another process. Please reload.');
+@@ -1497,7 +1511,7 @@
+       const [po] = await tx
+         .select()
+         .from(purchaseOrders)
+-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, poId)));
++        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)));
+       if (!po) throw new NotFoundError('Purchase order not found.');
+       if (!['issued', 'partially_delivered'].includes(po.status)) {
+         throw validation(`Goods receipts can only be recorded against issued purchase orders (current status: ${po.status}).`);
+@@ -1737,7 +1751,8 @@
+       const [po] = await tx
+         .select()
+         .from(purchaseOrders)
+-        .where(eq(purchaseOrders.id, grn.purchaseOrderId));
++        .where(and(eq(purchaseOrders.id, grn.purchaseOrderId), purchaseOrderAccess(principal.companyId, principal.userId)));
++      if (!po) throw new NotFoundError('Goods receipt not found.');
+ 
+       const existingGrnLines = await tx
+         .select()
+@@ -1907,7 +1922,7 @@
+       const [po] = await tx
+         .select()
+         .from(purchaseOrders)
+-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, input.purchaseOrderId)));
++        .where(and(eq(purchaseOrders.id, input.purchaseOrderId), purchaseOrderAccess(principal.companyId, principal.userId)));
+       if (!po) throw new NotFoundError('Purchase order not found.');
+ 
+       const [grn] = await tx
+@@ -2053,6 +2068,7 @@
+       .from(supplierReturns)
+       .where(and(eq(supplierReturns.companyId, principal.companyId), eq(supplierReturns.id, rtvId)));
+     if (!rtvRow) throw new NotFoundError('Supplier return (RTV) not found.');
++    await this.assertPoInScope(this.database, principal, rtvRow.purchaseOrderId);
+     if (rtvRow.rowVersion !== input.expectedVersion) {
+       throw new ConflictError('This supplier return was modified by another process. Reload and try again.');
+     }
+@@ -2212,6 +2228,7 @@
+         .from(supplierReturns)
+         .where(and(eq(supplierReturns.companyId, principal.companyId), eq(supplierReturns.id, rtvId)));
+       if (!rtv) throw new NotFoundError('Supplier return (RTV) not found.');
++      await this.assertPoInScope(tx, principal, rtv.purchaseOrderId);
+       if (rtv.rowVersion !== input.expectedVersion) {
+         throw new ConflictError('This supplier return changed concurrently. Reload and try again.');
+       }
+@@ -2343,6 +2360,7 @@
+         .from(supplierReturns)
+         .where(and(eq(supplierReturns.companyId, principal.companyId), eq(supplierReturns.id, rtvId)));
+       if (!rtv) throw new NotFoundError('Supplier return (RTV) not found.');
++      await this.assertPoInScope(tx, principal, rtv.purchaseOrderId);
+       if (rtv.rowVersion !== input.expectedVersion) {
+         throw new ConflictError('This supplier return changed concurrently. Reload and try again.');
+       }

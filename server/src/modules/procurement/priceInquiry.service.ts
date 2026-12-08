@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, ne, or, sql } from "drizzle-orm";
 import { db } from "../../infrastructure/database/db.js";
 import {
   brands,
@@ -476,99 +476,123 @@ export class PriceInquiryService {
 
   // --- Public: submit vendor prices ---
   async submitPublicResponse(token: string, input: SubmitPriceResponseInput) {
-    const [invitation] = await db
-      .select()
-      .from(vendorPriceInquiryInvitations)
-      .where(eq(vendorPriceInquiryInvitations.token, token));
+    const result = await db.transaction(async (tx) => {
+      const [invitation] = await tx
+        .select()
+        .from(vendorPriceInquiryInvitations)
+        .where(eq(vendorPriceInquiryInvitations.token, token));
 
-    if (!invitation)
-      throw new AppError("NOT_FOUND", "Invitation not found.", 404);
-    if (invitation.expiresAt < new Date()) {
-      throw new AppError(
-        "VALIDATION_ERROR",
-        "This invitation link has expired.",
-        410,
-      );
-    }
+      if (!invitation)
+        throw new AppError("NOT_FOUND", "Invitation not found.", 404);
+      if (invitation.status === "responded") {
+        throw new AppError(
+          "CONFLICT",
+          "A response has already been submitted for this inquiry.",
+          409,
+        );
+      }
+      if (invitation.expiresAt < new Date()) {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          "This invitation link has expired.",
+          410,
+        );
+      }
 
-    const responseRows = input.responses.map((r) => ({
-      invitationId: invitation.id,
-      inquiryId: invitation.inquiryId,
-      vendorId: invitation.vendorId,
-      companyId: invitation.companyId,
-      itemRef: r.itemRef,
-      unitRate: r.unitRate,
-      currency: r.currency,
-      leadTimeDays: r.leadTimeDays,
-      notes: r.notes,
-      moq: r.moq,
-      validUntil: r.validUntil,
-    }));
+      const [claimed] = await tx
+        .update(vendorPriceInquiryInvitations)
+        .set({ status: "responded", respondedAt: new Date() })
+        .where(
+          and(
+            eq(vendorPriceInquiryInvitations.id, invitation.id),
+            ne(vendorPriceInquiryInvitations.status, "responded"),
+          ),
+        )
+        .returning();
+      if (!claimed) {
+        throw new AppError(
+          "CONFLICT",
+          "A response has already been submitted for this inquiry.",
+          409,
+        );
+      }
 
-    const inserted = await db
-      .insert(vendorPriceInquiryResponses)
-      .values(responseRows)
-      .returning();
+      const responseRows = input.responses.map((r) => ({
+        invitationId: invitation.id,
+        inquiryId: invitation.inquiryId,
+        vendorId: invitation.vendorId,
+        companyId: invitation.companyId,
+        itemRef: r.itemRef,
+        unitRate: r.unitRate,
+        currency: r.currency,
+        leadTimeDays: r.leadTimeDays,
+        notes: r.notes,
+        moq: r.moq,
+        validUntil: r.validUntil,
+      }));
 
-    await db
-      .update(vendorPriceInquiryInvitations)
-      .set({ status: "responded", respondedAt: new Date() })
-      .where(eq(vendorPriceInquiryInvitations.id, invitation.id));
+      const inserted = await tx
+        .insert(vendorPriceInquiryResponses)
+        .values(responseRows)
+        .returning();
 
-    // Save/update to vendorPriceLists for future comparison
-    if (input.saveToPriceList !== false) {
-      for (const r of input.responses) {
-        const todayStr = new Date().toISOString().split("T")[0]!;
-        const itemId = r.itemRef.itemId;
-        if (itemId) {
-          const existing = await db
-            .select()
-            .from(vendorPriceLists)
-            .where(
-              and(
-                eq(vendorPriceLists.companyId, invitation.companyId),
-                eq(vendorPriceLists.vendorId, invitation.vendorId),
-                eq(vendorPriceLists.itemId, itemId),
-              ),
-            );
+      // Save/update to vendorPriceLists for future comparison
+      if (input.saveToPriceList !== false) {
+        for (const r of input.responses) {
+          const todayStr = new Date().toISOString().split("T")[0]!;
+          const itemId = r.itemRef.itemId;
+          if (itemId) {
+            const existing = await tx
+              .select()
+              .from(vendorPriceLists)
+              .where(
+                and(
+                  eq(vendorPriceLists.companyId, invitation.companyId),
+                  eq(vendorPriceLists.vendorId, invitation.vendorId),
+                  eq(vendorPriceLists.itemId, itemId),
+                ),
+              );
 
-          if (existing.length > 0) {
-            await db
-              .update(vendorPriceLists)
-              .set({
+            if (existing.length > 0) {
+              await tx
+                .update(vendorPriceLists)
+                .set({
+                  unitRate: r.unitRate,
+                  currency: r.currency,
+                  leadTimeDays: r.leadTimeDays ?? existing[0]!.leadTimeDays,
+                  effectiveFrom: todayStr,
+                  updatedAt: new Date(),
+                })
+                .where(eq(vendorPriceLists.id, existing[0]!.id));
+            } else {
+              await tx.insert(vendorPriceLists).values({
+                companyId: invitation.companyId,
+                vendorId: invitation.vendorId,
+                itemId,
+                vendorProductName: r.itemRef.itemName,
                 unitRate: r.unitRate,
                 currency: r.currency,
-                leadTimeDays: r.leadTimeDays ?? existing[0]!.leadTimeDays,
+                leadTimeDays: r.leadTimeDays,
                 effectiveFrom: todayStr,
-                updatedAt: new Date(),
-              })
-              .where(eq(vendorPriceLists.id, existing[0]!.id));
-          } else {
-            await db.insert(vendorPriceLists).values({
-              companyId: invitation.companyId,
-              vendorId: invitation.vendorId,
-              itemId,
-              vendorProductName: r.itemRef.itemName,
-              unitRate: r.unitRate,
-              currency: r.currency,
-              leadTimeDays: r.leadTimeDays,
-              effectiveFrom: todayStr,
-            });
+              });
+            }
           }
         }
       }
-    }
+
+      return { invitation, inserted };
+    });
 
     logger.info(
       {
-        inquiryId: invitation.inquiryId,
-        vendorId: invitation.vendorId,
-        count: inserted.length,
+        inquiryId: result.invitation.inquiryId,
+        vendorId: result.invitation.vendorId,
+        count: result.inserted.length,
       },
       "Vendor submitted price inquiry responses.",
     );
 
-    return { submitted: inserted.length };
+    return { submitted: result.inserted.length };
   }
 }
 

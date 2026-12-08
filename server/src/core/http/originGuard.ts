@@ -11,6 +11,12 @@ export const originGuard: RequestHandler = (request, _response, next) => {
     return;
   }
 
+  const secFetchSite = request.get('sec-fetch-site')?.trim().toLowerCase();
+  if (secFetchSite === 'cross-site') {
+    next(new ForbiddenError('Cross-site mutation request rejected.'));
+    return;
+  }
+
   const origin = request.get('origin');
   if (origin && origin !== allowedOrigin) {
     next(new ForbiddenError('Cross-site mutation request rejected.'));

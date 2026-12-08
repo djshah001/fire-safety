@@ -1,89 +1,65 @@
 # Fire Safety — Repository Instructions
 
-Latest confirmed update (2026-12-02): Multi-Company Single-Repo Silo Support runs Fire Relief (`fire_relief`) and Kanha Fire Safety (`kanha_fire_safety`) from one shared codebase/`main` branch with isolated runtime deployments (separate `.env`, PostgreSQL DB, PM2 API+Worker pair, absolute `UPLOAD_ROOT`, domain, and cookie names). Company wiring lives only in `server/src/config/profiles/` and print layouts only in `server/src/infrastructure/documents/templates/registry.ts`; this supersedes the older "one company" assumption in rule 1.
-
-Previous confirmed update (2026-11-26): A project can ONLY start after a quotation revision has been formally **Accepted** by the customer (superseding D21, B-06, B-22). File uploads are disabled on raw Leads and moved to Lead → Opportunity conversion (pre-filled Customer/Contact/Site popup) & Opportunity attachments, readable by assigned Design Heads and Engineers. Employees can be marked On Leave with atomic workload handover preserving 2-day design clocks and non-admin self-approval rules. Design abandonment, Lead Lost/On-hold/Resume, and Quotation Decline (`keep_negotiating` / `mark_lost` / `put_on_hold`) stay transactionally synchronized across CRM, Engineering, and Quotations.
-
-Previous confirmed update (2026-10-30): system administrators have all company permissions, company-wide record access and audited approval overrides, including approving their own work. They may manage their own account and role assignments. Independent approval restrictions apply to non-administrators. Immutable issued history, valid workflow transitions, session revocation and company isolation still apply. Purchase prepares quotations; cash/non-cash plans follow customer acceptance. This supersedes older administrator/no-self-approval wording for administrators.
-
-Place this file at the Git repository root, beside the six project documents. It applies to work throughout this repository. Keep it concise; detailed requirements belong in the referenced documents.
+Place this file at the Git repository root beside the canonical project documents. Keep it concise; module specs live under `docs/modules/` and chronological release logs under `docs/changelog/`.
 
 ## Project and scope
 
-Fire Safety is an internal ERP for one company, developed by Darshan Shah. The core pilot covers CRM, free CAD design/engineering and procurement. Existing operations use paper and Tally. Build modules sequentially; the exact Diwali deadline, company services, actual staff and provider choices remain open unless later confirmed in project files.
+Fire Safety is an internal ERP platform developed by Darshan Shah, deployed in isolated multi-company silos (`fire_relief`, `kanha_fire_safety`) from one shared codebase/`main` branch. Implemented ERP modules cover Identity/RBAC, CRM, Free CAD Design/Technical-Only BOQ/Quotations, Projects, Procurement (RFQ/Price Inquiries/Split PO/GRN/RTV), Store Warehouse Inventory (`MAIN`/`IN_TRANSIT`/`SITE`, SRR/MIR/DC/POD), Site Execution, Quality/Handover, Commercial Finance/Tally Bridge, AMC Contracts/Visits/Tickets, Generic Excel Data Exchange (Runs 1–3), Workstreams A/B/C Hardening, Administrator Compensating Controls, and Per-Silo Schema-Version Guard.
 
-Use the current task and local `memory.md` to determine phase/status. Do not assume planning documents prove implementation or that a previously completed phase needs rebuilding.
+Consult `memory.md`, `docs/modules/`, and live code for authoritative state (`docs/p0-permission-matrix.md` and `docs/p0-erd.md` are auto-generated from live code via `npm run docs:generate`; older static `docs/p0-*.md` notes reflect pre-implementation planning baselines).
 
 ## Read the right context
 
-At the start of a new phase, read the six root documents once and inspect the actual repository. For a focused follow-up, read only the relevant sections and changed code; do not reread everything before every edit.
+At the start of a new task/phase, read the relevant canonical documents and inspect the live code once; do not reread unrelated sections before every edit.
 
 | File | Authority / when to consult |
 | --- | --- |
-| `memory.md` | Current decisions, progress, unresolved items and next action |
-| `prd.md` | Product scope, user journeys, behavior and acceptance criteria |
-| `rules.md` | Detailed business invariants and engineering conventions |
-| `phase.md` | Selected phase, dependencies, deliverables and exit conditions |
-| `architechture.md` | Module boundaries, data model, API, jobs and infrastructure |
-| `design.md` | Navigation, components, responsive behavior and exact theme |
+| `memory.md` | Concise current status, active decisions, open rollout items, next action (`< 8 KB`) |
+| `prd.md` | Current-truth product scope, user journeys, behavior and acceptance criteria |
+| `rules.md` | Core business invariants (`B-01`–`B-37`) and engineering rules (`docs/modules/` for details) |
+| `phase.md` | Phase & hardening milestone ledger, deliverables and handoff discipline |
+| `architechture.md` | Modular monolith boundaries, API endpoints, persistence model, workers and deployment |
+| `design.md` | Navigation, components, responsive behavior and exact theme (`b2pkVETXH`) |
 
-Preserve the spelling `architechture.md`. Use relevant `docs/` outputs when available. A separate phase prompt adds task-specific scope; it does not mean every future phase is authorized.
-
-Latest explicit user decisions take precedence over older project suggestions. Distinguish Confirmed, Default, Open and Superseded requirements. Resolve genuinely conflicting confirmed requirements with a focused question. Proceed with delegated reversible defaults; do not repeat the original questionnaire. Record missing inputs and continue independent work. Never invent unavailable company facts or an inspected starter.
+Preserve the exact spelling `architechture.md`. Latest confirmed user decisions override older blueprint notes. Never fabricate company tax/legal details or unverified provider credentials.
 
 ## Work and phase boundaries
 
-- Inspect Git status, package manifests/lockfiles, scripts and applicable directory instructions before edits. Preserve unrelated and uncommitted work.
-- Execute the requested phase to a concrete, reviewable result. Use a short plan for substantial work; avoid unnecessary ceremony for small changes.
-- P0 is planning/starter inspection. Produce its documents and accurate status; do not install, scaffold application code, run migrations or deploy during a P0-only task.
-- P1 and later implementation completes database → API → UI → appropriate verification for the selected module. Do not create empty future modules or mock production dashboards.
-- Inspect the actual Prem starter if available. Reuse reviewed infrastructure with improvements; keep independent data/secrets and fresh fire-safety business models. Do not modify Prem unless explicitly requested.
-- Do not widen scope into later modules, external messages, production data changes, deployment, publishing or Git commits unless the task authorizes them. Proceed with already authorized work without repeatedly asking for permission.
+- Inspect Git status, package manifests/lockfiles, scripts and directory rules before edits; preserve unrelated/uncommitted work.
+- Core P1–P10 modules, Data Exchange Runs 1–3, and Hardening/Governance tracks are implemented; execute requested changes vertically through verified tests rather than mocking or scaffolding stubs.
+- Do not widen scope into external messages, production data resets, deployment, publishing, or Git commits unless explicitly authorized by the task.
 
 ## Business rules that must survive every change
 
-1. Single-repo siloed multi-company deployments (2026-12-02 update superseding single-company wording): each company instance serves one company's internal employees against an isolated database and `UPLOAD_ROOT`. Branch membership alone does not expose all branch projects. Management/finance visibility requires explicit scope and field grants.
-2. Admin-created accounts, password reset and immediate session/access revocation for departing or disabled staff. System administrators have all company permissions, company-wide record access and audited approval overrides, as explicitly reconfirmed on 2026-10-30.
-3. No self-approval for non-administrators, including delegation. Administrators may approve their own contributed work; record the override in audit events. Missing eligible approvers block ordinary staff with a clear configuration requirement.
-4. Lead confirmation authorizes free CAD design; survey is optional. Preserve exact drawing/package revisions, design-head review and sales-recorded customer decision/evidence.
-5. Customer-approved CAD design AND an **Accepted** quotation revision are required before starting a project (2026-11-26 decision, superseding D21). Execution and commercial award remain explicitly linked via both immutable baselines.
-6. Preserve the full technical BOQ. Full commercial value and variable cash/non-cash payment plan are separate. Record both payment methods; no omitted cash receipts, reduced physical scope or hidden ledger. A plan is not proof of payment.
-7. Compare multiple vendor offers; lowest price need not win. Default two valid offers, with a recorded purchase-manager exception for fewer. Supplier selection and engineering substitutions need explicit reasons/authorization.
-8. Procurement pilot tracks exact PO-line deliveries, inspection, rejection and returns. Inventory balances/ledger/reservations/consumption are later functionality; do not present receipt totals as stock on hand.
-9. Submitted/issued revisions are immutable. Corrections preserve historical baselines through revisions, amendments or reversals. Customer PO and vendor PO are different records.
-10. The later clearance certificate, NOC and completion document are mandatory accepted evidence; no default waiver or invented issuer. Daily reports are not mandatory every day.
-11. Tally remains the accounting source during pilot. Full accounting and native/offline mobile require later scope decisions. Tax/rounding/valuation/numbering policies are not invented.
+1. **Multi-Company Single-Repo Silos:** One shared codebase/`main` serves isolated deployments (`fire_relief`, `kanha_fire_safety`) with separate `.env`, PostgreSQL DBs, PM2 API+worker pairs, absolute `UPLOAD_ROOT` (bound via `.root-id`), domains, and cookie names. Company wiring lives only in `server/src/config/profiles/` and print layouts in `server/src/infrastructure/documents/templates/registry.ts`. Branch membership alone never exposes all branch projects.
+2. **Identity, Revocation & Admin Compensating Controls:** Accounts are admin-created with 6–8 character passwords (`scrypt`), password reset tokens, workload handover checks on leave/offboarding, and immediate `access_version` + `auth_sessions` revocation on disable/role/email changes. `system_admin` holds company-wide permissions and audited overrides, constrained by unconditional append-only `audit_events` DB triggers (SQLSTATE `55000`; production DB role must not be superuser/table owner), real-time alerts (`security.admin_override_alert` in-app + `platform.admin_override_alert` outbox email + `SECURITY_ALERT_EMAIL` / `security.admin_override_unmonitored` fallback), monthly IST reports (`monthly-admin-override-report` -> `/api/v1/admin/audit-logs/override-report`), and dual-approval countersignature (`409 DUAL_APPROVAL_REQUIRED`).
+3. **Anti-Self-Approval & Dual-Approval Gating:** Non-administrators are strictly blocked from self-approval (including via delegation); missing eligible approvers fail clearly. Administrator self-approvals at or above `company_commercial_settings.admin_override_dual_approval_threshold` (default `500000.00` INR across Quotations, PO revisions, Invoices, Credit Notes, Vendor Bills, Receipts, RTV settlements, AMC activations) and sensitive admin identity actions (self `replaceUserRoles`, disabling another active `system_admin`) require a different active company-scoped `management` or `system_admin` countersignature (`admin_override_countersigns`).
+4. **CRM, Opportunity Uploads & Free Design:** Raw Lead file uploads are disabled (`409 LEAD_ATTACHMENTS_DISABLED`); initial files upload during Lead -> Opportunity conversion or on Opportunities and are readable by assigned Design Heads and Engineers. Lead confirmation authorizes free CAD design; survey is optional. Leave handover, design abandonment, Lead Lost/On-hold/Resume, and Quotation Decline stay transactionally synced.
+5. **Accepted-Quotation Project-Start Gate:** A project starts (`POST /api/v1/projects/from-design/:jobId`) ONLY when both a customer-approved CAD design revision AND a formally **Accepted** quotation revision exist (`409 Conflict` otherwise), binding both immutable baselines. Purchase/sales quotation prep supports editable master defaults (`is_rate_overridden`, `bulk-markup`), 7-day default validity, and customer PDF cost redaction (`boq-reference-v6-customer`).
+6. **Full BOQ & Separate Cash/Non-Cash Tracking:** Preserve full technical BOQ physical scope. Commercial value and post-acceptance 100%-reconciled cash/non-cash payment plans stay separate; record actual receipts without hidden ledgers.
+7. **Sourcing & Advisory Technical Reviews:** Compare `>= 2` valid vendor offers by default (fewer requires a recorded purchase-manager exception). Lowest price is optional with a reason. Per `B-11` / `B-26`, technical substitution reviews are optional/advisory and do not block supplier selection or PO generation, while purchasing still cannot silently alter approved BOQ specs or quantities.
+8. **Store Inventory (`MAIN` Thresholds) & Procurement Deliveries:** Store (`MAIN`, `IN_TRANSIT`, `SITE`, reservations, adjustments, `SRR`/`MIR`/`DC`/photo-`POD`/discrepancies/`RTN`) and Procurement (PO revisions/short-close/GRN inspections/RTV returns) remain distinct workflows. Never count outbound `IN_TRANSIT`, `SITE`, or open PO quantities in `evaluateLowStockThresholds` (`Effective = MainFree = MainOnHand - MainReserved` on `MAIN` only).
+9. **Immutability:** Submitted/issued revisions and historical PDF bytes are immutable; corrections use new revisions, amendments, or reversals. Customer POs and vendor POs are separate records.
+10. **Handover & Daily Reports:** Statutory Clearance Certificate, Fire NOC, and Completion documents are mandatory accepted handover evidence (no default waivers). Daily reports are not mandatory every calendar day.
+11. **Tally & Silo Schema Guard:** Tally remains external accounting ledger during pilot (`finance.export.execute`). API and worker refuse startup whenever Drizzle migrations are pending (`assertSchemaUpToDate`, exposed on `GET /api/v1/health`).
 
 ## Engineering defaults
 
-Use the specified React 19/Vite/TypeScript client and Express/TypeScript/ESM modular backend with PostgreSQL/pg/Drizzle. Separate API and supervised worker processes from the same backend. Pin compatible versions after inspecting real packages; do not claim a dependency is installed from documentation alone.
+Use React 19/Vite/TypeScript client and Express 5/TypeScript/ESM modular backend with PostgreSQL/`pg`/Drizzle (`api` and `worker` sharing domain services). Use TanStack Query v5 `queryOptions` + Axios (`AbortSignal`), Jotai for local UI preferences, React Hook Form + Zod for dirty forms, and URL search params for filters.
 
-Use TanStack Query object APIs/typed query factories for server state, Axios for transport/cancellation, Jotai for UI preferences, form state for unsaved edits and URL parameters for shareable filters. React 19 features are optional when useful and supported; do not force Server Functions or competing form/mutation state systems into the SPA.
-
-Keep routes/controllers/services/repositories responsibilities clear. Services enforce authorization, state transitions and transactions; repositories accept the transaction connection. Validate input/environment/job payloads with Zod, expose explicit DTOs and keep strict TypeScript. Use exact decimal arithmetic/storage and decimal strings for business values.
-
-Enforce scoped permission and field checks on every API, linked ID, search/count, download, export, import, bulk action and job. Use revocable cookie sessions, deliberate CSRF/origin protection, private versioned files and redacted logs. Secrets and production personal data do not belong in source/docs/client bundles.
-
-Use reviewed migrations, FK/unique/check constraints, atomic document numbering, optimistic row versions and retry-safe idempotency. Business changes/audit/outbox are transactional; external sends/rendering/storage calls happen outside database locks. No production schema push or destructive reset. Critical approval/receipt/stock/financial actions wait for backend confirmation.
-
-Worker jobs are persisted with leases, deduplication, recovery and visible retries/failures. In-app/email comes first; WhatsApp/SMS delivery waits for configured providers and verified recipients. Do not report queued/manual/unconfigured sends as delivered.
+Services own scope, transitions, dual-approval, and atomic `db.transaction(tx)` boundaries; repositories accept `DatabaseExecutor`. Validate request/env/job payloads with Zod and use `decimal.js` string DTOs for all currency/quantity values. Enforce auth, CSRF (`apiCsrfGuard` + route `requireCsrf`), `originGuard`, module gates, scope/field redaction, private `.staging/` disk uploads (`multer.memoryStorage()` forbidden), `neutralizeSpreadsheetCell` on exports, `Asia/Kolkata` business dates, atomic `document_counters`, and external network/PDF work outside DB locks.
 
 ## UI
 
-Preserve `design.md`'s exact light/dark tokens and preset `b2pkVETXH`, Radix base and Vite setup. Inspect generated configuration before applying the CLI to an existing scaffold. Do not replace the supplied theme or guess encoded font/icon choices.
-
-Use the repository-owned shadcn components in `client/src/components/ui` for every applicable interactive primitive and surface. Reuse or extend those components instead of hand-building buttons, inputs, selects, checkboxes, dialogs, sheets, alerts, badges, cards, tables, tooltips or loading skeletons. Add a missing primitive through the inspected `client/components.json`, keep it Radix-backed, and preserve the supplied tokens. A native element is acceptable only when shadcn has no suitable primitive or a documented accessibility/semantic reason requires it.
-
-Support desktop/mobile, keyboard access, labelled controls and usable loading/empty/error/forbidden/conflict states. Preserve dirty forms across refetch; clear sensitive cache and preserved views on identity change. Show real implemented routes and honest commercial/provider status.
-
-Use the shared shadcn `ServerDataTable`/`ListToolbar` for directories: allowlisted server sorting, bounded server pagination, scoped totals, URL search/filter state and a Sheet for non-trivial filters. Use Sonner for transient mutation feedback and Alerts for persistent actionable errors. Extend the grouped/collapsible shadcn sidebar with permission-visible menus/submenus for future modules.
+Preserve `design.md` tokens, Radix base (`b2pkVETXH`), and repository-owned shadcn primitives in `client/src/components/ui`. Use `ServerDataTable`/`ListToolbar` for directories, `Sheet` for complex filters/forms, Sonner for transient feedback, and `Alert` for persistent actionable errors. Support desktop/mobile, light/dark/system themes, and clear sensitive queries on identity change.
 
 ## Verification and handoff
 
-Use scripts actually defined in the relevant package manifest. Setup/build/lint/typecheck/test command names are not established yet; discover and document them when available. Do not invent or report nonexistent commands as passing.
+Use the verified workspace scripts declared in root `package.json`, `server/package.json`, and `client/package.json`:
+- `npm run docs:generate` / `npm run docs:check`
+- `npm run db:check --workspace @fire-safety/server` / `npm run db:migrate --workspace @fire-safety/server`
+- `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:client`, `npm run test:integration`, `npm run test:all`, `npm run test:e2e`, and `npm run build`
 
-Run checks proportionate to the change. For implemented business workflows, target unauthorized scope/field access, revocation, self-approval, exact revisions, start-before-award, duplicate/concurrent receipts, immutable output and worker recovery. Use isolated test data/databases; no production resets. Documentation-only changes need link/structure/consistency checks, not invented application test results. Never disable checks merely to claim success.
+Target authorization/scope parity, session revocation, non-admin self-approval locks, accepted-quotation-gated project start, `audit_events` immutability, admin dual-approval countersignature, exact revisions, duplicate/concurrent receipts, and schema-version guard behavior against isolated `*_test` PostgreSQL databases.
 
-After every completed phase, update `memory.md` with actual deliverables, files/commit if available, checks/outcomes, limitations, resolved/open decisions and next task. Update `phase.md` status where needed. Keep unavailable starter/company validation pending separately from finished technical planning.
-
-When behavior changes, update the relevant canonical specification. Do not mark an application phase complete based on generated folders/documents. Final handoff states what changed, what was verified, material limitations and the next concrete action.
+After completed work: append chronological deliverables and verification outputs to `docs/changelog/YYYY-MM.md`, keep root `memory.md` strictly **`< 8 KB` (`<= 8,192` bytes)** with current state, active decisions, open items, and next action, and run `npm run docs:check`.

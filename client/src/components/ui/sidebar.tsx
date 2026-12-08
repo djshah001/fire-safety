@@ -769,8 +769,6 @@ function SidebarMenuCollapsible({
   className,
 }: SidebarMenuCollapsibleProps) {
   const [isOpen, setIsOpen] = React.useState(defaultOpen);
-  const { state } = useSidebar();
-  const isCollapsed = state === "collapsed";
 
   return (
     <SidebarMenuItem className={cn("select-none", className)}>

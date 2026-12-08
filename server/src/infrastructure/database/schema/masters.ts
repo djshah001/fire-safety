@@ -582,6 +582,9 @@ export const vendorBankAccounts = pgTable(
     branch: varchar("branch", { length: 160 }),
     upiId: varchar("upi_id", { length: 100 }),
     isDefault: boolean("is_default").notNull().default(true),
+    verificationStatus: varchar("verification_status", { length: 30 }).notNull().default("verified"),
+    verifiedByUserId: uuid("verified_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    verifiedAt: timestamp("verified_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -593,6 +596,14 @@ export const vendorBankAccounts = pgTable(
     index("vendor_bank_accounts_company_vendor_idx").on(table.companyId, table.vendorId),
     check("vendor_bank_accounts_acc_num_required", sql`length(trim(${table.accountNumber})) > 0`),
     check("vendor_bank_accounts_ifsc_required", sql`length(trim(${table.ifscCode})) > 0`),
+    check(
+      "vendor_bank_accounts_status_valid",
+      sql`${table.verificationStatus} in ('verified', 'pending_verification', 'rejected')`,
+    ),
+    check(
+      "vendor_bank_accounts_pending_not_default",
+      sql`${table.verificationStatus} = 'verified' or ${table.isDefault} = false`,
+    ),
   ],
 );
 

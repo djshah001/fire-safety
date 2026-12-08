@@ -1,10 +1,11 @@
 import type { CompanyProfile } from './profile.schema.js';
-import { sharedEnabledModules, sharedTemplateSelection } from './sharedPreset.js';
+import { sharedEnabledModules, sharedTemplateSelection, sharedWorkWeekDays } from './sharedPreset.js';
 
 export const kanhaFireSafetyProfile: CompanyProfile = {
   key: 'kanha_fire_safety',
   displayName: 'Kanha Fire Safety',
   themeKey: 'crimson',
+  workWeekDays: [...sharedWorkWeekDays],
   enabledModules: { ...sharedEnabledModules },
   defaults: {
     defaultLegalName: 'Kanha Fire Safety',
@@ -14,6 +15,7 @@ export const kanhaFireSafetyProfile: CompanyProfile = {
     defaultErpName: 'Kanha Fire Safety ERP',
     defaultReportSubtitle: 'Kanha Fire Safety Preventive Maintenance & Inspection Report',
     defaultBranchName: 'Main Branch',
+    defaultAdminOverrideDualApprovalThreshold: '500000.00',
   },
   templates: { ...sharedTemplateSelection },
 };

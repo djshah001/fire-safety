@@ -6,14 +6,18 @@ import path from 'node:path';
 import { normalizeEmail, normalizeName, normalizePhone } from '../../core/text/normalize.js';
 import { db, type Database } from '../../infrastructure/database/db.js';
 import { relocateUploadedFileIfPresent } from '../../infrastructure/storage/folderResolver.js';
-import { removePrivateFile, resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
+import {
+  commitStagedFileToFlat,
+  removePrivateFile,
+  resolveStagedFile,
+} from '../../infrastructure/storage/localFileStorage.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
 import { hasExplicitCompanyGrant, hasPermission } from '../auth/auth.middleware.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { createNotificationRepository } from '../notifications/notification.repository.js';
 import { createCrmRepository, type CrmAccess } from './crm.repository.js';
 import { readImportWorkbook, type CrmImportType } from './crm.imports.js';
-import { customerInputSchema, leadInputSchema } from './crm.schemas.js';
+import { customerInputSchema, customerUpdateSchema, leadInputSchema } from './crm.schemas.js';
 import type {
   addressInputSchema,
   contactInputSchema,
@@ -28,6 +32,7 @@ import type {
 import type { z } from 'zod';
 
 type CustomerInput = z.infer<typeof customerInputSchema>;
+type CustomerUpdateInput = z.infer<typeof customerUpdateSchema>;
 type ContactInput = z.infer<typeof contactInputSchema>;
 type AddressInput = z.infer<typeof addressInputSchema>;
 type SiteInput = z.infer<typeof siteInputSchema>;
@@ -116,7 +121,7 @@ function normalizedContact(input: ContactInput) {
   return { ...input, phoneNormalized, emailNormalized };
 }
 
-function crmAccess(principal: AuthenticatedPrincipal): CrmAccess {
+export function crmAccess(principal: AuthenticatedPrincipal): CrmAccess {
   return {
     companyId: principal.companyId,
     userId: principal.userId,
@@ -134,9 +139,15 @@ export class CrmService {
   constructor(private readonly database: Database = db) {}
 
   assertImportPermission(principal: AuthenticatedPrincipal, type: CrmImportType) {
-    const permission = type === 'customers' ? 'crm.customer_master.manage' : 'crm.lead.write';
-    if (!hasPermission(principal, permission)) {
-      throw new ForbiddenError(`You cannot import ${type === 'customers' ? 'customers' : 'leads'}.`);
+    if (type === 'customers') {
+      throw new AppError(
+        'LEGACY_IMPORT_RETIRED',
+        'Legacy customer import is retired; use Data Exchange (/api/v1/data-exchange/clients) instead.',
+        410,
+      );
+    }
+    if (!hasPermission(principal, 'crm.lead.write')) {
+      throw new ForbiddenError('You cannot import leads.');
     }
   }
 
@@ -279,6 +290,174 @@ export class CrmService {
     return { ...customer, ...await repository.listCustomerChildren(principal.companyId, customerId) };
   }
 
+  async createCustomerInTx(
+    transaction: Parameters<Parameters<Database['transaction']>[0]>[0],
+    principal: AuthenticatedPrincipal,
+    input: CustomerInput,
+    requestId: string,
+    auditAction = 'crm.customer_created',
+  ) {
+    const contacts = input.contacts.map(normalizedContact);
+    if (contacts.filter((contact) => contact.isPrimary).length > 1) {
+      throw validationError('Only one primary contact may be selected.');
+    }
+    if (!contacts.some((contact) => contact.isPrimary)) contacts[0]!.isPrimary = true;
+
+    const repository = createCrmRepository(transaction);
+    const customer = await repository.createCustomer({
+      companyId: principal.companyId,
+      code: input.code,
+      displayName: input.displayName,
+      displayNameNormalized: normalizeName(input.displayName),
+      legalName: input.legalName,
+      customerType: input.customerType,
+      gstin: input.gstin,
+      pan: input.pan,
+      status: input.status ?? 'active',
+      createdByUserId: principal.userId,
+    });
+    await repository.addCustomerMember(principal.companyId, customer!.id, principal.userId, 'owner');
+    await repository.createContacts(contacts.map((contact) => ({
+      companyId: principal.companyId,
+      customerId: customer!.id,
+      name: contact.name,
+      jobTitle: contact.jobTitle,
+      phone: contact.phone,
+      phoneNormalized: contact.phoneNormalized,
+      email: contact.email,
+      emailNormalized: contact.emailNormalized,
+      isPrimary: contact.isPrimary,
+      createdByUserId: principal.userId,
+    })));
+    await repository.createAddresses(input.addresses.map((address: AddressInput) => ({
+      ...address,
+      companyId: principal.companyId,
+      customerId: customer!.id,
+      createdByUserId: principal.userId,
+    })));
+    await repository.createSites(input.sites.map((site: SiteInput) => ({
+      ...site,
+      companyId: principal.companyId,
+      customerId: customer!.id,
+      createdByUserId: principal.userId,
+    })));
+    await createAuthRepository(transaction).appendAuditEvent({
+      companyId: principal.companyId,
+      actorUserId: principal.userId,
+      action: auditAction,
+      targetType: 'customer',
+      targetId: customer!.id,
+      requestId,
+      metadata: { contactCount: contacts.length, siteCount: input.sites.length },
+    });
+    return customer!;
+  }
+
+  async updateCustomerInTx(
+    transaction: Parameters<Parameters<Database['transaction']>[0]>[0],
+    principal: AuthenticatedPrincipal,
+    customerId: string,
+    input: CustomerUpdateInput,
+    requestId: string,
+    auditAction = 'crm.customer_updated',
+  ) {
+    const contacts = input.contacts.map(normalizedContact);
+    if (contacts.filter((contact) => contact.isPrimary).length > 1) {
+      throw validationError('Only one primary contact may be selected.');
+    }
+    if (!contacts.some((contact) => contact.isPrimary)) contacts[0]!.isPrimary = true;
+
+    const now = new Date();
+    const repository = createCrmRepository(transaction);
+    const updated = await repository.updateCustomer(
+      crmAccess(principal),
+      customerId,
+      input.expectedVersion,
+      {
+        ...(input.code !== undefined ? { code: input.code } : {}),
+        displayName: input.displayName,
+        displayNameNormalized: normalizeName(input.displayName),
+        legalName: input.legalName,
+        customerType: input.customerType,
+        gstin: input.gstin,
+        pan: input.pan,
+        ...(input.status !== undefined ? { status: input.status } : {}),
+      },
+      now,
+    );
+    if (!updated) {
+      throw new ConflictError('The customer changed or is outside your access scope. Refresh and try again.');
+    }
+
+    const primary = contacts.find((contact) => contact.isPrimary) ?? contacts[0]!;
+    const updatedContact = await repository.updatePrimaryContact(
+      principal.companyId,
+      customerId,
+      {
+        name: primary.name,
+        jobTitle: primary.jobTitle,
+        phone: primary.phone,
+        phoneNormalized: primary.phoneNormalized,
+        email: primary.email,
+        emailNormalized: primary.emailNormalized,
+      },
+      now,
+    );
+    if (!updatedContact) {
+      await repository.createContacts([{
+        companyId: principal.companyId,
+        customerId,
+        name: primary.name,
+        jobTitle: primary.jobTitle,
+        phone: primary.phone,
+        phoneNormalized: primary.phoneNormalized,
+        email: primary.email,
+        emailNormalized: primary.emailNormalized,
+        isPrimary: true,
+        createdByUserId: principal.userId,
+      }]);
+    }
+
+    for (const address of input.addresses) {
+      await repository.upsertAddressByLabel(
+        principal.companyId,
+        customerId,
+        {
+          ...address,
+          companyId: principal.companyId,
+          customerId,
+          createdByUserId: principal.userId,
+        },
+        now,
+      );
+    }
+
+    for (const site of input.sites) {
+      await repository.upsertSiteByName(
+        principal.companyId,
+        customerId,
+        {
+          ...site,
+          companyId: principal.companyId,
+          customerId,
+          createdByUserId: principal.userId,
+        },
+        now,
+      );
+    }
+
+    await createAuthRepository(transaction).appendAuditEvent({
+      companyId: principal.companyId,
+      actorUserId: principal.userId,
+      action: auditAction,
+      targetType: 'customer',
+      targetId: customerId,
+      requestId,
+      metadata: { rowVersion: updated.rowVersion },
+    });
+    return updated;
+  }
+
   async createCustomer(principal: AuthenticatedPrincipal, input: CustomerInput, requestId: string) {
     const contacts = input.contacts.map(normalizedContact);
     if (contacts.filter((contact) => contact.isPrimary).length > 1) {
@@ -293,54 +472,17 @@ export class CrmService {
     });
 
     const customerId = await this.database.transaction(async (transaction) => {
-      const repository = createCrmRepository(transaction);
-      const customer = await repository.createCustomer({
-        companyId: principal.companyId,
-        displayName: input.displayName,
-        displayNameNormalized: normalizeName(input.displayName),
-        legalName: input.legalName,
-        customerType: input.customerType,
-        gstin: input.gstin,
-        pan: input.pan,
-        createdByUserId: principal.userId,
-      });
-      await repository.addCustomerMember(principal.companyId, customer!.id, principal.userId, 'owner');
-      await repository.createContacts(contacts.map((contact) => ({
-        companyId: principal.companyId,
-        customerId: customer!.id,
-        name: contact.name,
-        jobTitle: contact.jobTitle,
-        phone: contact.phone,
-        phoneNormalized: contact.phoneNormalized,
-        email: contact.email,
-        emailNormalized: contact.emailNormalized,
-        isPrimary: contact.isPrimary,
-        createdByUserId: principal.userId,
-      })));
-      await repository.createAddresses(input.addresses.map((address: AddressInput) => ({
-        ...address,
-        companyId: principal.companyId,
-        customerId: customer!.id,
-        createdByUserId: principal.userId,
-      })));
-      await repository.createSites(input.sites.map((site: SiteInput) => ({
-        ...site,
-        companyId: principal.companyId,
-        customerId: customer!.id,
-        createdByUserId: principal.userId,
-      })));
-      await createAuthRepository(transaction).appendAuditEvent({
-        companyId: principal.companyId,
-        actorUserId: principal.userId,
-        action: 'crm.customer_created',
-        targetType: 'customer',
-        targetId: customer!.id,
-        requestId,
-        metadata: { contactCount: contacts.length, siteCount: input.sites.length },
-      });
-      return customer!.id;
+      const customer = await this.createCustomerInTx(transaction, principal, input, requestId);
+      return customer.id;
     });
     return { customer: await this.getCustomer(principal, customerId), duplicateHints };
+  }
+
+  async updateCustomer(principal: AuthenticatedPrincipal, customerId: string, input: CustomerUpdateInput, requestId: string) {
+    await this.database.transaction(async (transaction) => {
+      await this.updateCustomerInTx(transaction, principal, customerId, input, requestId);
+    });
+    return this.getCustomer(principal, customerId);
   }
 
   checkDuplicateHints(
@@ -452,7 +594,8 @@ export class CrmService {
     }
 
     try {
-      const parsedRows = await readImportWorkbook(type, resolvePrivateFile(file.filename));
+      const stagedPath = resolveStagedFile(file.filename);
+      const parsedRows = await readImportWorkbook(type, stagedPath);
       const repository = createCrmRepository(this.database);
       const access = crmAccess(principal);
       const stagedRows: Array<{
@@ -538,14 +681,15 @@ export class CrmService {
       }
 
       const validRows = stagedRows.filter((row) => row.status === 'valid').length;
-      const checksumSha256 = await sha256File(resolvePrivateFile(file.filename));
+      const checksumSha256 = await sha256File(resolveStagedFile(file.filename));
       const originalName = safeOriginalName(file.originalname);
+      const committedStorageName = await commitStagedFileToFlat(file.filename);
       const batch = await this.database.transaction(async (transaction) => {
         const created = await createCrmRepository(transaction).createImportBatch({
           companyId: principal.companyId,
           type,
           originalName,
-          storageName: file.filename,
+          storageName: committedStorageName,
           mimeType: file.mimetype,
           sizeBytes: file.size,
           checksumSha256,
@@ -624,11 +768,7 @@ export class CrmService {
 
     for (const row of rows.filter((item) => item.status === 'valid')) {
       try {
-        if (claimed.type === 'customers') {
-          await this.commitCustomerImportRow(principal, claimed.id, row.id, row.rowNumber, row.payload, requestId);
-        } else {
-          await this.commitLeadImportRow(principal, claimed.id, row.id, row.rowNumber, row.payload, requestId);
-        }
+        await this.commitLeadImportRow(principal, claimed.id, row.id, row.rowNumber, row.payload, requestId);
       } catch (error) {
         const message = error instanceof AppError ? error.message : 'The row could not be committed.';
         await createCrmRepository(this.database)
@@ -652,69 +792,6 @@ export class CrmService {
       });
     });
     return this.getImportBatch(principal, batchId);
-  }
-
-  private async commitCustomerImportRow(
-    principal: AuthenticatedPrincipal,
-    batchId: string,
-    rowId: string,
-    rowNumber: number,
-    payload: Record<string, string | null>,
-    requestId: string,
-  ) {
-    const input = customerInputSchema.parse(customerInputFromImport(payload));
-    const contacts = input.contacts.map(normalizedContact);
-    return this.database.transaction(async (transaction) => {
-      const repository = createCrmRepository(transaction);
-      const customer = await repository.createCustomer({
-        companyId: principal.companyId,
-        displayName: input.displayName,
-        displayNameNormalized: normalizeName(input.displayName),
-        legalName: input.legalName,
-        customerType: input.customerType,
-        gstin: input.gstin,
-        pan: input.pan,
-        createdByUserId: principal.userId,
-      });
-      await repository.addCustomerMember(principal.companyId, customer!.id, principal.userId, 'owner');
-      await repository.createContacts(contacts.map((contact) => ({
-        companyId: principal.companyId,
-        customerId: customer!.id,
-        name: contact.name,
-        jobTitle: contact.jobTitle,
-        phone: contact.phone,
-        phoneNormalized: contact.phoneNormalized,
-        email: contact.email,
-        emailNormalized: contact.emailNormalized,
-        isPrimary: contact.isPrimary,
-        createdByUserId: principal.userId,
-      })));
-      await repository.createAddresses(input.addresses.map((address: AddressInput) => ({
-        ...address,
-        companyId: principal.companyId,
-        customerId: customer!.id,
-        createdByUserId: principal.userId,
-      })));
-      await repository.createSites(input.sites.map((site) => ({
-        ...site,
-        companyId: principal.companyId,
-        customerId: customer!.id,
-        createdByUserId: principal.userId,
-      })));
-      if (!await repository.markImportRowCreated(principal.companyId, rowId, customer!.id, new Date())) {
-        throw new ConflictError('This import row was already processed.');
-      }
-      await createAuthRepository(transaction).appendAuditEvent({
-        companyId: principal.companyId,
-        actorUserId: principal.userId,
-        action: 'crm.customer_imported',
-        targetType: 'customer',
-        targetId: customer!.id,
-        requestId,
-        metadata: { batchId, rowNumber },
-      });
-      return customer!.id;
-    });
   }
 
   private async commitLeadImportRow(
@@ -1129,6 +1206,14 @@ export class CrmService {
       });
       return lead;
     });
+  }
+
+  async assertLeadQualifiable(principal: AuthenticatedPrincipal, leadId: string) {
+    if (principal.mustChangePassword) throw new ForbiddenError('Change the temporary password before using this feature.');
+    const access = crmAccess(principal);
+    const lead = await createCrmRepository(this.database).findLead(access, leadId);
+    if (!lead) throw new NotFoundError('Lead not found.');
+    return lead;
   }
 
   async qualifyLead(
@@ -1632,7 +1717,7 @@ export class CrmService {
     throw new ForbiddenError('You do not have access to this opportunity’s documents.');
   }
 
-  private async assertOpportunityAttachmentWriteAccess(principal: AuthenticatedPrincipal, opportunityId: string) {
+  async assertOpportunityAttachmentWriteAccess(principal: AuthenticatedPrincipal, opportunityId: string) {
     if (principal.mustChangePassword) throw new ForbiddenError('Change the temporary password before using this feature.');
     const repository = createCrmRepository(this.database);
     const opportunity = await repository.findOpportunity(principal.companyId, opportunityId);
@@ -1661,12 +1746,25 @@ export class CrmService {
     try {
       const opp = await this.assertOpportunityAttachmentWriteAccess(principal, opportunityId);
       if (files.length === 0) throw validationError('Choose at least one file to upload.');
-      const customer = await createCrmRepository(this.database).findCustomer(crmAccess(principal), opp.customerId);
+      const repoRead = createCrmRepository(this.database);
+      const [customer, existingAtts] = await Promise.all([
+        repoRead.findCustomer(crmAccess(principal), opp.customerId),
+        repoRead.listOpportunityAttachments(principal.companyId, opportunityId),
+      ]);
+      const existingChecksums = new Set(existingAtts.map((a) => a.checksumSha256));
 
       const prepared = await Promise.all(files.map(async (file) => {
         const originalName = safeOriginalName(file.originalname);
         if (!originalName) throw validationError('Every uploaded file must have a valid file name.');
         const checksumSha256 = await sha256File(file.path);
+        if (existingChecksums.has(checksumSha256)) {
+          throw new AppError(
+            'DUPLICATE_UPLOAD',
+            `Duplicate file "${originalName}" has already been uploaded to this opportunity.`,
+            409,
+          );
+        }
+        existingChecksums.add(checksumSha256);
         const relocatedName = await relocateUploadedFileIfPresent(file.filename, {
           entityName: customer?.displayName || opp.title,
           subfolder: 'opportunities',

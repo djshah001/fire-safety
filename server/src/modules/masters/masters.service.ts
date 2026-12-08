@@ -1,19 +1,17 @@
-import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
-import { isAdministrator } from '../../core/security/administrator.js';
 import { normalizeEmail, normalizeName, normalizePhone } from '../../core/text/normalize.js';
 import { db, type Database } from '../../infrastructure/database/db.js';
-import { type MasterImportIssue } from '../../infrastructure/database/schema/index.js';
 import { resolveCompanyCommercialBranding } from '../../infrastructure/documents/commercialBranding.js';
 import { msg91WhatsAppService } from '../../infrastructure/notifications/msg91.js';
-import { removePrivateFile, resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
+import { computeFileSha256 } from '../../infrastructure/storage/fileSignature.js';
+import {
+  commitStagedFileToFlat,
+  removePrivateFile,
+} from '../../infrastructure/storage/localFileStorage.js';
 import { hasPermission } from '../auth/auth.middleware.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
-import { buildMasterImportTemplate, readMasterImportWorkbook, type MasterImportType } from './masters.imports.js';
 import { createMastersRepository } from './masters.repository.js';
 import type {
   BrandCreateInput,
@@ -40,19 +38,6 @@ import type {
 
 function validationError(message: string) {
   return new AppError('VALIDATION_ERROR', message, 422);
-}
-
-async function sha256File(filePath: string) {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
-  return hash.digest('hex');
-}
-
-function safeOriginalName(name: string) {
-  return Array.from(name)
-    .map((c) => (c.charCodeAt(0) < 32 || c.charCodeAt(0) > 126 ? '_' : c))
-    .join('')
-    .slice(0, 255);
 }
 
 type SpecificationDefinition = {
@@ -333,52 +318,189 @@ export class MastersService {
     }
   }
 
+  async createItemInTx(
+    transaction: Parameters<Parameters<Database['transaction']>[0]>[0],
+    principal: AuthenticatedPrincipal,
+    input: Omit<ItemCreateInput, 'familyId'> & { familyId?: string | null; status?: 'active' | 'inactive'; costingBrandId?: string | null },
+    requestId: string,
+    auditAction = 'master.item_created',
+  ) {
+    const repository = createMastersRepository(transaction);
+    const unit = await repository.findUnit(principal.companyId, input.unitId);
+    if (!unit || unit.status !== 'active') throw new NotFoundError('Active unit not found.');
+    let categoryId = input.categoryId;
+    let specificationValues: Record<string, string | number | boolean> = input.specificationValues ?? {};
+    if (input.familyId) {
+      const family = await repository.findItemFamily(principal.companyId, input.familyId);
+      if (!family || family.status !== 'active') throw new NotFoundError('Choose an active item family.');
+      categoryId = family.categoryId;
+      specificationValues = await this.normalizeSpecificationValues(repository, principal.companyId, input.familyId, specificationValues);
+    } else if (categoryId) {
+      const category = await repository.findItemCategory(principal.companyId, categoryId);
+      if (!category || category.status !== 'active') throw new NotFoundError('Active item category not found.');
+    } else {
+      throw validationError('Category or item family is required.');
+    }
+    await this.assertActiveBrands(repository, principal.companyId, input.brandIds);
+    const item = await repository.createItem({
+      companyId: principal.companyId,
+      code: input.code,
+      name: input.name,
+      nameNormalized: normalizeName(input.name),
+      specification: input.specification,
+      familyId: input.familyId ?? null,
+      costingBrandId: input.costingBrandId ?? null,
+      model: input.model,
+      specificationValues,
+      categoryId,
+      unitId: input.unitId,
+      status: input.status ?? 'active',
+      createdByUserId: principal.userId,
+    });
+    await repository.replaceItemBrands(principal.companyId, item!.id, input.brandIds, principal.userId);
+    await this.audit(transaction, principal, requestId, auditAction, 'item', item!.id, { code: item!.code });
+    return item!;
+  }
+
+  async updateItemInTx(
+    transaction: Parameters<Parameters<Database['transaction']>[0]>[0],
+    principal: AuthenticatedPrincipal,
+    id: string,
+    input: Omit<ItemUpdateInput, 'familyId'> & { familyId?: string | null; status?: 'active' | 'inactive'; costingBrandId?: string | null },
+    requestId: string,
+    auditAction = 'master.item_updated',
+  ) {
+    const repository = createMastersRepository(transaction);
+    const unit = await repository.findUnit(principal.companyId, input.unitId);
+    if (!unit || unit.status !== 'active') throw new NotFoundError('Active unit not found.');
+    let categoryId = input.categoryId;
+    let specificationValues: Record<string, string | number | boolean> = input.specificationValues ?? {};
+    if (input.familyId) {
+      const family = await repository.findItemFamily(principal.companyId, input.familyId);
+      if (!family || family.status !== 'active') throw new NotFoundError('Choose an active item family.');
+      categoryId = family.categoryId;
+      specificationValues = await this.normalizeSpecificationValues(repository, principal.companyId, input.familyId, specificationValues);
+    } else if (categoryId) {
+      const category = await repository.findItemCategory(principal.companyId, categoryId);
+      if (!category || category.status !== 'active') throw new NotFoundError('Active item category not found.');
+    } else {
+      throw validationError('Category or item family is required.');
+    }
+    await this.assertActiveBrands(repository, principal.companyId, input.brandIds);
+    const item = await repository.updateItem(principal.companyId, id, input.expectedVersion, {
+      code: input.code,
+      name: input.name,
+      nameNormalized: normalizeName(input.name),
+      specification: input.specification,
+      familyId: input.familyId ?? null,
+      costingBrandId: input.costingBrandId ?? null,
+      model: input.model,
+      specificationValues,
+      categoryId,
+      unitId: input.unitId,
+      ...(input.status !== undefined ? { status: input.status } : {}),
+    }, new Date());
+    if (!item) throw new ConflictError('The item changed before this update. Refresh and try again.');
+    await repository.replaceItemBrands(principal.companyId, id, input.brandIds, principal.userId);
+    await this.audit(transaction, principal, requestId, auditAction, 'item', id, { code: item.code });
+    return item;
+  }
+
+  async upsertItemRateInTx(
+    transaction: Parameters<Parameters<Database['transaction']>[0]>[0],
+    principal: AuthenticatedPrincipal,
+    item: { id: string; status: 'active' | 'inactive' },
+    input: {
+      brandId?: string | null;
+      manufacturerModel?: string | null;
+      currency: string;
+      effectiveFrom: string;
+      supplyRate: string;
+      labourRate: string;
+      miscellaneousRate: string;
+      miscellaneousNote?: string;
+    },
+    requestId: string,
+  ) {
+    const repository = createMastersRepository(transaction);
+    const existingOfferings = await repository.listItemOfferings(principal.companyId, item.id);
+    const preferred = existingOfferings.find((o) => o.isPreferred && o.status === 'active')
+      ?? existingOfferings.find((o) => o.status === 'active');
+
+    let offering: { id: string } | undefined = preferred;
+    if (!offering) {
+      if (input.brandId) await this.assertActiveBrands(repository, principal.companyId, [input.brandId]);
+      offering = await repository.createItemOffering({
+        companyId: principal.companyId,
+        itemId: item.id,
+        brandId: input.brandId ?? null,
+        manufacturerModel: input.manufacturerModel?.trim() || 'Standard',
+        isPreferred: true,
+        status: 'active',
+        createdByUserId: principal.userId,
+      });
+      if (input.brandId) {
+        await repository.addItemBrand(principal.companyId, item.id, input.brandId, principal.userId);
+      }
+      await this.audit(transaction, principal, requestId, 'master.item_offering_created', 'item_brand_offering', offering!.id, {
+        itemId: item.id,
+        brandId: input.brandId ?? null,
+        isPreferred: true,
+      });
+    }
+
+    const existingRate = await repository.findItemRateExact(
+      principal.companyId,
+      item.id,
+      offering!.id,
+      input.currency,
+      input.effectiveFrom,
+    );
+    if (existingRate) {
+      const sameRates =
+        Number(existingRate.supplyRate) === Number(input.supplyRate) &&
+        Number(existingRate.labourRate) === Number(input.labourRate) &&
+        Number(existingRate.miscellaneousRate) === Number(input.miscellaneousRate);
+      if (sameRates) return existingRate;
+      throw new ConflictError(
+        `An immutable rate version already exists for ${input.currency} on ${input.effectiveFrom}. Use a newer effectiveFrom date.`,
+      );
+    }
+
+    const rate = await repository.createItemRate({
+      companyId: principal.companyId,
+      itemId: item.id,
+      offeringId: offering!.id,
+      currency: input.currency,
+      effectiveFrom: input.effectiveFrom,
+      supplyRate: input.supplyRate,
+      labourRate: input.labourRate,
+      miscellaneousRate: input.miscellaneousRate,
+      miscellaneousNote: input.miscellaneousNote,
+      createdByUserId: principal.userId,
+    });
+    await this.audit(transaction, principal, requestId, 'master.item_rate_created', 'item_rate_version', rate!.id, {
+      itemId: item.id,
+      offeringId: offering!.id,
+      effectiveFrom: input.effectiveFrom,
+      currency: input.currency,
+    });
+    return rate!;
+  }
+
   async createItem(principal: AuthenticatedPrincipal, input: ItemCreateInput, requestId: string) {
     return this.database.transaction(async (transaction) => {
       const repository = createMastersRepository(transaction);
-      const family = await this.assertActiveItemReferences(repository, principal.companyId, input.unitId, input.familyId);
-      const specificationValues = await this.normalizeSpecificationValues(repository, principal.companyId, input.familyId, input.specificationValues);
-      await this.assertActiveBrands(repository, principal.companyId, input.brandIds);
-      const item = await repository.createItem({
-        companyId: principal.companyId,
-        code: input.code,
-        name: input.name,
-        nameNormalized: normalizeName(input.name),
-        specification: input.specification,
-        familyId: input.familyId,
-        model: input.model,
-        specificationValues,
-        categoryId: family.categoryId,
-        unitId: input.unitId,
-        createdByUserId: principal.userId,
-      });
-      await repository.replaceItemBrands(principal.companyId, item!.id, input.brandIds, principal.userId);
-      await this.audit(transaction, principal, requestId, 'master.item_created', 'item', item!.id);
-      return item!;
+      await this.assertActiveItemReferences(repository, principal.companyId, input.unitId, input.familyId);
+      return this.createItemInTx(transaction, principal, input, requestId);
     });
   }
 
   async updateItem(principal: AuthenticatedPrincipal, id: string, input: ItemUpdateInput, requestId: string) {
     return this.database.transaction(async (transaction) => {
       const repository = createMastersRepository(transaction);
-      const family = await this.assertActiveItemReferences(repository, principal.companyId, input.unitId, input.familyId);
-      const specificationValues = await this.normalizeSpecificationValues(repository, principal.companyId, input.familyId, input.specificationValues);
-      await this.assertActiveBrands(repository, principal.companyId, input.brandIds);
-      const item = await repository.updateItem(principal.companyId, id, input.expectedVersion, {
-        code: input.code,
-        name: input.name,
-        nameNormalized: normalizeName(input.name),
-        specification: input.specification,
-        familyId: input.familyId,
-        model: input.model,
-        specificationValues,
-        categoryId: family.categoryId,
-        unitId: input.unitId,
-      }, new Date());
-      if (!item) throw new ConflictError('The item changed before this update. Refresh and try again.');
-      await repository.replaceItemBrands(principal.companyId, id, input.brandIds, principal.userId);
-      await this.audit(transaction, principal, requestId, 'master.item_updated', 'item', id);
-      return item;
+      await this.assertActiveItemReferences(repository, principal.companyId, input.unitId, input.familyId);
+      return this.updateItemInTx(transaction, principal, id, input, requestId);
     });
   }
 
@@ -499,54 +621,176 @@ export class MastersService {
     };
   }
 
-  async createVendor(principal: AuthenticatedPrincipal, input: VendorCreateInput, requestId: string) {
-    return this.database.transaction(async (transaction) => {
-      const repository = createMastersRepository(transaction);
-      const {
-        primaryContact,
-        additionalContacts = [],
-        additionalAddresses = [],
-        bankAccounts = [],
-        code: inputCode,
-        ...vendorInput
-      } = input;
+  async createVendorInTx(
+    transaction: Parameters<Parameters<Database['transaction']>[0]>[0],
+    principal: AuthenticatedPrincipal,
+    input: VendorCreateInput & { status?: 'active' | 'inactive' },
+    requestId: string,
+    auditAction = 'master.vendor_created',
+  ) {
+    const repository = createMastersRepository(transaction);
+    const {
+      primaryContact,
+      additionalContacts = [],
+      additionalAddresses = [],
+      bankAccounts = [],
+      code: inputCode,
+      status = 'active',
+      ...vendorInput
+    } = input;
 
-      const code = inputCode || await repository.getNextVendorCode(principal.companyId);
+    const code = inputCode || await repository.getNextVendorCode(principal.companyId);
 
-      if (input.gstStatus === 'registered' && input.gstin) {
-        const existingGstin = await repository.findVendorByGstin(principal.companyId, input.gstin);
-        if (existingGstin) {
-          throw new ConflictError(`A vendor with GSTIN ${input.gstin} already exists: ${existingGstin.displayName} (${existingGstin.code})`);
-        }
+    if (input.gstStatus === 'registered' && input.gstin) {
+      const existingGstin = await repository.findVendorByGstin(principal.companyId, input.gstin);
+      if (existingGstin) {
+        throw new ConflictError(`A vendor with GSTIN ${input.gstin} already exists: ${existingGstin.displayName} (${existingGstin.code})`);
       }
+    }
 
-      const vendor = await repository.createVendor({
-        ...vendorInput,
-        code,
-        companyId: principal.companyId,
-        displayNameNormalized: normalizeName(input.displayName),
-        createdByUserId: principal.userId,
-      });
+    const vendor = await repository.createVendor({
+      ...vendorInput,
+      code,
+      status,
+      companyId: principal.companyId,
+      displayNameNormalized: normalizeName(input.displayName),
+      createdByUserId: principal.userId,
+    });
 
+    await repository.createVendorContact({
+      ...contactValues({ ...primaryContact, isPrimary: true }),
+      companyId: principal.companyId,
+      vendorId: vendor!.id,
+      createdByUserId: principal.userId,
+    });
+
+    for (const contact of additionalContacts) {
       await repository.createVendorContact({
-        ...contactValues({ ...primaryContact, isPrimary: true }),
+        ...contactValues({ ...contact, isPrimary: false }),
         companyId: principal.companyId,
         vendorId: vendor!.id,
         createdByUserId: principal.userId,
       });
+    }
 
-      for (const contact of additionalContacts) {
-        await repository.createVendorContact({
-          ...contactValues({ ...contact, isPrimary: false }),
-          companyId: principal.companyId,
-          vendorId: vendor!.id,
-          createdByUserId: principal.userId,
-        });
-      }
+    await repository.createVendorAddress({
+      companyId: principal.companyId,
+      vendorId: vendor!.id,
+      addressType: 'registered',
+      addressLine1: input.addressLine1,
+      addressLine2: input.addressLine2,
+      city: input.city,
+      state: input.state,
+      postalCode: input.postalCode,
+      country: input.country || 'India',
+      isDefault: true,
+    });
 
+    for (const addr of additionalAddresses) {
       await repository.createVendorAddress({
         companyId: principal.companyId,
         vendorId: vendor!.id,
+        addressType: addr.addressType || 'office',
+        addressLine1: addr.addressLine1,
+        addressLine2: addr.addressLine2,
+        city: addr.city,
+        state: addr.state,
+        postalCode: addr.postalCode,
+        country: addr.country || 'India',
+        isDefault: addr.isDefault || false,
+      });
+    }
+
+    const verifiedAt = new Date();
+    for (const bank of bankAccounts) {
+      await repository.createVendorBankAccount({
+        companyId: principal.companyId,
+        vendorId: vendor!.id,
+        accountHolderName: bank.accountHolderName,
+        accountNumber: bank.accountNumber,
+        ifscCode: bank.ifscCode.toUpperCase(),
+        bankName: bank.bankName,
+        branch: bank.branch,
+        upiId: bank.upiId,
+        verificationStatus: 'verified',
+        verifiedByUserId: principal.userId,
+        verifiedAt,
+        isDefault: bank.isDefault ?? true,
+      });
+    }
+
+    await this.audit(transaction, principal, requestId, auditAction, 'vendor', vendor!.id, { code: vendor!.code });
+    return vendor!;
+  }
+
+  async updateVendorInTx(
+    transaction: Parameters<Parameters<Database['transaction']>[0]>[0],
+    principal: AuthenticatedPrincipal,
+    id: string,
+    input: VendorUpdateInput & { status?: 'active' | 'inactive' },
+    requestId: string,
+    auditAction = 'master.vendor_updated',
+  ) {
+    const repository = createMastersRepository(transaction);
+    const {
+      primaryContact,
+      additionalContacts,
+      additionalAddresses,
+      bankAccounts,
+      expectedVersion,
+      code: _code,
+      status,
+      ...vendorInput
+    } = input;
+
+    if (input.gstStatus === 'registered' && input.gstin) {
+      const existingGstin = await repository.findVendorByGstin(principal.companyId, input.gstin, id);
+      if (existingGstin) {
+        throw new ConflictError(`A vendor with GSTIN ${input.gstin} already exists: ${existingGstin.displayName} (${existingGstin.code})`);
+      }
+    }
+
+    const now = new Date();
+    const vendor = await repository.updateVendor(principal.companyId, id, expectedVersion, {
+      ...vendorInput,
+      ...(status !== undefined ? { status } : {}),
+      displayNameNormalized: normalizeName(input.displayName),
+    }, now);
+    if (!vendor) throw new ConflictError('The vendor changed before this update. Refresh and try again.');
+
+    const contact = await repository.updatePrimaryVendorContact(principal.companyId, id, contactValues({ ...primaryContact, isPrimary: true }), now);
+    if (!contact) {
+      await repository.createVendorContact({
+        ...contactValues({ ...primaryContact, isPrimary: true }),
+        companyId: principal.companyId,
+        vendorId: id,
+        createdByUserId: principal.userId,
+      });
+    }
+
+    if (additionalContacts !== undefined) {
+      await repository.deleteVendorContacts(id);
+      await repository.createVendorContact({
+        ...contactValues({ ...primaryContact, isPrimary: true }),
+        companyId: principal.companyId,
+        vendorId: id,
+        createdByUserId: principal.userId,
+      });
+      for (const c of additionalContacts) {
+        await repository.createVendorContact({
+          ...contactValues({ ...c, isPrimary: false }),
+          companyId: principal.companyId,
+          vendorId: id,
+          createdByUserId: principal.userId,
+        });
+      }
+    }
+
+    if (additionalAddresses !== undefined || input.addressLine1) {
+      await repository.deleteVendorAddresses(id);
+      await repository.createVendorAddress({
+        companyId: principal.companyId,
+        vendorId: id,
         addressType: 'registered',
         addressLine1: input.addressLine1,
         addressLine2: input.addressLine2,
@@ -556,148 +800,54 @@ export class MastersService {
         country: input.country || 'India',
         isDefault: true,
       });
-
-      for (const addr of additionalAddresses) {
-        await repository.createVendorAddress({
-          companyId: principal.companyId,
-          vendorId: vendor!.id,
-          addressType: addr.addressType || 'office',
-          addressLine1: addr.addressLine1,
-          addressLine2: addr.addressLine2,
-          city: addr.city,
-          state: addr.state,
-          postalCode: addr.postalCode,
-          country: addr.country || 'India',
-          isDefault: addr.isDefault || false,
-        });
+      if (additionalAddresses) {
+        for (const addr of additionalAddresses) {
+          await repository.createVendorAddress({
+            companyId: principal.companyId,
+            vendorId: id,
+            addressType: addr.addressType || 'office',
+            addressLine1: addr.addressLine1,
+            addressLine2: addr.addressLine2,
+            city: addr.city,
+            state: addr.state,
+            postalCode: addr.postalCode,
+            country: addr.country || 'India',
+            isDefault: addr.isDefault || false,
+          });
+        }
       }
+    }
 
+    if (bankAccounts !== undefined) {
+      await repository.deleteVendorBankAccounts(id);
       for (const bank of bankAccounts) {
         await repository.createVendorBankAccount({
           companyId: principal.companyId,
-          vendorId: vendor!.id,
+          vendorId: id,
           accountHolderName: bank.accountHolderName,
           accountNumber: bank.accountNumber,
           ifscCode: bank.ifscCode.toUpperCase(),
           bankName: bank.bankName,
           branch: bank.branch,
           upiId: bank.upiId,
+          verificationStatus: 'verified',
+          verifiedByUserId: principal.userId,
+          verifiedAt: now,
           isDefault: bank.isDefault ?? true,
         });
       }
+    }
 
-      await this.audit(transaction, principal, requestId, 'master.vendor_created', 'vendor', vendor!.id);
-      return vendor!;
-    });
+    await this.audit(transaction, principal, requestId, auditAction, 'vendor', id, { code: vendor.code });
+    return vendor;
+  }
+
+  async createVendor(principal: AuthenticatedPrincipal, input: VendorCreateInput, requestId: string) {
+    return this.database.transaction((transaction) => this.createVendorInTx(transaction, principal, input, requestId));
   }
 
   async updateVendor(principal: AuthenticatedPrincipal, id: string, input: VendorUpdateInput, requestId: string) {
-    return this.database.transaction(async (transaction) => {
-      const repository = createMastersRepository(transaction);
-      const {
-        primaryContact,
-        additionalContacts,
-        additionalAddresses,
-        bankAccounts,
-        expectedVersion,
-        code: _code,
-        ...vendorInput
-      } = input;
-
-      if (input.gstStatus === 'registered' && input.gstin) {
-        const existingGstin = await repository.findVendorByGstin(principal.companyId, input.gstin, id);
-        if (existingGstin) {
-          throw new ConflictError(`A vendor with GSTIN ${input.gstin} already exists: ${existingGstin.displayName} (${existingGstin.code})`);
-        }
-      }
-
-      const now = new Date();
-      const vendor = await repository.updateVendor(principal.companyId, id, expectedVersion, {
-        ...vendorInput,
-        displayNameNormalized: normalizeName(input.displayName),
-      }, now);
-      if (!vendor) throw new ConflictError('The vendor changed before this update. Refresh and try again.');
-
-      const contact = await repository.updatePrimaryVendorContact(principal.companyId, id, contactValues({ ...primaryContact, isPrimary: true }), now);
-      if (!contact) {
-        await repository.createVendorContact({
-          ...contactValues({ ...primaryContact, isPrimary: true }),
-          companyId: principal.companyId,
-          vendorId: id,
-          createdByUserId: principal.userId,
-        });
-      }
-
-      if (additionalContacts !== undefined) {
-        await repository.deleteVendorContacts(id);
-        await repository.createVendorContact({
-          ...contactValues({ ...primaryContact, isPrimary: true }),
-          companyId: principal.companyId,
-          vendorId: id,
-          createdByUserId: principal.userId,
-        });
-        for (const c of additionalContacts) {
-          await repository.createVendorContact({
-            ...contactValues({ ...c, isPrimary: false }),
-            companyId: principal.companyId,
-            vendorId: id,
-            createdByUserId: principal.userId,
-          });
-        }
-      }
-
-      if (additionalAddresses !== undefined || input.addressLine1) {
-        await repository.deleteVendorAddresses(id);
-        await repository.createVendorAddress({
-          companyId: principal.companyId,
-          vendorId: id,
-          addressType: 'registered',
-          addressLine1: input.addressLine1,
-          addressLine2: input.addressLine2,
-          city: input.city,
-          state: input.state,
-          postalCode: input.postalCode,
-          country: input.country || 'India',
-          isDefault: true,
-        });
-        if (additionalAddresses) {
-          for (const addr of additionalAddresses) {
-            await repository.createVendorAddress({
-              companyId: principal.companyId,
-              vendorId: id,
-              addressType: addr.addressType || 'office',
-              addressLine1: addr.addressLine1,
-              addressLine2: addr.addressLine2,
-              city: addr.city,
-              state: addr.state,
-              postalCode: addr.postalCode,
-              country: addr.country || 'India',
-              isDefault: addr.isDefault || false,
-            });
-          }
-        }
-      }
-
-      if (bankAccounts !== undefined) {
-        await repository.deleteVendorBankAccounts(id);
-        for (const bank of bankAccounts) {
-          await repository.createVendorBankAccount({
-            companyId: principal.companyId,
-            vendorId: id,
-            accountHolderName: bank.accountHolderName,
-            accountNumber: bank.accountNumber,
-            ifscCode: bank.ifscCode.toUpperCase(),
-            bankName: bank.bankName,
-            branch: bank.branch,
-            upiId: bank.upiId,
-            isDefault: bank.isDefault ?? true,
-          });
-        }
-      }
-
-      await this.audit(transaction, principal, requestId, 'master.vendor_updated', 'vendor', id);
-      return vendor;
-    });
+    return this.database.transaction((transaction) => this.updateVendorInTx(transaction, principal, id, input, requestId));
   }
 
   async deactivateVendor(principal: AuthenticatedPrincipal, id: string, expectedVersion: number, reason: string, requestId: string) {
@@ -786,29 +936,49 @@ export class MastersService {
     });
   }
 
+  async assertVendorUploadTargetExists(principal: AuthenticatedPrincipal, vendorId: string) {
+    const repository = createMastersRepository(this.database);
+    const vendor = await repository.findVendor(principal.companyId, vendorId);
+    if (!vendor) throw new NotFoundError('Vendor not found.');
+    return vendor;
+  }
+
   async uploadVendorDocument(principal: AuthenticatedPrincipal, vendorId: string, documentType: string, file: Express.Multer.File, requestId: string) {
-    return this.database.transaction(async (transaction) => {
-      const repository = createMastersRepository(transaction);
-      const vendor = await repository.findVendor(principal.companyId, vendorId);
-      if (!vendor) throw new NotFoundError('Vendor not found.');
+    try {
+      const checksumSha256 = await computeFileSha256(file.path);
+      return await this.database.transaction(async (transaction) => {
+        const repository = createMastersRepository(transaction);
+        const vendor = await repository.findVendor(principal.companyId, vendorId);
+        if (!vendor) throw new NotFoundError('Vendor not found.');
 
-      const fileBuffer = await readFile(file.path);
-      const checksumSha256 = createHash('sha256').update(fileBuffer).digest('hex');
+        const existingDocs = await repository.listVendorDocuments(principal.companyId, vendorId);
+        if (existingDocs.some((d) => d.checksumSha256 === checksumSha256)) {
+          throw new AppError(
+            'DUPLICATE_UPLOAD',
+            'This exact document has already been uploaded for this vendor.',
+            409,
+          );
+        }
 
-      const doc = await repository.createVendorDocument({
-        companyId: principal.companyId,
-        vendorId,
-        documentType,
-        originalFileName: file.originalname,
-        fileSize: file.size,
-        mimeType: file.mimetype,
-        storageName: file.filename,
-        checksumSha256,
+        const committedName = await commitStagedFileToFlat(file.filename);
+        const doc = await repository.createVendorDocument({
+          companyId: principal.companyId,
+          vendorId,
+          documentType,
+          originalFileName: file.originalname,
+          fileSize: file.size,
+          mimeType: file.mimetype,
+          storageName: committedName,
+          checksumSha256,
+        });
+
+        await this.audit(transaction, principal, requestId, 'master.vendor_document_uploaded', 'vendor', vendorId, { documentId: doc!.id, documentType });
+        return doc!;
       });
-
-      await this.audit(transaction, principal, requestId, 'master.vendor_document_uploaded', 'vendor', vendorId, { documentId: doc!.id, documentType });
-      return doc!;
-    });
+    } catch (error) {
+      await removePrivateFile(file.filename).catch(() => undefined);
+      throw error;
+    }
   }
 
   async getVendorDocument(principal: AuthenticatedPrincipal, vendorId: string, documentId: string) {
@@ -1036,15 +1206,21 @@ export class MastersService {
           bankName: bank.bankName,
           branch: bank.branch,
           upiId: bank.upiId,
-          isDefault: bank.isDefault ?? true,
+          verificationStatus: 'pending_verification',
+          verifiedByUserId: null,
+          verifiedAt: null,
+          isDefault: false,
         });
       }
 
-      await repository.updateVendorOnboardingInvitation(token, {
+      const updatedInvitation = await repository.updateVendorOnboardingInvitation(token, {
         status: 'submitted',
         vendorId: vendor!.id,
         submittedAt: new Date(),
       }, new Date());
+      if (!updatedInvitation) {
+        throw new ConflictError('This registration has already been submitted.');
+      }
 
       return {
         success: true,
@@ -1055,612 +1231,106 @@ export class MastersService {
     });
   }
 
+  async assertPublicOnboardingUploadAllowed(token: string) {
+    const repository = createMastersRepository(this.database);
+    const invitation = await repository.findVendorOnboardingInvitationByToken(token);
+    if (!invitation) throw new NotFoundError('Invalid registration link.');
+    if (new Date() > new Date(invitation.expiresAt)) {
+      throw new AppError('EXPIRED_INVITATION', 'This registration link has expired.', 410);
+    }
+    if (!invitation.vendorId) {
+      throw new AppError('PRECONDITION_FAILED', 'Submit the vendor form before uploading documents.', 400);
+    }
+    const existingDocs = await repository.listVendorDocuments(invitation.companyId, invitation.vendorId);
+    if (existingDocs.length >= 10) {
+      throw new AppError('UPLOAD_QUOTA_EXCEEDED', 'Maximum 10 documents allowed per onboarding submission.', 429);
+    }
+    return { invitation, existingDocs };
+  }
+
   async uploadPublicOnboardingDocument(token: string, documentType: string, file: Express.Multer.File) {
+    try {
+      const checksumSha256 = await computeFileSha256(file.path);
+      return await this.database.transaction(async (transaction) => {
+        const repository = createMastersRepository(transaction);
+        const invitation = await repository.findVendorOnboardingInvitationByToken(token);
+        if (!invitation) throw new NotFoundError('Invalid registration link.');
+        if (new Date() > new Date(invitation.expiresAt)) {
+          throw new AppError('EXPIRED_INVITATION', 'This registration link has expired.', 410);
+        }
+        if (!invitation.vendorId) {
+          throw new AppError('PRECONDITION_FAILED', 'Submit the vendor form before uploading documents.', 400);
+        }
+
+        const existingDocs = await repository.listVendorDocuments(invitation.companyId, invitation.vendorId);
+        if (existingDocs.length >= 10) {
+          throw new AppError('UPLOAD_QUOTA_EXCEEDED', 'Maximum 10 documents allowed per onboarding submission.', 429);
+        }
+        const existingBytes = existingDocs.reduce((sum, item) => sum + (item.fileSize ?? 0), 0);
+        if (existingBytes + file.size > 50 * 1024 * 1024) {
+          throw new AppError('UPLOAD_QUOTA_EXCEEDED', 'Total uploaded document size exceeds the 50 MB limit.', 429);
+        }
+        if (existingDocs.some((d) => d.checksumSha256 === checksumSha256)) {
+          throw new AppError(
+            'DUPLICATE_UPLOAD',
+            'This exact document has already been uploaded.',
+            409,
+          );
+        }
+
+        const committedName = await commitStagedFileToFlat(file.filename);
+        const doc = await repository.createVendorDocument({
+          companyId: invitation.companyId,
+          vendorId: invitation.vendorId,
+          documentType,
+          originalFileName: file.originalname,
+          fileSize: file.size,
+          mimeType: file.mimetype,
+          storageName: committedName,
+          checksumSha256,
+        });
+
+        return doc!;
+      });
+    } catch (error) {
+      await removePrivateFile(file.filename).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async verifyVendorBankAccount(
+    principal: AuthenticatedPrincipal,
+    vendorId: string,
+    bankAccountId: string,
+    makeDefault: boolean,
+    requestId: string,
+  ) {
+    if (!hasPermission(principal, 'procurement.vendor.manage')) {
+      throw new ForbiddenError('Missing permission to manage vendor bank accounts.');
+    }
     return this.database.transaction(async (transaction) => {
       const repository = createMastersRepository(transaction);
-      const invitation = await repository.findVendorOnboardingInvitationByToken(token);
-      if (!invitation) throw new NotFoundError('Invalid registration link.');
-      if (!invitation.vendorId) {
-        throw new AppError('PRECONDITION_FAILED', 'Submit the vendor form before uploading documents.', 400);
-      }
+      const vendor = await repository.findVendor(principal.companyId, vendorId);
+      if (!vendor) throw new NotFoundError('Vendor not found.');
+      const existing = await repository.findVendorBankAccountById(principal.companyId, vendorId, bankAccountId);
+      if (!existing) throw new NotFoundError('Vendor bank account not found.');
 
-      const fileBuffer = await readFile(file.path);
-      const checksumSha256 = createHash('sha256').update(fileBuffer).digest('hex');
-
-      const doc = await repository.createVendorDocument({
-        companyId: invitation.companyId,
-        vendorId: invitation.vendorId,
-        documentType,
-        originalFileName: file.originalname,
-        fileSize: file.size,
-        mimeType: file.mimetype,
-        storageName: file.filename,
-        checksumSha256,
-      });
-
-      return doc!;
-    });
-  }
-
-  assertImportPermission(principal: AuthenticatedPrincipal, type: MasterImportType) {
-    if (isAdministrator(principal)) return;
-    const permission = type === 'items' ? 'procurement.item.manage' : 'procurement.vendor.manage';
-    if (!hasPermission(principal, permission)) {
-      throw new ForbiddenError(`You do not have permission to manage ${type}.`);
-    }
-  }
-
-  async getImportTemplate(type: MasterImportType) {
-    return buildMasterImportTemplate(type);
-  }
-
-  async stageImport(
-    principal: AuthenticatedPrincipal,
-    type: MasterImportType,
-    file: Express.Multer.File,
-    requestId: string,
-  ) {
-    this.assertImportPermission(principal, type);
-    if (path.extname(file.originalname).toLowerCase() !== '.xlsx') {
-      await removePrivateFile(file.filename);
-      throw validationError('Upload the .xlsx template without changing its file type.');
-    }
-
-    try {
-      const parsedRows = await readMasterImportWorkbook(type, resolvePrivateFile(file.filename));
-      const repository = createMastersRepository(this.database);
-
-      const stagedRows: Array<{
-        rowNumber: number;
-        payload: Record<string, string | null>;
-        issues: MasterImportIssue[];
-        warnings: MasterImportIssue[];
-        status: 'valid' | 'invalid';
-      }> = [];
-
-      if (type === 'items') {
-        const [categories, unitsList, families, brandsList] = await Promise.all([
-          repository.listActiveCategories(principal.companyId),
-          repository.listActiveUnits(principal.companyId),
-          repository.listActiveFamilies(principal.companyId),
-          repository.listActiveBrands(principal.companyId),
-        ]);
-
-        const categoryLookup = new Map<string, typeof categories[0]>();
-        for (const cat of categories) {
-          categoryLookup.set(cat.code.toUpperCase(), cat);
-          categoryLookup.set(cat.nameNormalized.toUpperCase(), cat);
-        }
-
-        const unitLookup = new Map<string, typeof unitsList[0]>();
-        for (const u of unitsList) {
-          unitLookup.set(u.symbol.toUpperCase(), u);
-          unitLookup.set(u.code.toUpperCase(), u);
-          unitLookup.set(u.nameNormalized.toUpperCase(), u);
-        }
-
-        const familyLookup = new Map<string, typeof families[0]>();
-        for (const fam of families) {
-          familyLookup.set(fam.code.toUpperCase(), fam);
-          familyLookup.set(fam.nameNormalized.toUpperCase(), fam);
-        }
-
-        const brandLookup = new Map<string, typeof brandsList[0]>();
-        for (const br of brandsList) {
-          brandLookup.set(br.code.toUpperCase(), br);
-          brandLookup.set(br.nameNormalized.toUpperCase(), br);
-        }
-
-        const seenCodesInBatch = new Set<string>();
-
-        for (const row of parsedRows) {
-          const issues: MasterImportIssue[] = [];
-          const warnings: MasterImportIssue[] = [];
-          const code = (row.payload.code ?? '').trim().toUpperCase();
-          const name = (row.payload.name ?? '').trim();
-          const categoryStr = (row.payload.category ?? '').trim();
-          const unitStr = (row.payload.unit ?? '').trim();
-          const familyStr = (row.payload.family ?? '').trim();
-          const costingBrandStr = (row.payload.costing_brand ?? '').trim();
-          const initialRateStr = (row.payload.initial_rate ?? '').trim();
-
-          if (!code) {
-            issues.push({ field: 'code', message: 'Item code is required.' });
-          } else if (code.length > 50 || !/^[A-Za-z0-9_-]+$/.test(code)) {
-            issues.push({ field: 'code', message: 'Use up to 50 letters, numbers, hyphens, or underscores only.' });
-          } else if (seenCodesInBatch.has(code)) {
-            issues.push({ field: 'code', message: `Duplicate item code '${code}' in this import file.` });
-          } else {
-            seenCodesInBatch.add(code);
-            const existingItem = await repository.findActiveItemByCode(principal.companyId, code);
-            if (existingItem) {
-              issues.push({ field: 'code', message: `An item with code '${code}' already exists.` });
-            }
-          }
-
-          if (!name) {
-            issues.push({ field: 'name', message: 'Item name is required.' });
-          } else if (name.length < 2 || name.length > 160) {
-            issues.push({ field: 'name', message: 'Item name must be between 2 and 160 characters.' });
-          }
-
-          if (!categoryStr) {
-            issues.push({ field: 'category', message: 'Category code or name is required.' });
-          } else {
-            const category = categoryLookup.get(categoryStr.toUpperCase());
-            if (!category) {
-              issues.push({ field: 'category', message: `Active category not found for '${categoryStr}'.` });
-            }
-          }
-
-          if (!unitStr) {
-            issues.push({ field: 'unit', message: 'Unit symbol or code is required.' });
-          } else {
-            const unit = unitLookup.get(unitStr.toUpperCase());
-            if (!unit) {
-              issues.push({ field: 'unit', message: `Active unit not found for '${unitStr}'.` });
-            }
-          }
-
-          if (familyStr) {
-            const family = familyLookup.get(familyStr.toUpperCase());
-            if (!family) {
-              issues.push({ field: 'family', message: `Active item family not found for '${familyStr}'.` });
-            }
-          }
-
-          if (costingBrandStr) {
-            const brand = brandLookup.get(costingBrandStr.toUpperCase());
-            if (!brand) {
-              issues.push({ field: 'costing_brand', message: `Active brand not found for '${costingBrandStr}'.` });
-            }
-          }
-
-          if (initialRateStr) {
-            const rateNum = Number(initialRateStr);
-            if (Number.isNaN(rateNum) || rateNum < 0 || !/^\d+(\.\d{1,4})?$/.test(initialRateStr)) {
-              issues.push({ field: 'initial_rate', message: 'Initial rate must be a valid non-negative number.' });
-            }
-          }
-
-          stagedRows.push({
-            rowNumber: row.rowNumber,
-            payload: row.payload,
-            issues,
-            warnings,
-            status: issues.length === 0 ? 'valid' : 'invalid',
-          });
-        }
-      } else {
-        const seenCodesInBatch = new Set<string>();
-        const seenGstinsInBatch = new Set<string>();
-        const validVendorTypes = new Set([
-          'material_supplier',
-          'manufacturer',
-          'distributor_dealer',
-          'service_provider',
-          'installation_contractor',
-          'labour_contractor',
-          'transport_logistics',
-          'other',
-        ]);
-
-        for (const row of parsedRows) {
-          const issues: MasterImportIssue[] = [];
-          const warnings: MasterImportIssue[] = [];
-          const displayName = (row.payload.display_name ?? '').trim();
-          const code = (row.payload.code ?? '').trim().toUpperCase();
-          const vendorType = (row.payload.vendor_type ?? '').trim();
-          const gstin = (row.payload.gstin ?? '').trim().toUpperCase();
-          const pan = (row.payload.pan ?? '').trim().toUpperCase();
-          const contactName = (row.payload.contact_name ?? '').trim();
-          const contactPhone = (row.payload.contact_phone ?? '').trim();
-          const contactEmail = (row.payload.contact_email ?? '').trim();
-
-          if (!displayName) {
-            issues.push({ field: 'display_name', message: 'Vendor display name is required.' });
-          } else if (displayName.length < 2 || displayName.length > 160) {
-            issues.push({ field: 'display_name', message: 'Display name must be between 2 and 160 characters.' });
-          } else {
-            const existingByName = await repository.findVendorByDisplayName(
-              principal.companyId,
-              normalizeName(displayName),
-            );
-            if (existingByName) {
-              warnings.push({
-                field: 'display_name',
-                message: `Possible duplicate vendor: '${existingByName.displayName}' (${existingByName.code}) already exists.`,
-              });
-            }
-          }
-
-          if (code) {
-            if (code.length > 50 || !/^[A-Za-z0-9_-]+$/.test(code)) {
-              issues.push({ field: 'code', message: 'Use up to 50 letters, numbers, hyphens, or underscores only.' });
-            } else if (seenCodesInBatch.has(code)) {
-              issues.push({ field: 'code', message: `Duplicate vendor code '${code}' in this import file.` });
-            } else {
-              seenCodesInBatch.add(code);
-              const existingByCode = await repository.findVendorByCode(principal.companyId, code);
-              if (existingByCode) {
-                issues.push({ field: 'code', message: `A vendor with code '${code}' already exists.` });
-              }
-            }
-          }
-
-          if (vendorType && !validVendorTypes.has(vendorType)) {
-            issues.push({
-              field: 'vendor_type',
-              message: `Choose a valid vendor type (e.g., material_supplier, manufacturer, distributor_dealer).`,
-            });
-          }
-
-          if (gstin) {
-            if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(gstin)) {
-              issues.push({ field: 'gstin', message: 'Provide a valid 15-character GSTIN format.' });
-            } else if (seenGstinsInBatch.has(gstin)) {
-              issues.push({ field: 'gstin', message: `Duplicate GSTIN '${gstin}' in this import file.` });
-            } else {
-              seenGstinsInBatch.add(gstin);
-              const existingByGstin = await repository.findVendorByGstin(principal.companyId, gstin);
-              if (existingByGstin) {
-                issues.push({ field: 'gstin', message: `A vendor with GSTIN '${gstin}' already exists.` });
-              }
-            }
-          }
-
-          if (pan) {
-            if (!/^[A-Z]{5}[0-9]{4}[A-Z]{1}$/.test(pan)) {
-              issues.push({ field: 'pan', message: 'Provide a valid 10-character PAN format.' });
-            }
-          }
-
-          if (contactName) {
-            if (contactPhone && (contactPhone.length < 7 || contactPhone.length > 30)) {
-              issues.push({ field: 'contact_phone', message: 'Contact phone must be between 7 and 30 characters.' });
-            }
-            if (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) {
-              issues.push({ field: 'contact_email', message: 'Provide a valid contact email.' });
-            }
-            if (!contactPhone && !contactEmail) {
-              issues.push({
-                field: 'contact_phone',
-                message: 'Provide at least a phone number or email for the primary contact.',
-              });
-            }
-          }
-
-          stagedRows.push({
-            rowNumber: row.rowNumber,
-            payload: row.payload,
-            issues,
-            warnings,
-            status: issues.length === 0 ? 'valid' : 'invalid',
-          });
-        }
-      }
-
-      const validRows = stagedRows.filter((row) => row.status === 'valid').length;
-      const checksumSha256 = await sha256File(resolvePrivateFile(file.filename));
-      const originalName = safeOriginalName(file.originalname);
-
-      const batch = await this.database.transaction(async (transaction) => {
-        const repo = createMastersRepository(transaction);
-        const created = await repo.createImportBatch(
-          {
-            companyId: principal.companyId,
-            type,
-            originalName,
-            storageName: file.filename,
-            mimeType: file.mimetype,
-            sizeBytes: file.size,
-            checksumSha256,
-            totalRows: stagedRows.length,
-            validRows,
-            invalidRows: stagedRows.length - validRows,
-            createdByUserId: principal.userId,
-          },
-          stagedRows.map((row) => ({
-            ...row,
-            companyId: principal.companyId,
-          })),
-        );
-        await createAuthRepository(transaction).appendAuditEvent({
-          companyId: principal.companyId,
-          actorUserId: principal.userId,
-          action: 'master.import_staged',
-          targetType: 'master_import_batch',
-          targetId: created!.id,
-          requestId,
-          metadata: { type, totalRows: stagedRows.length, validRows },
-        });
-        return created!;
-      });
-
-      return this.getImportBatch(principal, batch.id);
-    } catch (error) {
-      await removePrivateFile(file.filename);
-      if (error instanceof AppError) throw error;
-      const message = error instanceof Error ? error.message : 'The workbook could not be read.';
-      throw validationError(message);
-    }
-  }
-
-  async getImportBatch(principal: AuthenticatedPrincipal, batchId: string) {
-    const repository = createMastersRepository(this.database);
-    const batch = await repository.findImportBatch(principal.companyId, batchId);
-    if (!batch || (!isAdministrator(principal) && batch.createdByUserId !== principal.userId)) {
-      throw new NotFoundError('Import batch not found.');
-    }
-    this.assertImportPermission(principal, batch.type);
-    const rows = await repository.listImportRows(principal.companyId, batchId);
-    return {
-      id: batch.id,
-      type: batch.type,
-      status: batch.status,
-      originalName: batch.originalName,
-      checksumSha256: batch.checksumSha256,
-      totalRows: batch.totalRows,
-      validRows: batch.validRows,
-      invalidRows: batch.invalidRows,
-      rowVersion: batch.rowVersion,
-      createdAt: batch.createdAt,
-      committedAt: batch.committedAt,
-      rows: rows.map((row) => ({
-        id: row.id,
-        rowNumber: row.rowNumber,
-        payload: row.payload,
-        issues: row.issues,
-        warnings: row.warnings,
-        status: row.status,
-        createdRecordId: row.createdRecordId,
-        resultMessage: row.resultMessage,
-      })),
-    };
-  }
-
-  async commitImport(
-    principal: AuthenticatedPrincipal,
-    batchId: string,
-    expectedVersion: number,
-    requestId: string,
-  ) {
-    const repository = createMastersRepository(this.database);
-    const existing = await repository.findImportBatch(principal.companyId, batchId);
-    if (!existing || (!isAdministrator(principal) && existing.createdByUserId !== principal.userId)) {
-      throw new NotFoundError('Import batch not found.');
-    }
-    this.assertImportPermission(principal, existing.type);
-    if (existing.status === 'completed' || existing.status === 'cancelled') {
-      throw new ConflictError('This import batch is already closed.');
-    }
-    const claimed = await repository.claimImportBatch(principal.companyId, batchId, expectedVersion);
-    if (!claimed) {
-      throw new ConflictError('This import batch changed or is being committed elsewhere. Refresh it.');
-    }
-    const rows = await repository.listImportRows(principal.companyId, batchId);
-
-    for (const row of rows.filter((item) => item.status === 'valid')) {
-      try {
-        if (claimed.type === 'items') {
-          await this.commitItemImportRow(principal, row.id, row.payload, requestId);
-        } else {
-          await this.commitVendorImportRow(principal, row.id, row.payload, requestId);
-        }
-      } catch (error) {
-        const message = error instanceof AppError ? error.message : 'The row could not be committed.';
-        await repository.markImportRowFailed(principal.companyId, row.id, message, new Date());
-      }
-    }
-
-    await this.database.transaction(async (transaction) => {
-      const completed = await createMastersRepository(transaction).completeImportBatch(
+      const now = new Date();
+      const verified = await repository.verifyVendorBankAccount(
         principal.companyId,
-        claimed.id,
-        claimed.rowVersion,
-        new Date(),
+        vendorId,
+        bankAccountId,
+        principal.userId,
+        makeDefault,
+        now,
       );
-      if (!completed) throw new ConflictError('The import batch changed before completion. Refresh it.');
-      await createAuthRepository(transaction).appendAuditEvent({
-        companyId: principal.companyId,
-        actorUserId: principal.userId,
-        action: 'master.import_completed',
-        targetType: 'master_import_batch',
-        targetId: claimed.id,
-        requestId,
-        metadata: { type: claimed.type },
+      if (!verified) throw new NotFoundError('Vendor bank account not found.');
+
+      await this.audit(transaction, principal, requestId, 'master.vendor_bank_account_verified', 'vendor', vendorId, {
+        bankAccountId,
+        makeDefault,
       });
-    });
-
-    return this.getImportBatch(principal, batchId);
-  }
-
-  private async commitItemImportRow(
-    principal: AuthenticatedPrincipal,
-    rowId: string,
-    payload: Record<string, string | null>,
-    requestId: string,
-  ) {
-    const code = (payload.code ?? '').trim().toUpperCase();
-    const name = (payload.name ?? '').trim();
-    const categoryStr = (payload.category ?? '').trim();
-    const unitStr = (payload.unit ?? '').trim();
-    const familyStr = (payload.family ?? '').trim();
-    const costingBrandStr = (payload.costing_brand ?? '').trim();
-    const model = (payload.model ?? '').trim() || null;
-    const specification = (payload.specification ?? '').trim() || null;
-    const initialRate = (payload.initial_rate ?? '').trim() || null;
-
-    return this.database.transaction(async (transaction) => {
-      const repo = createMastersRepository(transaction);
-      const [categories, unitsList, families, brandsList] = await Promise.all([
-        repo.listActiveCategories(principal.companyId),
-        repo.listActiveUnits(principal.companyId),
-        repo.listActiveFamilies(principal.companyId),
-        repo.listActiveBrands(principal.companyId),
-      ]);
-
-      const category = categories.find(
-        (c) => c.code.toUpperCase() === categoryStr.toUpperCase() || c.nameNormalized.toUpperCase() === categoryStr.toUpperCase(),
-      );
-      if (!category) throw validationError(`Category '${categoryStr}' not found.`);
-
-      const unit = unitsList.find(
-        (u) => u.symbol.toUpperCase() === unitStr.toUpperCase() || u.code.toUpperCase() === unitStr.toUpperCase() || u.nameNormalized.toUpperCase() === unitStr.toUpperCase(),
-      );
-      if (!unit) throw validationError(`Unit '${unitStr}' not found.`);
-
-      const family = familyStr
-        ? families.find((f) => f.code.toUpperCase() === familyStr.toUpperCase() || f.nameNormalized.toUpperCase() === familyStr.toUpperCase())
-        : undefined;
-
-      const brand = costingBrandStr
-        ? brandsList.find((b) => b.code.toUpperCase() === costingBrandStr.toUpperCase() || b.nameNormalized.toUpperCase() === costingBrandStr.toUpperCase())
-        : undefined;
-
-      const item = await repo.createItem({
-        companyId: principal.companyId,
-        code,
-        name,
-        nameNormalized: normalizeName(name),
-        specification,
-        categoryId: category.id,
-        unitId: unit.id,
-        familyId: family?.id ?? null,
-        costingBrandId: brand?.id ?? null,
-        model,
-        specificationValues: {},
-        createdByUserId: principal.userId,
-      });
-
-      if (!item) throw validationError('Item creation failed.');
-
-      if (brand) {
-        await repo.replaceItemBrands(principal.companyId, item.id, [brand.id], principal.userId);
-      }
-
-      if (brand || model || initialRate) {
-        const offering = await repo.createItemOffering({
-          companyId: principal.companyId,
-          itemId: item.id,
-          brandId: brand?.id ?? null,
-          manufacturerModel: model || 'Standard',
-          isPreferred: true,
-          status: 'active',
-          createdByUserId: principal.userId,
-        });
-
-        if (offering && initialRate) {
-          await repo.createItemRate({
-            companyId: principal.companyId,
-            itemId: item.id,
-            offeringId: offering.id,
-            currency: 'INR',
-            effectiveFrom: new Date().toISOString().slice(0, 10),
-            supplyRate: initialRate,
-            labourRate: '0.00',
-            miscellaneousRate: '0.00',
-            miscellaneousNote: 'Imported via Excel catalogue onboarding',
-            createdByUserId: principal.userId,
-          });
-        }
-      }
-
-      await this.audit(transaction, principal, requestId, 'master.item_imported', 'item', item.id, {
-        code: item.code,
-        name: item.name,
-      });
-
-      await repo.markImportRowCreated(principal.companyId, rowId, item.id, new Date());
-      return item;
-    });
-  }
-
-  private async commitVendorImportRow(
-    principal: AuthenticatedPrincipal,
-    rowId: string,
-    payload: Record<string, string | null>,
-    requestId: string,
-  ) {
-    const displayName = (payload.display_name ?? '').trim();
-    const inputCode = (payload.code ?? '').trim().toUpperCase();
-    const legalName = (payload.legal_name ?? '').trim() || null;
-    const vendorType = (payload.vendor_type ?? '').trim() || 'material_supplier';
-    const gstin = (payload.gstin ?? '').trim().toUpperCase() || null;
-    const pan = (payload.pan ?? '').trim().toUpperCase() || null;
-    const gstStatus = (payload.gst_status ?? '').trim() || (gstin ? 'registered' : 'unregistered');
-    const contactName = (payload.contact_name ?? '').trim() || null;
-    const contactPhone = (payload.contact_phone ?? '').trim() || null;
-    const contactEmail = (payload.contact_email ?? '').trim() || null;
-    const addressLine1 = (payload.address_line_1 ?? '').trim() || null;
-    const city = (payload.city ?? '').trim() || null;
-    const state = (payload.state ?? '').trim() || null;
-    const postalCode = (payload.postal_code ?? '').trim() || null;
-    const paymentTerms = (payload.payment_terms ?? '').trim() || null;
-
-    return this.database.transaction(async (transaction) => {
-      const repo = createMastersRepository(transaction);
-      const code = inputCode || await repo.getNextVendorCode(principal.companyId);
-
-      const vendor = await repo.createVendor({
-        companyId: principal.companyId,
-        code,
-        displayName,
-        displayNameNormalized: normalizeName(displayName),
-        legalName,
-        vendorType,
-        supplierCategories: ['General'],
-        gstStatus,
-        gstin,
-        pan,
-        addressLine1: addressLine1 || undefined,
-        city: city || undefined,
-        state: state || undefined,
-        postalCode: postalCode || undefined,
-        paymentTerms: paymentTerms || undefined,
-        approvalStatus: 'active',
-        status: 'active',
-        createdByUserId: principal.userId,
-      });
-
-      if (!vendor) throw validationError('Vendor creation failed.');
-
-      if (contactName && (contactPhone || contactEmail)) {
-        await repo.createVendorContact({
-          companyId: principal.companyId,
-          vendorId: vendor.id,
-          name: contactName,
-          phone: contactPhone,
-          phoneNormalized: contactPhone ? normalizePhone(contactPhone) : null,
-          email: contactEmail,
-          emailNormalized: contactEmail ? normalizeEmail(contactEmail) : null,
-          isPrimary: true,
-          status: 'active',
-          createdByUserId: principal.userId,
-        });
-      }
-
-      if (addressLine1 && city && state && postalCode) {
-        await repo.createVendorAddress({
-          companyId: principal.companyId,
-          vendorId: vendor.id,
-          addressType: 'office',
-          addressLine1,
-          city,
-          state,
-          postalCode,
-          country: 'India',
-          isDefault: true,
-        });
-      }
-
-      await this.audit(transaction, principal, requestId, 'master.vendor_imported', 'vendor', vendor.id, {
-        code: vendor.code,
-        displayName: vendor.displayName,
-      });
-
-      await repo.markImportRowCreated(principal.companyId, rowId, vendor.id, new Date());
-      return vendor;
+      return verified;
     });
   }
 

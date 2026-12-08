@@ -72,6 +72,17 @@ for row in "${CLIENT_ROWS[@]}"; do
     set +a
     export DATABASE_URL="${!DB_ENV_KEY}"
     npm --workspace @fire-safety/server run db:migrate
+    node --input-type=module -e '
+      import { assertSchemaUpToDate } from "./server/dist/infrastructure/database/schemaVersion.js";
+      import pg from "pg";
+      const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+      try {
+        const status = await assertSchemaUpToDate({ pool });
+        console.log(`Verified schemaVersion=${status.schemaVersion} (${status.appliedMigrations}/${status.totalJournalMigrations} migrations)`);
+      } finally {
+        await pool.end();
+      }
+    '
   ); then
     FAILED="${CLIENT_KEY}"
     echo "Migration failed for ${CLIENT_KEY}" >&2

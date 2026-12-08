@@ -49,6 +49,8 @@ export function CompanySettingsPage() {
   const [documentNumberPrefix, setDocumentNumberPrefix] = useState("FS");
   const [isProductionCommercialEnabled, setIsProductionCommercialEnabled] = useState(false);
   const [defaultSupervisorUserId, setDefaultSupervisorUserId] = useState<string>("none");
+  const [adminOverrideDualApprovalThreshold, setAdminOverrideDualApprovalThreshold] =
+    useState("500000.00");
   const [bankName, setBankName] = useState("");
   const [accountName, setAccountName] = useState("");
   const [accountNumber, setAccountNumber] = useState("");
@@ -70,6 +72,7 @@ export function CompanySettingsPage() {
     setDocumentNumberPrefix(s.documentNumberPrefix ?? "FS");
     setIsProductionCommercialEnabled(s.isProductionCommercialEnabled);
     setDefaultSupervisorUserId(s.defaultSupervisorUserId ?? "none");
+    setAdminOverrideDualApprovalThreshold(s.adminOverrideDualApprovalThreshold ?? "");
     setBankName(s.bankAccountDetailsJson?.bankName ?? "");
     setAccountName(s.bankAccountDetailsJson?.accountName ?? "");
     setAccountNumber(s.bankAccountDetailsJson?.accountNumber ?? "");
@@ -95,6 +98,10 @@ export function CompanySettingsPage() {
         isProductionCommercialEnabled,
         defaultSupervisorUserId:
           defaultSupervisorUserId === "none" ? null : defaultSupervisorUserId,
+        adminOverrideDualApprovalThreshold:
+          adminOverrideDualApprovalThreshold.trim() === ""
+            ? null
+            : adminOverrideDualApprovalThreshold.trim(),
         bankAccountDetailsJson: {
           bankName: bankName || undefined,
           accountName: accountName || undefined,
@@ -225,6 +232,27 @@ export function CompanySettingsPage() {
                     ))}
                   </SelectContent>
                 </Select>
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label
+                  htmlFor="dual-approval-threshold"
+                  className="text-xs font-semibold"
+                >
+                  Admin Override Dual-Approval Threshold (INR)
+                </Label>
+                <Input
+                  id="dual-approval-threshold"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={adminOverrideDualApprovalThreshold}
+                  onChange={(e) => setAdminOverrideDualApprovalThreshold(e.target.value)}
+                  placeholder="500000.00 (leave empty to disable monetary dual-approval)"
+                  className="h-9 font-mono"
+                />
+                <p className="text-xs text-muted-foreground">
+                  Administrator self-approvals at or above this amount require a second approver&apos;s countersignature before execution. Leave blank to disable monetary threshold gating.
+                </p>
               </div>
             </div>
 

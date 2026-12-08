@@ -2,7 +2,7 @@ import { AppError, ForbiddenError } from '../../core/errors/appError.js';
 import { isAdministrator } from '../../core/security/administrator.js';
 import { hasCompanyPermission, hasPermission } from '../auth/auth.middleware.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
-import type { AmcRepository, TxOrDb } from './amc.repository.js';
+import { AmcRepository, type TxOrDb } from './amc.repository.js';
 
 export function assertAmcPermission(
   principal: AuthenticatedPrincipal,
@@ -39,6 +39,15 @@ export function hasCompanyAmcVisibility(
     hasCompanyPermission(principal, 'finance.invoice.manage') ||
     hasCompanyPermission(principal, 'finance.invoice.approve')
   );
+}
+
+export async function resolveAllowedAmcContractIds(
+  principal: AuthenticatedPrincipal,
+  repo: AmcRepository = new AmcRepository(),
+  executor?: TxOrDb,
+): Promise<string[] | null> {
+  if (hasCompanyAmcVisibility(principal)) return null;
+  return repo.listAllowedContractIds(principal.companyId, principal.userId, executor);
 }
 
 export async function assertAmcContractScope(

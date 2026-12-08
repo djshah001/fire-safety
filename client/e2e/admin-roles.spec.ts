@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { makeE2eBootstrapPayload } from './helpers/bootstrap';
 
 const admin = {
   id: '00000000-0000-4000-8000-000000000101',
@@ -22,8 +23,12 @@ const salesManagerRole = {
 test('admin can inspect role permissions and open employee role assignment', async ({ page }) => {
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/auth/me')) {
+    if (path.endsWith('/platform/bootstrap')) {
+      await route.fulfill({ json: { data: makeE2eBootstrapPayload(true), requestId: 'bootstrap' } });
+    } else if (path.endsWith('/auth/me')) {
       await route.fulfill({ json: { data: { user: admin }, requestId: 'admin-session' } });
+    } else if (path.endsWith('/notifications') || path.endsWith('/notifications/unread-count')) {
+      await route.fulfill({ json: { data: { items: [], unreadCount: 0 }, requestId: 'notifications' } });
     } else if (path.endsWith('/admin/permissions')) {
       await route.fulfill({ json: { data: { items: [
         { code: 'crm.lead.read', description: 'View explicitly assigned leads.' },
@@ -60,6 +65,7 @@ test('admin can inspect role permissions and open employee role assignment', asy
   await page.getByRole('link', { name: 'Employees' }).click();
   await expect(page.getByRole('heading', { name: 'Employees' })).toBeVisible();
   await page.getByRole('button', { name: 'Roles' }).click();
-  await expect(page.getByRole('heading', { name: 'Roles for Local Administrator' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Manage roles' })).toBeVisible();
+  await expect(page.getByText(/Assign roles to Local Administrator/)).toBeVisible();
   await expect(page.getByLabel('Sales Manager')).toBeChecked();
 });

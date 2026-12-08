@@ -90,18 +90,36 @@ echo "==> Restarting PM2 processes (fork mode: full restart)..."
 cd "${REPO_ROOT}"
 pm2 startOrRestart ecosystem.config.cjs --only "api-${CLIENT_KEY},worker-${CLIENT_KEY}" --env production
 
-echo "==> Checking readiness at http://127.0.0.1:${API_PORT}/api/v1/health/ready ..."
+echo "==> Checking readiness and schema version at http://127.0.0.1:${API_PORT}/api/v1/health ..."
+EXPECTED_SCHEMA_VERSION="$(
+  node -e '
+    const fs = require("node:fs");
+    const j = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    const last = (j.entries || []).slice().sort((a, b) => a.idx - b.idx).at(-1);
+    console.log(last ? last.tag : "");
+  ' "${RELEASE_DIR}/server/drizzle/meta/_journal.json"
+)"
+
 READY=0
 for i in $(seq 1 20); do
   if curl -fsS "http://127.0.0.1:${API_PORT}/api/v1/health/ready" >/dev/null; then
-    READY=1
-    break
+    HEALTH_JSON="$(curl -fsS "http://127.0.0.1:${API_PORT}/api/v1/health" || true)"
+    if [[ -n "${HEALTH_JSON}" ]] && node -e '
+      const payload = JSON.parse(process.argv[1]);
+      const expected = process.argv[2];
+      const data = payload.data || payload;
+      if (data.status !== "ok") process.exit(1);
+      if (expected && data.schemaVersion !== expected) process.exit(2);
+    ' "${HEALTH_JSON}" "${EXPECTED_SCHEMA_VERSION}"; then
+      READY=1
+      break
+    fi
   fi
   sleep 2
 done
 
 if [[ "${READY}" -ne 1 ]]; then
-  echo "ERROR: ${CLIENT_KEY} failed readiness check on port ${API_PORT}." >&2
+  echo "ERROR: ${CLIENT_KEY} failed readiness/schema-version check (expected schemaVersion=${EXPECTED_SCHEMA_VERSION}) on port ${API_PORT}." >&2
   if [[ -n "${PREVIOUS_TARGET}" ]]; then
     echo "Rollback commands:" >&2
     echo "  ln -sfn ${PREVIOUS_TARGET} ${CURRENT_LINK}" >&2

@@ -58,6 +58,10 @@ function buildMultiClientApps(rawClients) {
       PORT: String(client.apiPort),
       COMPANY_PROFILE_KEY: client.profileKey,
       UPLOAD_ROOT: client.uploadRoot,
+      // 1 = Client -> Nginx -> PM2; change to 2 only if Cloudflare/CDN sits in front of Nginx.
+      TRUST_PROXY_HOPS: fileEnv.TRUST_PROXY_HOPS ?? '1',
+      // Keep dry_run on initial production launch; review audit_events then switch to quarantine in server.env.
+      FILE_CLEANUP_MODE: fileEnv.FILE_CLEANUP_MODE ?? 'dry_run',
     };
 
     apps.push(

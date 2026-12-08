@@ -298,6 +298,78 @@ export function createAdminRepository(executor: DatabaseExecutor) {
       return user;
     },
 
+    async updateUserFromImport(input: {
+      companyId: string;
+      userId: string;
+      expectedVersion: number;
+      employeeCode: string;
+      name: string;
+      email: string;
+      emailNormalized: string;
+      status: 'active' | 'disabled';
+      disabledAt: Date | null;
+      disabledReason: string | null;
+      now: Date;
+    }) {
+      const [user] = await executor.update(users).set({
+        employeeCode: input.employeeCode,
+        name: input.name,
+        email: input.email,
+        emailNormalized: input.emailNormalized,
+        status: input.status,
+        disabledAt: input.disabledAt,
+        disabledReason: input.disabledReason,
+        accessVersion: sql`${users.accessVersion} + 1`,
+        rowVersion: sql`${users.rowVersion} + 1`,
+        updatedAt: input.now,
+      }).where(and(
+        eq(users.companyId, input.companyId),
+        eq(users.id, input.userId),
+        eq(users.rowVersion, input.expectedVersion),
+      )).returning();
+      return user;
+    },
+
+    async countActiveUsersWithPermission(companyId: string, permissionCode: string, now = new Date()) {
+      const [row] = await executor
+        .select({ value: count() })
+        .from(users)
+        .innerJoin(userRoleAssignments, eq(userRoleAssignments.userId, users.id))
+        .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
+        .innerJoin(rolePermissions, eq(rolePermissions.roleId, roles.id))
+        .where(
+          and(
+            eq(users.companyId, companyId),
+            eq(users.status, 'active'),
+            eq(userRoleAssignments.companyId, companyId),
+            eq(roles.companyId, companyId),
+            eq(roles.isActive, true),
+            eq(rolePermissions.permissionCode, permissionCode),
+            lte(userRoleAssignments.validFrom, now),
+            or(isNull(userRoleAssignments.validUntil), gt(userRoleAssignments.validUntil, now)),
+          ),
+        );
+      return Number(row?.value ?? 0);
+    },
+
+    async rolesHavePermission(companyId: string, roleIds: string[], permissionCode: string) {
+      if (roleIds.length === 0) return false;
+      const [row] = await executor
+        .select({ permissionCode: rolePermissions.permissionCode })
+        .from(roles)
+        .innerJoin(rolePermissions, eq(rolePermissions.roleId, roles.id))
+        .where(
+          and(
+            eq(roles.companyId, companyId),
+            eq(roles.isActive, true),
+            inArray(roles.id, roleIds),
+            eq(rolePermissions.permissionCode, permissionCode),
+          ),
+        )
+        .limit(1);
+      return Boolean(row);
+    },
+
     async setTemporaryPassword(
       companyId: string,
       userId: string,

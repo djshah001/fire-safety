@@ -23,6 +23,7 @@ export default defineConfig({
       DATABASE_URL: databaseUrl,
       APP_ORIGIN: 'http://localhost:5173',
       LOG_LEVEL: process.env.LOG_LEVEL ?? 'silent',
+      MAIL_DELIVERY_MODE: 'disabled',
       SESSION_TTL_HOURS: '12',
       PASSWORD_RESET_TTL_MINUTES: '60',
     },

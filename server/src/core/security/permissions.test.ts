@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  accountantPermissionCodes,
   managementPermissionCodes,
   permissionCatalog,
   projectManagerPermissionCodes,
@@ -64,5 +65,11 @@ describe('inventory & procurement role permission boundaries', () => {
     expect(projectManagerPermissionCodes).toContain('inventory.pod.verify');
     expect(projectManagerPermissionCodes).toContain('inventory.discrepancy.resolve');
     expect(managementPermissionCodes).toContain('inventory.discrepancy.resolve');
+
+    expect(accountantPermissionCodes).toContain('inventory.opening_stock.export');
+    expect(accountantPermissionCodes).not.toContain('inventory.opening_stock.import');
+    expect(projectManagerPermissionCodes).toContain('inventory.opening_stock.export');
+    expect(projectManagerPermissionCodes).not.toContain('inventory.opening_stock.import');
+    expect(storekeeperPermissionCodes).toContain('inventory.opening_stock.import');
   });
 });

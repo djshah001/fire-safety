@@ -88,7 +88,7 @@ export type OpportunityAttachment = {
   id: string; opportunityId: string; originalName: string; mimeType: string; sizeBytes: number; checksumSha256: string;
   uploadedByUserId: string; uploadedByName?: string; createdAt: string;
 };
-export type CrmImportType = 'customers' | 'open_leads';
+export type CrmImportType = 'open_leads';
 export type CrmImportIssue = { field?: string; message: string };
 export type CrmImportRow = {
   id: string;

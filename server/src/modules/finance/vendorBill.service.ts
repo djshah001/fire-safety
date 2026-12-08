@@ -3,6 +3,7 @@ import { AppError, ConflictError, NotFoundError } from '../../core/errors/appErr
 import { relocateUploadedFileIfPresent } from '../../infrastructure/storage/folderResolver.js';
 import { removePrivateFile, resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
+import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
 import { FinanceRepository } from './finance.repository.js';
 import {
   approveVendorBillSchema,
@@ -397,6 +398,28 @@ export class VendorBillService {
         );
       }
 
+      let countersignId: string | null = null;
+      if (administratorOverride) {
+        const dualApproval = await assertAdminDualApprovalInTx(tx, {
+          companyId: principal.companyId,
+          initiatorUserId: principal.userId,
+          entityType: 'vendor_bill',
+          entityId: vendorBillId,
+          action: 'finance.vendor_bill_approved',
+          amount: locked.grandTotal,
+          currency: 'INR',
+          payload: {
+            vendorBillId,
+            rowVersion: locked.rowVersion,
+            grandTotal: locked.grandTotal,
+            varianceNotes: finalVarianceNotes,
+          },
+          reason: finalVarianceNotes,
+          requestId,
+        });
+        countersignId = dualApproval.countersignId;
+      }
+
       const updated = await this.repo.updateVendorBill(
         principal.companyId,
         vendorBillId,
@@ -424,6 +447,7 @@ export class VendorBillService {
             matchStatus: locked.matchStatus,
             varianceNotes: finalVarianceNotes,
             administratorOverride,
+            countersignId,
           },
         },
         tx,

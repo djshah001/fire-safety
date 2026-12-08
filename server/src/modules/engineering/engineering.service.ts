@@ -417,6 +417,27 @@ export class EngineeringService {
     });
   }
 
+  async assertSurveyFileUploadAllowed(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    surveyRevisionId: string,
+  ) {
+    if (!hasPermission(principal, 'engineering.design.write')) throw new ForbiddenError();
+    const job = await this.job(principal, jobId);
+    assertJobNotFrozen(job);
+    if (!isAdministrator(principal) && job.designerUserId !== principal.userId && job.designHeadUserId !== principal.userId) {
+      throw new ForbiddenError('Only the assigned designer or design head can upload survey files.');
+    }
+    const repository = createEngineeringRepository(this.database);
+    const revision = await repository.findSurveyRevision(principal.companyId, jobId, surveyRevisionId);
+    if (!revision) throw new NotFoundError('Survey revision not found.');
+    if (revision.status !== 'draft') {
+      throw new ConflictError('Finalized survey revisions are immutable. Create a new revision to add files.');
+    }
+    const files = await repository.listSurveyFiles(principal.companyId, surveyRevisionId);
+    if (files.length >= 25) throw new AppError('VALIDATION_ERROR', 'A survey revision can contain at most 25 files.', 422);
+  }
+
   async uploadSurveyFile(
     principal: AuthenticatedPrincipal,
     jobId: string,
@@ -439,6 +460,14 @@ export class EngineeringService {
       const originalName = safeName(file.originalname);
       if (!originalName) throw new AppError('VALIDATION_ERROR', 'The uploaded file must have a name.', 422);
       const checksumSha256 = await sha256File(file.path);
+      const existingSurveyFiles = await createEngineeringRepository(this.database).listSurveyFiles(principal.companyId, surveyRevisionId);
+      if (existingSurveyFiles.some((f) => f.checksumSha256 === checksumSha256)) {
+        throw new AppError(
+          'DUPLICATE_UPLOAD',
+          `This exact file (${originalName}) has already been uploaded to this survey revision.`,
+          409,
+        );
+      }
       const context = await createQuotationRepository(this.database).findContext(principal.companyId, jobId);
       storedName = await relocateUploadedFileIfPresent(file.filename, {
         entityName: context?.customerName || job.title,
@@ -537,6 +566,24 @@ export class EngineeringService {
     });
   }
 
+  async assertDesignFileUploadAllowed(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    revisionId: string,
+  ) {
+    if (!hasPermission(principal, 'engineering.design.write')) throw new ForbiddenError();
+    const job = await this.job(principal, jobId);
+    assertJobNotFrozen(job);
+    if (!isAdministrator(principal) && job.designerUserId !== principal.userId) {
+      throw new ForbiddenError('Only the assigned designer can upload design files.');
+    }
+    const revision = await createEngineeringRepository(this.database).findRevision(principal.companyId, jobId, revisionId);
+    if (!revision) throw new NotFoundError('Design revision not found.');
+    if (revision.status !== 'draft') {
+      throw new ConflictError('Submitted revisions are immutable. Create a new revision to change files.');
+    }
+  }
+
   async uploadFile(principal: AuthenticatedPrincipal, jobId: string, revisionId: string, kind: 'cad' | 'pdf', file: Express.Multer.File, requestId: string) {
     let storedName = file.filename;
     try {
@@ -554,6 +601,14 @@ export class EngineeringService {
       const originalName = safeName(file.originalname);
       if (!originalName) throw new AppError('VALIDATION_ERROR', 'The uploaded file must have a name.', 422);
       const checksumSha256 = await sha256File(file.path);
+      const existingRevFiles = await repository.listFiles(principal.companyId, revisionId);
+      if (existingRevFiles.some((f) => f.checksumSha256 === checksumSha256)) {
+        throw new AppError(
+          'DUPLICATE_UPLOAD',
+          `This exact file (${originalName}) has already been uploaded to this design revision.`,
+          409,
+        );
+      }
       const context = await createQuotationRepository(this.database).findContext(principal.companyId, jobId);
       storedName = await relocateUploadedFileIfPresent(file.filename, {
         entityName: context?.customerName || job.title,

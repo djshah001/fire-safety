@@ -1,6 +1,7 @@
 import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import { permissionCatalog } from '../../core/security/permissions.js';
+import { recordAuditEvent } from '../platform/auditWriter.js';
 import {
   authSessions,
   passwordResetTokens,
@@ -161,7 +162,7 @@ export function createAuthRepository(executor: DatabaseExecutor) {
     },
 
     async appendAuditEvent(input: typeof auditEvents.$inferInsert) {
-      await executor.insert(auditEvents).values(input);
+      await recordAuditEvent(executor, input);
     },
 
     async enqueueOutboxJob(input: typeof outboxJobs.$inferInsert) {

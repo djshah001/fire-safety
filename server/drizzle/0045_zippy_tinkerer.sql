@@ -1,0 +1,12 @@
+ALTER TABLE "vendor_bank_accounts" ADD COLUMN "verification_status" varchar(30) DEFAULT 'verified' NOT NULL;--> statement-breakpoint
+ALTER TABLE "vendor_bank_accounts" ADD COLUMN "verified_by_user_id" uuid;--> statement-breakpoint
+ALTER TABLE "vendor_bank_accounts" ADD COLUMN "verified_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "purchase_order_dispatches" ADD COLUMN "provider" varchar(40);--> statement-breakpoint
+ALTER TABLE "notification_deliveries" ADD COLUMN "provider" varchar(40);--> statement-breakpoint
+UPDATE "purchase_order_dispatches" SET "provider" = CASE WHEN "channel" = 'whatsapp_msg91' THEN 'msg91' WHEN "channel" = 'email' THEN 'smtp' ELSE NULL END WHERE "provider" IS NULL AND "provider_message_id" IS NOT NULL;--> statement-breakpoint
+UPDATE "notification_deliveries" SET "provider" = CASE WHEN "channel" = 'email' THEN 'smtp' WHEN "channel" IN ('whatsapp', 'sms', 'whatsapp_msg91') THEN 'msg91' ELSE "channel" END WHERE "provider" IS NULL AND "provider_message_id" IS NOT NULL;--> statement-breakpoint
+ALTER TABLE "vendor_bank_accounts" ADD CONSTRAINT "vendor_bank_accounts_verified_by_user_id_users_id_fk" FOREIGN KEY ("verified_by_user_id") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+CREATE UNIQUE INDEX "purchase_order_dispatches_provider_msg_uidx" ON "purchase_order_dispatches" USING btree ("provider","provider_message_id") WHERE "purchase_order_dispatches"."provider" is not null and "purchase_order_dispatches"."provider_message_id" is not null;--> statement-breakpoint
+CREATE UNIQUE INDEX "notification_deliveries_provider_msg_uidx" ON "notification_deliveries" USING btree ("provider","provider_message_id") WHERE "notification_deliveries"."provider" is not null and "notification_deliveries"."provider_message_id" is not null;--> statement-breakpoint
+ALTER TABLE "vendor_bank_accounts" ADD CONSTRAINT "vendor_bank_accounts_status_valid" CHECK ("vendor_bank_accounts"."verification_status" in ('verified', 'pending_verification', 'rejected'));--> statement-breakpoint
+ALTER TABLE "vendor_bank_accounts" ADD CONSTRAINT "vendor_bank_accounts_pending_not_default" CHECK ("vendor_bank_accounts"."verification_status" = 'verified' or "vendor_bank_accounts"."is_default" = false);

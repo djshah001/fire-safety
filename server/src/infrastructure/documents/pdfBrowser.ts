@@ -1,11 +1,50 @@
+import { mkdir, readdir, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import puppeteer, { type Browser, type Page } from "puppeteer";
 import { AppError } from "../../core/errors/appError.js";
 import { env } from "../../config/env.js";
 
+const PDF_PROFILE_PREFIX = "fire-safety-pdf-";
+const pdfUserDataDir = path.join(
+  os.tmpdir(),
+  `${PDF_PROFILE_PREFIX}${process.pid}-${env.COMPANY_PROFILE_KEY}`,
+);
+
 let browserPromise: Promise<Browser> | undefined;
 let active = 0;
 let idleTimer: NodeJS.Timeout | undefined;
+let startupCleanupDone = false;
 const waiting: Array<{ ready: () => void; timer: NodeJS.Timeout }> = [];
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Remove stale Puppeteer temp profiles left behind by crashed processes. */
+export async function cleanupStalePdfUserDataDirs(): Promise<number> {
+  let removed = 0;
+  const tmpRoot = os.tmpdir();
+  const entries = await readdir(tmpRoot, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(PDF_PROFILE_PREFIX)) continue;
+    const suffix = entry.name.slice(PDF_PROFILE_PREFIX.length);
+    const pidText = suffix.split("-")[0] ?? "";
+    const pid = Number(pidText);
+    if (pid === process.pid || !isPidAlive(pid)) {
+      await rm(path.join(tmpRoot, entry.name), { recursive: true, force: true }).catch(() => undefined);
+      removed++;
+    }
+  }
+  startupCleanupDone = true;
+  return removed;
+}
 
 async function acquire() {
   if (active < env.PDF_RENDER_CONCURRENCY) {
@@ -65,8 +104,13 @@ async function browser() {
   }
 
   if (!browserPromise) {
+    if (!startupCleanupDone) {
+      await cleanupStalePdfUserDataDirs();
+    }
+    await mkdir(pdfUserDataDir, { recursive: true });
     const launched = puppeteer.launch({
       headless: true,
+      userDataDir: pdfUserDataDir,
       timeout: env.PDF_RENDER_TIMEOUT_MS,
       args: [
         "--no-sandbox",
@@ -107,7 +151,17 @@ export async function closePdfBrowser() {
   }
   const pending = browserPromise;
   browserPromise = undefined;
-  await pending?.then((instance) => instance.close()).catch(() => undefined);
+  const instance = await pending?.catch(() => undefined);
+  if (instance) {
+    await Promise.resolve(instance.close()).catch(() => {
+      try {
+        instance.process?.()?.kill("SIGKILL");
+      } catch {
+        // Ignore if already exited
+      }
+    });
+  }
+  await rm(pdfUserDataDir, { recursive: true, force: true }).catch(() => undefined);
 }
 
 export async function printPdf(html: string, footer: string) {

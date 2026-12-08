@@ -4,6 +4,10 @@ export const permissionCatalog = {
   "identity.users.read": "View employee accounts and their access status.",
   "identity.users.manage":
     "Create, enable, disable, and reset employee accounts.",
+  "identity.employee.export":
+    "Export employee accounts and role assignments to Excel (system administrator only).",
+  "identity.employee.import":
+    "Import or update employee accounts and role assignments from Excel without passwords (system administrator only).",
   "identity.roles.manage": "Configure roles and employee role assignments.",
   "configuration.manage": "Manage non-commercial company configuration.",
   "jobs.read": "View background job state and failures.",
@@ -16,6 +20,10 @@ export const permissionCatalog = {
     "Create and update customer, contact, address, and site records in scope.",
   "crm.customer.merge":
     "Merge duplicate customer records cleanly into a surviving customer.",
+  "crm.customer.export":
+    "Export scoped customer master records to Excel.",
+  "crm.customer.import":
+    "Import and update customer master records from Excel.",
   "crm.lead.read": "View explicitly assigned leads.",
   "crm.lead.write": "Create and edit explicitly assigned leads.",
   "crm.lead.assign": "Assign eligible employees to managed leads.",
@@ -64,9 +72,17 @@ export const permissionCatalog = {
     "View operational vendor identity and contact fields.",
   "procurement.vendor.manage":
     "Create, update, and deactivate vendor master records.",
+  "masters.vendor.export":
+    "Export vendor master records to Excel.",
+  "masters.vendor.import":
+    "Import and update vendor master records from Excel.",
   "procurement.item.read": "View item, category, and unit master records.",
   "procurement.item.manage":
     "Create, update, and deactivate item, category, and unit master records.",
+  "masters.item.export":
+    "Export catalogue items to Excel.",
+  "masters.item.import":
+    "Import and update catalogue items from Excel.",
   "procurement.item_rate.manage":
     "Create immutable effective supply, labour, and miscellaneous rate versions for catalogue variants.",
   "procurement.sourcing.read":
@@ -113,6 +129,8 @@ export const permissionCatalog = {
   "inventory.pod.verify": "Verify site delivery challans and upload proof of delivery.",
   "inventory.discrepancy.resolve": "Resolve transit and delivery challan discrepancies.",
   "inventory.replenishment.request": "Submit store replenishment requests to the purchase queue.",
+  "inventory.opening_stock.export": "Export warehouse stock balances and opening stock valuation data to Excel.",
+  "inventory.opening_stock.import": "Import opening stock balances and quantity reconciliations via Excel.",
   "project.execution.read": "View project tasks, milestones, daily reports, delays, and variations in assigned project scope.",
   "project.task.manage": "Create, update, and manage project milestones, tasks, and schedules in assigned project scope.",
   "project.daily_report.create": "Draft, submit, and revise daily progress reports as assigned site engineer.",
@@ -151,6 +169,8 @@ export const permissionCatalog = {
   "amc.ticket.read": "View AMC breakdown and reactive service tickets.",
   "amc.ticket.manage": "Log, assign, resolve, and close AMC breakdown service tickets.",
   "amc.spares.consume": "Consume warehouse spare parts on AMC PM visits or breakdown tickets.",
+  "amc.contract.export": "Export AMC contracts in assigned scope to Excel.",
+  "amc.contract.import": "Import or update draft AMC contracts via Excel.",
 } as const;
 
 export type PermissionCode = keyof typeof permissionCatalog;
@@ -163,6 +183,8 @@ export const salesExecutivePermissionCodes: PermissionCode[] = [
   "crm.service_category.read",
   "crm.customer.read",
   "crm.customer_master.manage",
+  "crm.customer.export",
+  "crm.customer.import",
   "crm.lead.read",
   "crm.lead.write",
   "crm.lead.qualify",
@@ -212,8 +234,12 @@ export const purchaseExecutivePermissionCodes: PermissionCode[] = [
   "engineering.quotation.issue",
   "procurement.vendor.read",
   "procurement.vendor.manage",
+  "masters.vendor.export",
+  "masters.vendor.import",
   "procurement.item.read",
   "procurement.item.manage",
+  "masters.item.export",
+  "masters.item.import",
   "engineering.estimate.read",
   "engineering.estimate.write",
   "project.read",
@@ -236,8 +262,12 @@ export const purchaseManagerPermissionCodes: PermissionCode[] = [
   "engineering.quotation.issue",
   "procurement.vendor.read",
   "procurement.vendor.manage",
+  "masters.vendor.export",
+  "masters.vendor.import",
   "procurement.item.read",
   "procurement.item.manage",
+  "masters.item.export",
+  "masters.item.import",
   "procurement.item_rate.manage",
   "engineering.estimate.read",
   "engineering.boq.template.manage",
@@ -309,6 +339,8 @@ export const storekeeperPermissionCodes: PermissionCode[] = [
   "inventory.threshold.manage",
   "inventory.dispatch.execute",
   "inventory.replenishment.request",
+  "inventory.opening_stock.export",
+  "inventory.opening_stock.import",
 ];
 
 export const siteEngineerPermissionCodes: PermissionCode[] = [
@@ -342,6 +374,8 @@ export const managementPermissionCodes: PermissionCode[] = [
   "inventory.warehouse.read",
   "inventory.stock.read",
   "inventory.discrepancy.resolve",
+  "inventory.opening_stock.export",
+  "inventory.opening_stock.import",
   "project.execution.read",
   "project.delay.review",
   "project.variation.approve",
@@ -359,6 +393,8 @@ export const managementPermissionCodes: PermissionCode[] = [
   "finance.export.execute",
   "amc.contract.read",
   "amc.contract.manage",
+  "amc.contract.export",
+  "amc.contract.import",
   "amc.visit.read",
   "amc.visit.execute",
   "amc.visit.verify",
@@ -368,7 +404,9 @@ export const managementPermissionCodes: PermissionCode[] = [
 ];
 export const accountantPermissionCodes: PermissionCode[] = [
   "crm.customer.read",
+  "crm.customer.export",
   "procurement.vendor.read",
+  "masters.vendor.export",
   "procurement.purchase_order.read",
   "procurement.goods_receipt.read",
   "project.read",
@@ -384,7 +422,9 @@ export const accountantPermissionCodes: PermissionCode[] = [
   "finance.vendor_bill.approve",
   "finance.pnl.read",
   "finance.export.execute",
+  "inventory.opening_stock.export",
   "amc.contract.read",
+  "amc.contract.export",
   "amc.visit.read",
   "amc.ticket.read",
 ];
@@ -402,6 +442,7 @@ export const projectManagerPermissionCodes: PermissionCode[] = [
   "inventory.site_return.create",
   "inventory.pod.verify",
   "inventory.discrepancy.resolve",
+  "inventory.opening_stock.export",
   "project.execution.read",
   "project.task.manage",
   "project.daily_report.create",
@@ -426,6 +467,8 @@ export const projectManagerPermissionCodes: PermissionCode[] = [
   "finance.pnl.read",
   "amc.contract.read",
   "amc.contract.manage",
+  "amc.contract.export",
+  "amc.contract.import",
   "amc.visit.read",
   "amc.visit.execute",
   "amc.visit.verify",

@@ -265,6 +265,7 @@ export const stockDocumentLines = pgTable('stock_document_lines', {
   stockDocumentId: uuid('stock_document_id').notNull().references(() => stockDocuments.id, { onDelete: 'restrict' }),
   lineNumber: integer('line_number').notNull(),
   itemId: uuid('item_id').notNull().references(() => items.id, { onDelete: 'restrict' }),
+  brandOfferingId: uuid('brand_offering_id').references(() => itemBrandOfferings.id, { onDelete: 'restrict' }),
   quantity: numeric('quantity', { precision: 18, scale: 4 }).notNull(),
   unitRate: numeric('unit_rate', { precision: 18, scale: 2 }),
   notes: varchar('notes', { length: 1_000 }),

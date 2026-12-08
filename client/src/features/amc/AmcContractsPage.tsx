@@ -1,11 +1,17 @@
-import { useRef, useState } from 'react';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Building2, FileCheck2, Loader2, Plus, ShieldCheck } from 'lucide-react';
-import { useForm } from 'react-hook-form';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { toast } from 'sonner';
-import { z } from 'zod';
+import { useRef, useState } from "react";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Building2,
+  FileCheck2,
+  Loader2,
+  Plus,
+  ShieldCheck,
+} from "lucide-react";
+import { useForm } from "react-hook-form";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { toast } from "sonner";
+import { z } from "zod";
 import {
   amcContractsQuery,
   amcLookupsQuery,
@@ -14,30 +20,37 @@ import {
   type AmcContractStatus,
   type AmcContractSummary,
   type AmcContractType,
-} from '@/api/amc';
-import { currentUserQuery } from '@/api/auth';
-import { getApiErrorMessage } from '@/api/client';
+} from "@/api/amc";
+import { currentUserQuery } from "@/api/auth";
+import { getApiErrorMessage } from "@/api/client";
+import { DataExchangeToolbar } from "@/components/data-exchange/DataExchangeToolbar";
 import {
   ListToolbar,
   type ActiveFilterChip,
-} from '@/components/data-table/ListToolbar';
+} from "@/components/data-table/ListToolbar";
 import {
   ServerDataTable,
   type ServerColumn,
-} from '@/components/data-table/ServerDataTable';
-import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+} from "@/components/data-table/ServerDataTable";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui/select';
+} from "@/components/ui/select";
 import {
   Sheet,
   SheetContent,
@@ -45,57 +58,57 @@ import {
   SheetFooter,
   SheetHeader,
   SheetTitle,
-} from '@/components/ui/sheet';
-import { Textarea } from '@/components/ui/textarea';
-import { useHotkeys } from '@/hooks/useHotkeys';
-import { cn } from '@/lib/utils';
+} from "@/components/ui/sheet";
+import { Textarea } from "@/components/ui/textarea";
+import { useHotkeys } from "@/hooks/useHotkeys";
+import { cn } from "@/lib/utils";
 import {
   amcStatusTone,
   daysUntilDate,
   formatAmcInr,
   formatAmcLabel,
-} from './amcFormat';
+} from "./amcFormat";
 
 type Sort =
-  | 'amcNumber'
-  | 'startDate'
-  | 'endDate'
-  | 'contractValue'
-  | 'status'
-  | 'createdAt';
+  | "amcNumber"
+  | "startDate"
+  | "endDate"
+  | "contractValue"
+  | "status"
+  | "createdAt";
 
 const contractFormSchema = z
   .object({
-    mode: z.enum(['standalone', 'project']),
+    mode: z.enum(["standalone", "project"]),
     sourceProjectId: z.string().optional(),
     customerId: z.string().optional(),
     siteId: z.string().optional(),
-    contractType: z.enum(['comprehensive', 'non_comprehensive']),
-    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter YYYY-MM-DD date'),
-    endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter YYYY-MM-DD date'),
-    visitFrequency: z.enum(['monthly', 'quarterly', 'half_yearly']),
-    billingFrequency: z.enum(['upfront', 'quarterly', 'half_yearly']),
+    contractType: z.enum(["comprehensive", "non_comprehensive"]),
+    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Enter YYYY-MM-DD date"),
+    endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Enter YYYY-MM-DD date"),
+    visitFrequency: z.enum(["monthly", "quarterly", "half_yearly"]),
+    billingFrequency: z.enum(["upfront", "quarterly", "half_yearly"]),
     contractValue: z
       .string()
       .trim()
       .refine(
         (v) => /^\d+(\.\d{1,2})?$/.test(v) && Number(v) >= 0,
-        'Enter valid INR value',
+        "Enter valid INR value",
       ),
     defaultTechnicianUserId: z.string().optional(),
     termsNotes: z.string().max(4000).optional(),
   })
   .refine((v) => v.endDate >= v.startDate, {
-    message: 'End date must be on or after start date',
-    path: ['endDate'],
+    message: "End date must be on or after start date",
+    path: ["endDate"],
   })
-  .refine((v) => v.mode === 'project' || (v.customerId && v.siteId), {
-    message: 'Customer and site are required for standalone AMC',
-    path: ['siteId'],
+  .refine((v) => v.mode === "project" || (v.customerId && v.siteId), {
+    message: "Customer and site are required for standalone AMC",
+    path: ["siteId"],
   })
-  .refine((v) => v.mode === 'standalone' || Boolean(v.sourceProjectId), {
-    message: 'Select a completed project to import from',
-    path: ['sourceProjectId'],
+  .refine((v) => v.mode === "standalone" || Boolean(v.sourceProjectId), {
+    message: "Select a completed project to import from",
+    path: ["sourceProjectId"],
   });
 
 type ContractFormValues = z.infer<typeof contractFormSchema>;
@@ -108,21 +121,21 @@ export function AmcContractsPage() {
 
   const userQuery = useQuery(currentUserQuery);
   const canManage =
-    userQuery.data?.permissions.includes('system.access.all') ||
-    userQuery.data?.permissions.includes('amc.contract.manage');
+    userQuery.data?.permissions.includes("system.access.all") ||
+    userQuery.data?.permissions.includes("amc.contract.manage");
 
-  const page = Number(params.get('page') ?? 1) || 1;
-  const search = params.get('search') ?? '';
-  const status = (params.get('status') ?? undefined) as
+  const page = Number(params.get("page") ?? 1) || 1;
+  const search = params.get("search") ?? "";
+  const status = (params.get("status") ?? undefined) as
     | AmcContractStatus
     | undefined;
-  const contractType = (params.get('contractType') ?? undefined) as
+  const contractType = (params.get("contractType") ?? undefined) as
     | AmcContractType
     | undefined;
-  const sort = (params.get('sort') as Sort | null) ?? 'createdAt';
-  const direction = (params.get('direction') === 'asc' ? 'asc' : 'desc') as
-    | 'asc'
-    | 'desc';
+  const sort = (params.get("sort") as Sort | null) ?? "createdAt";
+  const direction = (params.get("direction") === "asc" ? "asc" : "desc") as
+    | "asc"
+    | "desc";
 
   const [createOpen, setCreateOpen] = useState(false);
 
@@ -154,27 +167,27 @@ export function AmcContractsPage() {
   const form = useForm<ContractFormValues>({
     resolver: zodResolver(contractFormSchema),
     defaultValues: {
-      mode: 'standalone',
-      sourceProjectId: '',
-      customerId: '',
-      siteId: '',
-      contractType: 'comprehensive',
+      mode: "standalone",
+      sourceProjectId: "",
+      customerId: "",
+      siteId: "",
+      contractType: "comprehensive",
       startDate: today,
       endDate: oneYearEnd,
-      visitFrequency: 'quarterly',
-      billingFrequency: 'quarterly',
-      contractValue: '36000.00',
-      defaultTechnicianUserId: '',
-      termsNotes: '',
+      visitFrequency: "quarterly",
+      billingFrequency: "quarterly",
+      contractValue: "36000.00",
+      defaultTechnicianUserId: "",
+      termsNotes: "",
     },
   });
 
-  const watchedMode = form.watch('mode');
-  const watchedCustomerId = form.watch('customerId');
+  const watchedMode = form.watch("mode");
+  const watchedCustomerId = form.watch("customerId");
 
   const createMutation = useMutation({
     mutationFn: async (values: ContractFormValues) => {
-      if (values.mode === 'project' && values.sourceProjectId) {
+      if (values.mode === "project" && values.sourceProjectId) {
         return createAmcFromProject(values.sourceProjectId, {
           contractType: values.contractType,
           startDate: values.startDate,
@@ -200,14 +213,14 @@ export function AmcContractsPage() {
       });
     },
     onSuccess: (contract) => {
-      queryClient.invalidateQueries({ queryKey: ['amc'] });
+      queryClient.invalidateQueries({ queryKey: ["amc"] });
       toast.success(`Created AMC draft ${contract.amcNumber}.`);
       setCreateOpen(false);
       form.reset();
       navigate(`/amc/contracts/${contract.id}`);
     },
     onError: (err) => {
-      toast.error(getApiErrorMessage(err, 'Could not create AMC contract.'));
+      toast.error(getApiErrorMessage(err, "Could not create AMC contract."));
     },
   });
 
@@ -222,10 +235,10 @@ export function AmcContractsPage() {
   ) => {
     const merged = new URLSearchParams(params);
     for (const [k, v] of Object.entries(next)) {
-      if (!v || v === 'all') merged.delete(k);
+      if (!v || v === "all") merged.delete(k);
       else merged.set(k, v);
     }
-    if (resetPage) merged.delete('page');
+    if (resetPage) merged.delete("page");
     setParams(merged);
   };
 
@@ -233,7 +246,7 @@ export function AmcContractsPage() {
     ...(status
       ? [
           {
-            key: 'status',
+            key: "status",
             label: `Status: ${formatAmcLabel(status)}`,
             onRemove: () => updateParams({ status: undefined }),
           },
@@ -242,7 +255,7 @@ export function AmcContractsPage() {
     ...(contractType
       ? [
           {
-            key: 'contractType',
+            key: "contractType",
             label: `Coverage: ${formatAmcLabel(contractType)}`,
             onRemove: () => updateParams({ contractType: undefined }),
           },
@@ -252,10 +265,10 @@ export function AmcContractsPage() {
 
   const columns: ServerColumn<AmcContractSummary, Sort>[] = [
     {
-      key: 'amcNumber',
-      label: 'AMC Contract',
-      sort: 'amcNumber',
-      className: 'min-w-44',
+      key: "amcNumber",
+      label: "AMC Contract",
+      sort: "amcNumber",
+      className: "min-w-44",
       cell: (item) => (
         <div className="space-y-0.5">
           <div className="flex items-center gap-1.5">
@@ -275,24 +288,24 @@ export function AmcContractsPage() {
       ),
     },
     {
-      key: 'contractType',
-      label: 'Coverage & Schedule',
+      key: "contractType",
+      label: "Coverage & Schedule",
       cell: (item) => (
         <div className="space-y-0.5">
           <Badge variant="secondary" className="text-[11px] font-medium">
             {formatAmcLabel(item.contractType)}
           </Badge>
           <p className="text-[11px] text-muted-foreground">
-            {formatAmcLabel(item.visitFrequency)} PM ·{' '}
+            {formatAmcLabel(item.visitFrequency)} PM ·{" "}
             {formatAmcLabel(item.billingFrequency)} Billing
           </p>
         </div>
       ),
     },
     {
-      key: 'period',
-      label: 'Term',
-      sort: 'endDate',
+      key: "period",
+      label: "Term",
+      sort: "endDate",
       cell: (item) => {
         const remaining = daysUntilDate(item.endDate);
         return (
@@ -300,13 +313,13 @@ export function AmcContractsPage() {
             <p>
               {item.startDate} → {item.endDate}
             </p>
-            {item.status === 'active' && remaining <= 60 && (
+            {item.status === "active" && remaining <= 60 && (
               <p
                 className={cn(
-                  'text-[11px] font-sans font-medium',
+                  "text-[11px] font-sans font-medium",
                   remaining <= 30
-                    ? 'text-rose-600 dark:text-rose-400'
-                    : 'text-amber-600 dark:text-amber-400',
+                    ? "text-rose-600 dark:text-rose-400"
+                    : "text-amber-600 dark:text-amber-400",
                 )}
               >
                 {remaining < 0
@@ -319,15 +332,15 @@ export function AmcContractsPage() {
       },
     },
     {
-      key: 'status',
-      label: 'Status',
-      sort: 'status',
+      key: "status",
+      label: "Status",
+      sort: "status",
       cell: (item) => (
         <Badge
           variant="outline"
           className={cn(
-            'text-[11px] font-medium',
-            amcStatusTone[item.status] ?? '',
+            "text-[11px] font-medium",
+            amcStatusTone[item.status] ?? "",
           )}
         >
           {formatAmcLabel(item.status)}
@@ -335,12 +348,14 @@ export function AmcContractsPage() {
       ),
     },
     {
-      key: 'contractValue',
-      label: 'Value',
-      sort: 'contractValue',
-      className: 'text-right font-mono text-xs tabular-nums',
+      key: "contractValue",
+      label: "Value",
+      sort: "contractValue",
+      className: "text-right font-mono text-xs tabular-nums",
       cell: (item) => (
-        <span className="font-semibold">{formatAmcInr(item.contractValue)}</span>
+        <span className="font-semibold">
+          {formatAmcInr(item.contractValue)}
+        </span>
       ),
     },
   ];
@@ -361,16 +376,32 @@ export function AmcContractsPage() {
             installed site equipment, PM visits, and renewal schedules.
           </p>
         </div>
-        {canManage && (
-          <Button
-            size="sm"
-            className="h-9 gap-1.5 text-xs"
-            onClick={() => setCreateOpen(true)}
-          >
-            <Plus className="size-3.5" />
-            New AMC Contract
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <DataExchangeToolbar
+            module="active-amcs"
+            currentFilters={{
+              status,
+              contractType,
+              search: search || undefined,
+              sort,
+              direction,
+            }}
+            queryKeysToInvalidate={[
+              ["amc"],
+              ["platform", "dashboard"],
+            ]}
+          />
+          {canManage && (
+            <Button
+              size="sm"
+              className="h-9 gap-1.5 text-xs"
+              onClick={() => setCreateOpen(true)}
+            >
+              <Plus className="size-3.5" />
+              New AMC Contract
+            </Button>
+          )}
+        </div>
       </div>
 
       <ListToolbar
@@ -390,17 +421,17 @@ export function AmcContractsPage() {
         quickFilters={
           <div className="flex flex-wrap items-center gap-1">
             {[
-              { label: 'All', value: undefined },
-              { label: 'Draft', value: 'draft' as AmcContractStatus },
-              { label: 'Active', value: 'active' as AmcContractStatus },
-              { label: 'Expired', value: 'expired' as AmcContractStatus },
-              { label: 'Renewed', value: 'renewed' as AmcContractStatus },
+              { label: "All", value: undefined },
+              { label: "Draft", value: "draft" as AmcContractStatus },
+              { label: "Active", value: "active" as AmcContractStatus },
+              { label: "Expired", value: "expired" as AmcContractStatus },
+              { label: "Renewed", value: "renewed" as AmcContractStatus },
             ].map((item) => (
               <Button
                 key={item.label}
                 type="button"
                 size="sm"
-                variant={status === item.value ? 'secondary' : 'ghost'}
+                variant={status === item.value ? "secondary" : "ghost"}
                 className="h-7 px-2.5 text-[11px]"
                 onClick={() => updateParams({ status: item.value })}
               >
@@ -414,7 +445,7 @@ export function AmcContractsPage() {
           <div className="space-y-1.5">
             <Label className="text-xs font-semibold">Coverage Type</Label>
             <Select
-              value={contractType ?? 'all'}
+              value={contractType ?? "all"}
               onValueChange={(v) => updateParams({ contractType: v })}
             >
               <SelectTrigger className="h-9 text-xs">
@@ -441,7 +472,7 @@ export function AmcContractsPage() {
           <AlertDescription className="text-xs">
             {getApiErrorMessage(
               contractsQuery.error,
-              'Failed to load AMC contracts.',
+              "Failed to load AMC contracts.",
             )}
           </AlertDescription>
         </Alert>
@@ -486,7 +517,8 @@ export function AmcContractsPage() {
                 <ShieldCheck className="size-8 text-muted-foreground/60" />
                 <p className="text-sm font-semibold">No AMC contracts found</p>
                 <p className="max-w-sm text-xs text-muted-foreground">
-                  Convert a completed project from Handover or create a standalone AMC for a site.
+                  Convert a completed project from Handover or create a
+                  standalone AMC for a site.
                 </p>
               </div>
             }
@@ -515,34 +547,34 @@ export function AmcContractsPage() {
             <div className="grid grid-cols-2 gap-2">
               <Button
                 type="button"
-                variant={watchedMode === 'standalone' ? 'default' : 'outline'}
+                variant={watchedMode === "standalone" ? "default" : "outline"}
                 size="sm"
                 className="h-9 gap-1.5 text-xs"
-                onClick={() => form.setValue('mode', 'standalone')}
+                onClick={() => form.setValue("mode", "standalone")}
               >
                 <Building2 className="size-3.5" />
                 Standalone Client
               </Button>
               <Button
                 type="button"
-                variant={watchedMode === 'project' ? 'default' : 'outline'}
+                variant={watchedMode === "project" ? "default" : "outline"}
                 size="sm"
                 className="h-9 gap-1.5 text-xs"
-                onClick={() => form.setValue('mode', 'project')}
+                onClick={() => form.setValue("mode", "project")}
               >
                 <FileCheck2 className="size-3.5" />
                 From Completed Project
               </Button>
             </div>
 
-            {watchedMode === 'project' ? (
+            {watchedMode === "project" ? (
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">
                   Operationally Completed Project
                 </Label>
                 <Select
-                  value={form.watch('sourceProjectId') || ''}
-                  onValueChange={(v) => form.setValue('sourceProjectId', v)}
+                  value={form.watch("sourceProjectId") || ""}
+                  onValueChange={(v) => form.setValue("sourceProjectId", v)}
                 >
                   <SelectTrigger className="h-9 text-xs">
                     <SelectValue placeholder="Select handed-over project..." />
@@ -566,10 +598,10 @@ export function AmcContractsPage() {
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label className="text-xs font-semibold">Customer</Label>
                   <Select
-                    value={form.watch('customerId') || ''}
+                    value={form.watch("customerId") || ""}
                     onValueChange={(v) => {
-                      form.setValue('customerId', v);
-                      form.setValue('siteId', '');
+                      form.setValue("customerId", v);
+                      form.setValue("siteId", "");
                     }}
                   >
                     <SelectTrigger className="h-9 text-xs">
@@ -588,8 +620,8 @@ export function AmcContractsPage() {
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label className="text-xs font-semibold">Site Location</Label>
                   <Select
-                    value={form.watch('siteId') || ''}
-                    onValueChange={(v) => form.setValue('siteId', v)}
+                    value={form.watch("siteId") || ""}
+                    onValueChange={(v) => form.setValue("siteId", v)}
                   >
                     <SelectTrigger className="h-9 text-xs">
                       <SelectValue placeholder="Select site..." />
@@ -615,9 +647,9 @@ export function AmcContractsPage() {
               <div className="space-y-1.5 sm:col-span-2">
                 <Label className="text-xs font-semibold">Coverage Type</Label>
                 <Select
-                  value={form.watch('contractType')}
+                  value={form.watch("contractType")}
                   onValueChange={(v) =>
-                    form.setValue('contractType', v as AmcContractType)
+                    form.setValue("contractType", v as AmcContractType)
                   }
                 >
                   <SelectTrigger className="h-9 text-xs">
@@ -639,7 +671,7 @@ export function AmcContractsPage() {
                 <Input
                   type="date"
                   className="h-9 text-xs font-mono"
-                  {...form.register('startDate')}
+                  {...form.register("startDate")}
                 />
               </div>
 
@@ -648,7 +680,7 @@ export function AmcContractsPage() {
                 <Input
                   type="date"
                   className="h-9 text-xs font-mono"
-                  {...form.register('endDate')}
+                  {...form.register("endDate")}
                 />
                 {form.formState.errors.endDate && (
                   <p className="text-[11px] text-destructive">
@@ -660,11 +692,11 @@ export function AmcContractsPage() {
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Visit Frequency</Label>
                 <Select
-                  value={form.watch('visitFrequency')}
+                  value={form.watch("visitFrequency")}
                   onValueChange={(v) =>
                     form.setValue(
-                      'visitFrequency',
-                      v as ContractFormValues['visitFrequency'],
+                      "visitFrequency",
+                      v as ContractFormValues["visitFrequency"],
                     )
                   }
                 >
@@ -686,13 +718,15 @@ export function AmcContractsPage() {
               </div>
 
               <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Billing Frequency</Label>
+                <Label className="text-xs font-semibold">
+                  Billing Frequency
+                </Label>
                 <Select
-                  value={form.watch('billingFrequency')}
+                  value={form.watch("billingFrequency")}
                   onValueChange={(v) =>
                     form.setValue(
-                      'billingFrequency',
-                      v as ContractFormValues['billingFrequency'],
+                      "billingFrequency",
+                      v as ContractFormValues["billingFrequency"],
                     )
                   }
                 >
@@ -719,7 +753,7 @@ export function AmcContractsPage() {
                 </Label>
                 <Input
                   className="h-9 text-xs font-mono tabular-nums"
-                  {...form.register('contractValue')}
+                  {...form.register("contractValue")}
                 />
               </div>
 
@@ -728,11 +762,11 @@ export function AmcContractsPage() {
                   Default Technician
                 </Label>
                 <Select
-                  value={form.watch('defaultTechnicianUserId') || 'none'}
+                  value={form.watch("defaultTechnicianUserId") || "none"}
                   onValueChange={(v) =>
                     form.setValue(
-                      'defaultTechnicianUserId',
-                      v === 'none' ? '' : v,
+                      "defaultTechnicianUserId",
+                      v === "none" ? "" : v,
                     )
                   }
                 >
@@ -758,7 +792,7 @@ export function AmcContractsPage() {
                   rows={2}
                   className="text-xs"
                   placeholder="Response SLA, consumables exclusions..."
-                  {...form.register('termsNotes')}
+                  {...form.register("termsNotes")}
                 />
               </div>
             </div>

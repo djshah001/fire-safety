@@ -1,12 +1,15 @@
+import { randomBytes } from 'node:crypto';
 import { isAdministrator } from '../../core/security/administrator.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
 import { hashPassword } from '../../core/security/password.js';
 import { systemAdminPermissionCodes, type PermissionCode } from '../../core/security/permissions.js';
-import { db, type Database } from '../../infrastructure/database/db.js';
+import { db, type Database, type DatabaseExecutor } from '../../infrastructure/database/db.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { createNotificationRepository } from '../notifications/notification.repository.js';
+import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
 import { createAdminRepository } from './admin.repository.js';
+import { adminOpsService } from './adminOps.service.js';
 
 export class AdminService {
   constructor(private readonly database: Database = db) {}
@@ -219,6 +222,26 @@ export class AdminService {
           throw new ForbiddenError('You may add a role to your own account, but another administrator must remove one.');
         }
       }
+      const isSelfAdminRoleMutation = isAdministrator(principal) && principal.userId === userId;
+      let countersignId: string | null = null;
+      if (isSelfAdminRoleMutation) {
+        const dualApproval = await assertAdminDualApprovalInTx(transaction, {
+          companyId: principal.companyId,
+          initiatorUserId: principal.userId,
+          entityType: 'user',
+          entityId: userId,
+          action: 'identity.user_roles_self_updated',
+          requireUnconditional: true,
+          payload: {
+            userId,
+            rowVersion: input.rowVersion,
+            roleIds: [...uniqueRoleIds].sort(),
+          },
+          reason: input.reason,
+          requestId,
+        });
+        countersignId = dualApproval.countersignId;
+      }
       const now = new Date();
       const user = await repository.bumpUserAccessVersion(
         principal.companyId, userId, input.rowVersion, now,
@@ -234,7 +257,11 @@ export class AdminService {
         targetType: 'user',
         targetId: userId,
         requestId,
-        metadata: { roleIds: uniqueRoleIds, reason: input.reason },
+        metadata: {
+          roleIds: uniqueRoleIds,
+          reason: input.reason,
+          ...(isSelfAdminRoleMutation ? { administratorOverride: true, countersignId } : {}),
+        },
       });
       return user;
     });
@@ -277,7 +304,30 @@ export class AdminService {
     if (!isAdministrator(principal) && principal.userId === userId) throw new ForbiddenError('You cannot disable your own account.');
     return this.database.transaction(async (transaction) => {
       const now = new Date();
-      const user = await createAdminRepository(transaction)
+      const adminRepo = createAdminRepository(transaction);
+      const existing = await adminRepo.findUser(principal.companyId, userId);
+      let countersignId: string | null = null;
+      if (
+        existing &&
+        existing.status === 'active' &&
+        userId !== principal.userId &&
+        (await adminRepo.userHasPermission(principal.companyId, userId, 'system.access.all', now))
+      ) {
+        const dualApproval = await assertAdminDualApprovalInTx(transaction, {
+          companyId: principal.companyId,
+          initiatorUserId: principal.userId,
+          entityType: 'user',
+          entityId: userId,
+          action: 'identity.admin_user_disabled',
+          requireUnconditional: true,
+          payload: { userId, rowVersion },
+          reason,
+          requestId,
+          now,
+        });
+        countersignId = dualApproval.countersignId;
+      }
+      const user = await adminRepo
         .disableUser(principal.companyId, userId, rowVersion, reason, now);
       if (!user) throw new ConflictError('The employee was changed by another request. Refresh and try again.');
       const authRepository = createAuthRepository(transaction);
@@ -289,7 +339,7 @@ export class AdminService {
         targetType: 'user',
         targetId: userId,
         requestId,
-        metadata: { reason },
+        metadata: { reason, ...(countersignId ? { countersignId } : {}) },
       });
       return user;
     });
@@ -629,6 +679,221 @@ export class AdminService {
       });
       return user;
     });
+  }
+
+  async createUserFromImportInTx(
+    transaction: DatabaseExecutor,
+    principal: AuthenticatedPrincipal,
+    input: {
+      employeeCode: string;
+      name: string;
+      email: string;
+      status: 'active' | 'disabled';
+      roleIds: string[];
+    },
+    requestId: string,
+    auditAction = 'data_exchange.employee_created',
+  ) {
+    if (!isAdministrator(principal)) {
+      throw new ForbiddenError('System administrator access is required to import employees.');
+    }
+
+    const repository = createAdminRepository(transaction);
+    const uniqueRoleIds = [...new Set(input.roleIds)];
+    const matchingRoles = await repository.findRoles(principal.companyId, uniqueRoleIds);
+    if (matchingRoles.length !== uniqueRoleIds.length) {
+      throw new ConflictError('One or more roles are inactive or do not belong to this company.');
+    }
+
+    const placeholderSecret = `${randomBytes(24).toString('base64url')}Aa1!`;
+    const passwordHash = await hashPassword(placeholderSecret);
+    const now = new Date();
+    const emailNormalized = input.email.trim().toLowerCase();
+
+    const user = await repository.createUser({
+      companyId: principal.companyId,
+      employeeCode: input.employeeCode,
+      name: input.name,
+      email: emailNormalized,
+      emailNormalized,
+      passwordHash,
+      status: input.status,
+      mustChangePassword: true,
+      disabledAt: input.status === 'disabled' ? now : null,
+      disabledReason:
+        input.status === 'disabled' ? 'Created disabled via employee data exchange import.' : null,
+    });
+
+    await repository.assignCompanyRoles(principal.companyId, user!.id, uniqueRoleIds);
+    await createAuthRepository(transaction).appendAuditEvent({
+      companyId: principal.companyId,
+      actorUserId: principal.userId,
+      action: auditAction,
+      targetType: 'user',
+      targetId: user!.id,
+      requestId,
+      metadata: {
+        employeeCode: input.employeeCode,
+        status: input.status,
+        roleIds: uniqueRoleIds,
+      },
+    });
+
+    return user!;
+  }
+
+  async updateUserFromImportInTx(
+    transaction: DatabaseExecutor,
+    principal: AuthenticatedPrincipal,
+    userId: string,
+    expectedVersion: number,
+    input: {
+      employeeCode: string;
+      name: string;
+      email: string;
+      status: 'active' | 'disabled';
+      roleIds: string[];
+    },
+    requestId: string,
+    auditAction = 'data_exchange.employee_updated',
+  ) {
+    if (!isAdministrator(principal)) {
+      throw new ForbiddenError('System administrator access is required to import employees.');
+    }
+
+    const repository = createAdminRepository(transaction);
+    const existing = await repository.findUser(principal.companyId, userId);
+    if (!existing) {
+      throw new NotFoundError('Employee account was not found.');
+    }
+    if (existing.rowVersion !== expectedVersion) {
+      throw new ConflictError('The employee changed before this update. Refresh and try again.');
+    }
+
+    const now = new Date();
+    const uniqueRoleIds = [...new Set(input.roleIds)];
+    const matchingRoles = await repository.findRoles(principal.companyId, uniqueRoleIds);
+    if (matchingRoles.length !== uniqueRoleIds.length) {
+      throw new ConflictError('One or more roles are inactive or do not belong to this company.');
+    }
+
+    const currentAssignments = await repository.listUserRoles(principal.companyId, [userId], now);
+    const currentRoleIds = currentAssignments.map((a) => a.roleId).sort();
+    const nextRoleIds = [...uniqueRoleIds].sort();
+    const rolesChanged =
+      currentRoleIds.length !== nextRoleIds.length ||
+      currentRoleIds.some((id, idx) => id !== nextRoleIds[idx]);
+
+    if (existing.status === 'active' && input.status === 'disabled') {
+      if (userId === principal.userId) {
+        throw new ConflictError('You cannot disable your own signed-in administrator account.');
+      }
+
+      const workload = await adminOpsService.inspectExtendedWorkload(
+        principal.companyId,
+        userId,
+        transaction,
+      );
+      const totalActiveItems =
+        workload.leads.length +
+        workload.reminders.length +
+        workload.designHeadJobs.length +
+        workload.designEngineerJobs.length +
+        workload.boqReviews.length +
+        workload.amcContractsManaged.length +
+        workload.amcContractsDefaultTech.length +
+        workload.amcVisits.length +
+        workload.amcTickets.length;
+      if (totalActiveItems > 0) {
+        throw new ConflictError(
+          `Employee '${existing.name}' has ${totalActiveItems} active workload item(s) across CRM, Engineering, or AMC and must be handed over before disabling.`,
+        );
+      }
+    }
+
+    const hadAdminPermission =
+      existing.status === 'active' &&
+      (await repository.userHasPermission(principal.companyId, userId, 'system.access.all', now));
+    if (hadAdminPermission) {
+      const keepsAdminPermission =
+        input.status === 'active' &&
+        (await repository.rolesHavePermission(
+          principal.companyId,
+          uniqueRoleIds,
+          'system.access.all',
+        ));
+      if (!keepsAdminPermission) {
+        const activeAdmins = await repository.countActiveUsersWithPermission(
+          principal.companyId,
+          'system.access.all',
+          now,
+        );
+        if (activeAdmins <= 1) {
+          throw new ConflictError('At least one active company administrator must remain.');
+        }
+      }
+    }
+
+    const emailNormalized = input.email.trim().toLowerCase();
+    const nextDisabledAt =
+      input.status === 'disabled' ? (existing.disabledAt ?? now) : null;
+    const nextDisabledReason =
+      input.status === 'disabled'
+        ? (existing.disabledReason ?? 'Disabled via employee data exchange import.')
+        : null;
+
+    const updated = await repository.updateUserFromImport({
+      companyId: principal.companyId,
+      userId,
+      expectedVersion,
+      employeeCode: input.employeeCode,
+      name: input.name,
+      email: emailNormalized,
+      emailNormalized,
+      status: input.status,
+      disabledAt: nextDisabledAt,
+      disabledReason: nextDisabledReason,
+      now,
+    });
+    if (!updated) {
+      throw new ConflictError('The employee changed before this update. Refresh and try again.');
+    }
+
+    if (rolesChanged) {
+      await repository.replaceCompanyRoles(principal.companyId, userId, uniqueRoleIds, now);
+    }
+
+    const authRepository = createAuthRepository(transaction);
+    const shouldRevokeSessions =
+      input.status === 'disabled' ||
+      rolesChanged ||
+      existing.emailNormalized !== emailNormalized;
+    if (shouldRevokeSessions) {
+      const revokeReason =
+        input.status === 'disabled'
+          ? 'account_disabled'
+          : rolesChanged
+            ? 'role_assignments_changed'
+            : 'employee_updated';
+      await authRepository.revokeUserSessions(userId, now, revokeReason);
+    }
+
+    await authRepository.appendAuditEvent({
+      companyId: principal.companyId,
+      actorUserId: principal.userId,
+      action: auditAction,
+      targetType: 'user',
+      targetId: userId,
+      requestId,
+      metadata: {
+        employeeCode: input.employeeCode,
+        status: input.status,
+        rolesChanged,
+        roleIds: uniqueRoleIds,
+      },
+    });
+
+    return updated;
   }
 }
 

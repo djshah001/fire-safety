@@ -1,5 +1,5 @@
 import { administratorScope } from '../../core/security/administrator.js';
-import { and, asc, count, desc, eq, exists, ilike, inArray, max, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, exists, gt, ilike, inArray, isNull, lte, max, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
@@ -33,11 +33,27 @@ import {
   quotationRevisions,
   quotations,
   rolePermissions,
+  roles,
   scopedGrants,
   userRoleAssignments,
   users,
 } from '../../infrastructure/database/schema/index.js';
-import { lte } from 'drizzle-orm';
+
+/** Single source of truth for quotation record scope (queue, detail, approvals inbox). */
+export function quotationAccessFilter(executor: DatabaseExecutor, access: { companyId: string; userId: string }) {
+  return or(
+    administratorScope(access.companyId, access.userId),
+    exists(executor.select({ value: sql`1` }).from(boqRevisions).where(and(eq(boqRevisions.designJobId, designJobs.id), eq(boqRevisions.companyId, access.companyId), or(eq(boqRevisions.costingUserId, access.userId), eq(boqRevisions.purchaseHeadUserId, access.userId))))),
+    eq(designJobs.designerUserId, access.userId),
+    eq(designJobs.designHeadUserId, access.userId),
+    exists(executor.select({ value: sql`1` }).from(leadMembers).where(and(
+      eq(leadMembers.leadId, designJobs.leadId), eq(leadMembers.companyId, access.companyId), eq(leadMembers.userId, access.userId),
+    ))),
+    exists(executor.select({ value: sql`1` }).from(opportunityMembers).where(and(
+      eq(opportunityMembers.opportunityId, designJobs.opportunityId), eq(opportunityMembers.companyId, access.companyId), eq(opportunityMembers.userId, access.userId),
+    ))),
+  );
+}
 
 export function createQuotationRepository(executor: DatabaseExecutor) {
   return {
@@ -47,18 +63,7 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
         revisionNumber: max(quotationRevisions.revisionNumber).as('latest_revision_number'),
       }).from(quotationRevisions).groupBy(quotationRevisions.quotationId).as('latest_quotation_numbers');
       const latest = alias(quotationRevisions, 'latest_quotation_revision');
-      const accessFilter = or(
-        administratorScope(access.companyId, access.userId),
-        exists(executor.select({ value: sql`1` }).from(boqRevisions).where(and(eq(boqRevisions.designJobId, designJobs.id), eq(boqRevisions.companyId, access.companyId), or(eq(boqRevisions.costingUserId, access.userId), eq(boqRevisions.purchaseHeadUserId, access.userId))))),
-        eq(designJobs.designerUserId, access.userId),
-        eq(designJobs.designHeadUserId, access.userId),
-        exists(executor.select({ value: sql`1` }).from(leadMembers).where(and(
-          eq(leadMembers.leadId, designJobs.leadId), eq(leadMembers.companyId, access.companyId), eq(leadMembers.userId, access.userId),
-        ))),
-        exists(executor.select({ value: sql`1` }).from(opportunityMembers).where(and(
-          eq(opportunityMembers.opportunityId, designJobs.opportunityId), eq(opportunityMembers.companyId, access.companyId), eq(opportunityMembers.userId, access.userId),
-        ))),
-      );
+      const accessFilter = quotationAccessFilter(executor, access);
       const filters = [eq(designJobs.companyId, access.companyId), accessFilter!];
       if (input.status) filters.push(eq(latest.status, input.status));
       if (input.commercialState) filters.push(eq(opportunities.commercialState, input.commercialState));
@@ -338,34 +343,57 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
       return Boolean(row);
     },
 
-    async listPermittedApproverUserIds(companyId: string) {
+    async listPermittedApproverUserIds(companyId: string, now: Date = new Date()) {
       const [roleUsers, directUsers] = await Promise.all([
         executor.select({
           userId: users.id,
           permissionCode: rolePermissions.permissionCode,
+          branchId: userRoleAssignments.branchId,
         }).from(users)
-          .innerJoin(userRoleAssignments, and(eq(userRoleAssignments.userId, users.id), eq(userRoleAssignments.companyId, companyId)))
+          .innerJoin(userRoleAssignments, and(
+            eq(userRoleAssignments.userId, users.id),
+            eq(userRoleAssignments.companyId, companyId),
+          ))
+          .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
           .innerJoin(rolePermissions, eq(rolePermissions.roleId, userRoleAssignments.roleId))
           .where(and(
             eq(users.companyId, companyId),
             eq(users.status, 'active'),
+            isNull(users.disabledAt),
+            eq(roles.companyId, companyId),
+            eq(roles.isActive, true),
+            or(isNull(userRoleAssignments.validFrom), lte(userRoleAssignments.validFrom, now)),
+            or(isNull(userRoleAssignments.validUntil), gt(userRoleAssignments.validUntil, now)),
             inArray(rolePermissions.permissionCode, ['engineering.quotation.approve', 'system.access.all']),
           )),
         executor.select({
           userId: users.id,
           permissionCode: scopedGrants.permissionCode,
+          scopeKind: scopedGrants.scopeKind,
         }).from(users)
-          .innerJoin(scopedGrants, and(eq(scopedGrants.userId, users.id), eq(scopedGrants.companyId, companyId)))
+          .innerJoin(scopedGrants, and(
+            eq(scopedGrants.userId, users.id),
+            eq(scopedGrants.companyId, companyId),
+          ))
           .where(and(
             eq(users.companyId, companyId),
             eq(users.status, 'active'),
+            isNull(users.disabledAt),
+            or(isNull(scopedGrants.validFrom), lte(scopedGrants.validFrom, now)),
+            or(isNull(scopedGrants.validUntil), gt(scopedGrants.validUntil, now)),
             inArray(scopedGrants.permissionCode, ['engineering.quotation.approve', 'system.access.all']),
           )),
       ]);
       const combined = new Map<string, boolean>();
-      for (const row of [...roleUsers, ...directUsers]) {
+      for (const row of roleUsers) {
+        if (row.permissionCode === 'system.access.all' && row.branchId !== null) continue;
         const prev = combined.get(row.userId) ?? false;
-        combined.set(row.userId, prev || row.permissionCode === 'system.access.all');
+        combined.set(row.userId, prev || (row.permissionCode === 'system.access.all' && row.branchId === null));
+      }
+      for (const row of directUsers) {
+        if (row.permissionCode === 'system.access.all' && row.scopeKind !== 'company') continue;
+        const prev = combined.get(row.userId) ?? false;
+        combined.set(row.userId, prev || (row.permissionCode === 'system.access.all' && row.scopeKind === 'company'));
       }
       return [...combined.entries()].map(([userId, isSystemAdmin]) => ({ userId, isSystemAdmin }));
     },

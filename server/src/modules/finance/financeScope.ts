@@ -1,5 +1,7 @@
+import { sql } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { AppError, ForbiddenError } from '../../core/errors/appError.js';
-import { isAdministrator } from '../../core/security/administrator.js';
+import { administratorScope, isAdministrator } from '../../core/security/administrator.js';
 import { hasCompanyPermission, hasPermission } from '../auth/auth.middleware.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import type { FinanceRepository, TxOrDb } from './finance.repository.js';
@@ -61,6 +63,24 @@ export async function resolveAllowedProjectIds(
 ): Promise<string[] | null> {
   if (hasCompanyFinanceVisibility(principal)) return null;
   return repo.listMemberProjectIds(principal.companyId, principal.userId, executor);
+}
+
+export function financeProjectScopeCondition(
+  companyId: string,
+  userId: string,
+  hasCompanyVisibility: boolean,
+  projectIdColumn: AnyPgColumn,
+) {
+  if (hasCompanyVisibility) return sql`true`;
+  return sql`(
+    ${administratorScope(companyId, userId)}
+    or exists (
+      select 1 from project_members pm
+      where pm.company_id = ${companyId}
+        and pm.project_id = ${projectIdColumn}
+        and pm.user_id = ${userId}
+    )
+  )`;
 }
 
 export function assertNonSelfApproval(

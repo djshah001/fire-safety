@@ -6,6 +6,9 @@ export type CompanyProfileKey = (typeof companyProfileKeys)[number];
 export const brandThemeKeys = ['default', 'crimson'] as const;
 export type BrandThemeKey = (typeof brandThemeKeys)[number];
 
+export const weekdayCodes = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+export type WeekdayCode = (typeof weekdayCodes)[number];
+
 export const moduleKeys = [
   'crm',
   'masters',
@@ -51,6 +54,11 @@ export const companyProfileSchema = z
     key: z.enum(companyProfileKeys),
     displayName: z.string().trim().min(1).max(120),
     themeKey: z.enum(brandThemeKeys),
+    workWeekDays: z
+      .array(z.enum(weekdayCodes))
+      .min(1, 'workWeekDays must include at least one working weekday.')
+      .max(7)
+      .refine((days) => new Set(days).size === days.length, 'workWeekDays must not contain duplicate weekdays.'),
     enabledModules: z.object(enabledModulesShape),
     defaults: z.object({
       defaultLegalName: z.string().trim().min(1).max(160),
@@ -65,6 +73,10 @@ export const companyProfileSchema = z
       defaultErpName: z.string().trim().min(1).max(160),
       defaultReportSubtitle: z.string().trim().min(1).max(200),
       defaultBranchName: z.string().trim().min(1).max(120),
+      defaultAdminOverrideDualApprovalThreshold: z
+        .string()
+        .regex(/^\d+(?:\.\d{1,2})?$/, 'defaultAdminOverrideDualApprovalThreshold must be a non-negative decimal.')
+        .default('500000.00'),
     }),
     templates: z.object({
       boqPdf: z.enum(['boq-reference-v6-customer']),

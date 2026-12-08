@@ -4,7 +4,7 @@ import { getRequestId } from '../../core/http/requestContext.js';
 import { sendData } from '../../core/http/response.js';
 import { hasPermission, requireAuthentication, requireCsrf, requirePermission } from '../auth/auth.middleware.js';
 import { getPrincipal } from '../auth/auth.types.js';
-import { createPrivateUpload, removePrivateFile, resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
+import { createPrivateUpload, removePrivateFile, sendPrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import {
   activityInputSchema,
   authorizeDesignInputSchema,
@@ -96,12 +96,13 @@ function siteDto(site: {
 }
 
 function customerSummaryDto(customer: {
-  id: string; displayName: string; legalName: string | null; status: 'active' | 'inactive';
+  id: string; code?: string | null; displayName: string; legalName: string | null; status: 'active' | 'inactive';
   customerType: string; gstin: string | null; pan: string | null;
   rowVersion: number; createdAt?: Date; updatedAt: Date;
 }) {
   return {
     id: customer.id,
+    ...(customer.code !== undefined ? { code: customer.code } : {}),
     displayName: customer.displayName,
     legalName: customer.legalName,
     customerType: customer.customerType,
@@ -261,17 +262,22 @@ function designJobDto(job: {
 
 export function createCrmRouter() {
   const router = Router();
-  const attachmentUpload = createPrivateUpload({
-    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png']),
-    maxFileBytes: 20 * 1024 * 1024,
-    maxFiles: 10,
+  const leadQualifyUpload = createPrivateUpload({
+    policy: 'crmAttachment',
+    preValidate: async (request) => {
+      const { id } = idParamsSchema.parse(request.params);
+      await crmService.assertLeadQualifiable(getPrincipal(request), id);
+    },
+  });
+  const opportunityAttachmentUpload = createPrivateUpload({
+    policy: 'crmAttachment',
+    preValidate: async (request) => {
+      const { opportunityId } = opportunityChildParamsSchema.parse(request.params);
+      await crmService.assertOpportunityAttachmentWriteAccess(getPrincipal(request), opportunityId);
+    },
   });
   const importUpload = createPrivateUpload({
-    allowedMimeTypes: new Set([
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'application/octet-stream',
-    ]),
-    maxFileBytes: 5 * 1024 * 1024,
+    policy: 'crmImport',
   });
   router.use(requireAuthentication);
 
@@ -545,24 +551,14 @@ export function createCrmRouter() {
       );
     },
   );
-  router.get('/leads/:leadId/attachments/:attachmentId/download', requirePermission('crm.lead.read'), async (request, response, next) => {
+  router.get('/leads/:leadId/attachments/:attachmentId/download', requirePermission('crm.lead.read'), async (request, response) => {
     const { leadId, attachmentId } = leadAttachmentParamsSchema.parse(request.params);
     const attachment = await crmService.getAttachment(getPrincipal(request), leadId, attachmentId);
-    const filePath = resolvePrivateFile(attachment.storageName);
-    if (request.query.inline === '1') {
-      response
-        .status(200)
-        .setHeader('Content-Type', attachment.mimeType)
-        .setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(attachment.originalName)}"`)
-        .setHeader('X-Content-Type-Options', 'nosniff')
-        .setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; object-src 'self'; frame-ancestors 'self'; sandbox")
-        .sendFile(filePath, { dotfiles: 'allow' }, (error) => {
-          if (error && !response.headersSent) next(error);
-        });
-      return;
-    }
-    response.download(filePath, attachment.originalName, (error) => {
-      if (error && !response.headersSent) next(error);
+    await sendPrivateFile(request, response, {
+      storageName: attachment.storageName,
+      mimeType: attachment.mimeType,
+      originalName: attachment.originalName,
+      inline: request.query.inline === '1',
     });
   });
   router.post('/leads/:id/stage', requireCsrf, requirePermission('crm.lead.write'), async (request, response) => {
@@ -586,7 +582,7 @@ export function createCrmRouter() {
 
   const maybeUploadOpportunityFiles = (request: Request, response: Response, next: NextFunction) => {
     if (request.is('multipart/form-data')) {
-      attachmentUpload.array('files', 10)(request, response, next);
+      leadQualifyUpload.array('files', 10)(request, response, next);
       return;
     }
     next();
@@ -651,7 +647,7 @@ export function createCrmRouter() {
   router.post(
     '/opportunities/:opportunityId/attachments',
     requireCsrf,
-    attachmentUpload.array('files', 10),
+    opportunityAttachmentUpload.array('files', 10),
     async (request, response) => {
       const files = Array.isArray(request.files) ? request.files : [];
       try {
@@ -666,24 +662,14 @@ export function createCrmRouter() {
       }
     },
   );
-  router.get('/opportunities/:opportunityId/attachments/:attachmentId/download', async (request, response, next) => {
+  router.get('/opportunities/:opportunityId/attachments/:attachmentId/download', async (request, response) => {
     const { opportunityId, attachmentId } = opportunityAttachmentParamsSchema.parse(request.params);
     const attachment = await crmService.getOpportunityAttachment(getPrincipal(request), opportunityId, attachmentId);
-    const filePath = resolvePrivateFile(attachment.storageName);
-    if (request.query.inline === '1') {
-      response
-        .status(200)
-        .setHeader('Content-Type', attachment.mimeType)
-        .setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(attachment.originalName)}"`)
-        .setHeader('X-Content-Type-Options', 'nosniff')
-        .setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; object-src 'self'; frame-ancestors 'self'; sandbox")
-        .sendFile(filePath, { dotfiles: 'allow' }, (error) => {
-          if (error && !response.headersSent) next(error);
-        });
-      return;
-    }
-    response.download(filePath, attachment.originalName, (error) => {
-      if (error && !response.headersSent) next(error);
+    await sendPrivateFile(request, response, {
+      storageName: attachment.storageName,
+      mimeType: attachment.mimeType,
+      originalName: attachment.originalName,
+      inline: request.query.inline === '1',
     });
   });
 

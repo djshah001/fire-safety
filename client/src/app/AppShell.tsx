@@ -5,6 +5,7 @@ import {
   BriefcaseBusiness,
   Building,
   Building2,
+  CalendarDays,
   ChevronRight,
   ClipboardCheck,
   Cog,
@@ -96,6 +97,7 @@ const pageTitles: Record<string, string> = {
   "/admin/employees": "Employees",
   "/admin/roles": "Roles & permissions",
   "/admin/branches": "Branches",
+  "/admin/holidays": "Holidays",
   "/admin/audit-logs": "Audit logs",
   "/admin/jobs": "Background jobs",
   "/admin/company-settings": "Company & PDF settings",
@@ -484,6 +486,14 @@ export function AppShell({ user }: { user: CurrentUser }) {
         user.permissions.includes("system.access.all") ||
         user.permissions.includes("configuration.manage") ||
         user.permissions.includes("identity.users.read"),
+    },
+    {
+      to: "/admin/holidays",
+      label: "Holidays",
+      icon: CalendarDays,
+      visible:
+        user.permissions.includes("system.access.all") ||
+        user.permissions.includes("configuration.manage"),
     },
     {
       to: "/admin/audit-logs",

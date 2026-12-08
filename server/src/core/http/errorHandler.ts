@@ -45,11 +45,22 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, request, respo
   }
 
   if (error instanceof MulterError) {
+    if (error.code === 'LIMIT_FILE_SIZE') {
+      response.locals.logErrorCode = 'UPLOAD_TOO_LARGE';
+      response.status(413).json({
+        error: {
+          code: 'UPLOAD_TOO_LARGE',
+          message: 'The uploaded file exceeds the maximum allowed size.',
+        },
+        requestId,
+      });
+      return;
+    }
     response.locals.logErrorCode = `UPLOAD_${error.code}`;
-    response.status(422).json({
+    response.status(400).json({
       error: {
         code: `UPLOAD_${error.code}`,
-        message: error.code === 'LIMIT_FILE_SIZE' ? 'The uploaded file is too large.' : 'The upload could not be accepted.',
+        message: 'The upload request could not be accepted.',
       },
       requestId,
     });

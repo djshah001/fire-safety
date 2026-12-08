@@ -20,6 +20,7 @@ import {
 } from "../core/security/permissions.js";
 import { hashPassword } from "../core/security/password.js";
 import { closeDatabase, db } from "../infrastructure/database/db.js";
+import { seedDefaultCompanyHolidaysInTx } from "../modules/platform/defaultHolidays.js";
 import {
   branches,
   companies,
@@ -187,6 +188,8 @@ async function bootstrap() {
       legalName: companyName,
       tradeName: companyName,
       documentNumberPrefix: activeCompanyProfile.defaults.defaultDocumentPrefix,
+      adminOverrideDualApprovalThreshold:
+        activeCompanyProfile.defaults.defaultAdminOverrideDualApprovalThreshold,
     });
     await transaction.insert(branches).values({
       companyId: company!.id,
@@ -338,6 +341,10 @@ async function bootstrap() {
       companyId: company!.id,
       userId: admin!.id,
       roleId: adminRole.id,
+    });
+    await seedDefaultCompanyHolidaysInTx(transaction, {
+      companyId: company!.id,
+      actorUserId: admin!.id,
     });
     return { companyId: company!.id, adminEmail: admin!.email };
   });

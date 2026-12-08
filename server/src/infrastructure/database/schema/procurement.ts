@@ -491,6 +491,7 @@ export const purchaseOrderDispatches = pgTable('purchase_order_dispatches', {
   purchaseOrderId: uuid('purchase_order_id').notNull().references(() => purchaseOrders.id, { onDelete: 'restrict' }),
   revisionId: uuid('revision_id').notNull().references(() => purchaseOrderRevisions.id, { onDelete: 'restrict' }),
   channel: purchaseOrderDispatchChannelEnum('channel').notNull(),
+  provider: varchar('provider', { length: 40 }),
   recipientName: varchar('recipient_name', { length: 160 }).notNull(),
   recipientContact: varchar('recipient_contact', { length: 320 }).notNull(),
   status: purchaseOrderDispatchStatusEnum('status').notNull().default('queued'),
@@ -503,6 +504,9 @@ export const purchaseOrderDispatches = pgTable('purchase_order_dispatches', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   index('purchase_order_dispatches_po_idx').on(table.companyId, table.purchaseOrderId, table.createdAt),
+  uniqueIndex('purchase_order_dispatches_provider_msg_uidx')
+    .on(table.provider, table.providerMessageId)
+    .where(sql`${table.provider} is not null and ${table.providerMessageId} is not null`),
   check('purchase_order_dispatches_recipient_required', sql`length(trim(${table.recipientName})) > 0 and length(trim(${table.recipientContact})) > 0`),
 ]);
 

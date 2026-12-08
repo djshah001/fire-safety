@@ -7,6 +7,7 @@ import {
   ilike,
   inArray,
   lte,
+  ne,
   or,
   sql,
 } from "drizzle-orm";
@@ -891,7 +892,7 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         | "specificationValues"
         | "categoryId"
         | "unitId"
-      >,
+      > & { status?: "active" | "inactive" },
       now: Date,
     ) {
       const [row] = await executor
@@ -1068,6 +1069,28 @@ export function createMastersRepository(executor: DatabaseExecutor) {
           })(),
         })),
       );
+    },
+    async findItemRateExact(
+      companyId: string,
+      itemId: string,
+      offeringId: string,
+      currency: string,
+      effectiveFrom: string,
+    ) {
+      const [row] = await executor
+        .select()
+        .from(itemRateVersions)
+        .where(
+          and(
+            eq(itemRateVersions.companyId, companyId),
+            eq(itemRateVersions.itemId, itemId),
+            eq(itemRateVersions.offeringId, offeringId),
+            eq(itemRateVersions.currency, currency),
+            eq(itemRateVersions.effectiveFrom, effectiveFrom),
+          ),
+        )
+        .limit(1);
+      return row;
     },
     async createItemRate(input: typeof itemRateVersions.$inferInsert) {
       const [row] = await executor
@@ -1341,10 +1364,75 @@ export function createMastersRepository(executor: DatabaseExecutor) {
       return row;
     },
 
-    async deleteVendorBankAccounts(vendorId: string) {
+    async findVendorBankAccountById(
+      companyId: string,
+      vendorId: string,
+      bankAccountId: string,
+    ) {
+      const [row] = await executor
+        .select()
+        .from(vendorBankAccounts)
+        .where(
+          and(
+            eq(vendorBankAccounts.companyId, companyId),
+            eq(vendorBankAccounts.vendorId, vendorId),
+            eq(vendorBankAccounts.id, bankAccountId),
+          ),
+        );
+      return row;
+    },
+
+    async verifyVendorBankAccount(
+      companyId: string,
+      vendorId: string,
+      bankAccountId: string,
+      verifiedByUserId: string,
+      makeDefault: boolean,
+      now: Date,
+    ) {
+      if (makeDefault) {
+        await executor
+          .update(vendorBankAccounts)
+          .set({ isDefault: false, updatedAt: now })
+          .where(
+            and(
+              eq(vendorBankAccounts.companyId, companyId),
+              eq(vendorBankAccounts.vendorId, vendorId),
+            ),
+          );
+      }
+
+      const [row] = await executor
+        .update(vendorBankAccounts)
+        .set({
+          verificationStatus: "verified",
+          verifiedByUserId,
+          verifiedAt: now,
+          ...(makeDefault ? { isDefault: true } : {}),
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(vendorBankAccounts.companyId, companyId),
+            eq(vendorBankAccounts.vendorId, vendorId),
+            eq(vendorBankAccounts.id, bankAccountId),
+          ),
+        )
+        .returning();
+      return row;
+    },
+
+    async deleteVendorBankAccounts(vendorId: string, companyId?: string) {
       await executor
         .delete(vendorBankAccounts)
-        .where(eq(vendorBankAccounts.vendorId, vendorId));
+        .where(
+          companyId
+            ? and(
+                eq(vendorBankAccounts.companyId, companyId),
+                eq(vendorBankAccounts.vendorId, vendorId),
+              )
+            : eq(vendorBankAccounts.vendorId, vendorId),
+        );
     },
 
     async createVendorDocument(input: typeof vendorDocuments.$inferInsert) {
@@ -1521,7 +1609,12 @@ export function createMastersRepository(executor: DatabaseExecutor) {
       const [row] = await executor
         .update(vendorOnboardingInvitations)
         .set({ ...values, updatedAt: now })
-        .where(eq(vendorOnboardingInvitations.token, token))
+        .where(
+          and(
+            eq(vendorOnboardingInvitations.token, token),
+            ne(vendorOnboardingInvitations.status, "submitted"),
+          ),
+        )
         .returning();
       return row;
     },

@@ -7,7 +7,6 @@ import { z } from "zod";
 import { toast } from "sonner";
 import {
   Building2,
-  FileUp,
   GitMerge,
   Loader2,
   Plus,
@@ -15,7 +14,6 @@ import {
   Building,
   UserCheck,
   MapPin,
-  CircleDot,
 } from "lucide-react";
 
 import type { CurrentUser } from "@/api/auth";
@@ -34,15 +32,7 @@ import {
 } from "@/components/data-table/ServerDataTable";
 import { StatusBadge } from "@/components/data-table/StatusBadge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -60,9 +50,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { CrmImportDialog } from "@/features/crm/CrmImportDialog";
+import { DataExchangeToolbar } from "@/components/data-exchange/DataExchangeToolbar";
 import { CustomerMergeDialog } from "@/features/crm/CustomerMergeDialog";
-import { cn } from "@/lib/utils";
 
 const schema = z
   .object({
@@ -131,7 +120,6 @@ export function CustomersPage() {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const [showCreate, setShowCreate] = useState(false);
-  const [showImport, setShowImport] = useState(false);
   const [showMerge, setShowMerge] = useState(false);
   const [duplicates, setDuplicates] = useState<DuplicateHint[]>([]);
 
@@ -313,32 +301,31 @@ export function CustomersPage() {
           </p>
         </div>
 
-        {(canManage || canMerge) && (
-          <div className="flex flex-wrap items-center gap-2">
-            {canMerge && (
-              <Button
-                onClick={() => setShowMerge(true)}
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-8 text-xs"
-              >
-                <GitMerge className="size-3.5 mr-1" />
-                Merge Duplicate
-              </Button>
-            )}
-            {canManage && (
-              <>
+        <div className="flex flex-wrap items-center gap-2">
+          <DataExchangeToolbar
+            module="clients"
+            currentFilters={{ status, search, sort, direction }}
+            queryKeysToInvalidate={[
+              ["crm", "customers"],
+              ["platform", "dashboard"],
+              ["amc", "lookups"],
+            ]}
+          />
+          {(canManage || canMerge) && (
+            <>
+              {canMerge && (
                 <Button
-                  onClick={() => setShowImport(true)}
+                  onClick={() => setShowMerge(true)}
                   type="button"
                   variant="outline"
                   size="sm"
                   className="h-8 text-xs"
                 >
-                  <FileUp className="size-3.5 mr-1" />
-                  Import
+                  <GitMerge className="size-3.5 mr-1" />
+                  Merge Duplicate
                 </Button>
+              )}
+              {canManage && (
                 <Button
                   onClick={() => {
                     setDuplicates([]);
@@ -352,10 +339,10 @@ export function CustomersPage() {
                   <Plus className="size-3.5 mr-1" />
                   Add Customer
                 </Button>
-              </>
-            )}
-          </div>
-        )}
+              )}
+            </>
+          )}
+        </div>
       </div>
 
       {/* Toolbar Filters */}
@@ -874,15 +861,6 @@ export function CustomersPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Controlled Excel Import Dialog */}
-      <CrmImportDialog
-        onCommitted={() =>
-          queryClient.invalidateQueries({ queryKey: ["crm", "customers"] })
-        }
-        onOpenChange={setShowImport}
-        open={showImport}
-        type="customers"
-      />
       <CustomerMergeDialog open={showMerge} onOpenChange={setShowMerge} />
     </main>
   );

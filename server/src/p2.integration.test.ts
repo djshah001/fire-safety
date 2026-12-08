@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
 import { hashPassword } from './core/security/password.js';
 import { closeDatabase, pool } from './infrastructure/database/db.js';
+import { cleanupTestAuditEvents } from './test-helpers/cleanupAuditEvents.js';
 import { ensureUploadRoot, removePrivateFile } from './infrastructure/storage/localFileStorage.js';
 import { processOneOutboxJob } from './infrastructure/jobs/outboxWorker.js';
 
@@ -11,6 +12,7 @@ const origin = 'http://localhost:5173';
 const managerEmail = 'p2-manager@example.test';
 const executiveEmail = 'p2-executive@example.test';
 const administratorEmail = 'p2-system-admin@example.test';
+const outsiderEmail = 'p2-crm-outsider@example.test';
 const password = 'P2IntegrationPassword123!';
 
 function csrfFrom(response: request.Response) {
@@ -32,6 +34,8 @@ async function resetP2Fixtures() {
   const files = await pool.query<{ storageName: string }>(`
     select storage_name as "storageName" from lead_attachments
     union all
+    select storage_name as "storageName" from opportunity_attachments
+    union all
     select storage_name as "storageName" from crm_import_batches
     union all
     select storage_name as "storageName" from design_revision_files
@@ -40,7 +44,8 @@ async function resetP2Fixtures() {
   `);
   await Promise.all(files.rows.map((file) => removePrivateFile(file.storageName)));
   await pool.query('delete from crm_import_batches');
-  await pool.query("delete from outbox_jobs where type = 'crm.reminder_due'");
+  await pool.query("delete from notifications");
+  await pool.query("delete from outbox_jobs");
   await pool.query('delete from reminder_occurrences');
   await pool.query('delete from reminder_rules');
   await pool.query('delete from lead_attachments');
@@ -66,6 +71,7 @@ async function resetP2Fixtures() {
   await pool.query('delete from boq_templates');
   await pool.query('delete from design_package_revisions');
   await pool.query('delete from design_jobs');
+  await pool.query('delete from opportunity_attachments');
   await pool.query('delete from opportunity_members');
   await pool.query('delete from opportunities');
   await pool.query('delete from lead_members');
@@ -78,9 +84,9 @@ async function resetP2Fixtures() {
   await pool.query('delete from service_categories');
   await pool.query("delete from document_counters where document_type in ('LEAD', 'QUOTATION')");
   await pool.query('delete from auth_sessions');
-  await pool.query('delete from audit_events');
+  await cleanupTestAuditEvents(pool);
   await pool.query('delete from users where email_normalized = any($1)', [[
-    managerEmail, executiveEmail, administratorEmail,
+    managerEmail, executiveEmail, administratorEmail, outsiderEmail,
   ]]);
 
   const company = await pool.query<{ id: string }>('select id from companies order by created_at limit 1');
@@ -90,6 +96,7 @@ async function resetP2Fixtures() {
     { email: managerEmail, name: 'P2 Sales Manager', code: 'P2-MANAGER', role: 'sales_manager' },
     { email: executiveEmail, name: 'P2 Sales Executive', code: 'P2-EXEC', role: 'sales_executive' },
     { email: administratorEmail, name: 'P2 System Admin', code: 'P2-ADMIN', role: 'system_admin' },
+    { email: outsiderEmail, name: 'P2 Design Outsider', code: 'P2-OUTSIDER', role: 'design_engineer' },
   ]) {
     const inserted = await pool.query<{ id: string }>(`
       insert into users (
@@ -115,6 +122,8 @@ async function cleanP2Fixtures() {
   const files = await pool.query<{ storageName: string }>(`
     select storage_name as "storageName" from lead_attachments
     union all
+    select storage_name as "storageName" from opportunity_attachments
+    union all
     select storage_name as "storageName" from crm_import_batches
     union all
     select storage_name as "storageName" from design_revision_files
@@ -123,7 +132,8 @@ async function cleanP2Fixtures() {
   `);
   await Promise.all(files.rows.map((file) => removePrivateFile(file.storageName)));
   await pool.query('delete from crm_import_batches');
-  await pool.query("delete from outbox_jobs where type = 'crm.reminder_due'");
+  await pool.query("delete from notifications");
+  await pool.query("delete from outbox_jobs");
   await pool.query('delete from reminder_occurrences');
   await pool.query('delete from reminder_rules');
   await pool.query('delete from lead_attachments');
@@ -149,6 +159,7 @@ async function cleanP2Fixtures() {
   await pool.query('delete from boq_templates');
   await pool.query('delete from design_package_revisions');
   await pool.query('delete from design_jobs');
+  await pool.query('delete from opportunity_attachments');
   await pool.query('delete from opportunity_members');
   await pool.query('delete from opportunities');
   await pool.query('delete from lead_members');
@@ -161,9 +172,11 @@ async function cleanP2Fixtures() {
   await pool.query('delete from service_categories');
   await pool.query("delete from document_counters where document_type in ('LEAD', 'QUOTATION')");
   await pool.query('delete from auth_sessions');
-  await pool.query('delete from audit_events');
+  await pool.query('delete from notifications');
+  await pool.query('delete from outbox_jobs');
+  await cleanupTestAuditEvents(pool);
   await pool.query('delete from users where email_normalized = any($1)', [[
-    managerEmail, executiveEmail, administratorEmail,
+    managerEmail, executiveEmail, administratorEmail, outsiderEmail,
   ]]);
 }
 
@@ -185,9 +198,9 @@ async function workbookBuffer(headers: string[], values: string[]) {
 async function formulaWorkbookBuffer() {
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet('Import');
-  sheet.addRow(['display_name', 'contact_name', 'phone']);
-  const row = sheet.addRow(['', 'Formula Contact', '9876509999']);
-  row.getCell(1).value = { formula: 'CONCAT("Formula", " Customer")', result: 'Formula Customer' };
+  sheet.addRow(['inquiry_name', 'contact_name', 'phone', 'source', 'service_category_code', 'purpose_code', 'sector_code']);
+  const row = sheet.addRow(['', 'Formula Contact', '9876509999', 'Excel import', 'FIRE_ALARM', 'NEW_PROJECT', 'INDUSTRIAL']);
+  row.getCell(1).value = { formula: 'CONCAT("Formula", " Lead")', result: 'Formula Lead' };
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }
 
@@ -203,6 +216,7 @@ describe('P2 scoped CRM lifecycle', () => {
     const manager = await login(app, managerEmail);
     const executive = await login(app, executiveEmail);
     const administrator = await login(app, administratorEmail);
+    const outsider = await login(app, outsiderEmail);
 
     const categoryResponse = await manager.agent.post('/api/v1/crm/service-categories')
       .set('Origin', origin).set('X-CSRF-Token', manager.csrf)
@@ -214,7 +228,8 @@ describe('P2 scoped CRM lifecycle', () => {
     const sectorId = (await manager.agent.get('/api/v1/crm/classifications/market-sectors')).body.data.items
       .find((item: { code: string }) => item.code === 'INDUSTRIAL').id as string;
 
-    expect((await administrator.agent.get('/api/v1/crm/service-categories')).status).toBe(403);
+    expect((await administrator.agent.get('/api/v1/crm/service-categories')).status).toBe(200);
+    expect((await outsider.agent.get('/api/v1/crm/service-categories')).status).toBe(403);
 
     const customerResponse = await manager.agent.post('/api/v1/crm/customers')
       .set('Origin', origin).set('X-CSRF-Token', manager.csrf)
@@ -267,6 +282,9 @@ describe('P2 scoped CRM lifecycle', () => {
     const assignees = await manager.agent.get('/api/v1/crm/assignees');
     expect(assignees.body.data.items.some(
       (item: { email: string }) => item.email === administratorEmail,
+    )).toBe(true);
+    expect(assignees.body.data.items.some(
+      (item: { email: string }) => item.email === outsiderEmail,
     )).toBe(false);
     const executiveId = assignees.body.data.items.find(
       (item: { email: string }) => item.email === executiveEmail,
@@ -421,16 +439,12 @@ describe('P2 scoped CRM lifecycle', () => {
     expect(bulkReminders.status, JSON.stringify(bulkReminders.body)).toBe(201);
     expect(bulkReminders.body.data.created).toBe(2);
 
-    const attachment = await manager.agent.post(`/api/v1/crm/leads/${managerLeadId}/attachments`)
+    const rawLeadAttachment = await manager.agent.post(`/api/v1/crm/leads/${managerLeadId}/attachments`)
       .set('Origin', origin).set('X-CSRF-Token', manager.csrf)
       .set('X-Request-Id', 'p2-attachment')
       .attach('file', Buffer.from('%PDF-1.4 scoped test'), { filename: 'survey-note.pdf', contentType: 'application/pdf' });
-    expect(attachment.status, JSON.stringify(attachment.body)).toBe(201);
-    expect(attachment.body.data.attachment).not.toHaveProperty('storageName');
-    expect(attachment.body.data.attachment.checksumSha256).toMatch(/^[a-f0-9]{64}$/);
-    const attachmentId = attachment.body.data.attachment.id as string;
-    expect((await manager.agent.get(`/api/v1/crm/leads/${managerLeadId}/attachments/${attachmentId}/download`)).status).toBe(200);
-    expect((await executive.agent.get(`/api/v1/crm/leads/${managerLeadId}/attachments/${attachmentId}/download`)).status).toBe(404);
+    expect(rawLeadAttachment.status, JSON.stringify(rawLeadAttachment.body)).toBe(409);
+    expect(rawLeadAttachment.body.error.code).toBe('LEAD_ATTACHMENTS_DISABLED');
 
     const unauthorizedAssignment = await executive.agent.post('/api/v1/crm/leads')
       .set('Origin', origin).set('X-CSRF-Token', executive.csrf)
@@ -467,47 +481,44 @@ describe('P2 scoped CRM lifecycle', () => {
     expect((await manager.agent.get('/api/v1/crm/opportunities')).body.data.total).toBe(1);
     expect((await executive.agent.get('/api/v1/crm/opportunities')).body.data.total).toBe(0);
 
-    expect((await manager.agent.get('/api/v1/crm/imports/customers/template')).status).toBe(200);
-    expect((await manager.agent.get('/api/v1/crm/imports/open_leads/template')).status).toBe(200);
-    expect((await administrator.agent.get('/api/v1/crm/imports/customers/template')).status).toBe(403);
+    const opportunityId = qualification.body.data.opportunity.id as string;
+    const attachment = await manager.agent.post(`/api/v1/crm/opportunities/${opportunityId}/attachments`)
+      .set('Origin', origin).set('X-CSRF-Token', manager.csrf)
+      .set('X-Request-Id', 'p2-opp-attachment')
+      .attach('files', Buffer.from('%PDF-1.4 scoped test'), { filename: 'survey-note.pdf', contentType: 'application/pdf' });
+    expect(attachment.status, JSON.stringify(attachment.body)).toBe(201);
+    expect(attachment.body.data.items[0]).not.toHaveProperty('storageName');
+    expect(attachment.body.data.items[0].checksumSha256).toMatch(/^[a-f0-9]{64}$/);
+    const attachmentId = attachment.body.data.items[0].id as string;
+    expect((await manager.agent.get(`/api/v1/crm/opportunities/${opportunityId}/attachments/${attachmentId}/download`)).status).toBe(200);
+    expect((await executive.agent.get(`/api/v1/crm/opportunities/${opportunityId}/attachments/${attachmentId}/download`)).status).toBe(403);
 
-    const formulaImport = await manager.agent.post('/api/v1/crm/imports/customers/stage')
+    const retiredCustomerTpl = await manager.agent.get('/api/v1/crm/imports/customers/template');
+    expect(retiredCustomerTpl.status).toBe(410);
+    expect(retiredCustomerTpl.body.error.code).toBe('LEGACY_IMPORT_RETIRED');
+    expect((await administrator.agent.get('/api/v1/crm/imports/customers/template')).status).toBe(410);
+    expect((await manager.agent.post('/api/v1/crm/imports/customers/stage')
       .set('Origin', origin).set('X-CSRF-Token', manager.csrf)
       .attach('file', await formulaWorkbookBuffer(), {
-        filename: 'formula-customers.xlsx',
+        filename: 'retired-customers.xlsx',
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      })).status).toBe(410);
+
+    expect((await manager.agent.get('/api/v1/crm/imports/open_leads/template')).status).toBe(200);
+    expect((await outsider.agent.get('/api/v1/crm/imports/open_leads/template')).status).toBe(403);
+
+    const formulaImport = await manager.agent.post('/api/v1/crm/imports/open_leads/stage')
+      .set('Origin', origin).set('X-CSRF-Token', manager.csrf)
+      .attach('file', await formulaWorkbookBuffer(), {
+        filename: 'formula-leads.xlsx',
         contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
     expect(formulaImport.status).toBe(422);
     expect(formulaImport.body.error.message).toContain('Formula values are not allowed');
 
-    const customerWorkbook = await workbookBuffer(
-      ['display_name', 'legal_name', 'contact_name', 'phone', 'email', 'site_name', 'site_address', 'city'],
-      ['Imported Customer', 'Imported Customer Private Limited', 'Isha Patel', '9876501234', '', 'Imported Site', 'Station Road', 'Surat'],
-    );
-    const stagedCustomers = await manager.agent.post('/api/v1/crm/imports/customers/stage')
-      .set('Origin', origin).set('X-CSRF-Token', manager.csrf)
-      .set('X-Request-Id', 'p2-customer-import-stage')
-      .attach('file', customerWorkbook, {
-        filename: 'customers.xlsx',
-        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      });
-    expect(stagedCustomers.status, JSON.stringify(stagedCustomers.body)).toBe(201);
-    expect(stagedCustomers.body.data.batch).toMatchObject({ totalRows: 1, validRows: 1, invalidRows: 0, status: 'staged' });
-    expect(stagedCustomers.body.data.batch).not.toHaveProperty('storageName');
-    const committedCustomers = await manager.agent.post(`/api/v1/crm/imports/${stagedCustomers.body.data.batch.id}/commit`)
-      .set('Origin', origin).set('X-CSRF-Token', manager.csrf)
-      .set('X-Request-Id', 'p2-customer-import-commit')
-      .send({ expectedVersion: stagedCustomers.body.data.batch.rowVersion });
-    expect(committedCustomers.status, JSON.stringify(committedCustomers.body)).toBe(200);
-    expect(committedCustomers.body.data.batch).toMatchObject({ status: 'completed' });
-    expect(committedCustomers.body.data.batch.rows[0]).toMatchObject({ status: 'created' });
-    expect((await manager.agent.post(`/api/v1/crm/imports/${stagedCustomers.body.data.batch.id}/commit`)
-      .set('Origin', origin).set('X-CSRF-Token', manager.csrf)
-      .send({ expectedVersion: stagedCustomers.body.data.batch.rowVersion })).status).toBe(409);
-
     const leadWorkbook = await workbookBuffer(
       ['inquiry_name', 'company_name', 'contact_name', 'phone', 'email', 'address', 'source', 'service_category_code', 'purpose_code', 'sector_code', 'owner_email'],
-      ['Imported open lead', 'Imported Customer', 'Isha Patel', '9876501234', '', 'Station Road, Surat', 'Excel import', 'FIRE_ALARM', 'NEW_PROJECT', 'INDUSTRIAL', managerEmail],
+      ['Imported open lead', 'Acme Safety Works', 'Asha Mehta', '+91 98765 43210', 'asha@acme.example', 'Station Road, Surat', 'Excel import', 'FIRE_ALARM', 'NEW_PROJECT', 'INDUSTRIAL', managerEmail],
     );
     const stagedLeads = await manager.agent.post('/api/v1/crm/imports/open_leads/stage')
       .set('Origin', origin).set('X-CSRF-Token', manager.csrf)
@@ -517,14 +528,19 @@ describe('P2 scoped CRM lifecycle', () => {
         contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
     expect(stagedLeads.status, JSON.stringify(stagedLeads.body)).toBe(201);
-    expect(stagedLeads.body.data.batch).toMatchObject({ validRows: 1, invalidRows: 0 });
+    expect(stagedLeads.body.data.batch).toMatchObject({ validRows: 1, invalidRows: 0, status: 'staged' });
+    expect(stagedLeads.body.data.batch).not.toHaveProperty('storageName');
     expect(stagedLeads.body.data.batch.rows[0].warnings.length).toBeGreaterThan(0);
     const committedLeads = await manager.agent.post(`/api/v1/crm/imports/${stagedLeads.body.data.batch.id}/commit`)
       .set('Origin', origin).set('X-CSRF-Token', manager.csrf)
       .set('X-Request-Id', 'p2-lead-import-commit')
       .send({ expectedVersion: stagedLeads.body.data.batch.rowVersion });
     expect(committedLeads.status, JSON.stringify(committedLeads.body)).toBe(200);
+    expect(committedLeads.body.data.batch).toMatchObject({ status: 'completed' });
     expect(committedLeads.body.data.batch.rows[0]).toMatchObject({ status: 'created' });
+    expect((await manager.agent.post(`/api/v1/crm/imports/${stagedLeads.body.data.batch.id}/commit`)
+      .set('Origin', origin).set('X-CSRF-Token', manager.csrf)
+      .send({ expectedVersion: stagedLeads.body.data.batch.rowVersion })).status).toBe(409);
 
     const audit = await pool.query<{ action: string }>(`
       select action from audit_events

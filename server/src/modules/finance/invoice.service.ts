@@ -9,6 +9,7 @@ import {
   resolvePrivateFile,
 } from '../../infrastructure/storage/localFileStorage.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
+import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
 import { FinanceRepository } from './finance.repository.js';
 import {
   createCreditNoteSchema,
@@ -578,6 +579,28 @@ export class InvoiceService {
       'approve and issue',
     );
 
+    let countersignId: string | null = null;
+    if (administratorOverride) {
+      const checkResult = await this.repo.withTransaction((checkTx) =>
+        assertAdminDualApprovalInTx(checkTx, {
+          companyId: principal.companyId,
+          initiatorUserId: principal.userId,
+          entityType: 'invoice',
+          entityId: invoiceId,
+          action: 'finance.invoice_issued',
+          amount: inv.grandTotal,
+          currency: inv.currency,
+          payload: {
+            invoiceId,
+            rowVersion: inv.rowVersion,
+            grandTotal: inv.grandTotal,
+          },
+          requestId,
+        }),
+      );
+      countersignId = checkResult.countersignId;
+    }
+
     const pdfBytes = await getPdfTemplates().invoicePdf({
       invoiceNumber: inv.invoiceNumber,
       status: 'issued',
@@ -668,6 +691,7 @@ export class InvoiceService {
               grandTotal: locked.grandTotal,
               pdfChecksumSha256: checksumSha256,
               administratorOverride,
+              countersignId,
             },
           },
           tx,
@@ -811,6 +835,30 @@ export class InvoiceService {
     const invDetail = await this.repo.findInvoiceDetail(principal.companyId, cn.invoiceId);
     if (!invDetail) throw new NotFoundError('Parent invoice not found.');
 
+    let countersignId: string | null = null;
+    if (administratorOverride) {
+      const checkResult = await this.repo.withTransaction((checkTx) =>
+        assertAdminDualApprovalInTx(checkTx, {
+          companyId: principal.companyId,
+          initiatorUserId: principal.userId,
+          entityType: 'credit_note',
+          entityId: creditNoteId,
+          action: 'finance.credit_note_issued',
+          amount: cn.totalAmount,
+          currency: invDetail.invoice.currency,
+          payload: {
+            creditNoteId,
+            invoiceId: cn.invoiceId,
+            rowVersion: cn.rowVersion,
+            totalAmount: cn.totalAmount,
+          },
+          reason: cn.reason,
+          requestId,
+        }),
+      );
+      countersignId = checkResult.countersignId;
+    }
+
     const pdfBytes = await getPdfTemplates().creditNotePdf({
       creditNoteNumber: cn.creditNoteNumber,
       status: 'issued',
@@ -900,6 +948,7 @@ export class InvoiceService {
               invoiceId: lockedInv.id,
               totalAmount: lockedCn.totalAmount,
               administratorOverride,
+              countersignId,
             },
           },
           tx,

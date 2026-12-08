@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { Router } from 'express';
 import { AppError } from '../../core/errors/appError.js';
 import { getRequestId } from '../../core/http/requestContext.js';
@@ -5,7 +6,7 @@ import { sendData } from '../../core/http/response.js';
 import {
   createPrivateUpload,
   removePrivateFile,
-  resolvePrivateFile,
+  sendPrivateFile,
 } from '../../infrastructure/storage/localFileStorage.js';
 import {
   hasCompanyPermission,
@@ -19,18 +20,26 @@ import {
   branchListQuerySchema,
   branchParamsSchema,
   createBranchInputSchema,
+  createHolidayInputSchema,
   deactivateUserInputSchema,
+  holidayListQuerySchema,
+  holidayParamsSchema,
   outboxJobParamsSchema,
   outboxJobsQuerySchema,
+  overrideReportQuerySchema,
+  seedDefaultHolidaysInputSchema,
   updateBranchInputSchema,
   updateCompanySettingsInputSchema,
+  updateHolidayInputSchema,
 } from './adminOps.schemas.js';
+import {
+  buildOverrideReportCsv,
+  buildOverrideReportXlsx,
+} from '../platform/overrideReport.js';
 import { adminOpsService } from './adminOps.service.js';
 
 const logoUpload = createPrivateUpload({
-  allowedMimeTypes: new Set(['image/png', 'image/jpeg']),
-  maxFileBytes: 256 * 1_024,
-  maxFiles: 1,
+  policy: 'companyLogo',
 });
 
 export function registerAdminOpsRoutes(router: Router) {
@@ -132,6 +141,38 @@ export function registerAdminOpsRoutes(router: Router) {
     sendData(request, response, data);
   });
 
+  router.get('/audit-logs/override-report', async (request, response) => {
+    const principal = getPrincipal(request);
+    const query = overrideReportQuerySchema.parse(request.query);
+    const report = await adminOpsService.getMonthlyOverrideReport(principal, {
+      month: query.month,
+    });
+    if (query.format === 'csv') {
+      const csv = buildOverrideReportCsv(report);
+      response.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      response.setHeader(
+        'Content-Disposition',
+        `attachment; filename="admin-override-report-${report.month}.csv"`,
+      );
+      response.status(200).send(csv);
+      return;
+    }
+    if (query.format === 'xlsx') {
+      const buffer = await buildOverrideReportXlsx(report);
+      response.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      response.setHeader(
+        'Content-Disposition',
+        `attachment; filename="admin-override-report-${report.month}.xlsx"`,
+      );
+      response.status(200).send(buffer);
+      return;
+    }
+    sendData(request, response, { report });
+  });
+
   // Background Worker Outbox Jobs
   router.get(
     '/jobs',
@@ -211,7 +252,7 @@ export function registerAdminOpsRoutes(router: Router) {
     },
   );
 
-  router.get('/company-settings/logo', async (request, response, next) => {
+  router.get('/company-settings/logo', async (request, response) => {
     const settings = await adminOpsService.getCompanyCommercialSettings(
       getPrincipal(request).companyId,
     );
@@ -219,12 +260,71 @@ export function registerAdminOpsRoutes(router: Router) {
       response.status(404).end();
       return;
     }
-    response.sendFile(
-      resolvePrivateFile(settings.logoStorageName),
-      { dotfiles: 'allow' },
-      (err) => {
-        if (err && !response.headersSent) next(err);
-      },
-    );
+    const ext = path.extname(settings.logoStorageName).toLowerCase();
+    const mimeType = ext === '.png' ? 'image/png' : 'image/jpeg';
+    await sendPrivateFile(request, response, {
+      storageName: settings.logoStorageName,
+      mimeType,
+      originalName: `company-logo${ext || '.png'}`,
+      inline: true,
+    });
   });
+
+  // Company Holiday Calendar CRUD
+  router.get(
+    '/holidays',
+    requirePermission('configuration.manage'),
+    async (request, response) => {
+      const query = holidayListQuerySchema.parse(request.query);
+      const data = await adminOpsService.listHolidays(getPrincipal(request).companyId, query);
+      sendData(request, response, data);
+    },
+  );
+
+  router.post(
+    '/holidays',
+    requireCsrf,
+    requirePermission('configuration.manage'),
+    async (request, response) => {
+      const input = createHolidayInputSchema.parse(request.body);
+      const holiday = await adminOpsService.createHoliday(
+        getPrincipal(request),
+        input,
+        getRequestId(request),
+      );
+      sendData(request, response, { holiday }, 201);
+    },
+  );
+
+  router.post(
+    '/holidays/seed-defaults',
+    requireCsrf,
+    requirePermission('configuration.manage'),
+    async (request, response) => {
+      const input = seedDefaultHolidaysInputSchema.parse(request.body);
+      const result = await adminOpsService.seedDefaultHolidays(
+        getPrincipal(request),
+        input.year,
+        getRequestId(request),
+      );
+      sendData(request, response, result);
+    },
+  );
+
+  router.patch(
+    '/holidays/:id',
+    requireCsrf,
+    requirePermission('configuration.manage'),
+    async (request, response) => {
+      const { id } = holidayParamsSchema.parse(request.params);
+      const input = updateHolidayInputSchema.parse(request.body);
+      const holiday = await adminOpsService.updateHoliday(
+        getPrincipal(request),
+        id,
+        input,
+        getRequestId(request),
+      );
+      sendData(request, response, { holiday });
+    },
+  );
 }

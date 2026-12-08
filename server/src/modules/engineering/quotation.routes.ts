@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { getRequestId } from '../../core/http/requestContext.js';
 import { sendData } from '../../core/http/response.js';
-import { resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
+import { sendPrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import { requireAuthentication, requireCsrf, requirePermission } from '../auth/auth.middleware.js';
 import { getPrincipal } from '../auth/auth.types.js';
 import { designJobParamsSchema } from './engineering.schemas.js';
@@ -75,7 +75,7 @@ export function createQuotationRouter() {
   router.patch('/quotations/:revisionId/bulk-markup', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {
     const principal = getPrincipal(request);
     const { revisionId } = quotationParamsSchema.pick({ revisionId: true }).parse(request.params);
-    const jobId = await quotationService.resolveJobIdForRevision(principal, revisionId);
+    const jobId = await quotationService.resolveJobIdForRevision(principal, revisionId, 'engineering.quotation.write');
     const result = await quotationService.bulkMarkup(principal, jobId, revisionId, quotationBulkMarkupSchema.parse(request.body), getRequestId(request));
     sendData(request, response, result);
   });
@@ -129,15 +129,36 @@ export function createQuotationRouter() {
     response.send(result.buffer);
   });
 
-  router.get('/design-jobs/:jobId/quotations/:revisionId/documents/:documentId', requirePermission('engineering.quotation.read'), async (request, response, next) => {
+  router.get('/design-jobs/:jobId/quotations/:revisionId/documents/:documentId', requirePermission('engineering.quotation.read'), async (request, response) => {
     const { jobId, revisionId, documentId } = quotationDocumentParamsSchema.parse(request.params);
     const document = await quotationService.getDocument(getPrincipal(request), jobId, revisionId, documentId);
-    response.setHeader('Content-Type', 'application/pdf');
-    response.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(document.originalName)}"`);
-    response.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'self'; sandbox");
-    // The configured private upload root may be inside a dot-directory. The
-    // service has already authorized this exact generated storage name.
-    response.sendFile(resolvePrivateFile(document.storageName), { dotfiles: 'allow' }, (error) => { if (error && !response.headersSent) next(error); });
+    await sendPrivateFile(request, response, {
+      storageName: document.storageName,
+      mimeType: 'application/pdf',
+      originalName: document.originalName,
+      inline: true,
+    });
+  });
+
+  return router;
+}
+
+/** Root `/api/v1/quotations/:revisionId*` aliases owned by the quotation router (mounted under requireEnabledModule('engineering')). */
+export function createQuotationAliasRouter() {
+  const router = Router();
+  router.use(requireAuthentication);
+
+  router.get('/:revisionId', requirePermission('engineering.quotation.read'), async (request, response) => {
+    const { revisionId } = quotationParamsSchema.pick({ revisionId: true }).parse(request.params);
+    sendData(request, response, await quotationService.getRevisionDetail(getPrincipal(request), revisionId));
+  });
+
+  router.patch('/:revisionId/bulk-markup', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {
+    const principal = getPrincipal(request);
+    const { revisionId } = quotationParamsSchema.pick({ revisionId: true }).parse(request.params);
+    const jobId = await quotationService.resolveJobIdForRevision(principal, revisionId, 'engineering.quotation.write');
+    const result = await quotationService.bulkMarkup(principal, jobId, revisionId, quotationBulkMarkupSchema.parse(request.body), getRequestId(request));
+    sendData(request, response, result);
   });
 
   return router;

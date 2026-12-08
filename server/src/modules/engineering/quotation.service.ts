@@ -16,6 +16,7 @@ import { createNotificationRepository } from '../notifications/notification.repo
 import { createProjectRepository } from '../projects/project.repository.js';
 import { calculateQuotedLine } from './boq.calculation.js';
 import { createEngineeringRepository } from './engineering.repository.js';
+import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
 import { renderQuotationExcel } from './quotation.excel.js';
 import { quotationDefaults } from './quotation.defaults.js';
 import type { PdfQuotation } from './quotation.template.js';
@@ -363,6 +364,7 @@ function revisionDto(revision: RevisionRow, options: {
   offeringOptions: UnifiedOfferingOption[];
   nextStepReadiness: QuotationNextStepReadiness;
   canViewPaymentPlan: boolean;
+  canViewCosts: boolean;
   isContributor: boolean;
 }) {
   const base = {
@@ -388,20 +390,25 @@ function revisionDto(revision: RevisionRow, options: {
         id: option.id, costOptionId: option.costOptionId ?? option.id, rateVersionId: option.rateVersionId,
         brandId: option.brandId, brandName: option.brandName, manufacturerModel: option.manufacturerModel,
         manufacturerSku: option.manufacturerSku, isPreferred: option.isPreferred,
-        supplyRate: option.supplyRate, labourRate: option.labourRate, miscellaneousRate: option.miscellaneousRate,
-        markupPercent: option.markupPercent ?? line.markupPercent,
-        markupAmount: option.markupAmount ?? line.markupAmount,
+        ...(options.canViewCosts ? {
+          supplyRate: option.supplyRate, labourRate: option.labourRate, miscellaneousRate: option.miscellaneousRate,
+          markupPercent: option.markupPercent ?? line.markupPercent,
+          markupAmount: option.markupAmount ?? line.markupAmount,
+        } : {}),
         quotedUnitRate: option.quotedUnitRate ?? line.quotedUnitRate,
         lineTotal: option.lineTotal ?? line.lineTotal,
       })),
       defaultRateVersionId: line.defaultRateVersionId ?? null,
-      defaultSupplyRate: line.defaultSupplyRate ?? line.supplyRate,
-      defaultLabourRate: line.defaultLabourRate ?? line.labourRate,
-      defaultMiscRate: line.defaultMiscRate ?? line.miscellaneousRate,
+      ...(options.canViewCosts ? {
+        defaultSupplyRate: line.defaultSupplyRate ?? line.supplyRate,
+        defaultLabourRate: line.defaultLabourRate ?? line.labourRate,
+        defaultMiscRate: line.defaultMiscRate ?? line.miscellaneousRate,
+        supplyRate: line.supplyRate, labourRate: line.labourRate, miscellaneousRate: line.miscellaneousRate,
+        markupPercent: line.markupPercent, markupAmount: line.markupAmount,
+      } : {}),
       isRateOverridden: line.isRateOverridden ?? false,
       unitSymbol: line.unitSymbolSnapshot, quantity: line.quantity, unitRate: line.unitRate,
-      supplyRate: line.supplyRate, labourRate: line.labourRate, miscellaneousRate: line.miscellaneousRate,
-      markupPercent: line.markupPercent, markupAmount: line.markupAmount, quotedUnitRate: line.quotedUnitRate,
+      quotedUnitRate: line.quotedUnitRate,
       discountAmount: line.discountAmount, lineSubtotal: line.lineSubtotal, lineTotal: line.lineTotal,
       notes: line.notes, rowVersion: line.rowVersion,
     })),
@@ -415,6 +422,18 @@ function revisionDto(revision: RevisionRow, options: {
   return options.canViewPaymentPlan
     ? { ...base, paymentPlan: revision.cashPercentage === null ? null : { cashPercentage: revision.cashPercentage, nonCashPercentage: revision.nonCashPercentage! } }
     : base;
+}
+
+function redactRevisionHeader<T extends RevisionRow>(revision: T, canViewPaymentPlan: boolean) {
+  const { cashPercentage, nonCashPercentage, ...safe } = revision;
+  return canViewPaymentPlan
+    ? {
+        ...safe,
+        cashPercentage,
+        nonCashPercentage,
+        paymentPlan: cashPercentage === null ? null : { cashPercentage, nonCashPercentage: nonCashPercentage! },
+      }
+    : safe;
 }
 
 export class QuotationService {
@@ -480,6 +499,7 @@ export class QuotationService {
     const repository = createQuotationRepository(this.database);
     const quotation = await repository.findQuotation(principal.companyId, jobId);
     const canViewPaymentPlan = hasPermission(principal, 'engineering.payment_plan.read');
+    const canViewCosts = hasPermission(principal, 'engineering.estimate.read') || hasPermission(principal, 'engineering.quotation.write');
     const [context, revisions, eligibleBoqs, hasApprovedCad] = await Promise.all([
       repository.findContext(principal.companyId, jobId),
       quotation ? repository.listRevisions(principal.companyId, quotation.id) : Promise.resolve([]),
@@ -530,6 +550,7 @@ export class QuotationService {
           document,
           decision,
           canViewPaymentPlan,
+          canViewCosts,
           isContributor,
         });
       })),
@@ -547,10 +568,15 @@ export class QuotationService {
     };
   }
 
-  async resolveJobIdForRevision(principal: AuthenticatedPrincipal, revisionId: string) {
-    this.assertPermission(principal, 'engineering.quotation.read');
+  async resolveJobIdForRevision(
+    principal: AuthenticatedPrincipal,
+    revisionId: string,
+    permission = 'engineering.quotation.read',
+  ) {
+    this.assertPermission(principal, permission);
     const found = await createQuotationRepository(this.database).findRevisionById(principal.companyId, revisionId);
     if (!found) throw new NotFoundError('Quotation revision not found.');
+    await this.job(principal, found.quotation.designJobId, permission);
     return found.quotation.designJobId;
   }
 
@@ -562,6 +588,7 @@ export class QuotationService {
     const jobId = found.quotation.designJobId;
     await this.job(principal, jobId);
     const canViewPaymentPlan = hasPermission(principal, 'engineering.payment_plan.read');
+    const canViewCosts = hasPermission(principal, 'engineering.estimate.read') || hasPermission(principal, 'engineering.quotation.write');
     const [context, lines, hasApprovedCad, review, document, decision, isContributor, hasEligibleReviewer] = await Promise.all([
       repository.findContext(principal.companyId, jobId),
       repository.listLines(principal.companyId, revisionId),
@@ -604,6 +631,7 @@ export class QuotationService {
         document,
         decision,
         canViewPaymentPlan,
+        canViewCosts,
         isContributor,
       }),
     };
@@ -742,7 +770,7 @@ export class QuotationService {
       if (!updated) throw new ConflictError('The quotation changed. Refresh and try again.');
       await tx.addContributor(principal.companyId, revisionId, principal.userId);
       await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: 'engineering.quotation_header_updated', targetType: 'quotation_revision', targetId: revisionId, requestId, metadata: { designJobId: jobId, grandTotal: calculated.grandTotal, previousVersion: found.revision.rowVersion } });
-      return updated;
+      return redactRevisionHeader(updated, hasPermission(principal, 'engineering.payment_plan.read'));
     });
   }
 
@@ -947,7 +975,10 @@ export class QuotationService {
       });
 
       const lines = await tx.listLines(principal.companyId, revisionId);
-      return { revision: updatedRevision, lines };
+      return {
+        revision: redactRevisionHeader(updatedRevision, hasPermission(principal, 'engineering.payment_plan.read')),
+        lines,
+      };
     });
   }
 
@@ -1006,7 +1037,10 @@ export class QuotationService {
         metadata: { designJobId: jobId, count: targets.length, markupPercent: input.markupPercent, sectionName: input.sectionName ?? null, grandTotal: calculated.grandTotal },
       });
       const lines = await tx.listLines(principal.companyId, revisionId);
-      return { revision: updatedRevision, lines };
+      return {
+        revision: redactRevisionHeader(updatedRevision, hasPermission(principal, 'engineering.payment_plan.read')),
+        lines,
+      };
     });
   }
 
@@ -1057,16 +1091,41 @@ export class QuotationService {
     const found = await repository.findRevision(principal.companyId, jobId, revisionId);
     if (!found) throw new NotFoundError('Quotation revision not found.');
     if (found.revision.status !== 'submitted') throw new ConflictError('This quotation is not awaiting approval.');
-    if (!isAdministrator(principal) && await repository.hasContributor(principal.companyId, revisionId, principal.userId)) throw new ForbiddenError('You cannot approve or return a quotation revision that you prepared.');
+    const isSelfContributed = await repository.hasContributor(principal.companyId, revisionId, principal.userId);
+    if (!isAdministrator(principal) && isSelfContributed) throw new ForbiddenError('You cannot approve or return a quotation revision that you prepared.');
+    const administratorOverride = isAdministrator(principal) && isSelfContributed;
     const now = new Date();
     return this.database.transaction(async (transaction) => {
+      let countersignId: string | null = null;
+      if (input.decision === 'approved' && administratorOverride) {
+        const dualApproval = await assertAdminDualApprovalInTx(transaction, {
+          companyId: principal.companyId,
+          initiatorUserId: principal.userId,
+          entityType: 'quotation_revision',
+          entityId: revisionId,
+          revisionId,
+          action: 'engineering.quotation_approved',
+          amount: found.revision.grandTotal,
+          currency: found.revision.currency,
+          payload: {
+            revisionId,
+            quotationId: found.quotation.id,
+            expectedVersion: input.expectedVersion,
+            grandTotal: found.revision.grandTotal,
+          },
+          reason: input.reason,
+          requestId,
+          now,
+        });
+        countersignId = dualApproval.countersignId;
+      }
       const tx = createQuotationRepository(transaction);
       const updated = await tx.transition(principal.companyId, revisionId, input.expectedVersion, 'submitted', input.decision === 'approved'
         ? { status: 'approved', approvedByUserId: principal.userId, approvedAt: now }
         : { status: 'returned' });
       if (!updated) throw new ConflictError('The quotation changed or is no longer awaiting approval.');
       await tx.createReview({ companyId: principal.companyId, quotationRevisionId: revisionId, decision: input.decision, reason: input.reason, actorUserId: principal.userId });
-      await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: `engineering.quotation_${input.decision}`, targetType: 'quotation_revision', targetId: revisionId, requestId, metadata: { administratorOverride: isAdministrator(principal), designJobId: jobId, reason: input.reason } });
+      await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: `engineering.quotation_${input.decision}`, targetType: 'quotation_revision', targetId: revisionId, requestId, metadata: { administratorOverride, countersignId, designJobId: jobId, reason: input.reason } });
       return updated;
     });
   }

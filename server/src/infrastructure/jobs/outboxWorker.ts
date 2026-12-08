@@ -47,6 +47,64 @@ const nocExpiryAlertPayloadSchema = z.object({
   windowDays: z.union([z.literal(60), z.literal(30)]),
   recipientEmails: z.array(z.email()).optional().default([]),
 });
+const approvalDigestEmailPayloadSchema = z.object({
+  kind: z.enum(['reminder', 'escalation']),
+  recipientEmail: z.email(),
+  subject: z.string().min(1).max(200),
+  lines: z.array(z.string().min(1)).min(1),
+});
+const amcBillingDuePayloadSchema = z.object({
+  amcContractId: z.uuid(),
+  amcNumber: z.string().min(1),
+  scheduleId: z.uuid(),
+  installmentNumber: z.number().int().positive(),
+  amount: z.union([z.string(), z.number()]),
+  dueDate: z.string().min(1),
+});
+const amcExpiryAlertPayloadSchema = z.object({
+  amcContractId: z.uuid(),
+  amcNumber: z.string().min(1),
+  customerName: z.string().min(1),
+  endDate: z.string().min(1),
+  window: z.enum(['30d', '60d']),
+});
+const amcRefillDuePayloadSchema = z.object({
+  amcContractId: z.uuid(),
+  amcNumber: z.string().min(1),
+  assetId: z.uuid(),
+  assetName: z.string().min(1),
+  dueDate: z.string().min(1),
+});
+const adminOverrideAlertPayloadSchema = z.object({
+  companyId: z.uuid(),
+  auditEventId: z.string().nullable().optional(),
+  actorUserId: z.string().nullable().optional(),
+  actorName: z.string().min(1),
+  action: z.string().min(1),
+  targetType: z.string().min(1),
+  targetId: z.string().nullable().optional(),
+  requestId: z.string().min(1),
+  occurredAt: z.string().min(1),
+  recipients: z.array(z.email()).default([]),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+const monthlyOverrideReportPayloadSchema = z.object({
+  companyId: z.uuid(),
+  companyName: z.string().min(1),
+  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+  totalOverrides: z.number().int().min(0),
+  byActor: z.array(z.object({
+    actorUserId: z.string().nullable().optional(),
+    actorName: z.string(),
+    actorEmail: z.string().nullable().optional(),
+    count: z.number().int().min(0),
+  })).default([]),
+  byAction: z.array(z.object({
+    action: z.string(),
+    count: z.number().int().min(0),
+  })).default([]),
+  recipients: z.array(z.email()).default([]),
+});
 
 export type OutboxHandlerOptions = Omit<MailDeliveryOptions, 'mode'> & {
   mailDeliveryMode?: MailDeliveryMode;
@@ -114,6 +172,101 @@ export async function handleOutboxJob(job: ClaimedJob, options: OutboxHandlerOpt
             text: [
               `Fire Department NOC ${payload.nocNumber} for ${payload.projectNumber} (${payload.projectTitle}) expires on ${payload.nocExpiryDate}.`,
               `Please initiate renewal before expiry (${payload.windowDays}-day threshold).`,
+            ].join('\n'),
+          }, { ...options, mode }),
+        ),
+      );
+    }
+    return;
+  }
+  if (job.type === 'platform.approval_digest_email') {
+    const payload = approvalDigestEmailPayloadSchema.parse(job.payload);
+    const mode = options.mailDeliveryMode ?? env.MAIL_DELIVERY_MODE;
+    if (mode !== 'disabled') {
+      const appOrigin = options.appOrigin ?? env.APP_ORIGIN;
+      const inboxUrl = new URL('/approvals', appOrigin).toString();
+      await deliverMail(job.id, {
+        to: payload.recipientEmail,
+        subject: payload.subject.replace(/[\r\n]+/g, ' '),
+        text: [
+          ...payload.lines.map((line) => `- ${line}`),
+          '',
+          `Review pending approvals: ${inboxUrl}`,
+        ].join('\n'),
+      }, { ...options, mode });
+    }
+    return;
+  }
+  if (job.type === 'amc.billing_due') {
+    amcBillingDuePayloadSchema.parse(job.payload);
+    return;
+  }
+  if (job.type === 'amc.expiry_alert') {
+    amcExpiryAlertPayloadSchema.parse(job.payload);
+    return;
+  }
+  if (job.type === 'amc.refill_due_alert') {
+    amcRefillDuePayloadSchema.parse(job.payload);
+    return;
+  }
+  if (job.type === 'platform.admin_override_alert') {
+    const payload = adminOverrideAlertPayloadSchema.parse(job.payload);
+    const mode = options.mailDeliveryMode ?? env.MAIL_DELIVERY_MODE;
+    if (mode !== 'disabled' && payload.recipients.length > 0) {
+      const appOrigin = options.appOrigin ?? env.APP_ORIGIN;
+      const auditUrl = new URL('/admin/audit-logs?administratorOverride=true', appOrigin).toString();
+      const companyName = options.companyDisplayName?.trim() || activeCompanyProfile.defaults.defaultTradeName;
+      await Promise.all(
+        payload.recipients.map((email, idx) =>
+          deliverMail(`${job.id}-${idx}`, {
+            to: email,
+            subject: `[Security Alert] ${companyName}: Administrator override (${payload.action})`.replace(/[\r\n]+/g, ' '),
+            text: [
+              `An administrator override was recorded in ${companyName}.`,
+              `Actor: ${payload.actorName}`,
+              `Action: ${payload.action}`,
+              `Target: ${payload.targetType}${payload.targetId ? ` (${payload.targetId})` : ''}`,
+              `Occurred At: ${payload.occurredAt}`,
+              `Request ID: ${payload.requestId}`,
+              '',
+              `Review override audit logs: ${auditUrl}`,
+            ].join('\n'),
+          }, { ...options, mode }),
+        ),
+      );
+    }
+    return;
+  }
+  if (job.type === 'platform.monthly_override_report') {
+    const payload = monthlyOverrideReportPayloadSchema.parse(job.payload);
+    const mode = options.mailDeliveryMode ?? env.MAIL_DELIVERY_MODE;
+    if (mode !== 'disabled' && payload.recipients.length > 0) {
+      const appOrigin = options.appOrigin ?? env.APP_ORIGIN;
+      const auditUrl = new URL('/admin/audit-logs?administratorOverride=true', appOrigin).toString();
+      const actorSummary = payload.byActor.length > 0
+        ? payload.byActor.map((a) => `- ${a.actorName}${a.actorEmail ? ` (${a.actorEmail})` : ''}: ${a.count}`).join('\n')
+        : '- None';
+      const actionSummary = payload.byAction.length > 0
+        ? payload.byAction.map((a) => `- ${a.action}: ${a.count}`).join('\n')
+        : '- None';
+      await Promise.all(
+        payload.recipients.map((email, idx) =>
+          deliverMail(`${job.id}-${idx}`, {
+            to: email,
+            subject: `[Governance] ${payload.companyName} Monthly Administrator Override Report (${payload.month})`.replace(/[\r\n]+/g, ' '),
+            text: [
+              `Monthly Administrator Override Governance Report`,
+              `Company: ${payload.companyName}`,
+              `Report Month (IST): ${payload.month}`,
+              `Total Overrides: ${payload.totalOverrides}`,
+              '',
+              'Breakdown by Actor:',
+              actorSummary,
+              '',
+              'Breakdown by Action:',
+              actionSummary,
+              '',
+              `Download full CSV/XLSX report or inspect events: ${auditUrl}`,
             ].join('\n'),
           }, { ...options, mode }),
         ),
@@ -281,6 +434,26 @@ async function markCompleted(pool: Pool, jobId: string, workerId: string) {
         lease_expires_at = null, last_error = null, updated_at = now()
     where id = $1 and status = 'processing' and lease_owner = $2
   `, [jobId, workerId]);
+}
+
+/**
+ * Extends the lease on an in-flight outbox job so long-running handlers (e.g. heavy renders)
+ * do not expire mid-execution.
+ */
+export async function extendOutboxJobLease(
+  pool: Pool,
+  jobId: string,
+  workerId: string,
+  leaseSeconds = 120,
+): Promise<boolean> {
+  const safeSeconds = Math.max(30, Math.min(600, Math.floor(leaseSeconds)));
+  const res = await pool.query(
+    `update outbox_jobs
+     set lease_expires_at = now() + ($3 * interval '1 second'), updated_at = now()
+     where id = $1 and status = 'processing' and lease_owner = $2`,
+    [jobId, workerId, safeSeconds],
+  );
+  return (res.rowCount ?? 0) > 0;
 }
 
 async function markFailed(pool: Pool, job: ClaimedJob, workerId: string, error: unknown) {

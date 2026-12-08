@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "./app.js";
 import { hashPassword } from "./core/security/password.js";
 import { closeDatabase, pool } from "./infrastructure/database/db.js";
+import { cleanupTestAuditEvents } from "./test-helpers/cleanupAuditEvents.js";
 
 const origin = "http://localhost:5173";
 const password = "P4ProcurementPassword123!";
@@ -84,7 +85,7 @@ async function cleanup() {
     "delete from document_counters where document_type in ('REQUISITION', 'RFQ')",
   );
   await pool.query("delete from notifications");
-  await pool.query("delete from audit_events");
+  await cleanupTestAuditEvents(pool);
   await pool.query("delete from auth_sessions");
   await pool.query("delete from users where email_normalized = any($1)", [
     Object.values(emails),

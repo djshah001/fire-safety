@@ -1,8 +1,8 @@
-import { and, count, desc, eq, gte, ilike, inArray, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, ilike, inArray, lte, ne, or, sql } from 'drizzle-orm';
 import { activeCompanyProfile } from '../../config/profiles/index.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
 import { isAdministrator } from '../../core/security/administrator.js';
-import { db } from '../../infrastructure/database/db.js';
+import { db, type DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
   amcContracts,
   amcServiceTickets,
@@ -13,22 +13,38 @@ import { designJobs } from '../../infrastructure/database/schema/engineering.js'
 import { rolePermissions, roles, userRoleAssignments } from '../../infrastructure/database/schema/authorization.js';
 import { taskReassignmentLogs, users } from '../../infrastructure/database/schema/identity.js';
 import { branches, companies } from '../../infrastructure/database/schema/organizations.js';
-import { companyCommercialSettings, type CompanyBankDetails } from '../../infrastructure/database/schema/platform.js';
+import {
+  companyCommercialSettings,
+  companyHolidays,
+  type CompanyBankDetails,
+} from '../../infrastructure/database/schema/platform.js';
+import {
+  DEFAULT_HOLIDAY_YEARS,
+  seedDefaultCompanyHolidaysInTx,
+  type HolidayType,
+} from '../platform/defaultHolidays.js';
 import { auditEvents, outboxJobs } from '../../infrastructure/database/schema/shared.js';
-import { removePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
+import { commitStagedFileToFlat, removePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import { hasCompanyPermission, hasPermission } from '../auth/auth.middleware.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { createNotificationRepository } from '../notifications/notification.repository.js';
+import { isCompanyManagementOrAdmin } from '../platform/auditWriter.js';
+import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
+import { buildMonthlyOverrideReport } from '../platform/overrideReport.js';
 import { createAdminRepository } from './admin.repository.js';
 
 export class AdminOpsService {
-  async inspectExtendedWorkload(companyId: string, employeeId: string) {
-    const repo = createAdminRepository(db);
+  async inspectExtendedWorkload(
+    companyId: string,
+    employeeId: string,
+    executor: DatabaseExecutor = db,
+  ) {
+    const repo = createAdminRepository(executor);
     const base = await repo.getEmployeeWorkload(companyId, employeeId);
 
     const [activeAmcManaged, activeAmcTech, scheduledVisits, activeTickets] = await Promise.all([
-      db
+      executor
         .select({
           id: amcContracts.id,
           amcNumber: amcContracts.amcNumber,
@@ -44,7 +60,7 @@ export class AdminOpsService {
             inArray(amcContracts.status, ['draft', 'active']),
           ),
         ),
-      db
+      executor
         .select({
           id: amcContracts.id,
           amcNumber: amcContracts.amcNumber,
@@ -60,7 +76,7 @@ export class AdminOpsService {
             inArray(amcContracts.status, ['draft', 'active']),
           ),
         ),
-      db
+      executor
         .select({
           id: amcVisits.id,
           visitNumber: amcVisits.visitNumber,
@@ -76,7 +92,7 @@ export class AdminOpsService {
             inArray(amcVisits.status, ['scheduled', 'in_progress']),
           ),
         ),
-      db
+      executor
         .select({
           id: amcServiceTickets.id,
           ticketNumber: amcServiceTickets.ticketNumber,
@@ -154,6 +170,20 @@ export class AdminOpsService {
           );
         if (Number(activeAdmins?.v ?? 0) <= 1 && existing.status === 'active') {
           throw new ConflictError('At least one active company administrator must remain.');
+        }
+        if (existing.status === 'active' && userId !== principal.userId) {
+          await assertAdminDualApprovalInTx(tx, {
+            companyId: principal.companyId,
+            initiatorUserId: principal.userId,
+            entityType: 'user',
+            entityId: userId,
+            action: 'identity.admin_user_disabled',
+            requireUnconditional: true,
+            payload: { userId, rowVersion: input.rowVersion },
+            reason: input.reason,
+            requestId,
+            now,
+          });
         }
       }
 
@@ -746,6 +776,21 @@ export class AdminOpsService {
     };
   }
 
+  async getMonthlyOverrideReport(
+    principal: AuthenticatedPrincipal,
+    query: { month?: string },
+  ) {
+    const allowed =
+      isAdministrator(principal) ||
+      (await isCompanyManagementOrAdmin(db, principal.companyId, principal.userId));
+    if (!allowed) {
+      throw new ForbiddenError(
+        'Only company-scoped Management or System Administrator users may access override governance reports.',
+      );
+    }
+    return buildMonthlyOverrideReport(db, principal.companyId, query.month);
+  }
+
   // ---- Background Worker Outbox Jobs UI ----
   async listOutboxJobs(
     companyId: string,
@@ -928,6 +973,7 @@ export class AdminOpsService {
       isProductionCommercialEnabled: boolean;
       documentNumberPrefix: string;
       defaultSupervisorUserId?: string | null;
+      adminOverrideDualApprovalThreshold?: string | null;
     },
     requestId: string,
   ) {
@@ -975,6 +1021,11 @@ export class AdminOpsService {
             input.defaultSupervisorUserId === undefined
               ? previous?.defaultSupervisorUserId ?? null
               : input.defaultSupervisorUserId,
+          adminOverrideDualApprovalThreshold:
+            input.adminOverrideDualApprovalThreshold === undefined
+              ? previous?.adminOverrideDualApprovalThreshold ??
+                activeCompanyProfile.defaults.defaultAdminOverrideDualApprovalThreshold
+              : input.adminOverrideDualApprovalThreshold,
           rowVersion: sql`${companyCommercialSettings.rowVersion} + 1`,
           updatedAt: now,
         })
@@ -1002,6 +1053,8 @@ export class AdminOpsService {
           documentNumberPrefix: updated.documentNumberPrefix,
           gstinSet: Boolean(updated.gstin),
           defaultSupervisorUserId: updated.defaultSupervisorUserId,
+          adminOverrideDualApprovalThreshold: updated.adminOverrideDualApprovalThreshold,
+          previousAdminOverrideDualApprovalThreshold: previous?.adminOverrideDualApprovalThreshold ?? null,
         },
       });
 
@@ -1017,31 +1070,269 @@ export class AdminOpsService {
     const current = await this.getCompanyCommercialSettings(principal.companyId);
     const oldLogo = current.logoStorageName;
     const now = new Date();
-    const [updated] = await db
-      .update(companyCommercialSettings)
-      .set({
-        logoStorageName: storageName,
-        rowVersion: sql`${companyCommercialSettings.rowVersion} + 1`,
-        updatedAt: now,
-      })
-      .where(eq(companyCommercialSettings.companyId, principal.companyId))
-      .returning();
+    const committedName = await commitStagedFileToFlat(storageName);
+    try {
+      const [updated] = await db
+        .update(companyCommercialSettings)
+        .set({
+          logoStorageName: committedName,
+          rowVersion: sql`${companyCommercialSettings.rowVersion} + 1`,
+          updatedAt: now,
+        })
+        .where(eq(companyCommercialSettings.companyId, principal.companyId))
+        .returning();
 
-    if (oldLogo && oldLogo !== storageName) {
-      await removePrivateFile(oldLogo).catch(() => {});
+      if (oldLogo && oldLogo !== committedName) {
+        await removePrivateFile(oldLogo).catch(() => {});
+      }
+
+      await createAuthRepository(db).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'admin.company_commercial_settings.logo_updated',
+        targetType: 'company_commercial_settings',
+        targetId: updated!.id,
+        requestId,
+        metadata: { logoStorageName: committedName },
+      });
+
+      return updated!;
+    } catch (error) {
+      await removePrivateFile(committedName).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  // ---- Company Holidays CRUD ----
+  async listHolidays(
+    companyId: string,
+    input: { year?: number; includeInactive?: boolean } = {},
+  ) {
+    const conditions = [eq(companyHolidays.companyId, companyId)];
+    if (!input.includeInactive) {
+      conditions.push(eq(companyHolidays.isActive, true));
+    }
+    if (input.year !== undefined) {
+      conditions.push(gte(companyHolidays.holidayDate, `${input.year}-01-01`));
+      conditions.push(lte(companyHolidays.holidayDate, `${input.year}-12-31`));
     }
 
-    await createAuthRepository(db).appendAuditEvent({
-      companyId: principal.companyId,
-      actorUserId: principal.userId,
-      action: 'admin.company_commercial_settings.logo_updated',
-      targetType: 'company_commercial_settings',
-      targetId: updated!.id,
-      requestId,
-      metadata: { logoStorageName: storageName },
-    });
+    const [items, yearRows] = await Promise.all([
+      db
+        .select()
+        .from(companyHolidays)
+        .where(and(...conditions))
+        .orderBy(asc(companyHolidays.holidayDate)),
+      db
+        .select({ holidayDate: companyHolidays.holidayDate })
+        .from(companyHolidays)
+        .where(eq(companyHolidays.companyId, companyId)),
+    ]);
 
-    return updated!;
+    const yearSet = new Set<number>(DEFAULT_HOLIDAY_YEARS);
+    for (const row of yearRows) {
+      const y = Number(row.holidayDate.slice(0, 4));
+      if (Number.isInteger(y) && y > 0) yearSet.add(y);
+    }
+
+    return {
+      items,
+      availableYears: [...yearSet].sort((a, b) => a - b),
+      workWeekDays: [...activeCompanyProfile.workWeekDays],
+    };
+  }
+
+  async createHoliday(
+    principal: AuthenticatedPrincipal,
+    input: {
+      holidayDate: string;
+      name: string;
+      holidayType: HolidayType;
+      notes?: string | null;
+    },
+    requestId: string,
+  ) {
+    return db.transaction(async (tx) => {
+      const [dup] = await tx
+        .select({ id: companyHolidays.id })
+        .from(companyHolidays)
+        .where(
+          and(
+            eq(companyHolidays.companyId, principal.companyId),
+            eq(companyHolidays.holidayDate, input.holidayDate),
+          ),
+        )
+        .limit(1);
+      if (dup) {
+        throw new AppError(
+          'HOLIDAY_DATE_EXISTS',
+          `A holiday already exists on ${input.holidayDate}.`,
+          409,
+        );
+      }
+
+      const [created] = await tx
+        .insert(companyHolidays)
+        .values({
+          companyId: principal.companyId,
+          holidayDate: input.holidayDate,
+          name: input.name,
+          holidayType: input.holidayType,
+          isActive: true,
+          notes: input.notes ?? null,
+          createdByUserId: principal.userId,
+          updatedByUserId: principal.userId,
+        })
+        .returning();
+
+      await createAuthRepository(tx).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'admin.holiday.created',
+        targetType: 'company_holiday',
+        targetId: created!.id,
+        requestId,
+        metadata: {
+          holidayDate: created!.holidayDate,
+          name: created!.name,
+          holidayType: created!.holidayType,
+        },
+      });
+
+      return created!;
+    });
+  }
+
+  async updateHoliday(
+    principal: AuthenticatedPrincipal,
+    holidayId: string,
+    input: {
+      expectedVersion: number;
+      holidayDate?: string;
+      name?: string;
+      holidayType?: HolidayType;
+      notes?: string | null;
+      isActive?: boolean;
+    },
+    requestId: string,
+  ) {
+    return db.transaction(async (tx) => {
+      const [current] = await tx
+        .select()
+        .from(companyHolidays)
+        .where(
+          and(
+            eq(companyHolidays.companyId, principal.companyId),
+            eq(companyHolidays.id, holidayId),
+          ),
+        )
+        .limit(1);
+      if (!current) {
+        throw new NotFoundError('Holiday record not found.');
+      }
+
+      if (input.holidayDate && input.holidayDate !== current.holidayDate) {
+        const [dup] = await tx
+          .select({ id: companyHolidays.id })
+          .from(companyHolidays)
+          .where(
+            and(
+              eq(companyHolidays.companyId, principal.companyId),
+              eq(companyHolidays.holidayDate, input.holidayDate),
+              ne(companyHolidays.id, holidayId),
+            ),
+          )
+          .limit(1);
+        if (dup) {
+          throw new AppError(
+            'HOLIDAY_DATE_EXISTS',
+            `A holiday already exists on ${input.holidayDate}.`,
+            409,
+          );
+        }
+      }
+
+      const now = new Date();
+      const [updated] = await tx
+        .update(companyHolidays)
+        .set({
+          holidayDate: input.holidayDate ?? current.holidayDate,
+          name: input.name ?? current.name,
+          holidayType: input.holidayType ?? current.holidayType,
+          notes: input.notes !== undefined ? input.notes : current.notes,
+          isActive: input.isActive ?? current.isActive,
+          rowVersion: sql`${companyHolidays.rowVersion} + 1`,
+          updatedByUserId: principal.userId,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(companyHolidays.companyId, principal.companyId),
+            eq(companyHolidays.id, holidayId),
+            eq(companyHolidays.rowVersion, input.expectedVersion),
+          ),
+        )
+        .returning();
+
+      if (!updated) {
+        throw new ConflictError('Holiday was modified by another request. Refresh and retry.');
+      }
+
+      const isStatusToggleOnly =
+        input.isActive !== undefined &&
+        input.isActive !== current.isActive &&
+        input.holidayDate === undefined &&
+        input.name === undefined &&
+        input.holidayType === undefined &&
+        input.notes === undefined;
+
+      await createAuthRepository(tx).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: isStatusToggleOnly ? 'admin.holiday.toggled' : 'admin.holiday.updated',
+        targetType: 'company_holiday',
+        targetId: holidayId,
+        requestId,
+        metadata: {
+          holidayDate: updated.holidayDate,
+          name: updated.name,
+          holidayType: updated.holidayType,
+          isActive: updated.isActive,
+        },
+      });
+
+      return updated;
+    });
+  }
+
+  async seedDefaultHolidays(
+    principal: AuthenticatedPrincipal,
+    year: 2026 | 2027,
+    requestId: string,
+  ) {
+    return db.transaction(async (tx) => {
+      const result = await seedDefaultCompanyHolidaysInTx(tx, {
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        year,
+      });
+
+      await createAuthRepository(tx).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'admin.holiday.defaults_seeded',
+        targetType: 'company_holiday',
+        targetId: principal.companyId,
+        requestId,
+        metadata: {
+          year,
+          insertedCount: result.insertedCount,
+          skippedCount: result.skippedCount,
+        },
+      });
+
+      return result;
+    });
   }
 }
 

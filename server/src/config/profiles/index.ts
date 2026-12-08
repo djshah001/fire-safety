@@ -14,11 +14,13 @@ export {
   MODULE_DEPENDENCIES,
   moduleKeys,
   validateCompanyProfile,
+  weekdayCodes,
   type BrandThemeKey,
   type CompanyProfile,
   type CompanyProfileKey,
   type ModuleKey,
   type TemplateMap,
+  type WeekdayCode,
 } from './profile.schema.js';
 
 export const COMPANY_PROFILES: Record<CompanyProfileKey, CompanyProfile> = {

@@ -1,18 +1,48 @@
 import { activeCompanyProfile } from '../../config/profiles/index.js';
-import { csrfCookieName, hasCompanyPermission } from '../auth/auth.middleware.js';
+import { hasCompanyAmcVisibility, resolveAllowedAmcContractIds } from '../amc/amcScope.js';
+import { csrfCookieName, hasCompanyPermission, hasPermission } from '../auth/auth.middleware.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
+import { crmAccess } from '../crm/crm.service.js';
+import { hasCompanyFinanceVisibility } from '../finance/financeScope.js';
+import { hasCompanyStoreVisibility } from '../inventory/inventoryScope.js';
 import {
   platformRepository,
   type ScopeContext,
 } from './platform.repository.js';
 import type { SearchEntityType } from './platform.schemas.js';
 
-function toScopeContext(principal: AuthenticatedPrincipal): ScopeContext {
+function needsAmcContractList(principal: AuthenticatedPrincipal): boolean {
+  if (!activeCompanyProfile.enabledModules.amc) return false;
+  if (hasCompanyAmcVisibility(principal)) return false;
+  return (
+    hasPermission(principal, 'amc.contract.read') ||
+    hasPermission(principal, 'amc.visit.read') ||
+    hasPermission(principal, 'amc.ticket.read')
+  );
+}
+
+async function buildScopeContext(
+  principal: AuthenticatedPrincipal,
+  resolveAmcIds: boolean,
+): Promise<ScopeContext> {
+  const companyAmcVisibility = hasCompanyAmcVisibility(principal);
+  const allowedAmcContractIds =
+    resolveAmcIds && needsAmcContractList(principal)
+      ? await resolveAllowedAmcContractIds(principal)
+      : companyAmcVisibility
+        ? null
+        : [];
   return {
     companyId: principal.companyId,
     userId: principal.userId,
     isAdmin: hasCompanyPermission(principal, 'system.access.all'),
     permissions: new Set(principal.grants.map((g) => g.permissionCode)),
+    enabledModules: { ...activeCompanyProfile.enabledModules },
+    crm: crmAccess(principal),
+    companyFinanceVisibility: hasCompanyFinanceVisibility(principal),
+    companyStoreVisibility: hasCompanyStoreVisibility(principal),
+    companyAmcVisibility,
+    allowedAmcContractIds,
   };
 }
 
@@ -46,6 +76,7 @@ export class PlatformService {
     return {
       ...base,
       enabledModules: { ...activeCompanyProfile.enabledModules },
+      workWeekDays: [...activeCompanyProfile.workWeekDays],
       capabilities: {
         hasLogo: base.hasLogo,
         isProductionCommercialEnabled: Boolean(settings?.isProductionCommercialEnabled),
@@ -58,7 +89,12 @@ export class PlatformService {
     query: string,
     types: SearchEntityType[],
   ) {
-    return platformRepository.globalSearch(toScopeContext(principal), query, types);
+    const wantsAmc = types.includes('amc_contracts') || types.includes('sites');
+    return platformRepository.globalSearch(
+      await buildScopeContext(principal, wantsAmc),
+      query,
+      types,
+    );
   }
 
   async listPendingApprovals(
@@ -66,15 +102,18 @@ export class PlatformService {
     moduleFilter: 'all' | 'engineering' | 'procurement' | 'execution' | 'finance' | 'amc',
     limit: number,
   ) {
+    const wantsAmc = moduleFilter === 'all' || moduleFilter === 'amc';
     return platformRepository.listPendingApprovals(
-      toScopeContext(principal),
+      await buildScopeContext(principal, wantsAmc),
       moduleFilter,
       limit,
     );
   }
 
   async getDashboardSummary(principal: AuthenticatedPrincipal) {
-    return platformRepository.getDashboardSummary(toScopeContext(principal));
+    return platformRepository.getDashboardSummary(
+      await buildScopeContext(principal, true),
+    );
   }
 
   async handleMessagingWebhook(

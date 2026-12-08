@@ -1,12 +1,11 @@
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { Router } from 'express';
 import { getRequestId } from '../../core/http/requestContext.js';
 import { sendData } from '../../core/http/response.js';
+import { computeFileSha256 } from '../../infrastructure/storage/fileSignature.js';
 import {
   createPrivateUpload,
-  ensureUploadRoot,
   removePrivateFile,
+  sendPrivateFile,
 } from '../../infrastructure/storage/localFileStorage.js';
 import {
   requireAuthentication,
@@ -23,22 +22,24 @@ const amcVisitService = new AmcVisitService();
 const amcTicketService = new AmcTicketService();
 
 const visitPhotoUpload = createPrivateUpload({
-  allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png']),
-  maxFileBytes: 20 * 1024 * 1024,
-  maxFiles: 5,
+  policy: 'amcVisitPhoto',
+  preValidate: async (req) => {
+    await amcVisitService.assertCanCompleteVisit(
+      getPrincipal(req),
+      req.params.visitId as string,
+    );
+  },
 });
 
 async function prepareVisitPhotos(files: Express.Multer.File[]) {
-  await ensureUploadRoot();
   const prepared: UploadedAmcPhoto[] = [];
   for (const file of files) {
-    const bytes = await readFile(file.path);
     prepared.push({
       storageName: file.filename,
       originalName: file.originalname,
       mimeType: file.mimetype,
       sizeBytes: file.size,
-      checksumSha256: createHash('sha256').update(bytes).digest('hex'),
+      checksumSha256: await computeFileSha256(file.path),
     });
   }
   return prepared;
@@ -364,12 +365,12 @@ export function createAmcRouter() {
           getPrincipal(req),
           req.params.visitId as string,
         );
-        res.setHeader('Content-Type', file.mimeType);
-        res.setHeader(
-          'Content-Disposition',
-          `inline; filename="${file.filename}"`,
-        );
-        res.sendFile(file.filePath);
+        await sendPrivateFile(req, res, {
+          filePath: file.filePath,
+          mimeType: file.mimeType,
+          originalName: file.filename,
+          inline: true,
+        });
       } catch (err) {
         next(err);
       }
@@ -387,12 +388,12 @@ export function createAmcRouter() {
           req.params.visitId as string,
           Number.isFinite(index) ? index : -1,
         );
-        res.setHeader('Content-Type', file.mimeType);
-        res.setHeader(
-          'Content-Disposition',
-          `inline; filename="${file.filename}"`,
-        );
-        res.sendFile(file.filePath);
+        await sendPrivateFile(req, res, {
+          filePath: file.filePath,
+          mimeType: file.mimeType,
+          originalName: file.filename,
+          inline: true,
+        });
       } catch (err) {
         next(err);
       }

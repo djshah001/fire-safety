@@ -23,17 +23,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
-function rowSummary(type: CrmImportType, row: CrmImportRow) {
-  if (type === 'customers') {
-    return {
-      title: row.payload.display_name || 'Unnamed customer',
-      detail: [row.payload.contact_name, row.payload.phone || row.payload.email].filter(Boolean).join(' · '),
-    };
-  }
+function rowSummary(_type: CrmImportType, row: CrmImportRow) {
   return {
     title: row.payload.inquiry_name || 'Unnamed lead',
     detail: [row.payload.contact_name, row.payload.service_category_code].filter(Boolean).join(' · '),
@@ -49,17 +42,17 @@ function statusVariant(status: CrmImportRow['status']) {
 export function CrmImportDialog({
   open,
   onOpenChange,
-  type,
+  type = 'open_leads',
   onCommitted,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  type: CrmImportType;
+  type?: CrmImportType;
   onCommitted: () => Promise<void> | void;
 }) {
   const [file, setFile] = useState<File>();
   const [batch, setBatch] = useState<CrmImportBatch>();
-  const label = type === 'customers' ? 'customers' : 'open leads';
+  const label = 'open leads';
   const template = useMutation({
     mutationFn: () => downloadImportTemplate(type),
     onError: (error) => toast.error(getApiErrorMessage(error)),
@@ -82,7 +75,7 @@ export function CrmImportDialog({
     onSuccess: async (result) => {
       setBatch(result);
       const created = result.rows.filter((row) => row.status === 'created').length;
-      toast.success(`Created ${created} ${created === 1 ? type === 'customers' ? 'customer' : 'lead' : label}.`);
+      toast.success(`Created ${created} ${created === 1 ? 'lead' : label}.`);
       await onCommitted();
     },
   });

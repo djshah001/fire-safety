@@ -1,7 +1,7 @@
 import { Router } from 'express';
-import { createReadStream } from 'node:fs';
 import { getRequestId } from '../../core/http/requestContext.js';
 import { sendData } from '../../core/http/response.js';
+import { sendPrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import { requireAuthentication, requireCsrf, requirePermission } from '../auth/auth.middleware.js';
 import { getPrincipal } from '../auth/auth.types.js';
 import {
@@ -96,10 +96,12 @@ export function createPurchaseOrderRouter() {
         getPrincipal(request),
         poId,
       );
-      response.setHeader('Content-Type', 'application/pdf');
-      response.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
-      response.setHeader('Cache-Control', 'no-store');
-      createReadStream(absolutePath).pipe(response);
+      await sendPrivateFile(request, response, {
+        filePath: absolutePath,
+        mimeType: 'application/pdf',
+        originalName: fileName,
+        inline: true,
+      });
     },
   );
 
@@ -331,10 +333,12 @@ export function createPurchaseOrderRouter() {
         getPrincipal(request),
         rtvId,
       );
-      response.setHeader('Content-Type', 'application/pdf');
-      response.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
-      response.setHeader('Cache-Control', 'no-store');
-      createReadStream(absolutePath).pipe(response);
+      await sendPrivateFile(request, response, {
+        filePath: absolutePath,
+        mimeType: 'application/pdf',
+        originalName: fileName,
+        inline: true,
+      });
     },
   );
 

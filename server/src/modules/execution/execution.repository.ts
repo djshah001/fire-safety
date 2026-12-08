@@ -5,8 +5,8 @@ import { AppError } from '../../core/errors/appError.js';
 import { administratorScope } from '../../core/security/administrator.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
 import { createNotificationRepository } from '../notifications/notification.repository.js';
+import { recordAuditEvent } from '../platform/auditWriter.js';
 import {
-  auditEvents,
   brands,
   dailyProgressReports,
   dailyReportMaterialConsumption,
@@ -1430,7 +1430,7 @@ export class ExecutionRepository {
     }
 
     if (shiftedMilestones > 0 || shiftedTasks > 0) {
-      await executor.insert(auditEvents).values({
+      await recordAuditEvent(executor, {
         companyId,
         actorUserId,
         action: 'execution.delay_schedule_cascaded',
@@ -1638,7 +1638,7 @@ export class ExecutionRepository {
     }
 
     if (data.actorUserId) {
-      await executor.insert(auditEvents).values({
+      await recordAuditEvent(executor, {
         companyId,
         actorUserId: data.actorUserId,
         action: 'execution.variation_baseline_updated',
@@ -1950,7 +1950,7 @@ export class ExecutionRepository {
       })
       .where(eq(projectVariations.id, variationId));
 
-    await executor.insert(auditEvents).values({
+    await recordAuditEvent(executor, {
       companyId,
       actorUserId,
       action: 'execution.variation_material_plan_triggered',

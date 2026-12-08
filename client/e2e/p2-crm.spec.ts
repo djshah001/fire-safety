@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { makeE2eBootstrapPayload } from './helpers/bootstrap';
 
 const user = {
   id: '00000000-0000-4000-8000-000000000001',
@@ -19,8 +20,12 @@ async function mockCrm(page: Page, leadStage: 'new' | 'qualified' = 'new') {
   await page.route('**/api/v1/**', async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
-    if (path.endsWith('/auth/me')) {
+    if (path.endsWith('/platform/bootstrap')) {
+      await route.fulfill({ json: { data: makeE2eBootstrapPayload(true), requestId: 'e2e-boot' } });
+    } else if (path.endsWith('/auth/me')) {
       await route.fulfill({ json: { data: { user }, requestId: 'e2e-session' } });
+    } else if (path.endsWith('/notifications') || path.endsWith('/notifications/unread-count')) {
+      await route.fulfill({ json: { data: { items: [], unreadCount: 0 }, requestId: 'e2e-notifications' } });
     } else if (path.endsWith('/crm/service-categories')) {
       await route.fulfill({ json: { data: { items: [{ id: 'category-1', code: 'ALARM', name: 'Fire alarm system', status: 'active', rowVersion: 1 }] }, requestId: 'e2e-category' } });
     } else if (path.endsWith('/crm/assignees')) {
@@ -53,6 +58,45 @@ async function mockCrm(page: Page, leadStage: 'new' | 'qualified' = 'new') {
       await route.fulfill({ json: { data: { items: [], total: 3, page: 1, pageSize: 1 }, requestId: 'e2e-customers' } });
     } else if (path.endsWith('/crm/opportunities')) {
       await route.fulfill({ json: { data: { items: [], total: 2, page: 1, pageSize: 1 }, requestId: 'e2e-opportunities' } });
+    } else if (path.endsWith('/dashboard/summary')) {
+      await route.fulfill({
+        json: {
+          data: {
+            core: {
+              openLeadsCount: 1,
+              pendingRemindersCount: 1,
+              activeDesignJobsCount: 0,
+              activeProjectsCount: 0,
+              pendingApprovalsCount: 0,
+              escalatedApprovalsCount: 0,
+            },
+            approvalsCountsByModule: { engineering: 0, procurement: 0, execution: 0, finance: 0, amc: 0 },
+            store: null,
+            executionQuality: null,
+            finance: null,
+            amc: null,
+          },
+          requestId: 'e2e-summary',
+        },
+      });
+    } else if (path.endsWith('/masters/item-families')) {
+      await route.fulfill({
+        json: {
+          data: {
+            items: [{
+              id: 'family-1', code: 'FAM-SD', name: 'Optical Detectors',
+              scopeDescription: 'Addressable optical smoke detectors',
+              categoryId: 'item-category-1', categoryName: 'Fire alarm equipment',
+              defaultUnitId: 'unit-1', defaultUnitName: 'Numbers', defaultUnitSymbol: 'No.',
+              specifications: [], status: 'active', rowVersion: 1, updatedAt: '2026-10-10T10:00:00.000Z',
+            }],
+            total: 1,
+            page: 1,
+            pageSize: 100,
+          },
+          requestId: 'e2e-families',
+        },
+      });
     } else if (path.endsWith('/crm/leads/lead-1/authorize-design')) {
       await route.fulfill({ status: 201, json: { data: { designJob: { id: 'design-job-1', leadId: 'lead-1', opportunityId: 'opportunity-1', title: 'Warehouse alarm design', status: 'authorized', designerUserId: 'designer-1', designHeadUserId: 'head-1', surveyRequested: false, authorizationNotes: 'Prepare layout', authorizedByUserId: user.id, authorizedAt: '2026-10-11T10:00:00.000Z', rowVersion: 1 }, replayed: false }, requestId: 'e2e-design-authorized' } });
     } else if (path.endsWith('/crm/leads/lead-1')) {
@@ -74,56 +118,53 @@ test.describe('P2 CRM screens', () => {
   test('shows assigned leads and the create workflow on desktop', async ({ page }) => {
     await mockCrm(page);
     await page.goto('/crm/leads');
-    await expect(page.getByRole('heading', { name: 'Leads', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Leads Register', exact: true })).toBeVisible();
     const leadRow = page.getByRole('row', { name: /Warehouse alarm enquiry/ });
     await expect(leadRow).toBeVisible();
     await page.getByLabel('Select Warehouse alarm enquiry').click();
-    await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Assign owner' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Schedule reminder' })).toBeVisible();
+    await expect(page.getByText('Selected', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Assign', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Reminder', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Clear selection' }).click();
     await page.getByRole('button', { name: 'Import' }).click();
-    await expect(page.getByRole('heading', { name: 'Import open leads' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Import open leads/i })).toBeVisible();
     await page.getByRole('button', { name: 'Cancel' }).click();
     await leadRow.click();
     await expect(page.getByRole('heading', { name: 'Warehouse alarm enquiry' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Qualify' })).toBeVisible();
-    await page.getByRole('button', { name: 'Add lead' }).click();
-    await expect(page.getByRole('heading', { name: 'New lead' })).toBeVisible();
-    await expect(page.getByLabel('Service')).toBeVisible();
+    await expect(page.getByRole('button', { name: /Qualify into Opportunity/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Close', exact: true }).first().click();
+    await page.getByRole('button', { name: 'Add Lead' }).click();
+    await expect(page.getByRole('heading', { name: 'New Lead Entry' })).toBeVisible();
+    await expect(page.getByText('Service Category', { exact: true }).first()).toBeVisible();
   });
 
   test('shows permission-scoped CRM metrics on the dashboard', async ({ page }) => {
     await mockCrm(page);
     await page.goto('/');
     await expect(page.getByRole('heading', { name: `Welcome back, ${user.name}` })).toBeVisible();
-    await expect(page.getByText('Visible leads', { exact: true })).toBeVisible();
-    await expect(page.getByText('Pending follow-ups', { exact: true })).toBeVisible();
-    await expect(page.getByText('Unawarded opportunities', { exact: true })).toBeVisible();
-    await expect(page.getByText('Active customers', { exact: true })).toBeVisible();
-    const recentLeads = page.getByRole('region', { name: 'Recently updated leads' });
-    const followUps = page.getByRole('region', { name: 'Next follow-ups' });
-    await expect(recentLeads.getByRole('link', { name: /Warehouse alarm enquiry/ })).toBeVisible();
-    await expect(followUps.getByRole('link', { name: /Call customer/ })).toBeVisible();
+    await expect(page.getByText('Enquiry Pipeline', { exact: true })).toBeVisible();
+    await expect(page.getByText('Follow-ups Due', { exact: true })).toBeVisible();
+    await expect(page.getByText('Customer Accounts', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Warehouse alarm enquiry/)).toBeVisible();
+    await expect(page.getByText(/1 customer reminder due/)).toBeVisible();
   });
 
-  test('shows purchasing masters and creates the free-design handoff', async ({ page }) => {
+  test('shows purchasing masters and creates the free-design handoff', async ({ page, context }) => {
+    await context.addCookies([{ name: 'fs_csrf', value: 'e2e-csrf', url: 'http://localhost:4173' }]);
     await mockCrm(page, 'qualified');
     await page.goto('/masters/items');
     await expect(page.getByRole('heading', { name: 'Items', exact: true, level: 1 })).toBeVisible();
     await expect(page.getByRole('row', { name: /Smoke detector/ })).toBeVisible();
     await page.getByRole('button', { name: 'Add item' }).click();
     await expect(page.getByRole('heading', { name: 'Add item' })).toBeVisible();
-    await expect(page.getByLabel('Category')).toBeVisible();
+    await expect(page.getByLabel('Item family')).toBeVisible();
     await expect(page.getByLabel('Unit')).toBeVisible();
     await page.getByRole('button', { name: 'Cancel' }).click();
 
     await page.goto('/crm/leads');
     await page.getByRole('row', { name: /Warehouse alarm enquiry/ }).click();
-    await page.getByRole('button', { name: 'Authorize free design' }).click();
+    await page.getByRole('button', { name: 'Authorize Free Design' }).click();
     await expect(page.getByRole('heading', { name: 'Authorize free design' })).toBeVisible();
-    await page.getByLabel('Design engineer').click();
-    await page.getByRole('option', { name: 'Design Engineer' }).click();
     await page.getByLabel('Design head').click();
     await page.getByRole('option', { name: 'Design Head' }).click();
     await page.getByLabel('Authorization notes').fill('Prepare the preliminary alarm layout.');
@@ -136,7 +177,7 @@ test.describe('P2 CRM screens', () => {
     const page = await context.newPage();
     await mockCrm(page);
     await page.goto('/crm/leads');
-    await expect(page.getByRole('heading', { name: 'Leads', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Leads Register', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
     await expect(page.getByRole('link', { name: 'Customers' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Opportunities' })).toBeVisible();

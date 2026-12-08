@@ -86,16 +86,29 @@ apiClient.interceptors.request.use(async (config) => {
   return config;
 });
 
+export function getApiErrorCode(error: unknown): string | undefined {
+  if (axios.isAxiosError<ApiErrorEnvelope>(error)) {
+    return error.response?.data?.error?.code;
+  }
+  return undefined;
+}
+
 export function getApiErrorMessage(error: unknown, fallback = 'The request could not be completed.') {
   if (error instanceof ZodError) {
     return error.issues.map((issue) => issue.message).join(' ');
   }
   if (axios.isAxiosError<ApiErrorEnvelope>(error)) {
+    const status = error.response?.status;
     const apiError = error.response?.data?.error;
     if (apiError?.fieldErrors?.length) {
       return apiError.fieldErrors.map((issue) => `${issue.path}: ${issue.message}`).join(' ');
     }
-    return apiError?.message ?? fallback;
+    if (apiError?.message) return apiError.message;
+    if (status === 413) return 'The uploaded file exceeds the maximum allowed size.';
+    if (status === 415) return 'This file type or content was rejected by server validation.';
+    if (status === 429) return 'Upload rate or quota limit reached. Please try again later.';
+    if (status === 507) return 'Server storage capacity is low. Please contact an administrator.';
+    return fallback;
   }
   return fallback;
 }

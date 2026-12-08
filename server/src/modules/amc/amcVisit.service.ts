@@ -15,6 +15,7 @@ import {
   resolvePrivateFile,
 } from '../../infrastructure/storage/localFileStorage.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
+import { getBusinessDayString } from '../platform/platform.businessDays.js';
 import { AmcRepository } from './amc.repository.js';
 import {
   assignVisitSchema,
@@ -201,6 +202,22 @@ export class AmcVisitService {
     return this.sanitizeVisit(updated);
   }
 
+  async assertCanCompleteVisit(principal: AuthenticatedPrincipal, visitId: string) {
+    assertAmcPermission(principal, 'amc.visit.execute');
+    const visit = await this.repo.findVisitById(principal.companyId, visitId);
+    if (!visit) throw new NotFoundError('AMC PM visit not found.');
+    await assertAmcContractScope(this.repo, principal, visit.amcContractId);
+    if (
+      visit.status !== 'scheduled' &&
+      visit.status !== 'in_progress' &&
+      visit.status !== 'missed'
+    ) {
+      throw new ConflictError(
+        `AMC PM visit ${visit.visitNumber} cannot be completed from status ${visit.status}.`,
+      );
+    }
+  }
+
   async completeVisit(
     principal: AuthenticatedPrincipal,
     visitId: string,
@@ -264,7 +281,7 @@ export class AmcVisitService {
           ...relocatedPhotos,
         ];
         const actualDate =
-          parsed.actualVisitDate ?? new Date().toISOString().slice(0, 10);
+          parsed.actualVisitDate ?? getBusinessDayString(new Date());
 
         const next = await this.repo.updateVisit(
           principal.companyId,

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
 import { hashPassword } from './core/security/password.js';
 import { closeDatabase, pool } from './infrastructure/database/db.js';
+import { cleanupTestAuditEvents } from './test-helpers/cleanupAuditEvents.js';
 import { processApprovalEscalations } from './modules/platform/platform.jobs.js';
 
 const origin = 'http://localhost:5173';
@@ -47,7 +48,7 @@ describe('Platform Finalization — PostgreSQL Integration Tests', () => {
     await pool.query(`delete from approval_escalation_logs where company_id = $1`, [companyId]);
     await pool.query(`delete from notification_deliveries where company_id = $1`, [companyId]);
     await pool.query(`delete from outbox_jobs where company_id = $1`, [companyId]);
-    await pool.query(`delete from audit_events where company_id = $1`, [companyId]);
+    await cleanupTestAuditEvents(pool, companyId);
     await pool.query(`delete from opportunity_members where company_id = $1`, [companyId]);
     await pool.query(`delete from opportunities where company_id = $1`, [companyId]);
     await pool.query(`delete from crm_activities where company_id = $1`, [companyId]);
@@ -164,7 +165,7 @@ describe('Platform Finalization — PostgreSQL Integration Tests', () => {
       await pool.query(`delete from notifications where company_id = $1`, [companyId]);
       await pool.query(`delete from approval_escalation_logs where company_id = $1`, [companyId]);
       await pool.query(`delete from outbox_jobs where company_id = $1`, [companyId]);
-      await pool.query(`delete from audit_events where company_id = $1`, [companyId]);
+      await cleanupTestAuditEvents(pool, companyId);
       await pool.query(`delete from opportunity_members where company_id = $1`, [companyId]);
       await pool.query(`delete from opportunities where company_id = $1`, [companyId]);
       await pool.query(`delete from crm_activities where company_id = $1`, [companyId]);

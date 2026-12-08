@@ -3,17 +3,18 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
 import { hashPassword } from './core/security/password.js';
 import { closeDatabase, pool } from './infrastructure/database/db.js';
+import { cleanupTestAuditEvents } from './test-helpers/cleanupAuditEvents.js';
 import { processOneOutboxJob } from './infrastructure/jobs/outboxWorker.js';
 
 const origin = 'http://localhost:5173';
 const adminEmail = 'p1-admin@example.test';
-const initialAdminPassword = 'LocalAdminPassword123!';
-const changedAdminPassword = 'AdminUpdatedPassword123!';
+const initialAdminPassword = 'Adm1nP!';
+const changedAdminPassword = 'Adm2nP!';
 const employeeEmail = 'p1-sales@example.test';
-const employeeTemporaryPassword = 'SalesTemporaryPassword123!';
-const employeePassword = 'SalesUpdatedPassword123!';
-const adminIssuedPassword = 'SalesAdminResetPassword123!';
-const resetPassword = 'SalesResetPassword123!';
+const employeeTemporaryPassword = 'Tmp1Ab!';
+const employeePassword = 'Sal2Cd!';
+const adminIssuedPassword = 'Rst3Ef!';
+const resetPassword = 'Fin4Gh!';
 
 function csrfFrom(response: request.Response) {
   const setCookie = response.headers['set-cookie'];
@@ -74,7 +75,7 @@ async function resetIntegrationFixtures() {
   await pool.query('delete from idempotency_records');
   await pool.query('delete from password_reset_tokens');
   await pool.query('delete from auth_sessions');
-  await pool.query('delete from audit_events');
+  await cleanupTestAuditEvents(pool);
   await pool.query('delete from outbox_jobs');
   await pool.query('delete from users where email_normalized <> $1', [adminEmail]);
   await pool.query('delete from roles where is_system = false');
@@ -109,6 +110,16 @@ describe('P1 database-backed employee access lifecycle', () => {
 
     const blockedUntilPasswordChange = await admin.get('/api/v1/admin/users');
     expect(blockedUntilPasswordChange.status).toBe(403);
+
+    const tooShortPassword = await admin.post('/api/v1/auth/password/change')
+      .set('Origin', origin).set('X-CSRF-Token', adminCsrf)
+      .send({ currentPassword: initialAdminPassword, password: 'Ab1!x' });
+    expect(tooShortPassword.status).toBe(422);
+
+    const tooLongPassword = await admin.post('/api/v1/auth/password/change')
+      .set('Origin', origin).set('X-CSRF-Token', adminCsrf)
+      .send({ currentPassword: initialAdminPassword, password: 'TooLongPassword123!' });
+    expect(tooLongPassword.status).toBe(422);
 
     const passwordChange = await admin.post('/api/v1/auth/password/change')
       .set('Origin', origin).set('X-CSRF-Token', adminCsrf)

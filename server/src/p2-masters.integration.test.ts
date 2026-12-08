@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
 import { hashPassword } from './core/security/password.js';
 import { closeDatabase, pool } from './infrastructure/database/db.js';
+import { cleanupTestAuditEvents } from './test-helpers/cleanupAuditEvents.js';
 import { ensureUploadRoot, removePrivateFile } from './infrastructure/storage/localFileStorage.js';
 
 const origin = 'http://localhost:5173';
@@ -76,7 +77,9 @@ async function cleanFixtures() {
   await pool.query('delete from units');
   await pool.query("delete from document_counters where document_type in ('LEAD', 'QUOTATION')");
   await pool.query('delete from auth_sessions');
-  await pool.query('delete from audit_events');
+  await pool.query('delete from notifications');
+  await pool.query('delete from outbox_jobs');
+  await cleanupTestAuditEvents(pool);
   await pool.query('delete from users where email_normalized = any($1)', [Object.values(emails)]);
 }
 
@@ -119,9 +122,11 @@ describe('P2 purchasing masters and free-design authorization', () => {
   it('manages versioned vendor/item/unit masters without destructive deletion', async () => {
     const app = createApp();
     const purchaser = await login(app, emails.purchaser);
+    const outsider = await login(app, emails.outsider);
     const admin = await login(app, emails.admin);
 
-    expect((await admin.agent.get('/api/v1/masters/vendors')).status).toBe(403);
+    expect((await admin.agent.get('/api/v1/masters/vendors')).status).toBe(200);
+    expect((await outsider.agent.get('/api/v1/masters/vendors')).status).toBe(403);
 
     const unitResponse = await purchaser.agent.post('/api/v1/masters/units')
       .set('Origin', origin).set('X-CSRF-Token', purchaser.csrf)
@@ -141,9 +146,21 @@ describe('P2 purchasing masters and free-design authorization', () => {
     expect(brandResponse.status).toBe(201);
     const brand = brandResponse.body.data.brand;
 
+    const familyResponse = await purchaser.agent.post('/api/v1/masters/item-families')
+      .set('Origin', origin).set('X-CSRF-Token', purchaser.csrf)
+      .send({
+        code: 'FAM-SD',
+        name: 'Optical Smoke Detectors',
+        categoryId: category.id,
+        scopeDescription: 'Supply and testing of addressable optical smoke detectors.',
+        specifications: [],
+      });
+    expect(familyResponse.status).toBe(201);
+    const family = familyResponse.body.data.family;
+
     const itemResponse = await purchaser.agent.post('/api/v1/masters/items')
       .set('Origin', origin).set('X-CSRF-Token', purchaser.csrf)
-      .send({ code: 'SD-001', name: 'Smoke detector', specification: 'Addressable optical detector', categoryId: category.id, unitId: unit.id, brandIds: [brand.id] });
+      .send({ code: 'SD-001', name: 'Smoke detector', specification: 'Addressable optical detector', familyId: family.id, categoryId: category.id, unitId: unit.id, brandIds: [brand.id] });
     expect(itemResponse.status).toBe(201);
     const item = itemResponse.body.data.item;
 
@@ -176,7 +193,7 @@ describe('P2 purchasing masters and free-design authorization', () => {
       .send({
         expectedVersion: vendor.rowVersion, code: 'VEN-001', displayName: 'Detector Supplies',
         legalName: 'Detector Supplies Private Limited', city: 'Surat',
-        primaryContact: { name: 'Nisha Patel', email: 'nisha@example.test' },
+        primaryContact: { name: 'Nisha Patel', phone: '9876501234', email: 'nisha@example.test', isPrimary: true },
       });
     expect(vendorUpdate.status).toBe(200);
     expect(vendorUpdate.body.data.vendor).toMatchObject({ city: 'Surat', rowVersion: 2 });

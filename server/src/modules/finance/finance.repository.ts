@@ -11,6 +11,7 @@ import {
   sql,
 } from 'drizzle-orm';
 import { db, type DatabaseExecutor } from '../../infrastructure/database/db.js';
+import { recordAuditEvent } from '../platform/auditWriter.js';
 import {
   applyCompanyDocumentPrefix,
   resolveCompanyDocumentPrefix,
@@ -20,7 +21,6 @@ import {
   amcBillingSchedules,
   amcContracts,
   amcSpareConsumptions,
-  auditEvents,
   companies,
   creditNotes,
   customers,
@@ -1423,7 +1423,7 @@ export class FinanceRepository {
     },
     executor: TxOrDb = this.database,
   ) {
-    await executor.insert(auditEvents).values(data);
+    await recordAuditEvent(executor, data);
   }
 
   async enqueueOutboxEvent(

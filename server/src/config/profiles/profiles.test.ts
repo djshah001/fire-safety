@@ -48,7 +48,29 @@ describe("company profiles & module gate", () => {
       ) as Array<keyof typeof profile.templates>) {
         expect(typeof templates[slot]).toBe("function");
       }
+
+      expect(profile.workWeekDays).toEqual(["Mon", "Tue", "Wed", "Thu", "Fri"]);
     }
+  });
+
+  it("supports custom per-profile workWeekDays while rejecting empty or duplicate weekdays", () => {
+    const sixDayProfile: CompanyProfile = {
+      ...COMPANY_PROFILES.kanha_fire_safety,
+      workWeekDays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+    };
+    expect(companyProfileSchema.parse(sixDayProfile).workWeekDays).toHaveLength(6);
+
+    const emptyDays = companyProfileSchema.safeParse({
+      ...COMPANY_PROFILES.fire_relief,
+      workWeekDays: [],
+    });
+    expect(emptyDays.success).toBe(false);
+
+    const duplicateDays = companyProfileSchema.safeParse({
+      ...COMPANY_PROFILES.fire_relief,
+      workWeekDays: ["Mon", "Mon", "Tue"],
+    });
+    expect(duplicateDays.success).toBe(false);
   });
 
   it("rejects enabling a module when any required dependency is disabled", () => {

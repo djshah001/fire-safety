@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
+import { toast } from "sonner";
 import {
   AlertTriangle,
   ArrowRight,
@@ -8,10 +9,18 @@ import {
   ClipboardCheck,
   Clock,
   RefreshCw,
+  ShieldAlert,
 } from "lucide-react";
 
 import { getApiErrorMessage } from "@/api/client";
-import { pendingApprovalsQuery, type PendingApprovalItem } from "@/api/platform";
+import {
+  approveDualApproval,
+  dualApprovalsQuery,
+  pendingApprovalsQuery,
+  rejectDualApproval,
+  type DualApprovalCountersignItem,
+  type PendingApprovalItem,
+} from "@/api/platform";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,6 +31,15 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -32,6 +50,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 
 type ModuleFilter = "all" | "engineering" | "procurement" | "execution" | "finance" | "amc";
 
@@ -80,10 +99,43 @@ function escalationBadge(item: PendingApprovalItem) {
 }
 
 export function ApprovalsInboxPage() {
+  const queryClient = useQueryClient();
   const [moduleFilter, setModuleFilter] = useState<ModuleFilter>("all");
   const query = useQuery(pendingApprovalsQuery(moduleFilter, 150));
+  const dualQuery = useQuery({
+    ...dualApprovalsQuery("pending"),
+    retry: false,
+  });
+
+  const [decisionModal, setDecisionModal] = useState<{
+    item: DualApprovalCountersignItem;
+    decision: "approved" | "rejected";
+  } | null>(null);
+  const [decisionReason, setDecisionReason] = useState("");
+
+  const decisionMutation = useMutation({
+    mutationFn: async () => {
+      if (!decisionModal) throw new Error("No countersign request selected.");
+      if (decisionModal.decision === "approved") {
+        return approveDualApproval(decisionModal.item.id, decisionReason.trim());
+      }
+      return rejectDualApproval(decisionModal.item.id, decisionReason.trim());
+    },
+    onSuccess: (_data, _vars) => {
+      toast.success(
+        decisionModal?.decision === "approved"
+          ? "Dual-approval countersignature recorded."
+          : "Dual-approval request rejected.",
+      );
+      setDecisionModal(null);
+      setDecisionReason("");
+      void queryClient.invalidateQueries({ queryKey: ["platform", "dual-approvals"] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
 
   const items = query.data?.items ?? [];
+  const dualItems = dualQuery.data ?? [];
   const counts = query.data?.countsByModule ?? {
     engineering: 0,
     procurement: 0,
@@ -243,6 +295,151 @@ export function ApprovalsInboxPage() {
           )}
         </CardContent>
       </Card>
+
+      {!dualQuery.isError && (
+        <Card>
+          <CardHeader className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <ShieldAlert className="size-4 text-amber-600" />
+                Pending Dual-Approval Countersigns
+              </CardTitle>
+              <CardDescription>
+                High-value System Administrator overrides and sensitive admin identity actions awaiting a second approver.
+              </CardDescription>
+            </div>
+            <Badge variant={dualItems.length > 0 ? "destructive" : "secondary"}>
+              {dualItems.length} pending
+            </Badge>
+          </CardHeader>
+          <CardContent>
+            {dualQuery.isLoading ? (
+              <Skeleton className="h-24 w-full" />
+            ) : dualItems.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                No pending administrator override countersigns.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Action / Entity</TableHead>
+                      <TableHead>Initiator</TableHead>
+                      <TableHead className="text-right">Amount</TableHead>
+                      <TableHead>Reason</TableHead>
+                      <TableHead className="text-right">Countersign</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {dualItems.map((dc) => (
+                      <TableRow key={dc.id}>
+                        <TableCell>
+                          <div className="font-mono text-xs font-semibold">{dc.action}</div>
+                          <div className="font-mono text-[11px] text-muted-foreground">
+                            {dc.entityType} · {dc.entityId}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          <div className="font-medium">{dc.initiatorName ?? "System Admin"}</div>
+                          <div className="text-muted-foreground">
+                            {formatDateTime(dc.createdAt)}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs tabular-nums">
+                          {dc.amount ? `${dc.currency ?? "INR"} ${dc.amount}` : "Identity / Governance"}
+                        </TableCell>
+                        <TableCell className="max-w-xs text-xs text-muted-foreground">
+                          {dc.initiatorReason}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {dc.canCountersign ? (
+                            <div className="flex justify-end gap-2">
+                              <Button
+                                size="sm"
+                                variant="default"
+                                onClick={() => {
+                                  setDecisionReason("");
+                                  setDecisionModal({ item: dc, decision: "approved" });
+                                }}
+                              >
+                                Approve
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setDecisionReason("");
+                                  setDecisionModal({ item: dc, decision: "rejected" });
+                                }}
+                              >
+                                Reject
+                              </Button>
+                            </div>
+                          ) : (
+                            <Badge variant="outline" className="text-[10px]">
+                              Awaiting 2nd Approver
+                            </Badge>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      <Dialog
+        open={decisionModal !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDecisionModal(null);
+            setDecisionReason("");
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {decisionModal?.decision === "approved"
+                ? "Approve Dual-Approval Countersignature"
+                : "Reject Dual-Approval Countersignature"}
+            </DialogTitle>
+            <DialogDescription>
+              {decisionModal?.item.action} initiated by {decisionModal?.item.initiatorName ?? "Administrator"}.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="dual-decision-reason">Decision Reason</Label>
+            <Textarea
+              id="dual-decision-reason"
+              value={decisionReason}
+              onChange={(e) => setDecisionReason(e.target.value)}
+              placeholder="Enter verification / rejection reason (minimum 3 characters)…"
+              rows={3}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setDecisionModal(null)}
+              disabled={decisionMutation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant={decisionModal?.decision === "rejected" ? "destructive" : "default"}
+              disabled={decisionMutation.isPending || decisionReason.trim().length < 3}
+              onClick={() => decisionMutation.mutate()}
+            >
+              {decisionModal?.decision === "approved" ? "Confirm Countersign" : "Confirm Reject"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -1,8 +1,14 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { FileSearch, RefreshCw, ShieldAlert } from "lucide-react";
+import { Download, FileSearch, RefreshCw, ShieldAlert } from "lucide-react";
+import { toast } from "sonner";
 
-import { auditLogsQuery, employeesQuery } from "@/api/admin";
+import {
+  auditLogsQuery,
+  downloadOverrideReport,
+  employeesQuery,
+  monthlyOverrideReportQuery,
+} from "@/api/admin";
 import { getApiErrorMessage } from "@/api/client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -40,8 +46,18 @@ export function AuditLogsPage() {
   const [targetType, setTargetType] = useState("");
   const [actorUserId, setActorUserId] = useState("all");
   const [overrideOnly, setOverrideOnly] = useState(false);
+  const [reportMonth, setReportMonth] = useState(() => {
+    const now = new Date();
+    const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    return `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, "0")}`;
+  });
+  const [downloadingFormat, setDownloadingFormat] = useState<"csv" | "xlsx" | null>(null);
 
   const usersQuery = useQuery(employeesQuery({ page: 1, pageSize: 100 }));
+  const overrideReportQuery = useQuery({
+    ...monthlyOverrideReportQuery(reportMonth),
+    retry: false,
+  });
   const query = useQuery(
     auditLogsQuery({
       page,
@@ -74,6 +90,97 @@ export function AuditLogsPage() {
           Refresh
         </Button>
       </div>
+
+      <Card>
+        <CardHeader className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldAlert className="size-4 text-amber-600" />
+              Monthly Administrator Override Governance Report
+            </CardTitle>
+            <CardDescription>
+              IST-bounded monthly summary and export for Management &amp; System Administrators.
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              type="month"
+              value={reportMonth}
+              onChange={(e) => setReportMonth(e.target.value)}
+              className="h-9 w-40 font-mono text-xs"
+              aria-label="Override report month"
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={downloadingFormat !== null || overrideReportQuery.isError}
+              onClick={async () => {
+                setDownloadingFormat("csv");
+                try {
+                  const blob = await downloadOverrideReport(reportMonth, "csv");
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `admin-override-report-${reportMonth}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                } catch (err) {
+                  toast.error(getApiErrorMessage(err));
+                } finally {
+                  setDownloadingFormat(null);
+                }
+              }}
+            >
+              <Download className="mr-1.5 size-3.5" />
+              Export CSV
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={downloadingFormat !== null || overrideReportQuery.isError}
+              onClick={async () => {
+                setDownloadingFormat("xlsx");
+                try {
+                  const blob = await downloadOverrideReport(reportMonth, "xlsx");
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `admin-override-report-${reportMonth}.xlsx`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                } catch (err) {
+                  toast.error(getApiErrorMessage(err));
+                } finally {
+                  setDownloadingFormat(null);
+                }
+              }}
+            >
+              <Download className="mr-1.5 size-3.5" />
+              Export XLSX
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {overrideReportQuery.isLoading ? (
+            <Skeleton className="h-10 w-full" />
+          ) : overrideReportQuery.isError ? (
+            <p className="text-xs text-muted-foreground">
+              {getApiErrorMessage(overrideReportQuery.error)}
+            </p>
+          ) : overrideReportQuery.data ? (
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <Badge variant={overrideReportQuery.data.totalOverrides > 0 ? "destructive" : "secondary"}>
+                {overrideReportQuery.data.totalOverrides} override(s) in {overrideReportQuery.data.month}
+              </Badge>
+              {overrideReportQuery.data.byActor.slice(0, 4).map((actor) => (
+                <Badge key={actor.actorUserId ?? actor.actorName} variant="outline">
+                  {actor.actorName}: {actor.count}
+                </Badge>
+              ))}
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

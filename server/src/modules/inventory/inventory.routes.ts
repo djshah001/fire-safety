@@ -1,9 +1,12 @@
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { Router } from 'express';
 import { getRequestId } from '../../core/http/requestContext.js';
 import { sendData } from '../../core/http/response.js';
-import { createPrivateUpload, ensureUploadRoot, removePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
+import { computeFileSha256 } from '../../infrastructure/storage/fileSignature.js';
+import {
+  createPrivateUpload,
+  removePrivateFile,
+  sendPrivateFile,
+} from '../../infrastructure/storage/localFileStorage.js';
 import { requireAuthentication, requireCsrf, requirePermission } from '../auth/auth.middleware.js';
 import { getPrincipal } from '../auth/auth.types.js';
 import { db } from '../../infrastructure/database/db.js';
@@ -14,9 +17,10 @@ export const inventoryRepository = new InventoryRepository(db as any);
 export const inventoryService = new InventoryService(inventoryRepository);
 
 const podUpload = createPrivateUpload({
-  allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png']),
-  maxFileBytes: 20 * 1024 * 1024,
-  maxFiles: 1,
+  policy: 'inventoryPod',
+  preValidate: async (req) => {
+    await inventoryService.assertCanVerifyPod(getPrincipal(req), req.params.dcId as string);
+  },
 });
 
 export function createInventoryRouter() {
@@ -308,9 +312,12 @@ export function createInventoryRouter() {
   router.get('/delivery-challans/:dcId/pdf', async (req, res, next) => {
     try {
       const file = await inventoryService.getDeliveryChallanPdfFile(getPrincipal(req), req.params.dcId as string);
-      res.setHeader('Content-Type', file.mimeType);
-      res.setHeader('Content-Disposition', `inline; filename="${file.filename}"`);
-      res.sendFile(file.filePath);
+      await sendPrivateFile(req, res, {
+        filePath: file.filePath,
+        mimeType: file.mimeType,
+        originalName: file.filename,
+        inline: true,
+      });
     } catch (err) {
       next(err);
     }
@@ -319,9 +326,12 @@ export function createInventoryRouter() {
   router.get('/delivery-challans/:dcId/pod-photo', async (req, res, next) => {
     try {
       const file = await inventoryService.getDeliveryChallanPodPhotoFile(getPrincipal(req), req.params.dcId as string);
-      res.setHeader('Content-Type', file.mimeType);
-      res.setHeader('Content-Disposition', `inline; filename="${file.filename}"`);
-      res.sendFile(file.filePath);
+      await sendPrivateFile(req, res, {
+        filePath: file.filePath,
+        mimeType: file.mimeType,
+        originalName: file.filename,
+        inline: true,
+      });
     } catch (err) {
       next(err);
     }
@@ -331,24 +341,15 @@ export function createInventoryRouter() {
     '/delivery-challans/:dcId/verify-pod',
     requireCsrf,
     requirePermission('inventory.pod.verify'),
-    async (req, res, next) => {
-      try {
-        await ensureUploadRoot();
-        next();
-      } catch (err) {
-        next(err);
-      }
-    },
     podUpload.single('photo'),
     async (req, res, next) => {
       const uploadedFile = req.file;
       try {
         let uploadedPhoto: { storageName: string; checksumSha256: string } | undefined;
         if (uploadedFile) {
-          const bytes = await readFile(uploadedFile.path);
           uploadedPhoto = {
             storageName: uploadedFile.filename,
-            checksumSha256: createHash('sha256').update(bytes).digest('hex'),
+            checksumSha256: await computeFileSha256(uploadedFile.path),
           };
         }
         const rawBody = (req.body ?? {}) as Record<string, unknown>;

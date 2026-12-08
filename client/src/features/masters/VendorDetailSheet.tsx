@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Archive,
   CheckCircle2,
+  Clock3,
   Download,
   Edit,
   Eye,
@@ -11,21 +12,28 @@ import {
   MapPin,
   Phone,
   Plus,
+  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { currentUserQuery } from '@/api/auth';
+import { getApiErrorMessage } from '@/api/client';
 import {
   approveVendor,
   archiveVendor,
+  canManageVendorBankAccounts,
   createVendorPriceListItem,
   deleteVendorDocument,
   deleteVendorPriceListItem,
+  getVendorBankVerificationStatus,
   masterLookupsQuery,
   uploadVendorDocument,
   vendorDetailQuery,
   vendorDocumentUrl,
+  verifyVendorBankAccount,
   type Vendor,
+  type VendorBankAccount,
   type VendorDocument,
 } from '@/api/masters';
 import { FileDropzone } from '@/components/FileDropzone';
@@ -33,6 +41,7 @@ import { isImageFile, UploadedFilePreviewDialog } from '@/components/ImagePrevie
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -66,7 +75,9 @@ export function VendorDetailSheet({
   onEdit: (vendor: Vendor) => void;
 }) {
   const queryClient = useQueryClient();
+  const { data: currentUser } = useQuery(currentUserQuery);
   const { data: vendor, isLoading } = useQuery(vendorDetailQuery(vendorId ?? undefined));
+  const canManageVendors = canManageVendorBankAccounts(currentUser?.permissions);
 
   const [activeTab, setActiveTab] = useState<'overview' | 'bank' | 'pricelist' | 'documents'>('overview');
   const [addPriceDialogOpen, setAddPriceDialogOpen] = useState(false);
@@ -74,6 +85,9 @@ export function VendorDetailSheet({
   const [previewVendorDoc, setPreviewVendorDoc] = useState<VendorDocument>();
   const [archiveDialogOpen, setArchiveDialogOpen] = useState(false);
   const [archiveReason, setArchiveReason] = useState('');
+  const [verifyingBankAccount, setVerifyingBankAccount] = useState<VendorBankAccount | null>(null);
+  const [makeDefaultOnVerify, setMakeDefaultOnVerify] = useState(false);
+  const [verifyBankError, setVerifyBankError] = useState<string | null>(null);
 
   // Price List item form state
   const [selectedItemId, setSelectedItemId] = useState('');
@@ -188,6 +202,32 @@ export function VendorDetailSheet({
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'Failed to delete document.');
+    },
+  });
+
+  const verifyBankMutation = useMutation({
+    mutationFn: () =>
+      verifyVendorBankAccount(
+        vendor!.id,
+        verifyingBankAccount!.id,
+        makeDefaultOnVerify,
+      ),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['masters', 'vendors', vendor?.id] }),
+        queryClient.invalidateQueries({ queryKey: ['masters', 'vendors'] }),
+      ]);
+      toast.success(
+        makeDefaultOnVerify
+          ? 'Bank account verified and set as default.'
+          : 'Bank account verified successfully.',
+      );
+      setVerifyingBankAccount(null);
+      setMakeDefaultOnVerify(false);
+      setVerifyBankError(null);
+    },
+    onError: (err) => {
+      setVerifyBankError(getApiErrorMessage(err, 'Failed to verify bank account.'));
     },
   });
 
@@ -480,44 +520,82 @@ export function VendorDetailSheet({
 
                     {vendor.bankAccounts && vendor.bankAccounts.length > 0 ? (
                       <div className="space-y-3">
-                        {vendor.bankAccounts.map((acc) => (
-                          <div key={acc.id} className="rounded-lg border p-4 space-y-2 bg-muted/10">
-                            <div className="flex items-center justify-between">
-                              <span className="font-semibold text-sm">{acc.bankName}</span>
-                              {acc.isDefault && (
-                                <Badge variant="outline" className="text-[10px] bg-primary/10 text-primary">
-                                  Default Account
-                                </Badge>
-                              )}
-                            </div>
-                            <div className="grid grid-cols-2 gap-2 text-xs">
-                              <div>
-                                <span className="text-muted-foreground">Account Holder: </span>
-                                <span className="font-medium">{acc.accountHolderName}</span>
+                        {vendor.bankAccounts.map((acc) => {
+                          const bankStatus = getVendorBankVerificationStatus(acc);
+                          const isPendingVerification = bankStatus === 'pending_verification';
+                          return (
+                            <div key={acc.id} className="rounded-lg border p-4 space-y-3 bg-muted/10">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-semibold text-sm">{acc.bankName}</span>
+                                  {isPendingVerification ? (
+                                    <Badge
+                                      variant="secondary"
+                                      className="gap-1 text-[10px] bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                    >
+                                      <Clock3 className="size-3" />
+                                      Pending Verification
+                                    </Badge>
+                                  ) : bankStatus === 'verified' ? (
+                                    <Badge
+                                      variant="secondary"
+                                      className="gap-1 text-[10px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                    >
+                                      <ShieldCheck className="size-3" />
+                                      Verified
+                                    </Badge>
+                                  ) : null}
+                                  {acc.isDefault && (
+                                    <Badge variant="outline" className="text-[10px] bg-primary/10 text-primary">
+                                      Default Account
+                                    </Badge>
+                                  )}
+                                </div>
+                                {isPendingVerification && canManageVendors && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => {
+                                      setVerifyingBankAccount(acc);
+                                      setMakeDefaultOnVerify(false);
+                                      setVerifyBankError(null);
+                                    }}
+                                  >
+                                    <ShieldCheck className="mr-1.5 size-3.5" />
+                                    Verify Bank Account
+                                  </Button>
+                                )}
                               </div>
-                              <div>
-                                <span className="text-muted-foreground">Account Number: </span>
-                                <span className="font-mono font-medium">{acc.accountNumberMasked || '••••••••'}</span>
-                              </div>
-                              <div>
-                                <span className="text-muted-foreground">IFSC Code: </span>
-                                <span className="font-mono font-medium">{acc.ifscCode}</span>
-                              </div>
-                              {acc.branch && (
+                              <div className="grid grid-cols-2 gap-2 text-xs">
+                                <div>
+                                  <span className="text-muted-foreground">Account Holder: </span>
+                                  <span className="font-medium">{acc.accountHolderName}</span>
+                                </div>
+                                <div>
+                                  <span className="text-muted-foreground">Account Number: </span>
+                                  <span className="font-mono font-medium">
+                                    {acc.accountNumberMasked || acc.accountNumber || '••••••••'}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="text-muted-foreground">IFSC Code: </span>
+                                  <span className="font-mono font-medium">{acc.ifscCode}</span>
+                                </div>
                                 <div>
                                   <span className="text-muted-foreground">Branch: </span>
-                                  <span>{acc.branch}</span>
+                                  <span>{acc.branch || '—'}</span>
                                 </div>
-                              )}
-                              {acc.upiId && (
-                                <div>
-                                  <span className="text-muted-foreground">UPI ID: </span>
-                                  <span className="font-mono">{acc.upiId}</span>
-                                </div>
-                              )}
+                                {acc.upiId && (
+                                  <div>
+                                    <span className="text-muted-foreground">UPI ID: </span>
+                                    <span className="font-mono">{acc.upiId}</span>
+                                  </div>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     ) : (
                       <Alert>
@@ -871,6 +949,101 @@ export function VendorDetailSheet({
               onClick={() => uploadDocMutation.mutate()}
             >
               {uploadDocMutation.isPending ? 'Uploading...' : 'Upload File'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Verify Bank Account Dialog */}
+      <Dialog
+        open={Boolean(verifyingBankAccount)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !verifyBankMutation.isPending) {
+            setVerifyingBankAccount(null);
+            setMakeDefaultOnVerify(false);
+            setVerifyBankError(null);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <ShieldCheck className="size-5 text-primary" />
+              Verify Bank Account
+            </DialogTitle>
+            <DialogDescription>
+              Confirm these bank details against the vendor&apos;s onboarding documents or cancelled cheque before marking them verified.
+            </DialogDescription>
+          </DialogHeader>
+          {verifyingBankAccount && (
+            <div className="space-y-4 py-2">
+              {verifyBankError && (
+                <Alert variant="destructive">
+                  <AlertDescription>{verifyBankError}</AlertDescription>
+                </Alert>
+              )}
+              <div className="grid grid-cols-2 gap-3 rounded-lg border bg-muted/20 p-3 text-xs">
+                <div>
+                  <p className="text-muted-foreground">Account Holder</p>
+                  <p className="font-medium">{verifyingBankAccount.accountHolderName}</p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground">Bank Name</p>
+                  <p className="font-medium">{verifyingBankAccount.bankName}</p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground">Account Number</p>
+                  <p className="font-mono font-medium">
+                    {verifyingBankAccount.accountNumber || verifyingBankAccount.accountNumberMasked || '••••••••'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground">IFSC Code</p>
+                  <p className="font-mono font-medium">{verifyingBankAccount.ifscCode}</p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground">Branch</p>
+                  <p className="font-medium">{verifyingBankAccount.branch || '—'}</p>
+                </div>
+                {verifyingBankAccount.upiId && (
+                  <div>
+                    <p className="text-muted-foreground">UPI ID</p>
+                    <p className="font-mono font-medium">{verifyingBankAccount.upiId}</p>
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-2.5 rounded-md border p-3">
+                <Checkbox
+                  id="verify-bank-make-default"
+                  checked={makeDefaultOnVerify}
+                  disabled={verifyBankMutation.isPending}
+                  onCheckedChange={(checked) => setMakeDefaultOnVerify(checked === true)}
+                />
+                <Label htmlFor="verify-bank-make-default" className="cursor-pointer text-sm font-normal">
+                  Set as default bank account
+                </Label>
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={verifyBankMutation.isPending}
+              onClick={() => {
+                setVerifyingBankAccount(null);
+                setMakeDefaultOnVerify(false);
+                setVerifyBankError(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={verifyBankMutation.isPending}
+              onClick={() => verifyBankMutation.mutate()}
+            >
+              {verifyBankMutation.isPending ? 'Verifying...' : 'Confirm Verification'}
             </Button>
           </DialogFooter>
         </DialogContent>

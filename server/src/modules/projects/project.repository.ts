@@ -1,5 +1,6 @@
 import { administratorScope } from '../../core/security/administrator.js';
 import { and, asc, count, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
   formatCompanyPrefixedCode,
@@ -18,10 +19,22 @@ const listFields = {
   updatedAt: projects.updatedAt,
 };
 
+/** Single source of truth for project membership scope (list, find, search, dashboard, execution/quality). */
+export function projectAccessCondition(
+  companyId: string,
+  userId: string,
+  projectIdColumn: AnyPgColumn = projects.id,
+) {
+  return or(
+    administratorScope(companyId, userId),
+    sql`exists (select 1 from project_members pm where pm.company_id = ${companyId} and pm.project_id = ${projectIdColumn} and pm.user_id = ${userId})`,
+  );
+}
+
 export function createProjectRepository(executor: DatabaseExecutor) {
   return {
     async list(companyId: string, userId: string, input: { search?: string; status?: string; commercialState?: string; limit: number; offset: number; sort: 'projectNumber' | 'title' | 'status' | 'startDate' | 'targetCompletionDate'; direction: 'asc' | 'desc' }) {
-      const filters = [eq(projects.companyId, companyId), or(eq(projectMembers.userId, userId), administratorScope(companyId, userId))!];
+      const filters = [eq(projects.companyId, companyId), projectAccessCondition(companyId, userId)!];
       if (input.status) filters.push(eq(projects.status, input.status));
       if (input.commercialState) filters.push(eq(opportunities.commercialState, input.commercialState as never));
       if (input.search) filters.push(or(ilike(projects.projectNumber, `%${input.search}%`), ilike(projects.title, `%${input.search}%`), ilike(customers.displayName, `%${input.search}%`), ilike(sites.name, `%${input.search}%`))!);
@@ -46,7 +59,7 @@ export function createProjectRepository(executor: DatabaseExecutor) {
       const [row] = await executor.select({ ...listFields, opportunityId: projects.opportunityId, customerId: projects.customerId, siteId: projects.siteId, startReason: projects.startReason, startedByUserId: projects.startedByUserId, createdAt: projects.createdAt })
         .from(projects).leftJoin(projectMembers, and(eq(projectMembers.projectId, projects.id), eq(projectMembers.userId, userId)))
         .innerJoin(opportunities, eq(opportunities.id, projects.opportunityId)).innerJoin(customers, eq(customers.id, projects.customerId)).innerJoin(sites, eq(sites.id, projects.siteId))
-        .where(and(eq(projects.companyId, companyId), eq(projects.id, projectId), or(eq(projectMembers.userId, userId), administratorScope(companyId, userId)))).limit(1);
+        .where(and(eq(projects.companyId, companyId), eq(projects.id, projectId), projectAccessCondition(companyId, userId))).limit(1);
       return row;
     },
 

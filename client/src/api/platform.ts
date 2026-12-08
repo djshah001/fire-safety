@@ -3,6 +3,7 @@ import { apiClient, setRuntimeCsrfCookieName, type ApiEnvelope } from '@/api/cli
 
 export type CompanyProfileKey = 'fire_relief' | 'kanha_fire_safety';
 export type BrandThemeKey = 'default' | 'crimson';
+export type WeekdayCode = 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat' | 'Sun';
 
 export type ModuleKey =
   | 'crm'
@@ -25,6 +26,7 @@ export type PlatformBootstrapData = {
   hasLogo: boolean;
   csrfCookieName: string;
   enabledModules?: Record<ModuleKey, boolean>;
+  workWeekDays?: WeekdayCode[];
   capabilities?: {
     hasLogo: boolean;
     isProductionCommercialEnabled: boolean;
@@ -203,3 +205,106 @@ export const customerDocumentsTreeQuery = (customerId?: string, enabled = true) 
       return response.data.data;
     },
   });
+
+export type UploadPolicyKey =
+  | 'companyLogo'
+  | 'crmAttachment'
+  | 'crmImport'
+  | 'masterImport'
+  | 'dataExchangeImport'
+  | 'engineeringCad'
+  | 'engineeringPdf'
+  | 'engineeringSurvey'
+  | 'vendorDocument'
+  | 'publicOnboardingDocument'
+  | 'financeProof'
+  | 'inventoryPod'
+  | 'amcVisitPhoto';
+
+export type UploadPolicyEntry = {
+  key: UploadPolicyKey;
+  label: string;
+  allowedMimeTypes: string[];
+  allowedExtensions: string[];
+  accept: string;
+  maxFileBytes: number;
+  maxFiles: number;
+};
+
+export type UploadPolicyResponse = {
+  policies: Record<UploadPolicyKey, UploadPolicyEntry>;
+  quotas: {
+    maxConcurrentPerUser: number;
+    dailyMaxFilesPerUser: number;
+    dailyMaxBytesPerUser: number;
+  };
+  avMode: 'disabled' | 'clamav' | 'hook';
+};
+
+export async function fetchUploadPolicy(signal?: AbortSignal): Promise<UploadPolicyResponse> {
+  const response = await apiClient.get<ApiEnvelope<UploadPolicyResponse>>('/uploads/policy', {
+    signal,
+  });
+  return response.data.data;
+}
+
+export const uploadPolicyQuery = () =>
+  queryOptions({
+    queryKey: ['platform', 'uploads', 'policy'] as const,
+    queryFn: ({ signal }) => fetchUploadPolicy(signal),
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
+
+export type DualApprovalCountersignItem = {
+  id: string;
+  companyId: string;
+  entityType: string;
+  entityId: string;
+  revisionId: string | null;
+  action: string;
+  amount: string | null;
+  currency: string | null;
+  initiatorUserId: string;
+  initiatorName: string | null;
+  initiatorEmail: string | null;
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  countersignerUserId: string | null;
+  countersignerName: string | null;
+  countersignerEmail: string | null;
+  initiatorReason: string;
+  decisionReason: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  expiresAt: string;
+  canCountersign: boolean;
+};
+
+export const dualApprovalsQuery = (
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'all' = 'pending',
+) =>
+  queryOptions({
+    queryKey: ['platform', 'dual-approvals', status] as const,
+    queryFn: async ({ signal }) => {
+      const response = await apiClient.get<
+        ApiEnvelope<{ items: DualApprovalCountersignItem[] }>
+      >('/approvals/dual-approvals', { params: { status }, signal });
+      return response.data.data.items;
+    },
+  });
+
+export async function approveDualApproval(id: string, reason: string) {
+  const response = await apiClient.post<ApiEnvelope<{ countersign: DualApprovalCountersignItem }>>(
+    `/approvals/dual-approvals/${id}/approve`,
+    { reason },
+  );
+  return response.data.data.countersign;
+}
+
+export async function rejectDualApproval(id: string, reason: string) {
+  const response = await apiClient.post<ApiEnvelope<{ countersign: DualApprovalCountersignItem }>>(
+    `/approvals/dual-approvals/${id}/reject`,
+    { reason },
+  );
+  return response.data.data.countersign;
+}

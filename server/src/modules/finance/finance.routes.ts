@@ -1,13 +1,12 @@
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { Router } from 'express';
 import { getRequestId } from '../../core/http/requestContext.js';
 import { sendData } from '../../core/http/response.js';
 import { db } from '../../infrastructure/database/db.js';
+import { computeFileSha256 } from '../../infrastructure/storage/fileSignature.js';
 import {
   createPrivateUpload,
-  ensureUploadRoot,
   removePrivateFile,
+  sendPrivateFile,
 } from '../../infrastructure/storage/localFileStorage.js';
 import {
   requireAuthentication,
@@ -30,17 +29,15 @@ export const financePnlService = new FinancePnlService(financeRepository);
 export const tallyExportService = new TallyExportService(financeRepository);
 
 const financeProofUpload = createPrivateUpload({
-  allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png']),
-  maxFileBytes: 20 * 1024 * 1024,
-  maxFiles: 1,
+  policy: 'financeProof',
 });
 
 async function readUploadedProof(file?: Express.Multer.File): Promise<UploadedProof | undefined> {
   if (!file) return undefined;
-  const bytes = await readFile(file.path);
+  const checksumSha256 = await computeFileSha256(file.path);
   return {
     storageName: file.filename,
-    checksumSha256: createHash('sha256').update(bytes).digest('hex'),
+    checksumSha256,
     mimeType: file.mimetype,
     originalName: file.originalname,
   };
@@ -72,9 +69,12 @@ export function createFinanceRouter() {
   router.get('/invoices/:id/pdf', requirePermission('finance.invoice.read'), async (req, res, next) => {
     try {
       const file = await invoiceService.getInvoicePdfFile(getPrincipal(req), req.params.id as string);
-      res.setHeader('Content-Type', file.mimeType);
-      res.setHeader('Content-Disposition', `inline; filename="${file.filename}"`);
-      res.sendFile(file.filePath);
+      await sendPrivateFile(req, res, {
+        filePath: file.filePath,
+        mimeType: file.mimeType,
+        originalName: file.filename,
+        inline: true,
+      });
     } catch (err) {
       next(err);
     }
@@ -207,9 +207,12 @@ export function createFinanceRouter() {
         getPrincipal(req),
         req.params.id as string,
       );
-      res.setHeader('Content-Type', file.mimeType);
-      res.setHeader('Content-Disposition', `inline; filename="${file.filename}"`);
-      res.sendFile(file.filePath);
+      await sendPrivateFile(req, res, {
+        filePath: file.filePath,
+        mimeType: file.mimeType,
+        originalName: file.filename,
+        inline: true,
+      });
     } catch (err) {
       next(err);
     }
@@ -240,9 +243,12 @@ export function createFinanceRouter() {
         getPrincipal(req),
         req.params.id as string,
       );
-      res.setHeader('Content-Type', file.mimeType);
-      res.setHeader('Content-Disposition', `inline; filename="${file.filename}"`);
-      res.sendFile(file.filePath);
+      await sendPrivateFile(req, res, {
+        filePath: file.filePath,
+        mimeType: file.mimeType,
+        originalName: file.filename,
+        inline: true,
+      });
     } catch (err) {
       next(err);
     }
@@ -252,14 +258,6 @@ export function createFinanceRouter() {
     '/receipts',
     requireCsrf,
     requirePermission('finance.receipt.manage'),
-    async (_req, _res, next) => {
-      try {
-        await ensureUploadRoot();
-        next();
-      } catch (err) {
-        next(err);
-      }
-    },
     financeProofUpload.single('evidence'),
     async (req, res, next) => {
       const uploaded = req.file;
@@ -368,9 +366,12 @@ export function createFinanceRouter() {
           getPrincipal(req),
           req.params.id as string,
         );
-        res.setHeader('Content-Type', file.mimeType);
-        res.setHeader('Content-Disposition', `inline; filename="${file.filename}"`);
-        res.sendFile(file.filePath);
+        await sendPrivateFile(req, res, {
+          filePath: file.filePath,
+          mimeType: file.mimeType,
+          originalName: file.filename,
+          inline: true,
+        });
       } catch (err) {
         next(err);
       }
@@ -381,14 +382,6 @@ export function createFinanceRouter() {
     '/vendor-bills',
     requireCsrf,
     requirePermission('finance.vendor_bill.manage'),
-    async (_req, _res, next) => {
-      try {
-        await ensureUploadRoot();
-        next();
-      } catch (err) {
-        next(err);
-      }
-    },
     financeProofUpload.single('attachment'),
     async (req, res, next) => {
       const uploaded = req.file;
@@ -526,9 +519,12 @@ export function createFinanceRouter() {
           getPrincipal(req),
           req.params.id as string,
         );
-        res.setHeader('Content-Type', file.mimeType);
-        res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
-        res.sendFile(file.filePath);
+        await sendPrivateFile(req, res, {
+          filePath: file.filePath,
+          mimeType: file.mimeType,
+          originalName: file.filename,
+          inline: false,
+        });
       } catch (err) {
         next(err);
       }

@@ -3,14 +3,17 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './core/logger/logger.js';
 import { checkDatabaseConnection, closeDatabase } from './infrastructure/database/db.js';
+import { assertSchemaUpToDate } from './infrastructure/database/schemaVersion.js';
 import { ensureUploadRoot } from './infrastructure/storage/localFileStorage.js';
-import { closePdfBrowser } from './infrastructure/documents/pdfBrowser.js';
+import { cleanupStalePdfUserDataDirs, closePdfBrowser } from './infrastructure/documents/pdfBrowser.js';
 
 logger.info({ port: env.PORT, origin: env.APP_ORIGIN }, 'Starting Fire Safety API server...');
 
 try {
+  await cleanupStalePdfUserDataDirs();
   await ensureUploadRoot();
   await checkDatabaseConnection();
+  await assertSchemaUpToDate();
 } catch (error) {
   logger.fatal({ err: error }, 'Fire Safety API failed during startup checks');
   process.exit(1);

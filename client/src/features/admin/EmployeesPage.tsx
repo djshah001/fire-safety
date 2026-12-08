@@ -30,6 +30,7 @@ import {
 } from "@/api/admin";
 import type { CurrentUser } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
+import { DataExchangeToolbar } from "@/components/data-exchange/DataExchangeToolbar";
 import { ListToolbar } from "@/components/data-table/ListToolbar";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -75,7 +76,8 @@ import { LeaveHandoverSheet } from "@/features/admin/LeaveHandoverSheet";
 
 const passwordSchema = z
   .string()
-  .min(12, "Use at least 12 characters.")
+  .min(6, "Use 6 to 8 characters.")
+  .max(8, "Use 6 to 8 characters.")
   .regex(/[a-z]/, "Add a lowercase letter.")
   .regex(/[A-Z]/, "Add an uppercase letter.")
   .regex(/\d/, "Add a number.");
@@ -475,12 +477,31 @@ export function EmployeesPage() {
             workspace.
           </p>
         </div>
-        {canManage && (
-          <Button onClick={openCreate} className="h-11 shrink-0">
-            <Plus aria-hidden="true" className="size-4" />
-            Add employee
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <DataExchangeToolbar
+            module="employees"
+            currentFilters={{
+              status: status === "all" ? undefined : status,
+              search: search.trim() || undefined,
+              sort,
+              direction,
+            }}
+            queryKeysToInvalidate={[
+              ["admin", "employees"],
+              ["crm", "assignees"],
+              ["crm", "design-assignees"],
+              ["crm", "leads", "filter-options"],
+              ["engineering", "design-jobs", "filter-options"],
+              ["projects", "eligible-members"],
+            ]}
+          />
+          {canManage && (
+            <Button onClick={openCreate} className="h-11 shrink-0">
+              <Plus aria-hidden="true" className="size-4" />
+              Add employee
+            </Button>
+          )}
+        </div>
       </header>
 
       {notice && (
@@ -843,7 +864,9 @@ export function EmployeesPage() {
                           ? 120
                           : field.name === "employeeCode"
                             ? 40
-                            : undefined
+                            : field.name === "temporaryPassword"
+                              ? 8
+                              : undefined
                       }
                       aria-invalid={Boolean(error)}
                       aria-describedby={
@@ -872,8 +895,8 @@ export function EmployeesPage() {
                 id="create-password-help"
                 className="text-xs text-muted-foreground sm:col-span-2"
               >
-                Passwords need at least 12 characters, uppercase and lowercase
-                letters, and a number.
+                Passwords must be 6 to 8 characters with uppercase and
+                lowercase letters and a number.
               </p>
 
               <div className="space-y-2 sm:col-span-2">
@@ -1038,7 +1061,8 @@ export function EmployeesPage() {
                       autoComplete="new-password"
                       className="h-11"
                       required
-                      minLength={12}
+                      minLength={6}
+                      maxLength={8}
                       value={temporaryPassword}
                       onChange={(event) =>
                         setTemporaryPassword(event.target.value)
@@ -1058,7 +1082,7 @@ export function EmployeesPage() {
                     >
                       {temporaryPassword.length > 0 && !passwordResult.success
                         ? passwordResult.error.issues[0]?.message
-                        : "At least 12 characters with uppercase and lowercase letters and a number."}
+                        : "6 to 8 characters with uppercase and lowercase letters and a number."}
                     </p>
                   </div>
                 )}

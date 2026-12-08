@@ -3,7 +3,6 @@ import {
   Boxes,
   Eye,
   Factory,
-  FileSpreadsheet,
   Layers3,
   LoaderCircle,
   MessageSquare,
@@ -83,7 +82,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { VendorDetailSheet } from "./VendorDetailSheet";
 import { VendorFormDialog } from "./VendorFormDialog";
 import { VendorInvitationDialog } from "./VendorInvitationDialog";
-import { MasterImportDialog } from "./MasterImportDialog";
+import { DataExchangeToolbar } from "@/components/data-exchange/DataExchangeToolbar";
 
 type MasterRow = Unit | ItemCategory | Brand | ItemFamily | Item | Vendor;
 type Configuration = {
@@ -210,7 +209,6 @@ export function MasterDataPage() {
     undefined,
   );
   const [whatsappInviteOpen, setWhatsappInviteOpen] = useState(false);
-  const [importDialogOpen, setImportDialogOpen] = useState(false);
   const search = params.get("search") ?? "";
   const status = (
     ["active", "inactive"].includes(params.get("status") ?? "")
@@ -666,44 +664,38 @@ export function MasterDataPage() {
             {config.description}
           </p>
         </div>
-        {canManage &&
-          (isVendorResource ? (
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                onClick={() => setImportDialogOpen(true)}
-              >
-                <FileSpreadsheet className="size-4 mr-1" />
-                Import vendors
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => setWhatsappInviteOpen(true)}
-              >
-                <MessageSquare className="size-4 mr-1 text-emerald-600" />
-                Invite via WhatsApp
-              </Button>
-              <Button
-                onClick={() => {
-                  setEditingVendor(undefined);
-                  setVendorFormOpen(true);
-                }}
-              >
-                <Plus />
-                Add vendor
-              </Button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2">
-              {config.resource === "items" && (
+        <div className="flex flex-wrap items-center gap-2">
+          {(config.resource === "items" || isVendorResource) && (
+            <DataExchangeToolbar
+              module={isVendorResource ? "vendors" : "items"}
+              currentFilters={{ status, search, sort, direction }}
+              queryKeysToInvalidate={[
+                ["masters", config.resource],
+                ["master-lookups"],
+              ]}
+            />
+          )}
+          {canManage &&
+            (isVendorResource ? (
+              <>
                 <Button
                   variant="outline"
-                  onClick={() => setImportDialogOpen(true)}
+                  onClick={() => setWhatsappInviteOpen(true)}
                 >
-                  <FileSpreadsheet className="size-4 mr-1" />
-                  Import items
+                  <MessageSquare className="size-4 mr-1 text-emerald-600" />
+                  Invite via WhatsApp
                 </Button>
-              )}
+                <Button
+                  onClick={() => {
+                    setEditingVendor(undefined);
+                    setVendorFormOpen(true);
+                  }}
+                >
+                  <Plus />
+                  Add vendor
+                </Button>
+              </>
+            ) : (
               <Button
                 onClick={() => {
                   save.reset();
@@ -713,8 +705,8 @@ export function MasterDataPage() {
                 <Plus />
                 Add {config.singular}
               </Button>
-            </div>
-          ))}
+            ))}
+        </div>
       </div>
       <div className="mt-6">
         <ListToolbar
@@ -1158,24 +1150,6 @@ export function MasterDataPage() {
             }}
           />
         </>
-      )}
-
-      {(config.resource === "items" || isVendorResource) && (
-        <MasterImportDialog
-          open={importDialogOpen}
-          onOpenChange={setImportDialogOpen}
-          type={isVendorResource ? "vendors" : "items"}
-          onCommitted={async () => {
-            await queryClient.invalidateQueries({
-              queryKey: ["masters", config.resource],
-            });
-            if (isVendorResource) {
-              await queryClient.invalidateQueries({
-                queryKey: ["master-lookups"],
-              });
-            }
-          }}
-        />
       )}
     </main>
   );

@@ -14,7 +14,6 @@ import {
   Loader2,
   ArrowRight,
   Inbox,
-  Check,
 } from "lucide-react";
 
 import { getApiErrorMessage } from "@/api/client";

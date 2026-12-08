@@ -1072,6 +1072,38 @@ export class InventoryRepository {
       .orderBy(desc(stockReservations.createdAt));
   }
 
+  async findOpeningStockLedgerHistory(
+    companyId: string,
+    warehouseId: string,
+    locationId: string,
+    itemId: string,
+    brandOfferingId: string | null,
+    executor: TxOrDb = this.db,
+  ) {
+    return executor
+      .select()
+      .from(stockLedgerEntries)
+      .where(
+        and(
+          eq(stockLedgerEntries.companyId, companyId),
+          eq(stockLedgerEntries.warehouseId, warehouseId),
+          eq(stockLedgerEntries.locationId, locationId),
+          eq(stockLedgerEntries.itemId, itemId),
+          brandOfferingId
+            ? eq(stockLedgerEntries.brandOfferingId, brandOfferingId)
+            : isNull(stockLedgerEntries.brandOfferingId),
+          or(
+            eq(stockLedgerEntries.sourceType, "opening_balance"),
+            and(
+              eq(stockLedgerEntries.sourceType, "adjustment"),
+              ilike(stockLedgerEntries.sourceReference, "OPN-ADJ:%"),
+            ),
+          ),
+        ),
+      )
+      .orderBy(stockLedgerEntries.createdAt);
+  }
+
   async createStockDocument(
     doc: {
       companyId: string;
@@ -1095,6 +1127,7 @@ export class InventoryRepository {
       companyId: string;
       lineNumber: number;
       itemId: string;
+      brandOfferingId?: string | null;
       quantity: string;
       unitRate?: string | null;
       notes?: string | null;

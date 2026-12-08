@@ -14,7 +14,13 @@ import { Label } from "@/components/ui/label";
 
 const schema = z.object({
   currentPassword: z.string().min(1, "Enter your current password."),
-  password: z.string().min(12, "Use at least 12 characters.").regex(/[a-z]/, "Add a lowercase letter.").regex(/[A-Z]/, "Add an uppercase letter.").regex(/\d/, "Add a number."),
+  password: z
+    .string()
+    .min(6, "Use 6 to 8 characters.")
+    .max(8, "Use 6 to 8 characters.")
+    .regex(/[a-z]/, "Add a lowercase letter.")
+    .regex(/[A-Z]/, "Add an uppercase letter.")
+    .regex(/\d/, "Add a number."),
   confirmPassword: z.string(),
 }).refine((value) => value.password === value.confirmPassword, { message: "Passwords do not match.", path: ["confirmPassword"] });
 type Fields = z.infer<typeof schema>;
@@ -42,7 +48,8 @@ export function AccountPage() {
             {([['currentPassword', 'Current password', 'current-password'], ['password', 'New password', 'new-password'], ['confirmPassword', 'Confirm new password', 'new-password']] as const).map(([name, label, autoComplete]) => (
               <div className="space-y-2" key={name}>
                 <Label htmlFor={name}>{label}</Label>
-                <Input aria-invalid={Boolean(form.formState.errors[name])} autoComplete={autoComplete} className="min-h-11" id={name} type="password" {...form.register(name)} />
+                <Input aria-invalid={Boolean(form.formState.errors[name])} autoComplete={autoComplete} className="min-h-11" id={name} maxLength={name === 'currentPassword' ? undefined : 8} type="password" {...form.register(name)} />
+                {name === 'password' && !form.formState.errors[name] && <p className="text-xs text-muted-foreground">6 to 8 characters with uppercase and lowercase letters and a number.</p>}
                 {form.formState.errors[name] && <p className="text-sm text-destructive">{form.formState.errors[name]?.message}</p>}
               </div>
             ))}

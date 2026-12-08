@@ -1,4 +1,6 @@
-import type { CompanyProfile } from './profile.schema.js';
+import type { CompanyProfile, WeekdayCode } from './profile.schema.js';
+
+export const sharedWorkWeekDays: WeekdayCode[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 
 export const sharedEnabledModules: CompanyProfile['enabledModules'] = {
   crm: true,

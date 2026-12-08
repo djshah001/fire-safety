@@ -11,7 +11,7 @@ import {
   uploadOpportunityAttachments,
   type OpportunityAttachment,
 } from "@/api/crm";
-import { FileDropzone } from "@/components/FileDropzone";
+import { UploadDropzone } from "@/components/UploadDropzone";
 import { isImageFile, UploadedFilePreviewDialog } from "@/components/ImagePreview";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -91,7 +91,8 @@ export function OpportunityDocumentsCard({
 
         <CardContent className="p-4 pt-2 space-y-3">
           {canUpload && (
-            <FileDropzone
+            <UploadDropzone
+              policyKey="crmAttachment"
               id={`opp-docs-upload-${opportunityId}`}
               label="Drag & drop opportunity documents, or click to upload"
               hint="PDF, JPEG, or PNG up to 20 MiB each (max 10 files per batch)."

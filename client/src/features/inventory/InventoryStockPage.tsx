@@ -63,6 +63,7 @@ import {
 } from "@/api/inventory";
 import { currentUserQuery } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
+import { DataExchangeToolbar } from "@/components/data-exchange/DataExchangeToolbar";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -901,6 +902,19 @@ export function InventoryStockPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <DataExchangeToolbar
+            module="opening-stock"
+            currentFilters={{
+              warehouseId:
+                selectedWarehouseId === "all" ? undefined : selectedWarehouseId,
+              search: searchQuery || undefined,
+            }}
+            queryKeysToInvalidate={[
+              ["inventory"],
+              ["platform", "dashboard"],
+              ["procurement", "requisitions", "options"],
+            ]}
+          />
           {hasStockActions && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

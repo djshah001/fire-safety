@@ -1,0 +1,198 @@
+import { env } from '../../config/env.js';
+
+export type UploadPolicyKey =
+  | 'companyLogo'
+  | 'crmAttachment'
+  | 'crmImport'
+  | 'masterImport'
+  | 'dataExchangeImport'
+  | 'engineeringCad'
+  | 'engineeringPdf'
+  | 'engineeringSurvey'
+  | 'vendorDocument'
+  | 'publicOnboardingDocument'
+  | 'financeProof'
+  | 'inventoryPod'
+  | 'amcVisitPhoto';
+
+export type UploadPolicySpec = {
+  key: UploadPolicyKey;
+  label: string;
+  allowedMimeTypes: ReadonlySet<string>;
+  allowedExtensions: readonly string[];
+  maxFileBytes: number;
+  maxFiles: number;
+};
+
+const MIB = 1024 * 1024;
+const KIB = 1024;
+
+export const UPLOAD_POLICIES: Readonly<Record<UploadPolicyKey, UploadPolicySpec>> = {
+  companyLogo: {
+    key: 'companyLogo',
+    label: 'Company Logo',
+    allowedMimeTypes: new Set(['image/png', 'image/jpeg']),
+    allowedExtensions: ['.png', '.jpg', '.jpeg'],
+    maxFileBytes: 256 * KIB,
+    maxFiles: 1,
+  },
+  crmAttachment: {
+    key: 'crmAttachment',
+    label: 'Opportunity Attachment',
+    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png']),
+    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png'],
+    maxFileBytes: 20 * MIB,
+    maxFiles: 10,
+  },
+  crmImport: {
+    key: 'crmImport',
+    label: 'CRM Excel Import',
+    allowedMimeTypes: new Set([
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/octet-stream',
+    ]),
+    allowedExtensions: ['.xlsx'],
+    maxFileBytes: 5 * MIB,
+    maxFiles: 1,
+  },
+  masterImport: {
+    key: 'masterImport',
+    label: 'Master Excel Import',
+    allowedMimeTypes: new Set([
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/octet-stream',
+    ]),
+    allowedExtensions: ['.xlsx'],
+    maxFileBytes: 5 * MIB,
+    maxFiles: 1,
+  },
+  dataExchangeImport: {
+    key: 'dataExchangeImport',
+    label: 'Data Exchange Workbook',
+    allowedMimeTypes: new Set([
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ]),
+    allowedExtensions: ['.xlsx'],
+    maxFileBytes: 5 * MIB,
+    maxFiles: 1,
+  },
+  engineeringCad: {
+    key: 'engineeringCad',
+    label: 'CAD Drawing',
+    allowedMimeTypes: new Set([
+      'application/acad',
+      'application/x-acad',
+      'application/autocad_dwg',
+      'application/dwg',
+      'application/dxf',
+      'image/vnd.dwg',
+      'image/vnd.dxf',
+      'application/octet-stream',
+    ]),
+    allowedExtensions: ['.dwg', '.dxf', '.dwf'],
+    maxFileBytes: 100 * MIB,
+    maxFiles: 1,
+  },
+  engineeringPdf: {
+    key: 'engineeringPdf',
+    label: 'Design Package PDF',
+    allowedMimeTypes: new Set(['application/pdf']),
+    allowedExtensions: ['.pdf'],
+    maxFileBytes: 20 * MIB,
+    maxFiles: 1,
+  },
+  engineeringSurvey: {
+    key: 'engineeringSurvey',
+    label: 'Site Survey Document',
+    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']),
+    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png', '.webp'],
+    maxFileBytes: 20 * MIB,
+    maxFiles: 1,
+  },
+  vendorDocument: {
+    key: 'vendorDocument',
+    label: 'Vendor Document',
+    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']),
+    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png', '.webp'],
+    maxFileBytes: 20 * MIB,
+    maxFiles: 1,
+  },
+  publicOnboardingDocument: {
+    key: 'publicOnboardingDocument',
+    label: 'Vendor Onboarding Document',
+    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']),
+    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png', '.webp'],
+    maxFileBytes: 20 * MIB,
+    maxFiles: 1,
+  },
+  financeProof: {
+    key: 'financeProof',
+    label: 'Payment / Bill Proof',
+    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png']),
+    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png'],
+    maxFileBytes: 20 * MIB,
+    maxFiles: 1,
+  },
+  inventoryPod: {
+    key: 'inventoryPod',
+    label: 'Delivery POD Photo',
+    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png']),
+    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png'],
+    maxFileBytes: 20 * MIB,
+    maxFiles: 1,
+  },
+  amcVisitPhoto: {
+    key: 'amcVisitPhoto',
+    label: 'AMC Visit Photo',
+    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png']),
+    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png'],
+    maxFileBytes: 20 * MIB,
+    maxFiles: 5,
+  },
+};
+
+export type PublicUploadPolicyPayload = {
+  policies: Record<
+    UploadPolicyKey,
+    {
+      key: UploadPolicyKey;
+      label: string;
+      allowedMimeTypes: string[];
+      allowedExtensions: string[];
+      accept: string;
+      maxFileBytes: number;
+      maxFiles: number;
+    }
+  >;
+  quotas: {
+    maxConcurrentPerUser: number;
+    dailyMaxFilesPerUser: number;
+    dailyMaxBytesPerUser: number;
+  };
+  avMode: 'disabled' | 'clamav' | 'hook';
+};
+
+export function getPublicUploadPolicy(): PublicUploadPolicyPayload {
+  const entries = Object.values(UPLOAD_POLICIES).map((policy) => [
+    policy.key,
+    {
+      key: policy.key,
+      label: policy.label,
+      allowedMimeTypes: [...policy.allowedMimeTypes],
+      allowedExtensions: [...policy.allowedExtensions],
+      accept: policy.allowedExtensions.join(','),
+      maxFileBytes: policy.maxFileBytes,
+      maxFiles: policy.maxFiles,
+    },
+  ]);
+
+  return {
+    policies: Object.fromEntries(entries) as PublicUploadPolicyPayload['policies'],
+    quotas: {
+      maxConcurrentPerUser: env.UPLOAD_USER_MAX_CONCURRENT,
+      dailyMaxFilesPerUser: env.UPLOAD_USER_DAILY_QUOTA_FILES,
+      dailyMaxBytesPerUser: env.UPLOAD_USER_DAILY_QUOTA_BYTES,
+    },
+    avMode: env.UPLOAD_AV_MODE,
+  };
+}

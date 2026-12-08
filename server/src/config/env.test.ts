@@ -93,6 +93,7 @@ describe('environment validation', () => {
       SESSION_COOKIE_NAME: 'kanha_session',
       CSRF_COOKIE_NAME: 'kanha_csrf',
       MAIL_DELIVERY_MODE: 'disabled',
+      MESSAGING_WEBHOOK_SECRET: 'a'.repeat(32),
     });
     expect(validProd.success).toBe(true);
     if (validProd.success) {
@@ -127,5 +128,66 @@ describe('environment validation', () => {
     if (parsedDomain.success) {
       expect(parsedDomain.data.COOKIE_DOMAIN).toBe('erp.kanha.example');
     }
+  });
+
+  it('requires at least one >= 32-char webhook secret in production and validates TRUST_PROXY_HOPS', () => {
+    const missingWebhookSecret = envSchema.safeParse({
+      ...baseEnvironment,
+      NODE_ENV: 'production',
+      COMPANY_PROFILE_KEY: 'fire_relief',
+      UPLOAD_ROOT: '/var/lib/fr/uploads',
+      MAIL_DELIVERY_MODE: 'disabled',
+    });
+    expect(missingWebhookSecret.success).toBe(false);
+
+    const shortWebhookSecret = envSchema.safeParse({
+      ...baseEnvironment,
+      NODE_ENV: 'production',
+      COMPANY_PROFILE_KEY: 'fire_relief',
+      UPLOAD_ROOT: '/var/lib/fr/uploads',
+      MAIL_DELIVERY_MODE: 'disabled',
+      MESSAGING_WEBHOOK_SECRET_MSG91: 'too-short',
+    });
+    expect(shortWebhookSecret.success).toBe(false);
+
+    const providerWebhookSecret = envSchema.safeParse({
+      ...baseEnvironment,
+      NODE_ENV: 'production',
+      COMPANY_PROFILE_KEY: 'fire_relief',
+      UPLOAD_ROOT: '/var/lib/fr/uploads',
+      MAIL_DELIVERY_MODE: 'disabled',
+      MESSAGING_WEBHOOK_SECRET_MSG91: 'm'.repeat(32),
+      TRUST_PROXY_HOPS: '1',
+    });
+    expect(providerWebhookSecret.success).toBe(true);
+    if (providerWebhookSecret.success) {
+      expect(providerWebhookSecret.data.TRUST_PROXY_HOPS).toBe(1);
+    }
+
+    const devDefaults = envSchema.safeParse(baseEnvironment);
+    expect(devDefaults.success).toBe(true);
+    if (devDefaults.success) {
+      expect(devDefaults.data.TRUST_PROXY_HOPS).toBe(0);
+    }
+    expect(envSchema.safeParse({ ...baseEnvironment, TRUST_PROXY_HOPS: '11' }).success).toBe(false);
+  });
+
+  it('validates FILE_CLEANUP_MODE and upload safety defaults', () => {
+    const defaults = envSchema.safeParse(baseEnvironment);
+    expect(defaults.success).toBe(true);
+    if (defaults.success) {
+      expect(defaults.data.FILE_CLEANUP_MODE).toBe('dry_run');
+      expect(defaults.data.FILE_CLEANUP_STAGING_HOURS).toBe(24);
+      expect(defaults.data.FILE_CLEANUP_ORPHAN_DAYS).toBe(7);
+      expect(defaults.data.FILE_CLEANUP_TRASH_DAYS).toBe(14);
+      expect(defaults.data.UPLOAD_AV_MODE).toBe('disabled');
+    }
+
+    expect(
+      envSchema.safeParse({ ...baseEnvironment, FILE_CLEANUP_MODE: 'delete_all' }).success,
+    ).toBe(false);
+    expect(
+      envSchema.safeParse({ ...baseEnvironment, UPLOAD_AV_MODE: 'magic' }).success,
+    ).toBe(false);
   });
 });

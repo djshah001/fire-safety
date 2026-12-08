@@ -100,6 +100,7 @@ export const marketSectors = pgTable('market_sectors', {
 export const customers = pgTable('customers', {
   id: uuid('id').primaryKey().defaultRandom(),
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
+  code: varchar('code', { length: 50 }),
   displayName: varchar('display_name', { length: 160 }).notNull(),
   displayNameNormalized: varchar('display_name_normalized', { length: 160 }).notNull(),
   legalName: varchar('legal_name', { length: 200 }),
@@ -116,6 +117,7 @@ export const customers = pgTable('customers', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   index('customers_company_name_idx').on(table.companyId, table.displayNameNormalized),
+  uniqueIndex('customers_company_code_uidx').on(table.companyId, table.code).where(sql`${table.code} is not null`),
   uniqueIndex('customers_company_gstin_uidx').on(table.companyId, table.gstin).where(sql`${table.gstin} is not null`),
   index('customers_company_status_idx').on(table.companyId, table.status),
   index('customers_merged_into_idx').on(table.companyId, table.mergedIntoCustomerId),

@@ -21,7 +21,8 @@ import { isAdministrator } from '../../core/security/administrator.js';
 import { InventoryRepository } from '../inventory/inventory.repository.js';
 import { InventoryService } from '../inventory/inventory.service.js';
 import { createProcurementRepository } from './procurement.repository.js';
-import { createPurchaseOrderRepository } from './purchaseOrder.repository.js';
+import { createPurchaseOrderRepository, purchaseOrderAccess } from './purchaseOrder.repository.js';
+import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
 import { procurementService } from './procurement.service.js';
 import {
   companies,
@@ -67,6 +68,39 @@ export class PurchaseOrderService {
     }
   }
 
+  /** Throws 403 if PO exists in company outside caller scope, otherwise 404. */
+  private async throwPoAccessError(
+    executor: Pick<Database, 'select'>,
+    companyId: string,
+    poId: string,
+  ): Promise<never> {
+    const [existsInCompany] = await executor
+      .select({ id: purchaseOrders.id })
+      .from(purchaseOrders)
+      .where(and(eq(purchaseOrders.id, poId), eq(purchaseOrders.companyId, companyId)))
+      .limit(1);
+    if (existsInCompany) {
+      throw new ForbiddenError('Purchase order is outside your scope.');
+    }
+    throw new NotFoundError('Purchase order not found.');
+  }
+
+  /** Fails with 403/404 unless the PO is inside the caller's scope (same predicate as list/get). */
+  private async assertPoInScope(
+    executor: Pick<Database, 'select'>,
+    principal: AuthenticatedPrincipal,
+    poId: string,
+  ) {
+    const [row] = await executor
+      .select({ id: purchaseOrders.id })
+      .from(purchaseOrders)
+      .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)))
+      .limit(1);
+    if (!row) {
+      await this.throwPoAccessError(executor, principal.companyId, poId);
+    }
+  }
+
   async list(
     principal: AuthenticatedPrincipal,
     input: {
@@ -94,7 +128,9 @@ export class PurchaseOrderService {
     this.assert(principal, 'procurement.purchase_order.read');
     const repo = createPurchaseOrderRepository(this.database);
     const po = await repo.getById(principal.companyId, principal.userId, poId);
-    if (!po) throw new NotFoundError('Purchase order not found or not in your scope.');
+    if (!po) {
+      return await this.throwPoAccessError(this.database, principal.companyId, poId);
+    }
 
     const revisions = await repo.getRevisions(principal.companyId, poId);
     const currentRevision = revisions[0];
@@ -736,7 +772,7 @@ export class PurchaseOrderService {
       const [po] = await tx
         .select()
         .from(purchaseOrders)
-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, poId)));
+        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)));
       if (!po) throw new NotFoundError('Purchase order not found.');
 
       const [revision] = await tx
@@ -803,7 +839,7 @@ export class PurchaseOrderService {
       const [po] = await tx
         .select()
         .from(purchaseOrders)
-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, poId)));
+        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)));
       if (!po) throw new NotFoundError('Purchase order not found.');
 
       const [revision] = await tx
@@ -828,6 +864,30 @@ export class PurchaseOrderService {
       const isSysAdmin = isAdministrator(principal);
       if (principal.userId === revision.preparedByUserId && !isSysAdmin) {
         throw new ForbiddenError('You cannot approve your own purchase order revision. An independent approver is required.');
+      }
+      const administratorOverride = principal.userId === revision.preparedByUserId && isSysAdmin;
+      let countersignId: string | null = null;
+      if (administratorOverride) {
+        const dualApproval = await assertAdminDualApprovalInTx(tx, {
+          companyId: principal.companyId,
+          initiatorUserId: principal.userId,
+          entityType: 'purchase_order_revision',
+          entityId: revisionId,
+          revisionId,
+          action: 'procurement.purchase_order_revision_approved',
+          amount: revision.grandTotal,
+          currency: po.currency,
+          payload: {
+            poId,
+            revisionId,
+            revisionNumber: revision.revisionNumber,
+            grandTotal: revision.grandTotal,
+            expectedVersion,
+          },
+          reason: notes,
+          requestId,
+        });
+        countersignId = dualApproval.countersignId;
       }
 
       const now = new Date();
@@ -863,7 +923,8 @@ export class PurchaseOrderService {
           poId,
           poNumber: po.poNumber,
           revisionNumber: revision.revisionNumber,
-          administratorOverride: principal.userId === revision.preparedByUserId && isSysAdmin,
+          administratorOverride,
+          countersignId,
         },
       });
 
@@ -1017,7 +1078,7 @@ export class PurchaseOrderService {
       const [po] = await tx
         .select()
         .from(purchaseOrders)
-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, poId)));
+        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)));
       if (!po) throw new NotFoundError('Purchase order not found.');
       if (!['issued', 'partially_delivered'].includes(po.status)) {
         throw validation('Only an issued or partially delivered purchase order can be amended.');
@@ -1139,7 +1200,7 @@ export class PurchaseOrderService {
       const [po] = await tx
         .select()
         .from(purchaseOrders)
-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, poId)));
+        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)));
       if (!po) throw new NotFoundError('Purchase order not found.');
       if (po.rowVersion !== expectedVersion) {
         throw new ConflictError('The purchase order was updated by another process. Please reload.');
@@ -1191,7 +1252,9 @@ export class PurchaseOrderService {
     this.assert(principal, 'procurement.purchase_order.read');
     const repo = createPurchaseOrderRepository(this.database);
     const po = await repo.getById(principal.companyId, principal.userId, poId);
-    if (!po) throw new NotFoundError('Purchase order not found or not in your scope.');
+    if (!po) {
+      return await this.throwPoAccessError(this.database, principal.companyId, poId);
+    }
     const revisions = await repo.getRevisions(principal.companyId, poId);
     const issuedRevision = revisions.find((r) => Boolean(r.issuedPdfStorageId));
     if (!issuedRevision?.issuedPdfStorageId) {
@@ -1219,7 +1282,7 @@ export class PurchaseOrderService {
       const [po] = await tx
         .select()
         .from(purchaseOrders)
-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, poId)));
+        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)));
       if (!po) throw new NotFoundError('Purchase order not found.');
       if (po.rowVersion !== input.expectedVersion) {
         throw new ConflictError('The purchase order was updated by another process. Please reload.');
@@ -1345,7 +1408,9 @@ export class PurchaseOrderService {
 
     const repo = createPurchaseOrderRepository(this.database);
     const po = await repo.getById(principal.companyId, principal.userId, poId);
-    if (!po) throw new NotFoundError('Purchase order not found or not in your scope.');
+    if (!po) {
+      return await this.throwPoAccessError(this.database, principal.companyId, poId);
+    }
     if (po.status !== 'issued') {
       throw validation(`Only issued Purchase Orders can be dispatched to vendors (current status: ${po.status}).`);
     }
@@ -1433,6 +1498,12 @@ export class PurchaseOrderService {
         purchaseOrderId: poId,
         revisionId: issuedRevision.id,
         channel: finalChannel,
+        provider:
+          finalChannel === 'whatsapp_msg91'
+            ? 'msg91'
+            : finalChannel === 'email'
+              ? 'smtp'
+              : null,
         recipientName: input.recipientName,
         recipientContact: input.recipientContact,
         status,
@@ -1497,7 +1568,7 @@ export class PurchaseOrderService {
       const [po] = await tx
         .select()
         .from(purchaseOrders)
-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, poId)));
+        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(principal.companyId, principal.userId)));
       if (!po) throw new NotFoundError('Purchase order not found.');
       if (!['issued', 'partially_delivered'].includes(po.status)) {
         throw validation(`Goods receipts can only be recorded against issued purchase orders (current status: ${po.status}).`);
@@ -1737,7 +1808,8 @@ export class PurchaseOrderService {
       const [po] = await tx
         .select()
         .from(purchaseOrders)
-        .where(eq(purchaseOrders.id, grn.purchaseOrderId));
+        .where(and(eq(purchaseOrders.id, grn.purchaseOrderId), purchaseOrderAccess(principal.companyId, principal.userId)));
+      if (!po) throw new NotFoundError('Goods receipt not found.');
 
       const existingGrnLines = await tx
         .select()
@@ -1907,7 +1979,7 @@ export class PurchaseOrderService {
       const [po] = await tx
         .select()
         .from(purchaseOrders)
-        .where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, input.purchaseOrderId)));
+        .where(and(eq(purchaseOrders.id, input.purchaseOrderId), purchaseOrderAccess(principal.companyId, principal.userId)));
       if (!po) throw new NotFoundError('Purchase order not found.');
 
       const [grn] = await tx
@@ -2053,6 +2125,7 @@ export class PurchaseOrderService {
       .from(supplierReturns)
       .where(and(eq(supplierReturns.companyId, principal.companyId), eq(supplierReturns.id, rtvId)));
     if (!rtvRow) throw new NotFoundError('Supplier return (RTV) not found.');
+    await this.assertPoInScope(this.database, principal, rtvRow.purchaseOrderId);
     if (rtvRow.rowVersion !== input.expectedVersion) {
       throw new ConflictError('This supplier return was modified by another process. Reload and try again.');
     }
@@ -2061,11 +2134,11 @@ export class PurchaseOrderService {
     }
 
     const [poRow, grnRow, vendorRow, projectRow, companyRow, rtvLines] = await Promise.all([
-      this.database.select().from(purchaseOrders).where(eq(purchaseOrders.id, rtvRow.purchaseOrderId)).limit(1).then((r) => r[0]),
-      this.database.select().from(goodsReceipts).where(eq(goodsReceipts.id, rtvRow.goodsReceiptId)).limit(1).then((r) => r[0]),
-      this.database.select().from(vendors).where(eq(vendors.id, rtvRow.vendorId)).limit(1).then((r) => r[0]),
+      this.database.select().from(purchaseOrders).where(and(eq(purchaseOrders.companyId, principal.companyId), eq(purchaseOrders.id, rtvRow.purchaseOrderId))).limit(1).then((r) => r[0]),
+      this.database.select().from(goodsReceipts).where(and(eq(goodsReceipts.companyId, principal.companyId), eq(goodsReceipts.id, rtvRow.goodsReceiptId))).limit(1).then((r) => r[0]),
+      this.database.select().from(vendors).where(and(eq(vendors.companyId, principal.companyId), eq(vendors.id, rtvRow.vendorId))).limit(1).then((r) => r[0]),
       rtvRow.projectId
-        ? this.database.select().from(projects).where(eq(projects.id, rtvRow.projectId)).limit(1).then((r) => r[0])
+        ? this.database.select().from(projects).where(and(eq(projects.companyId, principal.companyId), eq(projects.id, rtvRow.projectId))).limit(1).then((r) => r[0])
         : Promise.resolve(undefined),
       this.database.select({ name: companies.name }).from(companies).where(eq(companies.id, principal.companyId)).limit(1).then((r) => r[0]),
       this.database
@@ -2212,6 +2285,7 @@ export class PurchaseOrderService {
         .from(supplierReturns)
         .where(and(eq(supplierReturns.companyId, principal.companyId), eq(supplierReturns.id, rtvId)));
       if (!rtv) throw new NotFoundError('Supplier return (RTV) not found.');
+      await this.assertPoInScope(tx, principal, rtv.purchaseOrderId);
       if (rtv.rowVersion !== input.expectedVersion) {
         throw new ConflictError('This supplier return changed concurrently. Reload and try again.');
       }
@@ -2329,6 +2403,23 @@ export class PurchaseOrderService {
     });
   }
 
+  private assertNonSelfSupplierReturnSettlement(
+    principal: AuthenticatedPrincipal,
+    createdByUserId: string,
+  ): { administratorOverride: boolean } {
+    if (createdByUserId !== principal.userId) {
+      return { administratorOverride: false };
+    }
+    if (isAdministrator(principal)) {
+      return { administratorOverride: true };
+    }
+    throw new AppError(
+      'SELF_APPROVAL_FORBIDDEN',
+      'Forbidden: non-administrators cannot settle credit for a supplier return they created.',
+      403,
+    );
+  }
+
   async settleSupplierReturnCredit(
     principal: AuthenticatedPrincipal,
     rtvId: string,
@@ -2343,6 +2434,11 @@ export class PurchaseOrderService {
         .from(supplierReturns)
         .where(and(eq(supplierReturns.companyId, principal.companyId), eq(supplierReturns.id, rtvId)));
       if (!rtv) throw new NotFoundError('Supplier return (RTV) not found.');
+      await this.assertPoInScope(tx, principal, rtv.purchaseOrderId);
+      const { administratorOverride } = this.assertNonSelfSupplierReturnSettlement(
+        principal,
+        rtv.createdByUserId,
+      );
       if (rtv.rowVersion !== input.expectedVersion) {
         throw new ConflictError('This supplier return changed concurrently. Reload and try again.');
       }
@@ -2353,8 +2449,54 @@ export class PurchaseOrderService {
         throw validation(`Only dispatched RTVs can be settled with a credit note (current status: ${rtv.status}).`);
       }
 
+      let countersignId: string | null = null;
+      if (administratorOverride) {
+        let estimatedCredit = new Decimal(0);
+        const queryProbe = tx.select({ qty: supplierReturnLines.returnQuantity }).from(supplierReturnLines) as unknown as {
+          innerJoin?: unknown;
+        };
+        if (typeof queryProbe?.innerJoin === 'function') {
+          const lineValues = await tx
+            .select({
+              returnQuantity: supplierReturnLines.returnQuantity,
+              unitRate: purchaseOrderLines.unitRate,
+            })
+            .from(supplierReturnLines)
+            .innerJoin(purchaseOrderLines, eq(purchaseOrderLines.id, supplierReturnLines.purchaseOrderLineId))
+            .where(
+              and(
+                eq(supplierReturnLines.companyId, principal.companyId),
+                eq(supplierReturnLines.supplierReturnId, rtvId),
+              ),
+            );
+          for (const lv of lineValues) {
+            estimatedCredit = estimatedCredit.plus(
+              new Decimal(lv.returnQuantity).times(lv.unitRate),
+            );
+          }
+        }
+        const dualApproval = await assertAdminDualApprovalInTx(tx, {
+          companyId: principal.companyId,
+          initiatorUserId: principal.userId,
+          entityType: 'supplier_return',
+          entityId: rtvId,
+          action: 'procurement.supplier_return_credit_settled',
+          amount: estimatedCredit.toDecimalPlaces(2, Decimal.ROUND_HALF_UP),
+          currency: 'INR',
+          payload: {
+            rtvId,
+            expectedVersion: input.expectedVersion,
+            creditNoteReference: input.creditNoteReference,
+            estimatedCredit: estimatedCredit.toFixed(2),
+          },
+          reason: `RTV credit settlement ${input.creditNoteReference}`,
+          requestId,
+        });
+        countersignId = dualApproval.countersignId;
+      }
+
       const now = new Date();
-      await tx
+      const [settled] = await tx
         .update(supplierReturns)
         .set({
           status: 'credit_settled',
@@ -2363,7 +2505,11 @@ export class PurchaseOrderService {
           rowVersion: rtv.rowVersion + 1,
           updatedAt: now,
         })
-        .where(eq(supplierReturns.id, rtvId));
+        .where(and(eq(supplierReturns.companyId, principal.companyId), eq(supplierReturns.id, rtvId), eq(supplierReturns.rowVersion, input.expectedVersion)))
+        .returning();
+      if (!settled) {
+        throw new ConflictError('This supplier return changed concurrently. Reload and try again.');
+      }
 
       await createAuthRepository(tx).appendAuditEvent({
         companyId: principal.companyId,
@@ -2376,6 +2522,8 @@ export class PurchaseOrderService {
           rtvNumber: rtv.rtvNumber,
           creditNoteReference: input.creditNoteReference,
           resolutionType: rtv.resolutionType,
+          administratorOverride,
+          countersignId,
         },
       });
 

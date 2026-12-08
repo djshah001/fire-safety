@@ -72,6 +72,11 @@ export const auditLogsQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 });
 
+export const overrideReportQuerySchema = z.object({
+  month: z.string().trim().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be in YYYY-MM format.').optional(),
+  format: z.enum(['json', 'csv', 'xlsx']).default('json'),
+});
+
 export const outboxJobsQuerySchema = z.object({
   status: z
     .enum(['all', 'pending', 'processing', 'completed', 'failed', 'cancelled', 'queued', 'running'])
@@ -132,4 +137,73 @@ export const updateCompanySettingsInputSchema = z.object({
     .max(12)
     .transform((v) => v.toUpperCase()),
   defaultSupervisorUserId: z.uuid().nullable().optional(),
+  adminOverrideDualApprovalThreshold: z
+    .union([
+      z.literal('').transform(() => null),
+      z
+        .string()
+        .trim()
+        .regex(/^\d+(\.\d{1,2})?$/, 'Enter a valid non-negative INR threshold with up to 2 decimal places.'),
+      z.number().nonnegative(),
+    ])
+    .nullable()
+    .optional()
+    .transform((v) => {
+      if (v === undefined) return undefined;
+      if (v === null) return null;
+      return typeof v === 'number' ? v.toFixed(2) : v;
+    }),
+});
+
+function isValidIsoCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  if (!y || !m || !d) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+const isoHolidayDateSchema = z
+  .string()
+  .trim()
+  .refine(isValidIsoCalendarDate, 'Enter a valid calendar date in YYYY-MM-DD format.');
+
+export const holidayTypeSchema = z.enum(['national', 'regional', 'company']);
+
+export const holidayParamsSchema = z.object({
+  id: z.uuid(),
+});
+
+export const holidayListQuerySchema = z.object({
+  year: z.coerce.number().int().min(2000).max(2100).optional(),
+  includeInactive: z
+    .union([z.boolean(), z.enum(['true', 'false'])])
+    .optional()
+    .transform((v) => v === true || v === 'true'),
+});
+
+export const createHolidayInputSchema = z.object({
+  holidayDate: isoHolidayDateSchema,
+  name: z.string().trim().min(2, 'Enter a holiday name (at least 2 characters).').max(120),
+  holidayType: holidayTypeSchema.default('company'),
+  notes: optionalTrimmed(500),
+});
+
+export const updateHolidayInputSchema = z.object({
+  expectedVersion: z.number().int().positive(),
+  holidayDate: isoHolidayDateSchema.optional(),
+  name: z.string().trim().min(2, 'Enter a holiday name (at least 2 characters).').max(120).optional(),
+  holidayType: holidayTypeSchema.optional(),
+  notes: z
+    .string()
+    .trim()
+    .max(500)
+    .nullable()
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v && v.length > 0 ? v : null)),
+  isActive: z.boolean().optional(),
+});
+
+export const seedDefaultHolidaysInputSchema = z.object({
+  year: z.union([z.literal(2026), z.literal(2027)]),
 });

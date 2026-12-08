@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { copyFile, mkdir, rename, rm } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { copyFile, lstat, mkdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { env } from '../../config/env.js';
 import { AppError } from '../../core/errors/appError.js';
-import { resolvePrivateFile } from './localFileStorage.js';
+import { logger } from '../../core/logger/logger.js';
+import { resolvePrivateFile, resolveStagedFile } from './localFileStorage.js';
 
 export const DOCUMENT_SUBFOLDERS = [
   'leads',
@@ -26,7 +26,11 @@ const SUBFOLDER_SET: ReadonlySet<string> = new Set(DOCUMENT_SUBFOLDERS);
 const UUID_FILENAME_REGEX = /^[a-f0-9-]{36}(?:\.[a-z0-9]{1,10})?$/i;
 
 export function sanitizeEntityFolderSlug(entityName?: string | null): string {
-  const cleaned = (entityName ?? '')
+  const original = (entityName ?? '').normalize('NFC').trim();
+  if (!original || original === '.' || original === '..') {
+    return 'Unassigned';
+  }
+  const cleaned = original
     .normalize('NFKD')
     .replace(/[^\w\s-]/g, ' ')
     .trim()
@@ -36,7 +40,9 @@ export function sanitizeEntityFolderSlug(entityName?: string | null): string {
     .replace(/_+$/, '');
 
   if (!cleaned || cleaned === '.' || cleaned === '..') {
-    return 'Unassigned';
+    // Names written only in non-Latin script (Gujarati, Hindi, ...) have no ASCII letters left after
+    // normalisation. Give each distinct name its own stable folder instead of one shared "Unassigned".
+    return `Entity_${createHash('sha1').update(original).digest('hex').slice(0, 10)}`;
   }
   return cleaned;
 }
@@ -89,7 +95,14 @@ export async function relocatePrivateUploadToSubfolder(
     subfolder: DocumentSubfolder;
   },
 ): Promise<{ storageName: string; absolutePath: string }> {
-  const sourcePath = resolvePrivateFile(flatFilename);
+  let sourcePath = resolveStagedFile(flatFilename);
+  const stagedStat = await lstat(sourcePath).catch(() => null);
+  if (!stagedStat || !stagedStat.isFile()) {
+    sourcePath = resolvePrivateFile(flatFilename);
+  } else if (stagedStat.isSymbolicLink()) {
+    throw new AppError('INVALID_STORAGE_KEY', 'Symlinked staged upload rejected.', 400);
+  }
+
   const destination = await resolvePrivateDocumentPath({
     entityName: params.entityName,
     subfolder: params.subfolder,
@@ -100,7 +113,13 @@ export async function relocatePrivateUploadToSubfolder(
     try {
       await rename(sourcePath, destination.absolutePath);
     } catch {
-      await copyFile(sourcePath, destination.absolutePath);
+      try {
+        await copyFile(sourcePath, destination.absolutePath);
+      } catch (copyError) {
+        // Do not leave a partial copy behind as an unreferenced file.
+        await rm(destination.absolutePath, { force: true });
+        throw copyError;
+      }
       await rm(sourcePath, { force: true });
     }
   }
@@ -118,9 +137,22 @@ export async function relocateUploadedFileIfPresent(
   if (!UUID_FILENAME_REGEX.test(storageName)) {
     return storageName;
   }
-  const sourcePath = resolvePrivateFile(storageName);
-  if (!existsSync(sourcePath)) {
-    return storageName;
+  const stagedPath = resolveStagedFile(storageName);
+  const stagedExists = await lstat(stagedPath).then(
+    (info) => !info.isSymbolicLink() && info.isFile(),
+    () => false,
+  );
+  if (!stagedExists) {
+    const sourcePath = resolvePrivateFile(storageName);
+    const sourceExists = await stat(sourcePath).then(
+      (info) => info.isFile(),
+      () => false,
+    );
+    if (!sourceExists) {
+      // Not relocatable (already moved, or the staged file expired). The caller keeps the flat name.
+      logger.warn({ storageName }, 'Staged upload not found on disk; keeping flat storage name');
+      return storageName;
+    }
   }
   const moved = await relocatePrivateUploadToSubfolder(storageName, params);
   return moved.storageName;

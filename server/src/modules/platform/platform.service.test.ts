@@ -314,6 +314,7 @@ describe('Platform Finalization — Unit & Security Invariants', () => {
     });
     expect('sessionCookieName' in anonBootstrap).toBe(false);
     expect('enabledModules' in anonBootstrap).toBe(false);
+    expect('workWeekDays' in anonBootstrap).toBe(false);
     expect('capabilities' in anonBootstrap).toBe(false);
     expect('logoStorageName' in anonBootstrap).toBe(false);
     expect('gstin' in anonBootstrap).toBe(false);
@@ -336,6 +337,13 @@ describe('Platform Finalization — Unit & Security Invariants', () => {
       crm: true,
       finance: true,
     });
+    expect('workWeekDays' in authBootstrap && authBootstrap.workWeekDays).toEqual([
+      'Mon',
+      'Tue',
+      'Wed',
+      'Thu',
+      'Fri',
+    ]);
     expect('sessionCookieName' in authBootstrap).toBe(false);
     expect(JSON.stringify(authBootstrap)).not.toContain('private/kanha/logo.png');
   });

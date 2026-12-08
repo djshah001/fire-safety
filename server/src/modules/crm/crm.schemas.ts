@@ -64,6 +64,10 @@ export const siteInputSchema = addressInputSchema.omit({ label: true }).extend({
 });
 
 export const customerInputSchema = z.object({
+  code: optionalUppercase(50).refine(
+    (value) => !value || /^[A-Z0-9_-]+$/.test(value),
+    "Use letters, numbers, hyphens, or underscores only.",
+  ),
   displayName: z.string().trim().min(2).max(160),
   legalName: optionalText(200),
   customerType: z
@@ -78,9 +82,14 @@ export const customerInputSchema = z.object({
     (value) => !value || /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(value),
     "Enter a valid PAN.",
   ),
+  status: z.enum(["active", "inactive"]).optional(),
   contacts: z.array(contactInputSchema).min(1).max(20),
   addresses: z.array(addressInputSchema).max(20).default([]),
   sites: z.array(siteInputSchema).max(50).default([]),
+});
+
+export const customerUpdateSchema = customerInputSchema.extend({
+  expectedVersion: z.number().int().positive(),
 });
 
 export const customerListQuerySchema = z.object({

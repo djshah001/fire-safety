@@ -75,6 +75,11 @@ export type VendorAddress = {
   isDefault: boolean;
 };
 
+export type VendorBankAccountVerificationStatus =
+  | 'pending_verification'
+  | 'verified'
+  | 'rejected';
+
 export type VendorBankAccount = {
   id: string;
   accountHolderName: string;
@@ -85,6 +90,10 @@ export type VendorBankAccount = {
   branch: string | null;
   upiId: string | null;
   isDefault: boolean;
+  verificationStatus?: VendorBankAccountVerificationStatus;
+  status?: VendorBankAccountVerificationStatus;
+  verifiedByUserId?: string | null;
+  verifiedAt?: string | null;
 };
 
 export type VendorDocument = {
@@ -291,6 +300,37 @@ export async function approveVendor(id: string, expectedVersion: number) {
   return response.data.data.vendor;
 }
 
+export function canManageVendorBankAccounts(permissions: readonly string[] | undefined): boolean {
+  return Boolean(
+    permissions?.includes('system.access.all') ||
+      permissions?.includes('procurement.vendor.manage'),
+  );
+}
+
+export function getVendorBankVerificationStatus(
+  account: Pick<VendorBankAccount, 'verificationStatus' | 'status'>,
+): VendorBankAccountVerificationStatus | undefined {
+  return account.verificationStatus ?? account.status;
+}
+
+export function isVendorBankAccountPendingVerification(
+  account: Pick<VendorBankAccount, 'verificationStatus' | 'status'>,
+): boolean {
+  return getVendorBankVerificationStatus(account) === 'pending_verification';
+}
+
+export async function verifyVendorBankAccount(
+  vendorId: string,
+  bankAccountId: string,
+  makeDefault: boolean,
+) {
+  const response = await apiClient.post<ApiEnvelope<{ bankAccount: VendorBankAccount }>>(
+    `/masters/vendors/${vendorId}/bank-accounts/${bankAccountId}/verify`,
+    { makeDefault },
+  );
+  return response.data.data.bankAccount;
+}
+
 export async function createVendorInvitation(input: {
   whatsappNumber: string;
   contactName: string;
@@ -371,64 +411,4 @@ export async function uploadPublicOnboardingDocument(token: string, documentType
   formData.append('file', file);
   const response = await apiClient.post<ApiEnvelope<{ document: VendorDocument }>>(`/vendor-onboarding/${token}/documents`, formData);
   return response.data.data.document;
-}
-
-// Master Bulk Import Types & APIs (Items & Vendors)
-export type MasterImportType = 'items' | 'vendors';
-export type MasterImportBatchStatus = 'staged' | 'committing' | 'completed' | 'cancelled';
-export type MasterImportRowStatus = 'valid' | 'invalid' | 'created' | 'failed';
-export type MasterImportIssue = { field?: string; message: string };
-
-export type MasterImportRow = {
-  id: string;
-  rowNumber: number;
-  payload: Record<string, string | null>;
-  issues: MasterImportIssue[];
-  warnings: MasterImportIssue[];
-  status: MasterImportRowStatus;
-  createdRecordId: string | null;
-  resultMessage: string | null;
-};
-
-export type MasterImportBatch = {
-  id: string;
-  type: MasterImportType;
-  status: MasterImportBatchStatus;
-  originalName: string;
-  checksumSha256: string;
-  totalRows: number;
-  validRows: number;
-  invalidRows: number;
-  rowVersion: number;
-  createdAt: string;
-  committedAt: string | null;
-  rows: MasterImportRow[];
-};
-
-export async function downloadMasterImportTemplate(type: MasterImportType) {
-  const response = await apiClient.get<Blob>(`/masters/imports/${type}/template`, { responseType: 'blob' });
-  const url = URL.createObjectURL(response.data);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `fire-safety-${type}-import.xlsx`;
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
-export async function stageMasterImport(type: MasterImportType, file: File) {
-  const data = new FormData();
-  data.append('file', file);
-  const response = await apiClient.post<ApiEnvelope<{ batch: MasterImportBatch }>>(
-    `/masters/imports/${type}/stage`,
-    data,
-  );
-  return response.data.data.batch;
-}
-
-export async function commitMasterImport(batch: MasterImportBatch) {
-  const response = await apiClient.post<ApiEnvelope<{ batch: MasterImportBatch }>>(
-    `/masters/imports/${batch.id}/commit`,
-    { expectedVersion: batch.rowVersion },
-  );
-  return response.data.data.batch;
 }

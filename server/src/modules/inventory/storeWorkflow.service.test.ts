@@ -594,6 +594,321 @@ describe('Store & Procurement integrated workflows', () => {
     expect(mock3.inserted.get(outboxJobs) ?? []).toHaveLength(0);
   });
 
+  it('keeps lowStockAlertActive=true across createMir -> dispatchMir -> verifyPod without duplicate alerts and resets only when MainFree >= minStock', async () => {
+    const storekeeper = makePrincipal(STOREKEEPER_ID, storekeeperPermissionCodes);
+    const purchaseExec = makePrincipal(BUYER_ID, purchaseExecutivePermissionCodes);
+    const siteEngineer = makePrincipal(SITE_ENG_ID, siteEngineerPermissionCodes);
+
+    // Stateful tracking across the 4-step lifecycle: minStock = 10, initial MAIN on-hand = 12
+    const thresholdState = {
+      id: 'thr-lifecycle-1',
+      companyId: COMPANY_ID,
+      warehouseId: WAREHOUSE_ID,
+      itemId: ITEM_ID,
+      brandOfferingId: BRAND_A,
+      minStock: '10.0000',
+      maxStock: '50.0000',
+      lowStockAlertActive: false,
+      lowStockAlertSentAt: null as Date | null,
+      rowVersion: 1,
+    };
+    const balanceState = {
+      main: { id: 'bal-main', quantityOnHand: '12.0000', quantityReserved: '0.0000' },
+      inTransit: { id: 'bal-transit', quantityOnHand: '0.0000', quantityReserved: '0.0000' },
+      site: { id: 'bal-site', quantityOnHand: '0.0000', quantityReserved: '0.0000' },
+    };
+
+    const alertOutboxCount: Array<Record<string, unknown>> = [];
+    const alertNotificationsCount: Array<Record<string, unknown>> = [];
+
+    function makeLifecycleMockDb(overrides?: {
+      mirHeader?: Record<string, unknown>;
+      mirLines?: Array<Record<string, unknown>>;
+      dcHeader?: Record<string, unknown>;
+      dcLines?: Array<Record<string, unknown>>;
+      reservationRow?: Record<string, unknown>;
+      grnLine?: Record<string, unknown>;
+      inTransitFirst?: boolean;
+    }) {
+      const locationQueue = overrides?.inTransitFirst
+        ? [
+            [{ id: IN_TRANSIT_LOC_ID, companyId: COMPANY_ID, warehouseId: WAREHOUSE_ID, locationType: 'in_transit' }],
+            [{ id: SITE_LOC_ID, companyId: COMPANY_ID, warehouseId: WAREHOUSE_ID, locationType: 'site', projectId: PROJECT_ID }],
+            [{ id: MAIN_LOC_ID, companyId: COMPANY_ID, warehouseId: WAREHOUSE_ID, locationType: 'main' }],
+          ]
+        : [
+            [{ id: MAIN_LOC_ID, companyId: COMPANY_ID, warehouseId: WAREHOUSE_ID, locationType: 'main' }],
+            [{ id: IN_TRANSIT_LOC_ID, companyId: COMPANY_ID, warehouseId: WAREHOUSE_ID, locationType: 'in_transit' }],
+            [{ id: SITE_LOC_ID, companyId: COMPANY_ID, warehouseId: WAREHOUSE_ID, locationType: 'site', projectId: PROJECT_ID }],
+          ];
+      const mock = createTableMockDb(
+        new Map<object, TableHandler>([
+          [warehouses, { selectDefault: [{ id: WAREHOUSE_ID, companyId: COMPANY_ID, code: 'WH-1', name: 'Central Store', isActive: 1 }] }],
+          [projects, { selectDefault: [{ id: PROJECT_ID, companyId: COMPANY_ID, projectNumber: 'PRJ-01', title: 'Plant Hydrant' }] }],
+          [quotationRevisions, { selectDefault: [{ id: QUOTATION_REV_ID, companyId: COMPANY_ID, status: 'accepted' }] }],
+          [
+            quotationLines,
+            {
+              selectDefault: [
+                {
+                  qLine: { id: QUOTATION_LINE_ID, offeringId: BRAND_A, quantity: '10.0000' },
+                  quotationLine: { id: QUOTATION_LINE_ID, offeringId: BRAND_A, quantity: '10.0000' },
+                  boqLine: { id: 'boq-1', itemId: ITEM_ID, brandOfferingId: BRAND_A, unitId: UNIT_ID },
+                },
+              ],
+            },
+          ],
+          [items, { selectDefault: [{ id: ITEM_ID, companyId: COMPANY_ID, code: 'ITM-01', name: 'Sprinkler Head', unitId: UNIT_ID }] }],
+          [units, { selectDefault: [{ id: UNIT_ID, symbol: 'Nos' }] }],
+          [projectMembers, { selectDefault: [{ userId: SITE_ENG_ID, role: 'site_engineer' }] }],
+          [users, { selectDefault: [{ id: STOREKEEPER_ID, name: 'Storekeeper One' }, { id: BUYER_ID, name: 'Buyer One' }] }],
+          [warehouseItemThresholds, { selectDefault: [thresholdState] }],
+          [
+            stockLocations,
+            {
+              selectQueue: locationQueue,
+            },
+          ],
+          ...(overrides?.mirHeader ? [[materialIssueRequests, { selectDefault: [overrides.mirHeader] }] as [object, TableHandler]] : []),
+          ...(overrides?.mirLines ? [[materialIssueRequestLines, { selectDefault: overrides.mirLines }] as [object, TableHandler]] : []),
+          ...(overrides?.dcHeader ? [[deliveryChallans, { selectDefault: [overrides.dcHeader] }] as [object, TableHandler]] : []),
+          ...(overrides?.dcLines ? [[deliveryChallanLines, { selectDefault: overrides.dcLines }] as [object, TableHandler]] : []),
+          ...(overrides?.reservationRow ? [[stockReservations, { selectDefault: [overrides.reservationRow] }] as [object, TableHandler]] : []),
+          ...(overrides?.grnLine ? [[goodsReceiptLines, { selectDefault: [overrides.grnLine] }] as [object, TableHandler]] : []),
+        ]),
+      );
+      const repo = new InventoryRepository(mock.db as never);
+      vi.spyOn(repo, 'ensureWarehouseSystemLocations').mockResolvedValue({
+        mainLocation: { id: MAIN_LOC_ID, code: 'MAIN', locationType: 'main' } as never,
+        inTransitLocation: { id: IN_TRANSIT_LOC_ID, code: 'IN_TRANSIT', locationType: 'in_transit' } as never,
+      });
+      vi.spyOn(repo, 'ensureProjectSiteLocation').mockResolvedValue({
+        id: SITE_LOC_ID,
+        code: 'SITE-1',
+        locationType: 'site',
+      } as never);
+      vi.spyOn(repo, 'ensureStockBalance').mockImplementation(async (_c, _w, _i, _tx, opts) => {
+        if (opts?.locationId === IN_TRANSIT_LOC_ID) return balanceState.inTransit as never;
+        if (opts?.locationId === SITE_LOC_ID) return balanceState.site as never;
+        return balanceState.main as never;
+      });
+      vi.spyOn(repo, 'getStockBalanceForUpdate').mockImplementation(async (_w, _i, _tx, opts) => {
+        if (opts?.locationId === IN_TRANSIT_LOC_ID) return balanceState.inTransit as never;
+        if (opts?.locationId === SITE_LOC_ID) return balanceState.site as never;
+        return balanceState.main as never;
+      });
+      vi.spyOn(repo, 'updateStockBalanceQuantities').mockImplementation(async (id, onHand, reserved) => {
+        const target =
+          id === balanceState.inTransit.id
+            ? balanceState.inTransit
+            : id === balanceState.site.id
+              ? balanceState.site
+              : balanceState.main;
+        target.quantityOnHand = onHand;
+        target.quantityReserved = reserved;
+        return target as never;
+      });
+      vi.spyOn(repo, 'allocateDocumentNumber').mockResolvedValue('DOC-LC-001');
+      vi.spyOn(repo, 'createStockLedgerEntry').mockResolvedValue({ id: 'sle-lc' } as never);
+      vi.spyOn(repo, 'createStockDocument').mockResolvedValue({ header: { id: 'sdoc-lc' } } as never);
+      if (overrides?.grnLine) {
+        vi.spyOn(repo, 'getGoodsReceiptLineForPosting').mockResolvedValue(overrides.grnLine as never);
+      }
+
+      const origUpdate = (mock.db as { update: (t: object) => { set: (v: Record<string, unknown>) => unknown } }).update;
+      (mock.db as { update: (t: object) => { set: (v: Record<string, unknown>) => unknown } }).update = (t: object) => {
+        const inner = origUpdate(t);
+        return {
+          set: (values: Record<string, unknown>) => {
+            if (t === warehouseItemThresholds && 'lowStockAlertActive' in values) {
+              thresholdState.lowStockAlertActive = Boolean(values.lowStockAlertActive);
+              if (typeof values.rowVersion === 'number') thresholdState.rowVersion = values.rowVersion;
+            }
+            return inner.set(values);
+          },
+        };
+      };
+
+      const origInsert = (mock.db as { insert: (t: object) => { values: (v: unknown) => unknown } }).insert;
+      (mock.db as { insert: (t: object) => { values: (v: unknown) => unknown } }).insert = (t: object) => {
+        const inner = origInsert(t);
+        return {
+          values: (val: unknown) => {
+            const arr = Array.isArray(val) ? val : [val];
+            if (t === outboxJobs) {
+              for (const row of arr) {
+                if ((row as Record<string, unknown>).type === 'inventory.low_stock_alert') {
+                  alertOutboxCount.push(row as Record<string, unknown>);
+                }
+              }
+            }
+            if (t === notifications) {
+              for (const row of arr) {
+                if ((row as Record<string, unknown>).type === 'inventory.low_stock_alert') {
+                  alertNotificationsCount.push(row as Record<string, unknown>);
+                }
+              }
+            }
+            return inner.values(val);
+          },
+        };
+      };
+
+      return { mock, svc: new InventoryService(repo) };
+    }
+
+    // 1. createMir(qty: 5) -> MainFree = 12 - 5 = 7 (< 10) -> fires 1 alert & sets active=true
+    const step1 = makeLifecycleMockDb();
+    await step1.svc.createMir(purchaseExec, {
+      projectId: PROJECT_ID,
+      quotationRevisionId: QUOTATION_REV_ID,
+      warehouseId: WAREHOUSE_ID,
+      lines: [
+        {
+          quotationLineId: QUOTATION_LINE_ID,
+          itemId: ITEM_ID,
+          brandOfferingId: BRAND_A,
+          unitId: UNIT_ID,
+          requestedQty: '5',
+        },
+      ],
+    });
+    expect(balanceState.main).toMatchObject({ quantityOnHand: '12.0000', quantityReserved: '5.0000' });
+    expect(thresholdState.lowStockAlertActive).toBe(true);
+    expect(alertOutboxCount).toHaveLength(1);
+    expect(alertOutboxCount[0]?.payload).toMatchObject({ effectiveStock: '7.0000', minStock: '10.0000' });
+    expect(alertNotificationsCount).toHaveLength(2);
+
+    // 2. dispatchMir(qty: 5) (MAIN -> IN_TRANSIT) -> MainFree = 7, InTransit = 5 -> stays active=true, no reset, no duplicate alert
+    const step2 = makeLifecycleMockDb({
+      mirHeader: {
+        id: MIR_ID,
+        mirNumber: 'MIR-2026-00010',
+        companyId: COMPANY_ID,
+        projectId: PROJECT_ID,
+        warehouseId: WAREHOUSE_ID,
+        status: 'open',
+        rowVersion: 1,
+      },
+      mirLines: [
+        {
+          id: MIR_LINE_ID,
+          mirId: MIR_ID,
+          lineNumber: 1,
+          itemId: ITEM_ID,
+          brandOfferingId: BRAND_A,
+          unitId: UNIT_ID,
+          reservationId: 'res-lc-1',
+          requestedQty: '5.0000',
+          dispatchedQty: '0.0000',
+        },
+      ],
+      reservationRow: {
+        id: 'res-lc-1',
+        projectId: PROJECT_ID,
+        warehouseId: WAREHOUSE_ID,
+        itemId: ITEM_ID,
+        brandOfferingId: BRAND_A,
+        quantityReserved: '5.0000',
+        quantityIssued: '0.0000',
+        status: 'active',
+      },
+    });
+    await step2.svc.dispatchMir(storekeeper, MIR_ID, {
+      lines: [{ mirLineId: MIR_LINE_ID, dispatchedQty: '5' }],
+      vehicleNumber: 'GJ-06-AB-9999',
+    });
+    expect(balanceState.main).toMatchObject({ quantityOnHand: '7.0000', quantityReserved: '0.0000' });
+    expect(balanceState.inTransit).toMatchObject({ quantityOnHand: '5.0000', quantityReserved: '0.0000' });
+    expect(thresholdState.lowStockAlertActive).toBe(true);
+    expect(alertOutboxCount).toHaveLength(1);
+
+    // 3. verifyPod(qty: 5) (IN_TRANSIT -> SITE) -> MainFree = 7, InTransit = 0, Site = 5 -> NO duplicate alert, stays active=true
+    const step3 = makeLifecycleMockDb({
+      inTransitFirst: true,
+      dcHeader: {
+        id: DC_ID,
+        dcNumber: 'DC-2026-00010',
+        companyId: COMPANY_ID,
+        projectId: PROJECT_ID,
+        warehouseId: WAREHOUSE_ID,
+        fromLocationId: IN_TRANSIT_LOC_ID,
+        siteLocationId: SITE_LOC_ID,
+        mirId: MIR_ID,
+        status: 'dispatched',
+        dispatchedByUserId: STOREKEEPER_ID,
+        rowVersion: 1,
+      },
+      dcLines: [
+        {
+          id: DC_LINE_ID,
+          deliveryChallanId: DC_ID,
+          mirLineId: MIR_LINE_ID,
+          itemId: ITEM_ID,
+          brandOfferingId: BRAND_A,
+          dispatchedQty: '5.0000',
+          verifiedQty: '0.0000',
+          verifiedDamagedQty: '0.0000',
+        },
+      ],
+      mirLines: [
+        {
+          id: MIR_LINE_ID,
+          requestedQty: '5.0000',
+          dispatchedQty: '5.0000',
+          verifiedReceivedQty: '5.0000',
+        },
+      ],
+    });
+    await step3.svc.verifyPod(
+      siteEngineer,
+      DC_ID,
+      {
+        rowVersion: 1,
+        lines: [{ dcLineId: DC_LINE_ID, verifiedReceivedQty: '5', damagedOrShortQty: '0' }],
+      },
+      { storageName: 'signed-pod-lc.jpg', checksumSha256: 'sha256-pod-lc' },
+    );
+    expect(balanceState.main).toMatchObject({ quantityOnHand: '7.0000', quantityReserved: '0.0000' });
+    expect(balanceState.inTransit.quantityOnHand).toBe('0.0000');
+    expect(balanceState.site.quantityOnHand).toBe('5.0000');
+    expect(thresholdState.lowStockAlertActive).toBe(true);
+    expect(alertOutboxCount).toHaveLength(1);
+
+    // 4. Warehouse GRN adding +3 free units to MAIN -> MainFree = 10 (>= minStock) -> resets active=false
+    const step4 = makeLifecycleMockDb({
+      grnLine: {
+        id: GRN_LINE_ID_1,
+        companyId: COMPANY_ID,
+        acceptedQuantity: '3.0000',
+        unitCost: '500.00',
+        itemId: ITEM_ID,
+        unitId: UNIT_ID,
+        brandOfferingId: BRAND_A,
+        postedToInventory: 0,
+        goodsReceiptId: GRN_ID,
+        receiptNumber: 'GRN-2026-00010',
+        purchaseOrderLineId: PO_LINE_ID_1,
+        purchaseOrderId: PO_ID_1,
+        poNumber: 'PO-2026-00010',
+        poProjectId: null,
+        poLineId: PO_LINE_ID_1,
+        projectAllocationQty: '0.0000',
+        storeReplenishmentQty: '3.0000',
+        allocatedReceivedQty: '0.0000',
+        storeReceivedQty: '0.0000',
+        destinationType: 'warehouse',
+      },
+    });
+    await step4.svc.postGoodsReceiptToInventory(storekeeper, {
+      warehouseId: WAREHOUSE_ID,
+      goodsReceiptLineId: GRN_LINE_ID_1,
+    });
+    expect(balanceState.main).toMatchObject({ quantityOnHand: '10.0000', quantityReserved: '0.0000' });
+    expect(thresholdState.lowStockAlertActive).toBe(false);
+    expect(alertOutboxCount).toHaveLength(1);
+  });
+
   it('dispatches MIR -> DC (MAIN to IN_TRANSIT), blocks self-POD, requires photo, tracks damage & resolves discrepancy', async () => {
     const storekeeper = makePrincipal(STOREKEEPER_ID, storekeeperPermissionCodes);
     const siteEngineer = makePrincipal(SITE_ENG_ID, siteEngineerPermissionCodes);
@@ -823,6 +1138,7 @@ describe('Store & Procurement integrated workflows', () => {
           ],
         },
       ],
+      [projectMembers, { selectDefault: [{ userId: SITE_ENG_ID, role: 'site_engineer' }] }],
     ]);
     const mismatchSvc = makeInventoryService(createTableMockDb(mismatchHandlers).db);
     await expect(
@@ -1086,6 +1402,7 @@ describe('Store & Procurement integrated workflows', () => {
         },
       ],
       [warehouseItemThresholds, { selectDefault: [] }],
+      [projectMembers, { selectQueue: [[], [{ userId: '10000000-0000-4000-8000-000000000004' }]] }],
       [warehouses, { selectDefault: [{ id: WAREHOUSE_ID, name: 'Central Store' }] }],
       [projects, { selectDefault: [{ id: PROJECT_ID, projectNumber: 'PRJ-01', title: 'Plant Hydrant' }] }],
       [materialIssueRequests, { selectDefault: [{ id: MIR_ID, mirNumber: 'MIR-2026-00001' }] }],
@@ -1103,6 +1420,17 @@ describe('Store & Procurement integrated workflows', () => {
       'inventory.discrepancy.resolve',
       'inventory.stock.read',
     ]);
+    const outsiderResolver = makePrincipal('10000000-0000-4000-8000-000000000099', [
+      'inventory.discrepancy.resolve',
+      'inventory.stock.read',
+    ]);
+    await expect(
+      resolveSvc.resolveDiscrepancy(outsiderResolver, DC_ID, {
+        rowVersion: 2,
+        resolution: 'return_to_store',
+        resolutionNotes: 'Non-member resolver check',
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenError);
     await expect(
       resolveSvc.resolveDiscrepancy(storekeeper, DC_ID, {
         rowVersion: 2,

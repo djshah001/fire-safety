@@ -1,8 +1,10 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { isModuleEnabled } from "../../core/http/moduleGate.js";
 import { administratorScope } from "../../core/security/administrator.js";
+import { recordAuditEvent } from "../platform/auditWriter.js";
+import { getBusinessDayString, isUserOnLeaveOnDate } from "../platform/platform.businessDays.js";
 import {
-  auditEvents,
   deliveryChallans,
   documentCounters,
   invoices,
@@ -797,7 +799,7 @@ export class QualityRepository {
     },
     executor: TxOrDb = this.db,
   ) {
-    await executor.insert(auditEvents).values(data);
+    await recordAuditEvent(executor, data);
   }
 }
 
@@ -805,6 +807,8 @@ export async function processNocExpiryAlerts(
   database: TxOrDb,
   now: Date = new Date(),
 ): Promise<number> {
+  if (!isModuleEnabled("quality")) return 0;
+
   const candidates = await database
     .select({
       handoverId: projectHandoverRecords.id,
@@ -826,11 +830,9 @@ export async function processNocExpiryAlerts(
       ),
     );
 
-  const todayUtcMs = Date.UTC(
-    now.getUTCFullYear(),
-    now.getUTCMonth(),
-    now.getUTCDate(),
-  );
+  const todayStr = getBusinessDayString(now);
+  const [ty, tm, td] = todayStr.split("-").map(Number);
+  const todayUtcMs = Date.UTC(ty!, tm! - 1, td!);
   let alertCount = 0;
 
   for (const row of candidates) {
@@ -850,7 +852,13 @@ export async function processNocExpiryAlerts(
     if (!windowDays) continue;
 
     const pmMembers = await database
-      .select({ userId: projectMembers.userId, email: users.email })
+      .select({
+        userId: projectMembers.userId,
+        email: users.email,
+        isOnLeave: users.isOnLeave,
+        leaveStartDate: users.leaveStartDate,
+        leaveEndDate: users.leaveEndDate,
+      })
       .from(projectMembers)
       .innerJoin(users, eq(users.id, projectMembers.userId))
       .where(
@@ -859,28 +867,70 @@ export async function processNocExpiryAlerts(
           eq(projectMembers.projectId, row.projectId),
           eq(projectMembers.role, "project_manager"),
           eq(users.status, "active"),
+          isNull(users.disabledAt),
         ),
       );
     const mgmtUsers = await database
-      .select({ userId: userRoleAssignments.userId, email: users.email })
+      .select({
+        userId: userRoleAssignments.userId,
+        email: users.email,
+        isOnLeave: users.isOnLeave,
+        leaveStartDate: users.leaveStartDate,
+        leaveEndDate: users.leaveEndDate,
+      })
       .from(userRoleAssignments)
       .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
       .innerJoin(users, eq(users.id, userRoleAssignments.userId))
       .where(
         and(
           eq(userRoleAssignments.companyId, row.companyId),
+          eq(roles.companyId, row.companyId),
+          eq(roles.isActive, true),
+          isNull(userRoleAssignments.branchId),
           inArray(roles.code, ["management", "system_admin"]),
           eq(users.status, "active"),
+          isNull(users.disabledAt),
+          or(isNull(userRoleAssignments.validFrom), lte(userRoleAssignments.validFrom, now)),
+          or(isNull(userRoleAssignments.validUntil), gt(userRoleAssignments.validUntil, now)),
         ),
       );
 
     const recipients = new Map<string, string>();
     for (const r of [...pmMembers, ...mgmtUsers]) {
-      recipients.set(r.userId, r.email);
+      if (!isUserOnLeaveOnDate(r, todayStr)) {
+        recipients.set(r.userId, r.email);
+      }
     }
     if (recipients.size === 0) continue;
 
-    await database.transaction(async (tx) => {
+    const didClaim = await database.transaction(async (tx) => {
+      // Atomic conditional claim BEFORE inserting notifications or outbox jobs
+      const claimed = await tx
+        .update(projectHandoverRecords)
+        .set(
+          windowDays === 30
+            ? {
+                nocExpiryAlert30dSentAt: now,
+                nocExpiryAlert60dSentAt: row.alert60dSentAt ?? now,
+                updatedAt: now,
+              }
+            : {
+                nocExpiryAlert60dSentAt: now,
+                updatedAt: now,
+              },
+        )
+        .where(
+          and(
+            eq(projectHandoverRecords.id, row.handoverId),
+            windowDays === 30
+              ? isNull(projectHandoverRecords.nocExpiryAlert30dSentAt)
+              : isNull(projectHandoverRecords.nocExpiryAlert60dSentAt),
+          ),
+        )
+        .returning({ id: projectHandoverRecords.id });
+
+      if (claimed.length === 0) return false;
+
       const dedupBase = `noc-expiry-${windowDays}d:${row.handoverId}:${row.nocExpiryDate}`;
       const title =
         windowDays === 30
@@ -926,23 +976,9 @@ export async function processNocExpiryAlerts(
         })
         .onConflictDoNothing();
 
-      await tx
-        .update(projectHandoverRecords)
-        .set(
-          windowDays === 30
-            ? {
-                nocExpiryAlert30dSentAt: now,
-                nocExpiryAlert60dSentAt: row.alert60dSentAt ?? now,
-                updatedAt: now,
-              }
-            : {
-                nocExpiryAlert60dSentAt: now,
-                updatedAt: now,
-              },
-        )
-        .where(eq(projectHandoverRecords.id, row.handoverId));
+      return true;
     });
-    alertCount++;
+    if (didClaim) alertCount++;
   }
 
   return alertCount;

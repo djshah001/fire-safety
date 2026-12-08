@@ -1,6 +1,8 @@
-import { and, desc, eq, ilike, inArray, lt, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, ilike, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
-import { db } from '../../infrastructure/database/db.js';
+import type { ModuleKey } from '../../config/profiles/index.js';
+import { isModuleEnabled } from '../../core/http/moduleGate.js';
+import { db, type DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
   amcBillingSchedules,
   amcContracts,
@@ -39,6 +41,7 @@ import { companies } from '../../infrastructure/database/schema/organizations.js
 import {
   approvalEscalationLogs,
   companyCommercialSettings,
+  companyHolidays,
   notificationDeliveries,
 } from '../../infrastructure/database/schema/platform.js';
 import {
@@ -50,14 +53,44 @@ import {
   projectHandoverRecords,
   projectPunchItems,
 } from '../../infrastructure/database/schema/quality.js';
-import { auditEvents } from '../../infrastructure/database/schema/shared.js';
+import { recordAuditEvent } from './auditWriter.js';
+import { purchaseOrderRevisions } from '../../infrastructure/database/schema/index.js';
+import {
+  customerAccessCondition,
+  leadAccessCondition,
+  type CrmAccess,
+} from '../crm/crm.repository.js';
+import { designJobAccessCondition } from '../engineering/engineering.repository.js';
+import { quotationAccessFilter } from '../engineering/quotation.repository.js';
+import { financeProjectScopeCondition } from '../finance/financeScope.js';
+import { storeProjectScopeCondition } from '../inventory/inventoryScope.js';
+import { purchaseOrderAccess } from '../procurement/purchaseOrder.repository.js';
+import { projectAccessCondition } from '../projects/project.repository.js';
+import {
+  ESCALATE_AFTER_BUSINESS_DAYS,
+  REMINDER_AFTER_BUSINESS_DAYS,
+  computeEscalationCycleKey,
+  countBusinessDaysBetween,
+} from './platform.businessDays.js';
 import type { SearchEntityType } from './platform.schemas.js';
+
+export {
+  ESCALATE_AFTER_BUSINESS_DAYS,
+  REMINDER_AFTER_BUSINESS_DAYS,
+  countBusinessDaysBetween,
+};
 
 export type ScopeContext = {
   companyId: string;
   userId: string;
   isAdmin: boolean;
   permissions: Set<string>;
+  enabledModules?: Record<ModuleKey, boolean>;
+  crm?: CrmAccess;
+  companyFinanceVisibility?: boolean;
+  companyStoreVisibility?: boolean;
+  companyAmcVisibility?: boolean;
+  allowedAmcContractIds?: string[] | null;
 };
 
 export type GlobalSearchHit = {
@@ -113,42 +146,6 @@ function escapeLike(raw: string): string {
   return raw.replace(/[\\%_]/g, (m) => `\\${m}`);
 }
 
-export function countBusinessDaysBetween(start: Date, end: Date): number {
-  const startMs = start.getTime();
-  const endMs = end.getTime();
-  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) return 0;
-
-  const fmt = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  });
-  const startDay = fmt.format(start);
-  const endDay = fmt.format(end);
-  if (startDay === endDay) {
-    // Only count if >= 24h elapsed on same calendar day (cannot happen, endDay would advance)
-    return 0;
-  }
-
-  let cursor = new Date(startMs + 24 * 60 * 60 * 1000);
-  let count = 0;
-  // Cap iteration safely at 400 days
-  for (let i = 0; i < 400; i++) {
-    const dayStr = fmt.format(cursor);
-    const weekday = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Asia/Kolkata',
-      weekday: 'short',
-    }).format(cursor);
-    if (weekday !== 'Sat' && weekday !== 'Sun') {
-      count++;
-    }
-    if (dayStr >= endDay) break;
-    cursor = new Date(cursor.getTime() + 24 * 60 * 60 * 1000);
-  }
-  return count;
-}
-
 export class PlatformRepository {
   private has(ctx: ScopeContext, code: string) {
     return ctx.isAdmin || ctx.permissions.has(code);
@@ -156,6 +153,94 @@ export class PlatformRepository {
 
   private hasAny(ctx: ScopeContext, ...codes: string[]) {
     return ctx.isAdmin || codes.some((c) => ctx.permissions.has(c));
+  }
+
+  private isMod(ctx: ScopeContext, mod: ModuleKey): boolean {
+    return ctx.enabledModules ? Boolean(ctx.enabledModules[mod]) : isModuleEnabled(mod);
+  }
+
+  private crmScope(ctx: ScopeContext): CrmAccess {
+    return (
+      ctx.crm ?? {
+        companyId: ctx.companyId,
+        userId: ctx.userId,
+        unrestrictedCustomers: ctx.isAdmin,
+        unrestrictedLeads: ctx.isAdmin,
+        unrestrictedOpportunities: ctx.isAdmin,
+      }
+    );
+  }
+
+  private hasCompanyFin(ctx: ScopeContext): boolean {
+    if (ctx.isAdmin) return true;
+    if (ctx.companyFinanceVisibility !== undefined) return ctx.companyFinanceVisibility;
+    return this.hasAny(
+      ctx,
+      'finance.invoice.manage',
+      'finance.invoice.approve',
+      'finance.receipt.manage',
+      'finance.receipt.verify',
+      'finance.vendor_bill.manage',
+      'finance.vendor_bill.approve',
+      'finance.export.execute',
+      'project.closure.execute',
+    );
+  }
+
+  private hasCompanyStore(ctx: ScopeContext): boolean {
+    if (ctx.isAdmin) return true;
+    if (ctx.companyStoreVisibility !== undefined) return ctx.companyStoreVisibility;
+    return this.hasAny(
+      ctx,
+      'inventory.dispatch.execute',
+      'inventory.warehouse.manage',
+      'inventory.receipt.post',
+      'inventory.request.create',
+    );
+  }
+
+  private hasCompanyAmc(ctx: ScopeContext): boolean {
+    if (ctx.isAdmin) return true;
+    if (ctx.companyAmcVisibility !== undefined) return ctx.companyAmcVisibility;
+    return this.hasAny(
+      ctx,
+      'amc.contract.manage',
+      'amc.visit.verify',
+      'finance.invoice.manage',
+      'finance.invoice.approve',
+    );
+  }
+
+  private amcContractScope(ctx: ScopeContext, contractIdCol: AnyPgColumn = amcContracts.id) {
+    if (this.hasCompanyAmc(ctx)) return sql`true`;
+    if (ctx.allowedAmcContractIds !== undefined) {
+      if (ctx.allowedAmcContractIds === null) return sql`true`;
+      if (ctx.allowedAmcContractIds.length === 0) return sql`false`;
+      return inArray(contractIdCol, ctx.allowedAmcContractIds);
+    }
+    return sql`(${amcContracts.assignedManagerUserId} = ${ctx.userId} or ${amcContracts.defaultTechnicianUserId} = ${ctx.userId} or ${amcContracts.createdByUserId} = ${ctx.userId} or exists (select 1 from amc_visits av where av.company_id = ${ctx.companyId} and av.amc_contract_id = ${contractIdCol} and av.assigned_technician_user_id = ${ctx.userId}) or exists (select 1 from amc_service_tickets ast where ast.company_id = ${ctx.companyId} and ast.amc_contract_id = ${contractIdCol} and ast.assigned_technician_user_id = ${ctx.userId}))`;
+  }
+
+  async listActiveHolidayDates(
+    companyId: string,
+    range?: { fromDate?: string; toDate?: string },
+    executor: DatabaseExecutor = db,
+  ): Promise<Set<string>> {
+    const conditions = [
+      eq(companyHolidays.companyId, companyId),
+      eq(companyHolidays.isActive, true),
+    ];
+    if (range?.fromDate) {
+      conditions.push(gte(companyHolidays.holidayDate, range.fromDate));
+    }
+    if (range?.toDate) {
+      conditions.push(lte(companyHolidays.holidayDate, range.toDate));
+    }
+    const rows = await executor
+      .select({ holidayDate: companyHolidays.holidayDate })
+      .from(companyHolidays)
+      .where(and(...conditions));
+    return new Set(rows.map((r) => r.holidayDate));
   }
 
   async globalSearch(
@@ -167,6 +252,7 @@ export class PlatformRepository {
     const typeSet = new Set(requestedTypes);
     const groups: GlobalSearchGroup[] = [];
     let remainingBudget = 30;
+    const crmAccessCtx = this.crmScope(ctx);
 
     const pushGroup = (entityType: SearchEntityType, label: string, items: GlobalSearchHit[]) => {
       if (items.length === 0 || remainingBudget <= 0) return;
@@ -175,10 +261,8 @@ export class PlatformRepository {
       groups.push({ entityType, label, items: sliced });
     };
 
-    if (typeSet.has('leads') && this.has(ctx, 'crm.lead.read') && remainingBudget > 0) {
-      const leadScope = ctx.isAdmin
-        ? sql`true`
-        : sql`(${leads.ownerUserId} = ${ctx.userId} or exists (select 1 from lead_members lm where lm.lead_id = ${leads.id} and lm.user_id = ${ctx.userId}))`;
+    if (this.isMod(ctx, 'crm') && typeSet.has('leads') && this.has(ctx, 'crm.lead.read') && remainingBudget > 0) {
+      const leadScope = leadAccessCondition(db, crmAccessCtx) ?? sql`true`;
       const rows = await db
         .select({
           id: leads.id,
@@ -217,14 +301,8 @@ export class PlatformRepository {
       );
     }
 
-    if (typeSet.has('customers') && this.has(ctx, 'crm.customer.read') && remainingBudget > 0) {
-      const custScope = ctx.isAdmin
-        ? sql`true`
-        : sql`(
-            exists (select 1 from customer_members cm where cm.customer_id = ${customers.id} and cm.user_id = ${ctx.userId})
-            or exists (select 1 from leads l where l.customer_id = ${customers.id} and l.owner_user_id = ${ctx.userId})
-            or exists (select 1 from projects p join project_members pm on pm.project_id = p.id where p.customer_id = ${customers.id} and pm.user_id = ${ctx.userId})
-          )`;
+    if (this.isMod(ctx, 'crm') && typeSet.has('customers') && this.has(ctx, 'crm.customer.read') && remainingBudget > 0) {
+      const custScope = customerAccessCondition(db, crmAccessCtx) ?? sql`true`;
       const rows = await db
         .select({
           id: customers.id,
@@ -262,17 +340,30 @@ export class PlatformRepository {
     }
 
     if (
+      this.isMod(ctx, 'crm') &&
       typeSet.has('sites') &&
       this.hasAny(ctx, 'crm.customer.read', 'project.read', 'amc.contract.read') &&
       remainingBudget > 0
     ) {
-      const siteScope = ctx.isAdmin
-        ? sql`true`
-        : sql`(
-            exists (select 1 from customer_members cm where cm.customer_id = ${sites.customerId} and cm.user_id = ${ctx.userId})
-            or exists (select 1 from projects p join project_members pm on pm.project_id = p.id where p.site_id = ${sites.id} and pm.user_id = ${ctx.userId})
-            or exists (select 1 from amc_contracts a where a.site_id = ${sites.id} and (a.assigned_manager_user_id = ${ctx.userId} or a.default_technician_user_id = ${ctx.userId}))
-          )`;
+      const siteBranches = [];
+      if (this.has(ctx, 'crm.customer.read')) {
+        const custCond = customerAccessCondition(db, crmAccessCtx);
+        siteBranches.push(custCond ?? sql`true`);
+      }
+      if (this.isMod(ctx, 'projects') && this.has(ctx, 'project.read')) {
+        siteBranches.push(
+          ctx.isAdmin
+            ? sql`true`
+            : sql`exists (select 1 from projects p join project_members pm on pm.project_id = p.id where p.company_id = ${ctx.companyId} and pm.company_id = ${ctx.companyId} and p.site_id = ${sites.id} and pm.user_id = ${ctx.userId})`,
+        );
+      }
+      if (this.isMod(ctx, 'amc') && this.has(ctx, 'amc.contract.read')) {
+        const amcSiteCond = this.amcContractScope(ctx, amcContracts.id);
+        siteBranches.push(
+          sql`exists (select 1 from amc_contracts where amc_contracts.company_id = ${ctx.companyId} and amc_contracts.site_id = ${sites.id} and (${amcSiteCond}))`,
+        );
+      }
+      const siteScope = siteBranches.length > 0 ? or(...siteBranches)! : sql`false`;
       const rows = await db
         .select({
           id: sites.id,
@@ -306,6 +397,7 @@ export class PlatformRepository {
     }
 
     if (
+      this.isMod(ctx, 'engineering') &&
       typeSet.has('design_jobs') &&
       this.hasAny(
         ctx,
@@ -317,14 +409,9 @@ export class PlatformRepository {
       ) &&
       remainingBudget > 0
     ) {
-      const djScope = ctx.isAdmin
-        ? sql`true`
-        : sql`(
-            ${designJobs.designerUserId} = ${ctx.userId}
-            or ${designJobs.designHeadUserId} = ${ctx.userId}
-            or ${leads.ownerUserId} = ${ctx.userId}
-            or exists (select 1 from lead_members lm where lm.lead_id = ${designJobs.leadId} and lm.user_id = ${ctx.userId})
-          )`;
+      const djScope =
+        designJobAccessCondition(db, { companyId: ctx.companyId, userId: ctx.userId }) ??
+        sql`false`;
       const rows = await db
         .select({
           id: designJobs.id,
@@ -358,10 +445,8 @@ export class PlatformRepository {
       );
     }
 
-    if (typeSet.has('projects') && this.has(ctx, 'project.read') && remainingBudget > 0) {
-      const projScope = ctx.isAdmin
-        ? sql`true`
-        : sql`(${projects.startedByUserId} = ${ctx.userId} or exists (select 1 from project_members pm where pm.project_id = ${projects.id} and pm.user_id = ${ctx.userId}))`;
+    if (this.isMod(ctx, 'projects') && typeSet.has('projects') && this.has(ctx, 'project.read') && remainingBudget > 0) {
+      const projScope = projectAccessCondition(ctx.companyId, ctx.userId) ?? sql`false`;
       const rows = await db
         .select({
           id: projects.id,
@@ -399,7 +484,7 @@ export class PlatformRepository {
       );
     }
 
-    if (typeSet.has('vendors') && this.has(ctx, 'procurement.vendor.read') && remainingBudget > 0) {
+    if (this.isMod(ctx, 'masters') && typeSet.has('vendors') && this.has(ctx, 'procurement.vendor.read') && remainingBudget > 0) {
       const rows = await db
         .select({
           id: vendors.id,
@@ -437,17 +522,8 @@ export class PlatformRepository {
       );
     }
 
-    if (typeSet.has('purchase_orders') && this.has(ctx, 'procurement.purchase_order.read') && remainingBudget > 0) {
-      const canSeePoCompanyWide = this.hasAny(
-        ctx,
-        'procurement.purchase_order.approve',
-        'procurement.purchase_order.issue',
-        'procurement.purchase_order.amend',
-        'finance.vendor_bill.read',
-      );
-      const poScope = canSeePoCompanyWide
-        ? sql`true`
-        : sql`(${purchaseOrders.createdByUserId} = ${ctx.userId} or exists (select 1 from project_members pm where pm.project_id = ${purchaseOrders.projectId} and pm.user_id = ${ctx.userId}))`;
+    if (this.isMod(ctx, 'procurement') && typeSet.has('purchase_orders') && this.has(ctx, 'procurement.purchase_order.read') && remainingBudget > 0) {
+      const poScope = purchaseOrderAccess(ctx.companyId, ctx.userId);
       const canViewCommercial = this.hasAny(
         ctx,
         'procurement.purchase_order.approve',
@@ -499,14 +575,17 @@ export class PlatformRepository {
     }
 
     if (
+      this.isMod(ctx, 'inventory') &&
       typeSet.has('delivery_challans') &&
-      this.hasAny(ctx, 'inventory.stock.read', 'inventory.pod.verify', 'inventory.dispatch.execute', 'project.read') &&
+      this.hasAny(ctx, 'inventory.stock.read', 'inventory.pod.verify', 'inventory.dispatch.execute', 'inventory.discrepancy.resolve', 'project.read') &&
       remainingBudget > 0
     ) {
-      const dcScope =
-        ctx.isAdmin || this.hasAny(ctx, 'inventory.stock.read', 'inventory.dispatch.execute')
-          ? sql`true`
-          : sql`exists (select 1 from project_members pm where pm.project_id = ${deliveryChallans.projectId} and pm.user_id = ${ctx.userId})`;
+      const dcScope = storeProjectScopeCondition(
+        ctx.companyId,
+        ctx.userId,
+        this.hasCompanyStore(ctx),
+        deliveryChallans.projectId,
+      );
       const rows = await db
         .select({
           id: deliveryChallans.id,
@@ -545,7 +624,13 @@ export class PlatformRepository {
       );
     }
 
-    if (typeSet.has('invoices') && this.has(ctx, 'finance.invoice.read') && remainingBudget > 0) {
+    if (this.isMod(ctx, 'finance') && typeSet.has('invoices') && this.has(ctx, 'finance.invoice.read') && remainingBudget > 0) {
+      const invScope = financeProjectScopeCondition(
+        ctx.companyId,
+        ctx.userId,
+        this.hasCompanyFin(ctx),
+        invoices.projectId,
+      );
       const rows = await db
         .select({
           id: invoices.id,
@@ -560,6 +645,7 @@ export class PlatformRepository {
         .where(
           and(
             eq(invoices.companyId, ctx.companyId),
+            invScope,
             or(ilike(invoices.invoiceNumber, pattern), ilike(customers.displayName, pattern)),
           ),
         )
@@ -580,11 +666,8 @@ export class PlatformRepository {
       );
     }
 
-    if (typeSet.has('amc_contracts') && this.has(ctx, 'amc.contract.read') && remainingBudget > 0) {
-      const amcScope =
-        ctx.isAdmin || this.has(ctx, 'amc.contract.manage')
-          ? sql`true`
-          : sql`(${amcContracts.assignedManagerUserId} = ${ctx.userId} or ${amcContracts.defaultTechnicianUserId} = ${ctx.userId})`;
+    if (this.isMod(ctx, 'amc') && typeSet.has('amc_contracts') && this.has(ctx, 'amc.contract.read') && remainingBudget > 0) {
+      const amcScope = this.amcContractScope(ctx, amcContracts.id);
       const canSeeAmcValue = this.hasAny(ctx, 'finance.invoice.read', 'finance.pnl.read', 'amc.contract.manage');
       const rows = await db
         .select({
@@ -644,62 +727,64 @@ export class PlatformRepository {
     total: number;
   }> {
     const items: PendingApprovalItem[] = [];
-    const escalationRows = await db
-      .select({
-        entityType: approvalEscalationLogs.entityType,
-        entityId: approvalEscalationLogs.entityId,
-        reminderSentAt: approvalEscalationLogs.reminderSentAt,
-        escalatedAt: approvalEscalationLogs.escalatedAt,
-      })
-      .from(approvalEscalationLogs)
-      .where(eq(approvalEscalationLogs.companyId, ctx.companyId));
-    const escalationMap = new Map(
-      escalationRows.map((e) => [`${e.entityType}:${e.entityId}`, e]),
-    );
-    const getEscState = (entityType: string, entityId: string): 'normal' | 'reminder_sent' | 'escalated' => {
-      const hit = escalationMap.get(`${entityType}:${entityId}`);
-      if (hit?.escalatedAt) return 'escalated';
-      if (hit?.reminderSentAt) return 'reminder_sent';
-      return 'normal';
+    const countsByModule: Record<'engineering' | 'procurement' | 'execution' | 'finance' | 'amc', number> = {
+      engineering: 0,
+      procurement: 0,
+      execution: 0,
+      finance: 0,
+      amc: 0,
     };
 
-    const includeMod = (mod: PendingApprovalItem['module']) =>
-      moduleFilter === 'all' || moduleFilter === mod;
+    const holidayDates = await this.listActiveHolidayDates(ctx.companyId);
+    const businessDayOpts = { holidayDates };
 
-    // 1. Engineering: Design Packages, BOQ Purchase Review, BOQ Admin Review, Quotation Revisions
+    const includeMod = (mod: PendingApprovalItem['module']) =>
+      this.isMod(ctx, mod) && (moduleFilter === 'all' || moduleFilter === mod);
+
+    // 1. Engineering: Design Packages, BOQ Reviews, Quotation Revisions
     if (includeMod('engineering')) {
       if (this.has(ctx, 'engineering.design.review')) {
-        const rows = await db
-          .select({
-            id: designPackageRevisions.id,
-            designJobId: designPackageRevisions.designJobId,
-            revisionNumber: designPackageRevisions.revisionNumber,
-            title: designPackageRevisions.title,
-            createdByUserId: designPackageRevisions.createdByUserId,
-            submittedByUserId: designPackageRevisions.submittedByUserId,
-            submittedAt: designPackageRevisions.submittedAt,
-            createdAt: designPackageRevisions.createdAt,
-            designHeadUserId: designJobs.designHeadUserId,
-            leadNumber: leads.leadNumber,
-            inquiryName: leads.inquiryName,
-            submitterName: users.name,
-          })
-          .from(designPackageRevisions)
-          .innerJoin(designJobs, eq(designJobs.id, designPackageRevisions.designJobId))
-          .innerJoin(leads, eq(leads.id, designJobs.leadId))
-          .leftJoin(users, eq(users.id, designPackageRevisions.submittedByUserId))
-          .where(
-            and(
-              eq(designPackageRevisions.companyId, ctx.companyId),
-              eq(designPackageRevisions.status, 'submitted'),
-              ctx.isAdmin ? sql`true` : eq(designJobs.designHeadUserId, ctx.userId),
-            ),
-          )
-          .limit(50);
+        const dpSelfFilter = ctx.isAdmin
+          ? sql`true`
+          : sql`coalesce(${designPackageRevisions.createdByUserId}::text, '') <> ${ctx.userId} and coalesce(${designPackageRevisions.submittedByUserId}::text, '') <> ${ctx.userId}`;
+        const dpWhere = and(
+          eq(designPackageRevisions.companyId, ctx.companyId),
+          eq(designPackageRevisions.status, 'submitted'),
+          ctx.isAdmin ? sql`true` : eq(designJobs.designHeadUserId, ctx.userId),
+          dpSelfFilter,
+        );
+        const [rows, [cnt]] = await Promise.all([
+          db
+            .select({
+              id: designPackageRevisions.id,
+              designJobId: designPackageRevisions.designJobId,
+              revisionNumber: designPackageRevisions.revisionNumber,
+              title: designPackageRevisions.title,
+              createdByUserId: designPackageRevisions.createdByUserId,
+              submittedByUserId: designPackageRevisions.submittedByUserId,
+              submittedAt: designPackageRevisions.submittedAt,
+              createdAt: designPackageRevisions.createdAt,
+              designHeadUserId: designJobs.designHeadUserId,
+              leadNumber: leads.leadNumber,
+              inquiryName: leads.inquiryName,
+              submitterName: users.name,
+            })
+            .from(designPackageRevisions)
+            .innerJoin(designJobs, eq(designJobs.id, designPackageRevisions.designJobId))
+            .innerJoin(leads, eq(leads.id, designJobs.leadId))
+            .leftJoin(users, eq(users.id, designPackageRevisions.submittedByUserId))
+            .where(dpWhere)
+            .limit(50),
+          db
+            .select({ value: sql<number>`count(*)::int` })
+            .from(designPackageRevisions)
+            .innerJoin(designJobs, eq(designJobs.id, designPackageRevisions.designJobId))
+            .where(dpWhere),
+        ]);
+        countsByModule.engineering += Number(cnt?.value ?? 0);
 
         for (const r of rows) {
           const isSelf = r.createdByUserId === ctx.userId || r.submittedByUserId === ctx.userId;
-          if (isSelf && !ctx.isAdmin) continue;
           const subAt = r.submittedAt ?? r.createdAt;
           items.push({
             id: r.id,
@@ -713,8 +798,8 @@ export class PlatformRepository {
             submittedByUserId: r.submittedByUserId ?? r.createdByUserId,
             submittedByName: r.submitterName ?? null,
             submittedAt: subAt.toISOString(),
-            ageBusinessDays: countBusinessDaysBetween(subAt, now),
-            escalationState: getEscState('design_package', r.id),
+            ageBusinessDays: countBusinessDaysBetween(subAt, now, businessDayOpts),
+            escalationState: 'normal',
             requiresAdminOverride: isSelf && ctx.isAdmin,
             amount: null,
             currency: null,
@@ -724,38 +809,46 @@ export class PlatformRepository {
       }
 
       if (this.has(ctx, 'engineering.design.review')) {
-        const boqDhRows = await db
-          .select({
-            id: boqRevisions.id,
-            designJobId: boqRevisions.designJobId,
-            revisionNumber: boqRevisions.revisionNumber,
-            title: boqRevisions.title,
-            createdByUserId: boqRevisions.createdByUserId,
-            submittedByUserId: boqRevisions.submittedByUserId,
-            submittedAt: boqRevisions.submittedAt,
-            createdAt: boqRevisions.createdAt,
-            leadNumber: leads.leadNumber,
-            inquiryName: leads.inquiryName,
-            submitterName: users.name,
-          })
-          .from(boqRevisions)
-          .innerJoin(designJobs, eq(designJobs.id, boqRevisions.designJobId))
-          .innerJoin(leads, eq(leads.id, designJobs.leadId))
-          .leftJoin(users, eq(users.id, boqRevisions.submittedByUserId))
-          .where(
-            and(
-              eq(boqRevisions.companyId, ctx.companyId),
-              eq(boqRevisions.status, 'design_head_review'),
-              ctx.isAdmin ? sql`true` : eq(designJobs.designHeadUserId, ctx.userId),
-            ),
-          )
-          .limit(50);
+        const boqDhSelfFilter = ctx.isAdmin
+          ? sql`true`
+          : sql`coalesce(${boqRevisions.createdByUserId}::text, '') <> ${ctx.userId} and coalesce(${boqRevisions.submittedByUserId}::text, '') <> ${ctx.userId}`;
+        const boqDhWhere = and(
+          eq(boqRevisions.companyId, ctx.companyId),
+          eq(boqRevisions.status, 'design_head_review'),
+          ctx.isAdmin ? sql`true` : eq(designJobs.designHeadUserId, ctx.userId),
+          boqDhSelfFilter,
+        );
+        const [boqDhRows, [cnt]] = await Promise.all([
+          db
+            .select({
+              id: boqRevisions.id,
+              designJobId: boqRevisions.designJobId,
+              revisionNumber: boqRevisions.revisionNumber,
+              title: boqRevisions.title,
+              createdByUserId: boqRevisions.createdByUserId,
+              submittedByUserId: boqRevisions.submittedByUserId,
+              submittedAt: boqRevisions.submittedAt,
+              createdAt: boqRevisions.createdAt,
+              leadNumber: leads.leadNumber,
+              inquiryName: leads.inquiryName,
+              submitterName: users.name,
+            })
+            .from(boqRevisions)
+            .innerJoin(designJobs, eq(designJobs.id, boqRevisions.designJobId))
+            .innerJoin(leads, eq(leads.id, designJobs.leadId))
+            .leftJoin(users, eq(users.id, boqRevisions.submittedByUserId))
+            .where(boqDhWhere)
+            .limit(50),
+          db
+            .select({ value: sql<number>`count(*)::int` })
+            .from(boqRevisions)
+            .innerJoin(designJobs, eq(designJobs.id, boqRevisions.designJobId))
+            .where(boqDhWhere),
+        ]);
+        countsByModule.engineering += Number(cnt?.value ?? 0);
 
         for (const r of boqDhRows) {
-          const isSelf =
-            r.createdByUserId === ctx.userId ||
-            r.submittedByUserId === ctx.userId;
-          if (isSelf && !ctx.isAdmin) continue;
+          const isSelf = r.createdByUserId === ctx.userId || r.submittedByUserId === ctx.userId;
           const subAt = r.submittedAt ?? r.createdAt;
           items.push({
             id: r.id,
@@ -769,8 +862,8 @@ export class PlatformRepository {
             submittedByUserId: r.submittedByUserId ?? r.createdByUserId,
             submittedByName: r.submitterName ?? null,
             submittedAt: subAt.toISOString(),
-            ageBusinessDays: countBusinessDaysBetween(subAt, now),
-            escalationState: getEscState('boq_design_head_review', r.id),
+            ageBusinessDays: countBusinessDaysBetween(subAt, now, businessDayOpts),
+            escalationState: 'normal',
             requiresAdminOverride: isSelf && ctx.isAdmin,
             amount: null,
             currency: null,
@@ -780,41 +873,50 @@ export class PlatformRepository {
       }
 
       if (this.has(ctx, 'engineering.boq.purchase_review')) {
-        const rows = await db
-          .select({
-            id: boqRevisions.id,
-            designJobId: boqRevisions.designJobId,
-            revisionNumber: boqRevisions.revisionNumber,
-            title: boqRevisions.title,
-            createdByUserId: boqRevisions.createdByUserId,
-            submittedByUserId: boqRevisions.submittedByUserId,
-            costingUserId: boqRevisions.costingUserId,
-            purchaseHeadUserId: boqRevisions.purchaseHeadUserId,
-            submittedAt: boqRevisions.submittedAt,
-            createdAt: boqRevisions.createdAt,
-            leadNumber: leads.leadNumber,
-            inquiryName: leads.inquiryName,
-            submitterName: users.name,
-          })
-          .from(boqRevisions)
-          .innerJoin(designJobs, eq(designJobs.id, boqRevisions.designJobId))
-          .innerJoin(leads, eq(leads.id, designJobs.leadId))
-          .leftJoin(users, eq(users.id, boqRevisions.submittedByUserId))
-          .where(
-            and(
-              eq(boqRevisions.companyId, ctx.companyId),
-              eq(boqRevisions.status, 'purchase_review'),
-              ctx.isAdmin ? sql`true` : eq(boqRevisions.purchaseHeadUserId, ctx.userId),
-            ),
-          )
-          .limit(50);
+        const boqPurSelfFilter = ctx.isAdmin
+          ? sql`true`
+          : sql`coalesce(${boqRevisions.createdByUserId}::text, '') <> ${ctx.userId} and coalesce(${boqRevisions.submittedByUserId}::text, '') <> ${ctx.userId} and coalesce(${boqRevisions.costingUserId}::text, '') <> ${ctx.userId}`;
+        const boqPurWhere = and(
+          eq(boqRevisions.companyId, ctx.companyId),
+          eq(boqRevisions.status, 'purchase_review'),
+          ctx.isAdmin ? sql`true` : eq(boqRevisions.purchaseHeadUserId, ctx.userId),
+          boqPurSelfFilter,
+        );
+        const [rows, [cnt]] = await Promise.all([
+          db
+            .select({
+              id: boqRevisions.id,
+              designJobId: boqRevisions.designJobId,
+              revisionNumber: boqRevisions.revisionNumber,
+              title: boqRevisions.title,
+              createdByUserId: boqRevisions.createdByUserId,
+              submittedByUserId: boqRevisions.submittedByUserId,
+              costingUserId: boqRevisions.costingUserId,
+              purchaseHeadUserId: boqRevisions.purchaseHeadUserId,
+              submittedAt: boqRevisions.submittedAt,
+              createdAt: boqRevisions.createdAt,
+              leadNumber: leads.leadNumber,
+              inquiryName: leads.inquiryName,
+              submitterName: users.name,
+            })
+            .from(boqRevisions)
+            .innerJoin(designJobs, eq(designJobs.id, boqRevisions.designJobId))
+            .innerJoin(leads, eq(leads.id, designJobs.leadId))
+            .leftJoin(users, eq(users.id, boqRevisions.submittedByUserId))
+            .where(boqPurWhere)
+            .limit(50),
+          db
+            .select({ value: sql<number>`count(*)::int` })
+            .from(boqRevisions)
+            .where(boqPurWhere),
+        ]);
+        countsByModule.engineering += Number(cnt?.value ?? 0);
 
         for (const r of rows) {
           const isSelf =
             r.createdByUserId === ctx.userId ||
             r.submittedByUserId === ctx.userId ||
             r.costingUserId === ctx.userId;
-          if (isSelf && !ctx.isAdmin) continue;
           const subAt = r.submittedAt ?? r.createdAt;
           items.push({
             id: r.id,
@@ -828,8 +930,8 @@ export class PlatformRepository {
             submittedByUserId: r.submittedByUserId ?? r.createdByUserId,
             submittedByName: r.submitterName ?? null,
             submittedAt: subAt.toISOString(),
-            ageBusinessDays: countBusinessDaysBetween(subAt, now),
-            escalationState: getEscState('boq_purchase_review', r.id),
+            ageBusinessDays: countBusinessDaysBetween(subAt, now, businessDayOpts),
+            escalationState: 'normal',
             requiresAdminOverride: isSelf && ctx.isAdmin,
             amount: null,
             currency: null,
@@ -839,34 +941,44 @@ export class PlatformRepository {
       }
 
       if (this.has(ctx, 'engineering.boq.final_review')) {
-        const rows = await db
-          .select({
-            id: boqRevisions.id,
-            designJobId: boqRevisions.designJobId,
-            revisionNumber: boqRevisions.revisionNumber,
-            title: boqRevisions.title,
-            createdByUserId: boqRevisions.createdByUserId,
-            submittedByUserId: boqRevisions.submittedByUserId,
-            costingUserId: boqRevisions.costingUserId,
-            purchaseHeadUserId: boqRevisions.purchaseHeadUserId,
-            submittedAt: boqRevisions.submittedAt,
-            createdAt: boqRevisions.createdAt,
-            leadNumber: leads.leadNumber,
-            inquiryName: leads.inquiryName,
-            submitterName: users.name,
-          })
-          .from(boqRevisions)
-          .innerJoin(designJobs, eq(designJobs.id, boqRevisions.designJobId))
-          .innerJoin(leads, eq(leads.id, designJobs.leadId))
-          .leftJoin(users, eq(users.id, boqRevisions.submittedByUserId))
-          .where(
-            and(
-              eq(boqRevisions.companyId, ctx.companyId),
-              eq(boqRevisions.status, 'admin_review'),
-              ctx.isAdmin ? sql`true` : eq(boqRevisions.adminApproverUserId, ctx.userId),
-            ),
-          )
-          .limit(50);
+        const boqAdmSelfFilter = ctx.isAdmin
+          ? sql`true`
+          : sql`coalesce(${boqRevisions.createdByUserId}::text, '') <> ${ctx.userId} and coalesce(${boqRevisions.submittedByUserId}::text, '') <> ${ctx.userId} and coalesce(${boqRevisions.costingUserId}::text, '') <> ${ctx.userId} and coalesce(${boqRevisions.purchaseHeadUserId}::text, '') <> ${ctx.userId}`;
+        const boqAdmWhere = and(
+          eq(boqRevisions.companyId, ctx.companyId),
+          eq(boqRevisions.status, 'admin_review'),
+          ctx.isAdmin ? sql`true` : eq(boqRevisions.adminApproverUserId, ctx.userId),
+          boqAdmSelfFilter,
+        );
+        const [rows, [cnt]] = await Promise.all([
+          db
+            .select({
+              id: boqRevisions.id,
+              designJobId: boqRevisions.designJobId,
+              revisionNumber: boqRevisions.revisionNumber,
+              title: boqRevisions.title,
+              createdByUserId: boqRevisions.createdByUserId,
+              submittedByUserId: boqRevisions.submittedByUserId,
+              costingUserId: boqRevisions.costingUserId,
+              purchaseHeadUserId: boqRevisions.purchaseHeadUserId,
+              submittedAt: boqRevisions.submittedAt,
+              createdAt: boqRevisions.createdAt,
+              leadNumber: leads.leadNumber,
+              inquiryName: leads.inquiryName,
+              submitterName: users.name,
+            })
+            .from(boqRevisions)
+            .innerJoin(designJobs, eq(designJobs.id, boqRevisions.designJobId))
+            .innerJoin(leads, eq(leads.id, designJobs.leadId))
+            .leftJoin(users, eq(users.id, boqRevisions.submittedByUserId))
+            .where(boqAdmWhere)
+            .limit(50),
+          db
+            .select({ value: sql<number>`count(*)::int` })
+            .from(boqRevisions)
+            .where(boqAdmWhere),
+        ]);
+        countsByModule.engineering += Number(cnt?.value ?? 0);
 
         for (const r of rows) {
           const isSelf =
@@ -874,7 +986,6 @@ export class PlatformRepository {
             r.submittedByUserId === ctx.userId ||
             r.costingUserId === ctx.userId ||
             r.purchaseHeadUserId === ctx.userId;
-          if (isSelf && !ctx.isAdmin) continue;
           const subAt = r.submittedAt ?? r.createdAt;
           items.push({
             id: r.id,
@@ -888,8 +999,8 @@ export class PlatformRepository {
             submittedByUserId: r.submittedByUserId ?? r.createdByUserId,
             submittedByName: r.submitterName ?? null,
             submittedAt: subAt.toISOString(),
-            ageBusinessDays: countBusinessDaysBetween(subAt, now),
-            escalationState: getEscState('boq_admin_review', r.id),
+            ageBusinessDays: countBusinessDaysBetween(subAt, now, businessDayOpts),
+            escalationState: 'normal',
             requiresAdminOverride: isSelf && ctx.isAdmin,
             amount: null,
             currency: null,
@@ -899,36 +1010,53 @@ export class PlatformRepository {
       }
 
       if (this.has(ctx, 'engineering.quotation.approve')) {
-        const rows = await db
-          .select({
-            id: quotationRevisions.id,
-            designJobId: quotations.designJobId,
-            quotationNumber: quotations.quotationNumber,
-            revisionNumber: quotationRevisions.revisionNumber,
-            title: quotationRevisions.title,
-            customerNameSnapshot: quotationRevisions.customerNameSnapshot,
-            grandTotal: quotationRevisions.grandTotal,
-            currency: quotationRevisions.currency,
-            createdByUserId: quotationRevisions.createdByUserId,
-            submittedByUserId: quotationRevisions.submittedByUserId,
-            submittedAt: quotationRevisions.submittedAt,
-            createdAt: quotationRevisions.createdAt,
-            submitterName: users.name,
-          })
-          .from(quotationRevisions)
-          .innerJoin(quotations, eq(quotations.id, quotationRevisions.quotationId))
-          .leftJoin(users, eq(users.id, quotationRevisions.submittedByUserId))
-          .where(
-            and(
-              eq(quotationRevisions.companyId, ctx.companyId),
-              eq(quotationRevisions.status, 'submitted'),
-            ),
-          )
-          .limit(50);
+        const quoteSelfFilter = ctx.isAdmin
+          ? sql`true`
+          : sql`coalesce(${quotationRevisions.createdByUserId}::text, '') <> ${ctx.userId} and coalesce(${quotationRevisions.submittedByUserId}::text, '') <> ${ctx.userId} and not exists (select 1 from quotation_revision_contributors qrc where qrc.company_id = ${ctx.companyId} and qrc.quotation_revision_id = ${quotationRevisions.id} and qrc.user_id = ${ctx.userId})`;
+        const quoteWhere = and(
+          eq(quotationRevisions.companyId, ctx.companyId),
+          eq(quotationRevisions.status, 'submitted'),
+          quotationAccessFilter(db, { companyId: ctx.companyId, userId: ctx.userId }),
+          quoteSelfFilter,
+        );
+        const [rows, [cnt]] = await Promise.all([
+          db
+            .select({
+              id: quotationRevisions.id,
+              designJobId: quotations.designJobId,
+              quotationNumber: quotations.quotationNumber,
+              revisionNumber: quotationRevisions.revisionNumber,
+              title: quotationRevisions.title,
+              customerNameSnapshot: quotationRevisions.customerNameSnapshot,
+              grandTotal: quotationRevisions.grandTotal,
+              currency: quotationRevisions.currency,
+              createdByUserId: quotationRevisions.createdByUserId,
+              submittedByUserId: quotationRevisions.submittedByUserId,
+              submittedAt: quotationRevisions.submittedAt,
+              createdAt: quotationRevisions.createdAt,
+              submitterName: users.name,
+              isContributor: sql<boolean>`exists (select 1 from quotation_revision_contributors qrc where qrc.company_id = ${ctx.companyId} and qrc.quotation_revision_id = ${quotationRevisions.id} and qrc.user_id = ${ctx.userId})`,
+            })
+            .from(quotationRevisions)
+            .innerJoin(quotations, eq(quotations.id, quotationRevisions.quotationId))
+            .innerJoin(designJobs, eq(designJobs.id, quotations.designJobId))
+            .leftJoin(users, eq(users.id, quotationRevisions.submittedByUserId))
+            .where(quoteWhere)
+            .limit(50),
+          db
+            .select({ value: sql<number>`count(*)::int` })
+            .from(quotationRevisions)
+            .innerJoin(quotations, eq(quotations.id, quotationRevisions.quotationId))
+            .innerJoin(designJobs, eq(designJobs.id, quotations.designJobId))
+            .where(quoteWhere),
+        ]);
+        countsByModule.engineering += Number(cnt?.value ?? 0);
 
         for (const r of rows) {
-          const isSelf = r.createdByUserId === ctx.userId || r.submittedByUserId === ctx.userId;
-          if (isSelf && !ctx.isAdmin) continue;
+          const isSelf =
+            Boolean(r.isContributor) ||
+            r.createdByUserId === ctx.userId ||
+            r.submittedByUserId === ctx.userId;
           const subAt = r.submittedAt ?? r.createdAt;
           items.push({
             id: r.id,
@@ -942,8 +1070,8 @@ export class PlatformRepository {
             submittedByUserId: r.submittedByUserId ?? r.createdByUserId,
             submittedByName: r.submitterName ?? null,
             submittedAt: subAt.toISOString(),
-            ageBusinessDays: countBusinessDaysBetween(subAt, now),
-            escalationState: getEscState('quotation_revision', r.id),
+            ageBusinessDays: countBusinessDaysBetween(subAt, now, businessDayOpts),
+            escalationState: 'normal',
             requiresAdminOverride: isSelf && ctx.isAdmin,
             amount: r.grandTotal,
             currency: r.currency,
@@ -955,32 +1083,56 @@ export class PlatformRepository {
 
     // 2. Procurement: Purchase Orders (pending_approval)
     if (includeMod('procurement') && this.has(ctx, 'procurement.purchase_order.approve')) {
-      const rows = await db
-        .select({
-          id: purchaseOrders.id,
-          poNumber: purchaseOrders.poNumber,
-          title: purchaseOrders.title,
-          grandTotal: purchaseOrders.grandTotal,
-          currency: purchaseOrders.currency,
-          createdByUserId: purchaseOrders.createdByUserId,
-          updatedAt: purchaseOrders.updatedAt,
-          vendorName: vendors.displayName,
-          creatorName: users.name,
-        })
-        .from(purchaseOrders)
-        .innerJoin(vendors, eq(vendors.id, purchaseOrders.vendorId))
-        .leftJoin(users, eq(users.id, purchaseOrders.createdByUserId))
-        .where(
-          and(
-            eq(purchaseOrders.companyId, ctx.companyId),
-            eq(purchaseOrders.status, 'pending_approval'),
-          ),
-        )
-        .limit(50);
+      const poSelfFilter = ctx.isAdmin
+        ? sql`true`
+        : sql`coalesce(${purchaseOrders.createdByUserId}::text, '') <> ${ctx.userId} and coalesce(${purchaseOrderRevisions.preparedByUserId}::text, '') <> ${ctx.userId}`;
+      const poWhere = and(
+        eq(purchaseOrders.status, 'pending_approval'),
+        purchaseOrderAccess(ctx.companyId, ctx.userId),
+        poSelfFilter,
+      );
+      const [rows, [cnt]] = await Promise.all([
+        db
+          .select({
+            id: purchaseOrders.id,
+            poNumber: purchaseOrders.poNumber,
+            title: purchaseOrders.title,
+            grandTotal: purchaseOrders.grandTotal,
+            currency: purchaseOrders.currency,
+            createdByUserId: purchaseOrders.createdByUserId,
+            preparedByUserId: purchaseOrderRevisions.preparedByUserId,
+            updatedAt: purchaseOrders.updatedAt,
+            vendorName: vendors.displayName,
+            creatorName: users.name,
+          })
+          .from(purchaseOrders)
+          .innerJoin(
+            purchaseOrderRevisions,
+            and(
+              eq(purchaseOrderRevisions.purchaseOrderId, purchaseOrders.id),
+              eq(purchaseOrderRevisions.status, 'submitted'),
+            ),
+          )
+          .innerJoin(vendors, eq(vendors.id, purchaseOrders.vendorId))
+          .leftJoin(users, eq(users.id, purchaseOrders.createdByUserId))
+          .where(poWhere)
+          .limit(50),
+        db
+          .select({ value: sql<number>`count(*)::int` })
+          .from(purchaseOrders)
+          .innerJoin(
+            purchaseOrderRevisions,
+            and(
+              eq(purchaseOrderRevisions.purchaseOrderId, purchaseOrders.id),
+              eq(purchaseOrderRevisions.status, 'submitted'),
+            ),
+          )
+          .where(poWhere),
+      ]);
+      countsByModule.procurement += Number(cnt?.value ?? 0);
 
       for (const r of rows) {
-        const isSelf = r.createdByUserId === ctx.userId;
-        if (isSelf && !ctx.isAdmin) continue;
+        const isSelf = r.preparedByUserId === ctx.userId || r.createdByUserId === ctx.userId;
         items.push({
           id: r.id,
           entityType: 'purchase_order',
@@ -993,8 +1145,8 @@ export class PlatformRepository {
           submittedByUserId: r.createdByUserId,
           submittedByName: r.creatorName ?? null,
           submittedAt: r.updatedAt.toISOString(),
-          ageBusinessDays: countBusinessDaysBetween(r.updatedAt, now),
-          escalationState: getEscState('purchase_order', r.id),
+          ageBusinessDays: countBusinessDaysBetween(r.updatedAt, now, businessDayOpts),
+          escalationState: 'normal',
           requiresAdminOverride: isSelf && ctx.isAdmin,
           amount: r.grandTotal,
           currency: r.currency,
@@ -1006,39 +1158,46 @@ export class PlatformRepository {
     // 3. Execution: DPRs, Delays, Variations, Petty Expenses
     if (includeMod('execution')) {
       const pmScope = (projectIdCol: AnyPgColumn) =>
-        ctx.isAdmin
-          ? sql`true`
-          : sql`exists (select 1 from project_members pm where pm.project_id = ${projectIdCol} and pm.user_id = ${ctx.userId})`;
+        projectAccessCondition(ctx.companyId, ctx.userId, projectIdCol) ?? sql`false`;
 
       if (this.has(ctx, 'project.daily_report.review')) {
-        const rows = await db
-          .select({
-            id: dailyProgressReports.id,
-            projectId: dailyProgressReports.projectId,
-            reportNumber: dailyProgressReports.reportNumber,
-            reportDate: dailyProgressReports.reportDate,
-            siteEngineerUserId: dailyProgressReports.siteEngineerUserId,
-            submittedAt: dailyProgressReports.submittedAt,
-            createdAt: dailyProgressReports.createdAt,
-            projectNumber: projects.projectNumber,
-            projectTitle: projects.title,
-            engineerName: users.name,
-          })
-          .from(dailyProgressReports)
-          .innerJoin(projects, eq(projects.id, dailyProgressReports.projectId))
-          .leftJoin(users, eq(users.id, dailyProgressReports.siteEngineerUserId))
-          .where(
-            and(
-              eq(dailyProgressReports.companyId, ctx.companyId),
-              eq(dailyProgressReports.status, 'submitted'),
-              pmScope(dailyProgressReports.projectId),
-            ),
-          )
-          .limit(50);
+        const dprSelfFilter = ctx.isAdmin
+          ? sql`true`
+          : sql`coalesce(${dailyProgressReports.siteEngineerUserId}::text, '') <> ${ctx.userId}`;
+        const dprWhere = and(
+          eq(dailyProgressReports.companyId, ctx.companyId),
+          eq(dailyProgressReports.status, 'submitted'),
+          pmScope(dailyProgressReports.projectId),
+          dprSelfFilter,
+        );
+        const [rows, [cnt]] = await Promise.all([
+          db
+            .select({
+              id: dailyProgressReports.id,
+              projectId: dailyProgressReports.projectId,
+              reportNumber: dailyProgressReports.reportNumber,
+              reportDate: dailyProgressReports.reportDate,
+              siteEngineerUserId: dailyProgressReports.siteEngineerUserId,
+              submittedAt: dailyProgressReports.submittedAt,
+              createdAt: dailyProgressReports.createdAt,
+              projectNumber: projects.projectNumber,
+              projectTitle: projects.title,
+              engineerName: users.name,
+            })
+            .from(dailyProgressReports)
+            .innerJoin(projects, eq(projects.id, dailyProgressReports.projectId))
+            .leftJoin(users, eq(users.id, dailyProgressReports.siteEngineerUserId))
+            .where(dprWhere)
+            .limit(50),
+          db
+            .select({ value: sql<number>`count(*)::int` })
+            .from(dailyProgressReports)
+            .where(dprWhere),
+        ]);
+        countsByModule.execution += Number(cnt?.value ?? 0);
 
         for (const r of rows) {
           const isSelf = r.siteEngineerUserId === ctx.userId;
-          if (isSelf && !ctx.isAdmin) continue;
           const subAt = r.submittedAt ?? r.createdAt;
           items.push({
             id: r.id,
@@ -1052,8 +1211,8 @@ export class PlatformRepository {
             submittedByUserId: r.siteEngineerUserId,
             submittedByName: r.engineerName ?? null,
             submittedAt: subAt.toISOString(),
-            ageBusinessDays: countBusinessDaysBetween(subAt, now),
-            escalationState: getEscState('daily_progress_report', r.id),
+            ageBusinessDays: countBusinessDaysBetween(subAt, now, businessDayOpts),
+            escalationState: 'normal',
             requiresAdminOverride: isSelf && ctx.isAdmin,
             amount: null,
             currency: null,
@@ -1063,35 +1222,44 @@ export class PlatformRepository {
       }
 
       if (this.has(ctx, 'project.delay.review')) {
-        const rows = await db
-          .select({
-            id: projectDelays.id,
-            projectId: projectDelays.projectId,
-            delayNumber: projectDelays.delayNumber,
-            reasonCategory: projectDelays.reasonCategory,
-            delayDays: projectDelays.delayDays,
-            status: projectDelays.status,
-            reportedByUserId: projectDelays.reportedByUserId,
-            createdAt: projectDelays.createdAt,
-            projectNumber: projects.projectNumber,
-            projectTitle: projects.title,
-            reporterName: users.name,
-          })
-          .from(projectDelays)
-          .innerJoin(projects, eq(projects.id, projectDelays.projectId))
-          .leftJoin(users, eq(users.id, projectDelays.reportedByUserId))
-          .where(
-            and(
-              eq(projectDelays.companyId, ctx.companyId),
-              inArray(projectDelays.status, ['reported', 'under_review']),
-              pmScope(projectDelays.projectId),
-            ),
-          )
-          .limit(50);
+        const delaySelfFilter = ctx.isAdmin
+          ? sql`true`
+          : sql`coalesce(${projectDelays.reportedByUserId}::text, '') <> ${ctx.userId}`;
+        const delayWhere = and(
+          eq(projectDelays.companyId, ctx.companyId),
+          inArray(projectDelays.status, ['reported', 'under_review']),
+          pmScope(projectDelays.projectId),
+          delaySelfFilter,
+        );
+        const [rows, [cnt]] = await Promise.all([
+          db
+            .select({
+              id: projectDelays.id,
+              projectId: projectDelays.projectId,
+              delayNumber: projectDelays.delayNumber,
+              reasonCategory: projectDelays.reasonCategory,
+              delayDays: projectDelays.delayDays,
+              status: projectDelays.status,
+              reportedByUserId: projectDelays.reportedByUserId,
+              createdAt: projectDelays.createdAt,
+              projectNumber: projects.projectNumber,
+              projectTitle: projects.title,
+              reporterName: users.name,
+            })
+            .from(projectDelays)
+            .innerJoin(projects, eq(projects.id, projectDelays.projectId))
+            .leftJoin(users, eq(users.id, projectDelays.reportedByUserId))
+            .where(delayWhere)
+            .limit(50),
+          db
+            .select({ value: sql<number>`count(*)::int` })
+            .from(projectDelays)
+            .where(delayWhere),
+        ]);
+        countsByModule.execution += Number(cnt?.value ?? 0);
 
         for (const r of rows) {
           const isSelf = r.reportedByUserId === ctx.userId;
-          if (isSelf && !ctx.isAdmin) continue;
           items.push({
             id: r.id,
             entityType: 'project_delay',
@@ -1104,8 +1272,8 @@ export class PlatformRepository {
             submittedByUserId: r.reportedByUserId,
             submittedByName: r.reporterName ?? null,
             submittedAt: r.createdAt.toISOString(),
-            ageBusinessDays: countBusinessDaysBetween(r.createdAt, now),
-            escalationState: getEscState('project_delay', r.id),
+            ageBusinessDays: countBusinessDaysBetween(r.createdAt, now, businessDayOpts),
+            escalationState: 'normal',
             requiresAdminOverride: isSelf && ctx.isAdmin,
             amount: null,
             currency: null,
@@ -1121,35 +1289,44 @@ export class PlatformRepository {
           statuses.push('approved_internal', 'submitted_to_customer');
         }
         if (statuses.length > 0) {
-          const rows = await db
-            .select({
-              id: projectVariations.id,
-              projectId: projectVariations.projectId,
-              variationNumber: projectVariations.variationNumber,
-              title: projectVariations.title,
-              status: projectVariations.status,
-              costImpactAmount: projectVariations.costImpactAmount,
-              initiatorUserId: projectVariations.initiatorUserId,
-              createdAt: projectVariations.createdAt,
-              projectNumber: projects.projectNumber,
-              projectTitle: projects.title,
-              initiatorName: users.name,
-            })
-            .from(projectVariations)
-            .innerJoin(projects, eq(projects.id, projectVariations.projectId))
-            .leftJoin(users, eq(users.id, projectVariations.initiatorUserId))
-            .where(
-              and(
-                eq(projectVariations.companyId, ctx.companyId),
-                inArray(projectVariations.status, statuses),
-                pmScope(projectVariations.projectId),
-              ),
-            )
-            .limit(50);
+          const varSelfFilter = ctx.isAdmin
+            ? sql`true`
+            : sql`coalesce(${projectVariations.initiatorUserId}::text, '') <> ${ctx.userId}`;
+          const varWhere = and(
+            eq(projectVariations.companyId, ctx.companyId),
+            inArray(projectVariations.status, statuses),
+            pmScope(projectVariations.projectId),
+            varSelfFilter,
+          );
+          const [rows, [cnt]] = await Promise.all([
+            db
+              .select({
+                id: projectVariations.id,
+                projectId: projectVariations.projectId,
+                variationNumber: projectVariations.variationNumber,
+                title: projectVariations.title,
+                status: projectVariations.status,
+                costImpactAmount: projectVariations.costImpactAmount,
+                initiatorUserId: projectVariations.initiatorUserId,
+                createdAt: projectVariations.createdAt,
+                projectNumber: projects.projectNumber,
+                projectTitle: projects.title,
+                initiatorName: users.name,
+              })
+              .from(projectVariations)
+              .innerJoin(projects, eq(projects.id, projectVariations.projectId))
+              .leftJoin(users, eq(users.id, projectVariations.initiatorUserId))
+              .where(varWhere)
+              .limit(50),
+            db
+              .select({ value: sql<number>`count(*)::int` })
+              .from(projectVariations)
+              .where(varWhere),
+          ]);
+          countsByModule.execution += Number(cnt?.value ?? 0);
 
           for (const r of rows) {
             const isSelf = r.initiatorUserId === ctx.userId;
-            if (isSelf && !ctx.isAdmin) continue;
             items.push({
               id: r.id,
               entityType: 'project_variation',
@@ -1162,8 +1339,8 @@ export class PlatformRepository {
               submittedByUserId: r.initiatorUserId,
               submittedByName: r.initiatorName ?? null,
               submittedAt: r.createdAt.toISOString(),
-              ageBusinessDays: countBusinessDaysBetween(r.createdAt, now),
-              escalationState: getEscState('project_variation', r.id),
+              ageBusinessDays: countBusinessDaysBetween(r.createdAt, now, businessDayOpts),
+              escalationState: 'normal',
               requiresAdminOverride: isSelf && ctx.isAdmin,
               amount: r.costImpactAmount,
               currency: 'INR',
@@ -1174,34 +1351,43 @@ export class PlatformRepository {
       }
 
       if (this.has(ctx, 'project.expense.review')) {
-        const rows = await db
-          .select({
-            id: projectExpenses.id,
-            projectId: projectExpenses.projectId,
-            expenseNumber: projectExpenses.expenseNumber,
-            category: projectExpenses.category,
-            amount: projectExpenses.amount,
-            submittedByUserId: projectExpenses.submittedByUserId,
-            createdAt: projectExpenses.createdAt,
-            projectNumber: projects.projectNumber,
-            projectTitle: projects.title,
-            submitterName: users.name,
-          })
-          .from(projectExpenses)
-          .innerJoin(projects, eq(projects.id, projectExpenses.projectId))
-          .leftJoin(users, eq(users.id, projectExpenses.submittedByUserId))
-          .where(
-            and(
-              eq(projectExpenses.companyId, ctx.companyId),
-              eq(projectExpenses.status, 'submitted'),
-              pmScope(projectExpenses.projectId),
-            ),
-          )
-          .limit(50);
+        const expSelfFilter = ctx.isAdmin
+          ? sql`true`
+          : sql`coalesce(${projectExpenses.submittedByUserId}::text, '') <> ${ctx.userId}`;
+        const expWhere = and(
+          eq(projectExpenses.companyId, ctx.companyId),
+          eq(projectExpenses.status, 'submitted'),
+          pmScope(projectExpenses.projectId),
+          expSelfFilter,
+        );
+        const [rows, [cnt]] = await Promise.all([
+          db
+            .select({
+              id: projectExpenses.id,
+              projectId: projectExpenses.projectId,
+              expenseNumber: projectExpenses.expenseNumber,
+              category: projectExpenses.category,
+              amount: projectExpenses.amount,
+              submittedByUserId: projectExpenses.submittedByUserId,
+              createdAt: projectExpenses.createdAt,
+              projectNumber: projects.projectNumber,
+              projectTitle: projects.title,
+              submitterName: users.name,
+            })
+            .from(projectExpenses)
+            .innerJoin(projects, eq(projects.id, projectExpenses.projectId))
+            .leftJoin(users, eq(users.id, projectExpenses.submittedByUserId))
+            .where(expWhere)
+            .limit(50),
+          db
+            .select({ value: sql<number>`count(*)::int` })
+            .from(projectExpenses)
+            .where(expWhere),
+        ]);
+        countsByModule.execution += Number(cnt?.value ?? 0);
 
         for (const r of rows) {
           const isSelf = r.submittedByUserId === ctx.userId;
-          if (isSelf && !ctx.isAdmin) continue;
           items.push({
             id: r.id,
             entityType: 'project_expense',
@@ -1214,8 +1400,8 @@ export class PlatformRepository {
             submittedByUserId: r.submittedByUserId,
             submittedByName: r.submitterName ?? null,
             submittedAt: r.createdAt.toISOString(),
-            ageBusinessDays: countBusinessDaysBetween(r.createdAt, now),
-            escalationState: getEscState('project_expense', r.id),
+            ageBusinessDays: countBusinessDaysBetween(r.createdAt, now, businessDayOpts),
+            escalationState: 'normal',
             requiresAdminOverride: isSelf && ctx.isAdmin,
             amount: r.amount,
             currency: 'INR',
@@ -1227,32 +1413,44 @@ export class PlatformRepository {
 
     // 4. Finance: Customer Invoices & Vendor Bills (pending_approval)
     if (includeMod('finance')) {
+      const hasCompanyFin = this.hasCompanyFin(ctx);
+
       if (this.has(ctx, 'finance.invoice.approve')) {
-        const rows = await db
-          .select({
-            id: invoices.id,
-            invoiceNumber: invoices.invoiceNumber,
-            grandTotal: invoices.grandTotal,
-            currency: invoices.currency,
-            createdByUserId: invoices.createdByUserId,
-            updatedAt: invoices.updatedAt,
-            customerName: customers.displayName,
-            creatorName: users.name,
-          })
-          .from(invoices)
-          .innerJoin(customers, eq(customers.id, invoices.customerId))
-          .leftJoin(users, eq(users.id, invoices.createdByUserId))
-          .where(
-            and(
-              eq(invoices.companyId, ctx.companyId),
-              eq(invoices.status, 'pending_approval'),
-            ),
-          )
-          .limit(50);
+        const invSelfFilter = ctx.isAdmin
+          ? sql`true`
+          : sql`coalesce(${invoices.createdByUserId}::text, '') <> ${ctx.userId}`;
+        const invWhere = and(
+          eq(invoices.companyId, ctx.companyId),
+          eq(invoices.status, 'pending_approval'),
+          financeProjectScopeCondition(ctx.companyId, ctx.userId, hasCompanyFin, invoices.projectId),
+          invSelfFilter,
+        );
+        const [rows, [cnt]] = await Promise.all([
+          db
+            .select({
+              id: invoices.id,
+              invoiceNumber: invoices.invoiceNumber,
+              grandTotal: invoices.grandTotal,
+              currency: invoices.currency,
+              createdByUserId: invoices.createdByUserId,
+              updatedAt: invoices.updatedAt,
+              customerName: customers.displayName,
+              creatorName: users.name,
+            })
+            .from(invoices)
+            .innerJoin(customers, eq(customers.id, invoices.customerId))
+            .leftJoin(users, eq(users.id, invoices.createdByUserId))
+            .where(invWhere)
+            .limit(50),
+          db
+            .select({ value: sql<number>`count(*)::int` })
+            .from(invoices)
+            .where(invWhere),
+        ]);
+        countsByModule.finance += Number(cnt?.value ?? 0);
 
         for (const r of rows) {
           const isSelf = r.createdByUserId === ctx.userId;
-          if (isSelf && !ctx.isAdmin) continue;
           items.push({
             id: r.id,
             entityType: 'customer_invoice',
@@ -1265,8 +1463,8 @@ export class PlatformRepository {
             submittedByUserId: r.createdByUserId,
             submittedByName: r.creatorName ?? null,
             submittedAt: r.updatedAt.toISOString(),
-            ageBusinessDays: countBusinessDaysBetween(r.updatedAt, now),
-            escalationState: getEscState('customer_invoice', r.id),
+            ageBusinessDays: countBusinessDaysBetween(r.updatedAt, now, businessDayOpts),
+            escalationState: 'normal',
             requiresAdminOverride: isSelf && ctx.isAdmin,
             amount: r.grandTotal,
             currency: r.currency,
@@ -1276,32 +1474,42 @@ export class PlatformRepository {
       }
 
       if (this.has(ctx, 'finance.vendor_bill.approve')) {
-        const rows = await db
-          .select({
-            id: vendorBills.id,
-            billEntryNumber: vendorBills.billEntryNumber,
-            vendorInvoiceNumber: vendorBills.vendorInvoiceNumber,
-            grandTotal: vendorBills.grandTotal,
-            matchStatus: vendorBills.matchStatus,
-            createdByUserId: vendorBills.createdByUserId,
-            updatedAt: vendorBills.updatedAt,
-            vendorName: vendors.displayName,
-            creatorName: users.name,
-          })
-          .from(vendorBills)
-          .innerJoin(vendors, eq(vendors.id, vendorBills.vendorId))
-          .leftJoin(users, eq(users.id, vendorBills.createdByUserId))
-          .where(
-            and(
-              eq(vendorBills.companyId, ctx.companyId),
-              eq(vendorBills.status, 'pending_approval'),
-            ),
-          )
-          .limit(50);
+        const billSelfFilter = ctx.isAdmin
+          ? sql`true`
+          : sql`coalesce(${vendorBills.createdByUserId}::text, '') <> ${ctx.userId}`;
+        const billWhere = and(
+          eq(vendorBills.companyId, ctx.companyId),
+          eq(vendorBills.status, 'pending_approval'),
+          financeProjectScopeCondition(ctx.companyId, ctx.userId, hasCompanyFin, vendorBills.projectId),
+          billSelfFilter,
+        );
+        const [rows, [cnt]] = await Promise.all([
+          db
+            .select({
+              id: vendorBills.id,
+              billEntryNumber: vendorBills.billEntryNumber,
+              vendorInvoiceNumber: vendorBills.vendorInvoiceNumber,
+              grandTotal: vendorBills.grandTotal,
+              matchStatus: vendorBills.matchStatus,
+              createdByUserId: vendorBills.createdByUserId,
+              updatedAt: vendorBills.updatedAt,
+              vendorName: vendors.displayName,
+              creatorName: users.name,
+            })
+            .from(vendorBills)
+            .innerJoin(vendors, eq(vendors.id, vendorBills.vendorId))
+            .leftJoin(users, eq(users.id, vendorBills.createdByUserId))
+            .where(billWhere)
+            .limit(50),
+          db
+            .select({ value: sql<number>`count(*)::int` })
+            .from(vendorBills)
+            .where(billWhere),
+        ]);
+        countsByModule.finance += Number(cnt?.value ?? 0);
 
         for (const r of rows) {
           const isSelf = r.createdByUserId === ctx.userId;
-          if (isSelf && !ctx.isAdmin) continue;
           items.push({
             id: r.id,
             entityType: 'vendor_bill',
@@ -1314,8 +1522,8 @@ export class PlatformRepository {
             submittedByUserId: r.createdByUserId,
             submittedByName: r.creatorName ?? null,
             submittedAt: r.updatedAt.toISOString(),
-            ageBusinessDays: countBusinessDaysBetween(r.updatedAt, now),
-            escalationState: getEscState('vendor_bill', r.id),
+            ageBusinessDays: countBusinessDaysBetween(r.updatedAt, now, businessDayOpts),
+            escalationState: 'normal',
             requiresAdminOverride: isSelf && ctx.isAdmin,
             amount: r.grandTotal,
             currency: 'INR',
@@ -1327,36 +1535,47 @@ export class PlatformRepository {
 
     // 5. AMC: Completed PM Visits awaiting independent verification
     if (includeMod('amc') && this.has(ctx, 'amc.visit.verify')) {
-      const rows = await db
-        .select({
-          id: amcVisits.id,
-          amcContractId: amcVisits.amcContractId,
-          visitNumber: amcVisits.visitNumber,
-          scheduledDate: amcVisits.scheduledDate,
-          completedByUserId: amcVisits.completedByUserId,
-          assignedTechnicianUserId: amcVisits.assignedTechnicianUserId,
-          completedAt: amcVisits.completedAt,
-          updatedAt: amcVisits.updatedAt,
-          amcNumber: amcContracts.amcNumber,
-          customerName: customers.displayName,
-          techName: users.name,
-        })
-        .from(amcVisits)
-        .innerJoin(amcContracts, eq(amcContracts.id, amcVisits.amcContractId))
-        .innerJoin(customers, eq(customers.id, amcContracts.customerId))
-        .leftJoin(users, eq(users.id, amcVisits.completedByUserId))
-        .where(
-          and(
-            eq(amcVisits.companyId, ctx.companyId),
-            eq(amcVisits.status, 'completed'),
-          ),
-        )
-        .limit(50);
+      const amcSelfFilter = ctx.isAdmin
+        ? sql`true`
+        : sql`coalesce(${amcVisits.completedByUserId}::text, '') <> ${ctx.userId} and coalesce(${amcVisits.assignedTechnicianUserId}::text, '') <> ${ctx.userId}`;
+      const amcVisitWhere = and(
+        eq(amcVisits.companyId, ctx.companyId),
+        eq(amcVisits.status, 'completed'),
+        this.amcContractScope(ctx, amcVisits.amcContractId),
+        amcSelfFilter,
+      );
+      const [rows, [cnt]] = await Promise.all([
+        db
+          .select({
+            id: amcVisits.id,
+            amcContractId: amcVisits.amcContractId,
+            visitNumber: amcVisits.visitNumber,
+            scheduledDate: amcVisits.scheduledDate,
+            completedByUserId: amcVisits.completedByUserId,
+            assignedTechnicianUserId: amcVisits.assignedTechnicianUserId,
+            completedAt: amcVisits.completedAt,
+            updatedAt: amcVisits.updatedAt,
+            amcNumber: amcContracts.amcNumber,
+            customerName: customers.displayName,
+            techName: users.name,
+          })
+          .from(amcVisits)
+          .innerJoin(amcContracts, eq(amcContracts.id, amcVisits.amcContractId))
+          .innerJoin(customers, eq(customers.id, amcContracts.customerId))
+          .leftJoin(users, eq(users.id, amcVisits.completedByUserId))
+          .where(amcVisitWhere)
+          .limit(50),
+        db
+          .select({ value: sql<number>`count(*)::int` })
+          .from(amcVisits)
+          .innerJoin(amcContracts, eq(amcContracts.id, amcVisits.amcContractId))
+          .where(amcVisitWhere),
+      ]);
+      countsByModule.amc += Number(cnt?.value ?? 0);
 
       for (const r of rows) {
         const isSelf =
           r.completedByUserId === ctx.userId || r.assignedTechnicianUserId === ctx.userId;
-        if (isSelf && !ctx.isAdmin) continue;
         const subAt = r.completedAt ?? r.updatedAt;
         items.push({
           id: r.id,
@@ -1370,8 +1589,8 @@ export class PlatformRepository {
           submittedByUserId: r.completedByUserId ?? r.assignedTechnicianUserId,
           submittedByName: r.techName ?? null,
           submittedAt: subAt.toISOString(),
-          ageBusinessDays: countBusinessDaysBetween(subAt, now),
-          escalationState: getEscState('amc_visit', r.id),
+          ageBusinessDays: countBusinessDaysBetween(subAt, now, businessDayOpts),
+          escalationState: 'normal',
           requiresAdminOverride: isSelf && ctx.isAdmin,
           amount: null,
           currency: null,
@@ -1381,22 +1600,59 @@ export class PlatformRepository {
     }
 
     items.sort((a, b) => new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime());
+    const slicedItems = items.slice(0, limit);
 
-    const countsByModule: Record<'engineering' | 'procurement' | 'execution' | 'finance' | 'amc', number> = {
-      engineering: 0,
-      procurement: 0,
-      execution: 0,
-      finance: 0,
-      amc: 0,
-    };
-    for (const item of items) {
-      countsByModule[item.module]++;
+    if (slicedItems.length > 0) {
+      const entityIds = Array.from(new Set(slicedItems.map((i) => i.id)));
+      const escalationRows = await db
+        .select({
+          entityType: approvalEscalationLogs.entityType,
+          entityId: approvalEscalationLogs.entityId,
+          cycleKey: approvalEscalationLogs.cycleKey,
+          reminderSentAt: approvalEscalationLogs.reminderSentAt,
+          escalatedAt: approvalEscalationLogs.escalatedAt,
+        })
+        .from(approvalEscalationLogs)
+        .where(
+          and(
+            eq(approvalEscalationLogs.companyId, ctx.companyId),
+            inArray(approvalEscalationLogs.entityId, entityIds),
+          ),
+        );
+      const escalationByCycle = new Map(
+        escalationRows.map((e) => [`${e.entityType}:${e.entityId}:${e.cycleKey}`, e]),
+      );
+      const cycleCountByEntity = new Map<string, number>();
+      for (const e of escalationRows) {
+        const k = `${e.entityType}:${e.entityId}`;
+        cycleCountByEntity.set(k, (cycleCountByEntity.get(k) ?? 0) + 1);
+      }
+      for (const item of slicedItems) {
+        const cycleKey = computeEscalationCycleKey(item.submittedAt);
+        const hit =
+          escalationByCycle.get(`${item.entityType}:${item.id}:${cycleKey}`) ??
+          (cycleCountByEntity.get(`${item.entityType}:${item.id}`) === 1
+            ? escalationByCycle.get(`${item.entityType}:${item.id}:legacy`)
+            : undefined);
+        item.escalationState = hit?.escalatedAt
+          ? 'escalated'
+          : hit?.reminderSentAt
+            ? 'reminder_sent'
+            : 'normal';
+      }
     }
 
+    const total =
+      countsByModule.engineering +
+      countsByModule.procurement +
+      countsByModule.execution +
+      countsByModule.finance +
+      countsByModule.amc;
+
     return {
-      items: items.slice(0, limit),
+      items: slicedItems,
       countsByModule,
-      total: items.length,
+      total,
     };
   }
 
@@ -1421,14 +1677,13 @@ export class PlatformRepository {
     }).format(new Date(Date.now() + 60 * 24 * 60 * 60 * 1000));
 
     const approvals = await this.listPendingApprovals(ctx, 'all', 200);
+    const crmAccessCtx = this.crmScope(ctx);
 
     // Core CRM & Engineering counts
     let openLeadsCount = 0;
     let pendingRemindersCount = 0;
-    if (this.has(ctx, 'crm.lead.read')) {
-      const leadScope = ctx.isAdmin
-        ? sql`true`
-        : sql`(${leads.ownerUserId} = ${ctx.userId} or exists (select 1 from lead_members lm where lm.lead_id = ${leads.id} and lm.user_id = ${ctx.userId}))`;
+    if (this.isMod(ctx, 'crm') && this.has(ctx, 'crm.lead.read')) {
+      const leadScope = leadAccessCondition(db, crmAccessCtx) ?? sql`true`;
       const [leadCountRow] = await db
         .select({ value: sql<number>`count(*)::int` })
         .from(leads)
@@ -1448,7 +1703,7 @@ export class PlatformRepository {
           and(
             eq(reminderOccurrences.companyId, ctx.companyId),
             eq(reminderOccurrences.status, 'pending'),
-            ctx.isAdmin ? sql`true` : eq(reminderOccurrences.assigneeUserId, ctx.userId),
+            eq(reminderOccurrences.assigneeUserId, ctx.userId),
           ),
         );
       pendingRemindersCount = Number(remCountRow?.value ?? 0);
@@ -1456,6 +1711,7 @@ export class PlatformRepository {
 
     let activeDesignJobsCount = 0;
     if (
+      this.isMod(ctx, 'engineering') &&
       this.hasAny(
         ctx,
         'engineering.design.write',
@@ -1463,9 +1719,9 @@ export class PlatformRepository {
         'engineering.estimate.read',
       )
     ) {
-      const djScope = ctx.isAdmin
-        ? sql`true`
-        : sql`(${designJobs.designerUserId} = ${ctx.userId} or ${designJobs.designHeadUserId} = ${ctx.userId})`;
+      const djScope =
+        designJobAccessCondition(db, { companyId: ctx.companyId, userId: ctx.userId }) ??
+        sql`false`;
       const [djCountRow] = await db
         .select({ value: sql<number>`count(*)::int` })
         .from(designJobs)
@@ -1480,10 +1736,8 @@ export class PlatformRepository {
     }
 
     let activeProjectsCount = 0;
-    if (this.has(ctx, 'project.read')) {
-      const pScope = ctx.isAdmin
-        ? sql`true`
-        : sql`(${projects.startedByUserId} = ${ctx.userId} or exists (select 1 from project_members pm where pm.project_id = ${projects.id} and pm.user_id = ${ctx.userId}))`;
+    if (this.isMod(ctx, 'projects') && this.has(ctx, 'project.read')) {
+      const pScope = projectAccessCondition(ctx.companyId, ctx.userId) ?? sql`false`;
       const [projRow] = await db
         .select({ value: sql<number>`count(*)::int` })
         .from(projects)
@@ -1492,14 +1746,16 @@ export class PlatformRepository {
     }
 
     // Store & Logistics (P6)
-    const storeAccess = this.hasAny(
-      ctx,
-      'inventory.stock.read',
-      'inventory.dispatch.execute',
-      'inventory.pod.verify',
-      'inventory.discrepancy.resolve',
-      'project.read',
-    );
+    const storeAccess =
+      this.isMod(ctx, 'inventory') &&
+      this.hasAny(
+        ctx,
+        'inventory.stock.read',
+        'inventory.dispatch.execute',
+        'inventory.pod.verify',
+        'inventory.discrepancy.resolve',
+        'project.read',
+      );
     let store: {
       lowStockItemsCount: number;
       openMirCount: number;
@@ -1508,11 +1764,19 @@ export class PlatformRepository {
     } | null = null;
 
     if (storeAccess) {
-      const canSeeAllStore =
-        ctx.isAdmin || this.hasAny(ctx, 'inventory.stock.read', 'inventory.dispatch.execute');
-      const projectMembershipFilter = canSeeAllStore
-        ? sql`true`
-        : sql`exists (select 1 from project_members pm where pm.project_id = ${projects.id} and pm.user_id = ${ctx.userId})`;
+      const canSeeAllStore = this.hasCompanyStore(ctx);
+      const mirProjectFilter = storeProjectScopeCondition(
+        ctx.companyId,
+        ctx.userId,
+        canSeeAllStore,
+        materialIssueRequests.projectId,
+      );
+      const dcProjectFilter = storeProjectScopeCondition(
+        ctx.companyId,
+        ctx.userId,
+        canSeeAllStore,
+        deliveryChallans.projectId,
+      );
 
       const [lowStockRow, openMirRow, podRow, discrepancyRow] = await Promise.all([
         canSeeAllStore
@@ -1530,36 +1794,33 @@ export class PlatformRepository {
         db
           .select({ value: sql<number>`count(*)::int` })
           .from(materialIssueRequests)
-          .innerJoin(projects, eq(projects.id, materialIssueRequests.projectId))
           .where(
             and(
               eq(materialIssueRequests.companyId, ctx.companyId),
               inArray(materialIssueRequests.status, ['open', 'partially_dispatched']),
-              projectMembershipFilter,
+              mirProjectFilter,
             ),
           )
           .then((r) => Number(r[0]?.value ?? 0)),
         db
           .select({ value: sql<number>`count(*)::int` })
           .from(deliveryChallans)
-          .innerJoin(projects, eq(projects.id, deliveryChallans.projectId))
           .where(
             and(
               eq(deliveryChallans.companyId, ctx.companyId),
               eq(deliveryChallans.status, 'dispatched'),
-              projectMembershipFilter,
+              dcProjectFilter,
             ),
           )
           .then((r) => Number(r[0]?.value ?? 0)),
         db
           .select({ value: sql<number>`count(*)::int` })
           .from(deliveryChallans)
-          .innerJoin(projects, eq(projects.id, deliveryChallans.projectId))
           .where(
             and(
               eq(deliveryChallans.companyId, ctx.companyId),
               eq(deliveryChallans.status, 'discrepancy_pending'),
-              projectMembershipFilter,
+              dcProjectFilter,
             ),
           )
           .then((r) => Number(r[0]?.value ?? 0)),
@@ -1574,13 +1835,10 @@ export class PlatformRepository {
     }
 
     // Execution & Quality (P7-P8)
-    const executionAccess = this.hasAny(
-      ctx,
-      'project.read',
-      'project.execution.read',
-      'project.quality.read',
-      'project.handover.manage',
-    );
+    const executionEnabled = this.isMod(ctx, 'execution');
+    const qualityEnabled = this.isMod(ctx, 'quality');
+    const canSeeExecution = executionEnabled && this.hasAny(ctx, 'project.read', 'project.execution.read');
+    const canSeeQuality = qualityEnabled && this.hasAny(ctx, 'project.read', 'project.quality.read', 'project.handover.manage');
     let executionQuality: {
       pendingDprCount: number;
       pendingDelayVariationCount: number;
@@ -1589,88 +1847,98 @@ export class PlatformRepository {
       expiringNocCount: number;
     } | null = null;
 
-    if (executionAccess) {
+    if (canSeeExecution || canSeeQuality) {
       const pFilter = (projCol: AnyPgColumn) =>
-        ctx.isAdmin
-          ? sql`true`
-          : sql`exists (select 1 from project_members pm where pm.project_id = ${projCol} and pm.user_id = ${ctx.userId})`;
+        projectAccessCondition(ctx.companyId, ctx.userId, projCol) ?? sql`false`;
 
       const [dprCnt, delayCnt, varCnt, snagCnt, handoverCnt, nocCnt] = await Promise.all([
-        db
-          .select({ value: sql<number>`count(*)::int` })
-          .from(dailyProgressReports)
-          .where(
-            and(
-              eq(dailyProgressReports.companyId, ctx.companyId),
-              eq(dailyProgressReports.status, 'submitted'),
-              pFilter(dailyProgressReports.projectId),
-            ),
-          )
-          .then((r) => Number(r[0]?.value ?? 0)),
-        db
-          .select({ value: sql<number>`count(*)::int` })
-          .from(projectDelays)
-          .where(
-            and(
-              eq(projectDelays.companyId, ctx.companyId),
-              inArray(projectDelays.status, ['reported', 'under_review']),
-              pFilter(projectDelays.projectId),
-            ),
-          )
-          .then((r) => Number(r[0]?.value ?? 0)),
-        db
-          .select({ value: sql<number>`count(*)::int` })
-          .from(projectVariations)
-          .where(
-            and(
-              eq(projectVariations.companyId, ctx.companyId),
-              inArray(projectVariations.status, [
-                'under_review',
-                'approved_internal',
-                'submitted_to_customer',
-              ]),
-              pFilter(projectVariations.projectId),
-            ),
-          )
-          .then((r) => Number(r[0]?.value ?? 0)),
-        db
-          .select({ value: sql<number>`count(*)::int` })
-          .from(projectPunchItems)
-          .where(
-            and(
-              eq(projectPunchItems.companyId, ctx.companyId),
-              inArray(projectPunchItems.status, ['open', 'assigned', 'rectified']),
-              inArray(projectPunchItems.severity, ['critical', 'major']),
-              pFilter(projectPunchItems.projectId),
-            ),
-          )
-          .then((r) => Number(r[0]?.value ?? 0)),
-        db
-          .select({ value: sql<number>`count(*)::int` })
-          .from(projectHandoverRecords)
-          .where(
-            and(
-              eq(projectHandoverRecords.companyId, ctx.companyId),
-              inArray(projectHandoverRecords.status, [
-                'ready_for_inspection',
-                'documents_submitted',
-              ]),
-              pFilter(projectHandoverRecords.projectId),
-            ),
-          )
-          .then((r) => Number(r[0]?.value ?? 0)),
-        db
-          .select({ value: sql<number>`count(*)::int` })
-          .from(projectHandoverRecords)
-          .where(
-            and(
-              eq(projectHandoverRecords.companyId, ctx.companyId),
-              eq(projectHandoverRecords.nocStatus, 'accepted'),
-              sql`${projectHandoverRecords.nocExpiryDate} is not null and ${projectHandoverRecords.nocExpiryDate} <= ${in60Days}`,
-              pFilter(projectHandoverRecords.projectId),
-            ),
-          )
-          .then((r) => Number(r[0]?.value ?? 0)),
+        canSeeExecution
+          ? db
+              .select({ value: sql<number>`count(*)::int` })
+              .from(dailyProgressReports)
+              .where(
+                and(
+                  eq(dailyProgressReports.companyId, ctx.companyId),
+                  eq(dailyProgressReports.status, 'submitted'),
+                  pFilter(dailyProgressReports.projectId),
+                ),
+              )
+              .then((r) => Number(r[0]?.value ?? 0))
+          : Promise.resolve(0),
+        canSeeExecution
+          ? db
+              .select({ value: sql<number>`count(*)::int` })
+              .from(projectDelays)
+              .where(
+                and(
+                  eq(projectDelays.companyId, ctx.companyId),
+                  inArray(projectDelays.status, ['reported', 'under_review']),
+                  pFilter(projectDelays.projectId),
+                ),
+              )
+              .then((r) => Number(r[0]?.value ?? 0))
+          : Promise.resolve(0),
+        canSeeExecution
+          ? db
+              .select({ value: sql<number>`count(*)::int` })
+              .from(projectVariations)
+              .where(
+                and(
+                  eq(projectVariations.companyId, ctx.companyId),
+                  inArray(projectVariations.status, [
+                    'under_review',
+                    'approved_internal',
+                    'submitted_to_customer',
+                  ]),
+                  pFilter(projectVariations.projectId),
+                ),
+              )
+              .then((r) => Number(r[0]?.value ?? 0))
+          : Promise.resolve(0),
+        canSeeQuality
+          ? db
+              .select({ value: sql<number>`count(*)::int` })
+              .from(projectPunchItems)
+              .where(
+                and(
+                  eq(projectPunchItems.companyId, ctx.companyId),
+                  inArray(projectPunchItems.status, ['open', 'assigned', 'rectified']),
+                  inArray(projectPunchItems.severity, ['critical', 'major']),
+                  pFilter(projectPunchItems.projectId),
+                ),
+              )
+              .then((r) => Number(r[0]?.value ?? 0))
+          : Promise.resolve(0),
+        canSeeQuality
+          ? db
+              .select({ value: sql<number>`count(*)::int` })
+              .from(projectHandoverRecords)
+              .where(
+                and(
+                  eq(projectHandoverRecords.companyId, ctx.companyId),
+                  inArray(projectHandoverRecords.status, [
+                    'ready_for_inspection',
+                    'documents_submitted',
+                  ]),
+                  pFilter(projectHandoverRecords.projectId),
+                ),
+              )
+              .then((r) => Number(r[0]?.value ?? 0))
+          : Promise.resolve(0),
+        canSeeQuality
+          ? db
+              .select({ value: sql<number>`count(*)::int` })
+              .from(projectHandoverRecords)
+              .where(
+                and(
+                  eq(projectHandoverRecords.companyId, ctx.companyId),
+                  eq(projectHandoverRecords.nocStatus, 'accepted'),
+                  sql`${projectHandoverRecords.nocExpiryDate} is not null and ${projectHandoverRecords.nocExpiryDate} <= ${in60Days}`,
+                  pFilter(projectHandoverRecords.projectId),
+                ),
+              )
+              .then((r) => Number(r[0]?.value ?? 0))
+          : Promise.resolve(0),
       ]);
 
       executionQuality = {
@@ -1682,14 +1950,16 @@ export class PlatformRepository {
       };
     }
 
-    // Finance (P9) - strictly redacted for non-finance users
-    const financeAccess = this.hasAny(
-      ctx,
-      'finance.invoice.read',
-      'finance.receipt.read',
-      'finance.vendor_bill.read',
-      'finance.pnl.read',
-    );
+    // Finance (P9) - strictly redacted & project-scoped via financeScope for non-finance users
+    const financeAccess =
+      this.isMod(ctx, 'finance') &&
+      this.hasAny(
+        ctx,
+        'finance.invoice.read',
+        'finance.receipt.read',
+        'finance.vendor_bill.read',
+        'finance.pnl.read',
+      );
     let finance: {
       billableMilestonesCount: number;
       overdueInvoicesCount: number;
@@ -1699,27 +1969,33 @@ export class PlatformRepository {
     } | null = null;
 
     if (financeAccess) {
+      const hasCompanyFin = this.hasCompanyFin(ctx);
       const [projMilestonesReady, amcMilestonesReady, invOverdue, billOverdue] = await Promise.all([
-        db
-          .select({ value: sql<number>`count(*)::int` })
-          .from(projectMilestones)
-          .where(
-            and(
-              eq(projectMilestones.companyId, ctx.companyId),
-              eq(projectMilestones.billingStatus, 'ready_for_invoicing'),
-            ),
-          )
-          .then((r) => Number(r[0]?.value ?? 0)),
-        db
-          .select({ value: sql<number>`count(*)::int` })
-          .from(amcBillingSchedules)
-          .where(
-            and(
-              eq(amcBillingSchedules.companyId, ctx.companyId),
-              eq(amcBillingSchedules.billingStatus, 'ready_for_invoicing'),
-            ),
-          )
-          .then((r) => Number(r[0]?.value ?? 0)),
+        this.isMod(ctx, 'execution') || this.isMod(ctx, 'projects')
+          ? db
+              .select({ value: sql<number>`count(*)::int` })
+              .from(projectMilestones)
+              .where(
+                and(
+                  eq(projectMilestones.companyId, ctx.companyId),
+                  eq(projectMilestones.billingStatus, 'ready_for_invoicing'),
+                  financeProjectScopeCondition(ctx.companyId, ctx.userId, hasCompanyFin, projectMilestones.projectId),
+                ),
+              )
+              .then((r) => Number(r[0]?.value ?? 0))
+          : Promise.resolve(0),
+        this.isMod(ctx, 'amc') && hasCompanyFin
+          ? db
+              .select({ value: sql<number>`count(*)::int` })
+              .from(amcBillingSchedules)
+              .where(
+                and(
+                  eq(amcBillingSchedules.companyId, ctx.companyId),
+                  eq(amcBillingSchedules.billingStatus, 'ready_for_invoicing'),
+                ),
+              )
+              .then((r) => Number(r[0]?.value ?? 0))
+          : Promise.resolve(0),
         this.has(ctx, 'finance.invoice.read')
           ? db
               .select({
@@ -1733,6 +2009,7 @@ export class PlatformRepository {
                   inArray(invoices.status, ['issued', 'partially_paid']),
                   lt(invoices.dueDate, todayStr),
                   sql`${invoices.balanceDue} > 0`,
+                  financeProjectScopeCondition(ctx.companyId, ctx.userId, hasCompanyFin, invoices.projectId),
                 ),
               )
               .then((r) => ({ cnt: Number(r[0]?.cnt ?? 0), total: r[0]?.total ?? '0.00' }))
@@ -1750,6 +2027,7 @@ export class PlatformRepository {
                   inArray(vendorBills.status, ['approved', 'partially_paid']),
                   lt(vendorBills.dueDate, todayStr),
                   sql`${vendorBills.balanceDue} > 0`,
+                  financeProjectScopeCondition(ctx.companyId, ctx.userId, hasCompanyFin, vendorBills.projectId),
                 ),
               )
               .then((r) => ({ cnt: Number(r[0]?.cnt ?? 0), total: r[0]?.total ?? '0.00' }))
@@ -1765,13 +2043,15 @@ export class PlatformRepository {
       };
     }
 
-    // AMC (P10)
-    const amcAccess = this.hasAny(
-      ctx,
-      'amc.contract.read',
-      'amc.visit.read',
-      'amc.ticket.read',
-    );
+    // AMC (P10) - uses amcScope (hasCompanyAmcVisibility + listAllowedContractIds)
+    const amcAccess =
+      this.isMod(ctx, 'amc') &&
+      this.hasAny(
+        ctx,
+        'amc.contract.read',
+        'amc.visit.read',
+        'amc.ticket.read',
+      );
     let amc: {
       upcomingAmcVisitsCount: number;
       openBreakdownTicketsCount: number;
@@ -1779,48 +2059,48 @@ export class PlatformRepository {
     } | null = null;
 
     if (amcAccess) {
-      const canAllAmc = ctx.isAdmin || this.has(ctx, 'amc.contract.manage');
       const [visitsCnt, ticketsCnt, expiringCnt] = await Promise.all([
-        db
-          .select({ value: sql<number>`count(*)::int` })
-          .from(amcVisits)
-          .where(
-            and(
-              eq(amcVisits.companyId, ctx.companyId),
-              eq(amcVisits.status, 'scheduled'),
-              lte(amcVisits.scheduledDate, in14Days),
-              canAllAmc ? sql`true` : eq(amcVisits.assignedTechnicianUserId, ctx.userId),
-            ),
-          )
-          .then((r) => Number(r[0]?.value ?? 0)),
-        db
-          .select({ value: sql<number>`count(*)::int` })
-          .from(amcServiceTickets)
-          .where(
-            and(
-              eq(amcServiceTickets.companyId, ctx.companyId),
-              inArray(amcServiceTickets.status, ['open', 'assigned', 'in_progress']),
-              canAllAmc ? sql`true` : eq(amcServiceTickets.assignedTechnicianUserId, ctx.userId),
-            ),
-          )
-          .then((r) => Number(r[0]?.value ?? 0)),
-        db
-          .select({ value: sql<number>`count(*)::int` })
-          .from(amcContracts)
-          .where(
-            and(
-              eq(amcContracts.companyId, ctx.companyId),
-              eq(amcContracts.status, 'active'),
-              lte(amcContracts.endDate, in60Days),
-              canAllAmc
-                ? sql`true`
-                : or(
-                    eq(amcContracts.assignedManagerUserId, ctx.userId),
-                    eq(amcContracts.defaultTechnicianUserId, ctx.userId),
-                  ),
-            ),
-          )
-          .then((r) => Number(r[0]?.value ?? 0)),
+        this.has(ctx, 'amc.visit.read')
+          ? db
+              .select({ value: sql<number>`count(*)::int` })
+              .from(amcVisits)
+              .where(
+                and(
+                  eq(amcVisits.companyId, ctx.companyId),
+                  eq(amcVisits.status, 'scheduled'),
+                  lte(amcVisits.scheduledDate, in14Days),
+                  this.amcContractScope(ctx, amcVisits.amcContractId),
+                ),
+              )
+              .then((r) => Number(r[0]?.value ?? 0))
+          : Promise.resolve(0),
+        this.has(ctx, 'amc.ticket.read')
+          ? db
+              .select({ value: sql<number>`count(*)::int` })
+              .from(amcServiceTickets)
+              .where(
+                and(
+                  eq(amcServiceTickets.companyId, ctx.companyId),
+                  inArray(amcServiceTickets.status, ['open', 'assigned', 'in_progress']),
+                  this.amcContractScope(ctx, amcServiceTickets.amcContractId),
+                ),
+              )
+              .then((r) => Number(r[0]?.value ?? 0))
+          : Promise.resolve(0),
+        this.has(ctx, 'amc.contract.read')
+          ? db
+              .select({ value: sql<number>`count(*)::int` })
+              .from(amcContracts)
+              .where(
+                and(
+                  eq(amcContracts.companyId, ctx.companyId),
+                  eq(amcContracts.status, 'active'),
+                  lte(amcContracts.endDate, in60Days),
+                  this.amcContractScope(ctx, amcContracts.id),
+                ),
+              )
+              .then((r) => Number(r[0]?.value ?? 0))
+          : Promise.resolve(0),
       ]);
 
       amc = {
@@ -1863,6 +2143,7 @@ export class PlatformRepository {
       deliveredAt?: string;
     },
     rawPayload: Record<string, unknown>,
+    executor: Pick<typeof db, 'transaction'> = db,
   ) {
     const providerMsgId =
       payload.providerMessageId ?? payload.messageId ?? payload.requestId ?? payload.request_id;
@@ -1894,53 +2175,73 @@ export class PlatformRepository {
           )
         : null;
 
-    const updatedDeliveries = await db
-      .update(notificationDeliveries)
-      .set({
-        status: mappedStatus,
-        deliveredAt: deliveredTimestamp ?? undefined,
-        errorMessage: errorMsg ?? undefined,
-        providerWebhookPayloadJson: rawPayload,
-        updatedAt: new Date(),
-      })
-      .where(eq(notificationDeliveries.providerMessageId, providerMsgId))
-      .returning({ id: notificationDeliveries.id });
-
+    // Never let a late/duplicate/spoofed event regress a terminal state.
+    const blockedFrom: Array<'delivered' | 'failed'> =
+      mappedStatus === 'delivered' ? ['delivered'] : ['delivered', 'failed'];
+    const storedPayload =
+      JSON.stringify(rawPayload).length > 8_000 ? { truncated: true } : rawPayload;
     const dispatchStatus: 'sent' | 'delivered' | 'failed' =
       mappedStatus === 'delivered' ? 'delivered' : mappedStatus === 'failed' ? 'failed' : 'sent';
 
-    const updatedDispatches = await db
-      .update(purchaseOrderDispatches)
-      .set({
-        status: dispatchStatus,
-        deliveredAt: deliveredTimestamp ?? undefined,
-        errorMessage: errorMsg ?? undefined,
-        providerWebhookPayloadJson: rawPayload,
-      })
-      .where(eq(purchaseOrderDispatches.providerMessageId, providerMsgId))
-      .returning({
-        id: purchaseOrderDispatches.id,
-        companyId: purchaseOrderDispatches.companyId,
-        purchaseOrderId: purchaseOrderDispatches.purchaseOrderId,
-      });
+    const { updatedDeliveries, updatedDispatches } = await executor.transaction(async (tx) => {
+      const deliveries = await tx
+        .update(notificationDeliveries)
+        .set({
+          status: mappedStatus,
+          deliveredAt: deliveredTimestamp ?? undefined,
+          errorMessage: errorMsg ?? undefined,
+          providerWebhookPayloadJson: storedPayload,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(notificationDeliveries.providerMessageId, providerMsgId),
+            or(eq(notificationDeliveries.provider, provider), isNull(notificationDeliveries.provider)),
+            notInArray(notificationDeliveries.status, blockedFrom as never[]),
+          ),
+        )
+        .returning({ id: notificationDeliveries.id });
 
-    for (const dispatch of updatedDispatches) {
-      await db.insert(auditEvents).values({
-        companyId: dispatch.companyId,
-        actorUserId: null,
-        action: `procurement.po_dispatch.${dispatchStatus}`,
-        targetType: 'purchase_order_dispatch',
-        targetId: dispatch.id,
-        requestId: `webhook:${provider}`,
-        metadata: {
-          provider,
-          providerMessageId: providerMsgId,
-          purchaseOrderId: dispatch.purchaseOrderId,
+      const dispatches = await tx
+        .update(purchaseOrderDispatches)
+        .set({
           status: dispatchStatus,
-          errorMessage: errorMsg,
-        },
-      });
-    }
+          deliveredAt: deliveredTimestamp ?? undefined,
+          errorMessage: errorMsg ?? undefined,
+          providerWebhookPayloadJson: storedPayload,
+        })
+        .where(
+          and(
+            eq(purchaseOrderDispatches.providerMessageId, providerMsgId),
+            or(eq(purchaseOrderDispatches.provider, provider), isNull(purchaseOrderDispatches.provider)),
+            notInArray(purchaseOrderDispatches.status, blockedFrom as never[]),
+          ),
+        )
+        .returning({
+          id: purchaseOrderDispatches.id,
+          companyId: purchaseOrderDispatches.companyId,
+          purchaseOrderId: purchaseOrderDispatches.purchaseOrderId,
+        });
+
+      for (const dispatch of dispatches) {
+        await recordAuditEvent(tx, {
+          companyId: dispatch.companyId,
+          actorUserId: null,
+          action: `procurement.po_dispatch.${dispatchStatus}`,
+          targetType: 'purchase_order_dispatch',
+          targetId: dispatch.id,
+          requestId: `webhook:${provider}`,
+          metadata: {
+            provider,
+            providerMessageId: providerMsgId,
+            purchaseOrderId: dispatch.purchaseOrderId,
+            status: dispatchStatus,
+            errorMessage: errorMsg,
+          },
+        });
+      }
+      return { updatedDeliveries: deliveries, updatedDispatches: dispatches };
+    });
 
     return {
       matched: updatedDeliveries.length > 0 || updatedDispatches.length > 0,

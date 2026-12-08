@@ -24,7 +24,9 @@
     "bootstrap:admin": "tsx src/scripts/bootstrapAdmin.ts",
     "reset:demo": "tsx src/scripts/resetDemo.ts --confirm",
     "seed:demo": "tsx src/scripts/seedDemo.ts",
-    "preview:quotation:pdf": "tsx src/scripts/previewQuotationPdf.ts"
+    "preview:quotation:pdf": "tsx src/scripts/previewQuotationPdf.ts",
+    "docs:generate": "tsx src/scripts/generateDocs.ts",
+    "docs:check": "tsx src/scripts/generateDocs.ts --check"
   },
   "dependencies": {
     "cookie-parser": "1.4.7",

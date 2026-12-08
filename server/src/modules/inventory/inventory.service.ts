@@ -9,6 +9,12 @@ import {
 } from "../../core/errors/appError.js";
 import type { AuthenticatedPrincipal } from "../auth/auth.types.js";
 import { hasPermission } from "../auth/auth.middleware.js";
+import { getBusinessDayString } from "../platform/platform.businessDays.js";
+import {
+  hasCompanyStoreVisibility,
+  resolveAllowedWarehouseIds,
+  storeProjectScopeCondition,
+} from "./inventoryScope.js";
 import {
   InventoryRepository,
   type StockLedgerSourceType,
@@ -55,7 +61,6 @@ import {
   users,
   userRoleAssignments,
   roles,
-  purchaseOrders,
   purchaseOrderLines,
   quotations,
   quotationRevisions,
@@ -98,6 +103,30 @@ export class InventoryService {
     throw new ForbiddenError(
       `Forbidden: missing required permission ${permission}`,
     );
+  }
+
+  private async assertStoreProjectAccess(
+    tx: TxOrDb,
+    principal: AuthenticatedPrincipal,
+    projectId: string,
+  ) {
+    if (hasCompanyStoreVisibility(principal)) return;
+    const [member] = await tx
+      .select({ userId: projectMembers.userId })
+      .from(projectMembers)
+      .where(
+        and(
+          eq(projectMembers.companyId, principal.companyId),
+          eq(projectMembers.projectId, projectId),
+          eq(projectMembers.userId, principal.userId),
+        ),
+      )
+      .limit(1);
+    if (!member) {
+      throw new ForbiddenError(
+        "Forbidden: you do not have assigned project access for this delivery challan.",
+      );
+    }
   }
 
   private async resolveMainLocationId(
@@ -508,6 +537,17 @@ export class InventoryService {
         throw new NotFoundError("Stock transfer not found.");
       }
 
+      if (!hasCompanyStoreVisibility(principal)) {
+        const destWh = await this.repo.getWarehouseById(
+          principal.companyId,
+          transfer.destinationWarehouseId,
+          tx,
+        );
+        if (destWh?.projectId) {
+          await this.assertStoreProjectAccess(tx, principal, destWh.projectId);
+        }
+      }
+
       if (transfer.status !== "draft") {
         throw new ConflictError(
           `Cannot dispatch transfer with status "${transfer.status}". Must be draft.`,
@@ -646,6 +686,17 @@ export class InventoryService {
       );
       if (!transfer) {
         throw new NotFoundError("Stock transfer not found.");
+      }
+
+      if (!hasCompanyStoreVisibility(principal)) {
+        const destWh = await this.repo.getWarehouseById(
+          principal.companyId,
+          transfer.destinationWarehouseId,
+          tx,
+        );
+        if (destWh?.projectId) {
+          await this.assertStoreProjectAccess(tx, principal, destWh.projectId);
+        }
       }
 
       if (transfer.status !== "dispatched") {
@@ -814,6 +865,10 @@ export class InventoryService {
     const parsed = createStockReservationSchema.parse(payload);
 
     return this.repo.withTransaction(async (tx) => {
+      if (parsed.projectId) {
+        await this.assertStoreProjectAccess(tx, principal, parsed.projectId);
+      }
+
       const mainLocationId = await this.resolveMainLocationId(
         principal.companyId,
         parsed.warehouseId,
@@ -913,6 +968,10 @@ export class InventoryService {
       );
       if (!reservation) {
         throw new NotFoundError("Reservation not found");
+      }
+
+      if (reservation.projectId) {
+        await this.assertStoreProjectAccess(tx, principal, reservation.projectId);
       }
 
       if (reservation.status !== "active") {
@@ -1154,6 +1213,318 @@ export class InventoryService {
 
       return header;
     });
+  }
+
+  async applyOpeningStockImportLineInTx(
+    tx: TxOrDb,
+    principal: AuthenticatedPrincipal,
+    input: {
+      warehouseId: string;
+      itemId: string;
+      brandOfferingId: string | null;
+      targetQuantity: string;
+      unitCost: string | null;
+      includePricing: boolean;
+      notes?: string | null;
+      documentDate?: string;
+    },
+    _requestId = "data-exchange-opening-stock",
+  ): Promise<"created" | "updated"> {
+    this.assertPermission(principal, "inventory.opening_stock.import");
+    const allowedWarehouseIds = await resolveAllowedWarehouseIds(tx, principal);
+    if (
+      allowedWarehouseIds !== null &&
+      !allowedWarehouseIds.includes(input.warehouseId)
+    ) {
+      throw new ForbiddenError("You are not assigned to this warehouse.");
+    }
+
+    const targetQty = new Decimal(input.targetQuantity);
+    if (targetQty.isNaN() || targetQty.lt(0)) {
+      throw new AppError(
+        "VALIDATION_ERROR",
+        "Opening quantity must be a non-negative number.",
+        422,
+      );
+    }
+
+    const mainLocationId = await this.resolveMainLocationId(
+      principal.companyId,
+      input.warehouseId,
+      tx,
+    );
+
+    await this.repo.ensureStockBalance(
+      principal.companyId,
+      input.warehouseId,
+      input.itemId,
+      tx,
+      {
+        locationId: mainLocationId,
+        brandOfferingId: input.brandOfferingId,
+      },
+    );
+
+    const balance = await this.repo.getStockBalanceForUpdate(
+      input.warehouseId,
+      input.itemId,
+      tx,
+      {
+        locationId: mainLocationId,
+        brandOfferingId: input.brandOfferingId,
+      },
+    );
+    if (!balance) {
+      throw new Error("Failed to lock stock balance row.");
+    }
+
+    const history = await this.repo.findOpeningStockLedgerHistory(
+      principal.companyId,
+      input.warehouseId,
+      mainLocationId,
+      input.itemId,
+      input.brandOfferingId,
+      tx,
+    );
+
+    const openingEntries = history.filter((e) => e.sourceType === "opening_balance");
+    const currentOnHand = new Decimal(balance.quantityOnHand);
+    const currentReserved = new Decimal(balance.quantityReserved);
+    const docDate = input.documentDate ?? getBusinessDayString(new Date());
+
+    if (openingEntries.length === 0) {
+      if (targetQty.lte(0)) {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          "Initial opening stock quantity must be greater than 0.",
+          422,
+        );
+      }
+      if (!input.includePricing) {
+        throw new ForbiddenError(
+          "Creating a new opening stock balance requires pricing visibility to supply Unit Cost.",
+        );
+      }
+
+      const unitCost =
+        input.unitCost !== null
+          ? new Decimal(input.unitCost).toFixed(2)
+          : null;
+
+      const docNumber = await this.repo.allocateDocumentNumber(
+        principal.companyId,
+        "STOCK_DOCUMENT",
+        "STK-DOC",
+        tx,
+      );
+
+      const { header } = await this.repo.createStockDocument(
+        {
+          companyId: principal.companyId,
+          documentNumber: docNumber,
+          documentType: "opening_balance",
+          sourceWarehouseId: null,
+          destinationWarehouseId: input.warehouseId,
+          projectId: null,
+          referenceNumber: "OPN-IMP",
+          documentDate: docDate,
+          notes: input.notes ?? "Opening stock imported via Excel Data Exchange",
+          postedAt: new Date(),
+          postedByUserId: principal.userId,
+          status: "posted",
+        },
+        [
+          {
+            companyId: principal.companyId,
+            lineNumber: 1,
+            itemId: input.itemId,
+            brandOfferingId: input.brandOfferingId,
+            quantity: targetQty.toFixed(4),
+            unitRate: unitCost,
+            notes: input.notes ?? null,
+          },
+        ],
+        tx,
+      );
+
+      const entryNumber = await this.repo.allocateDocumentNumber(
+        principal.companyId,
+        "STOCK_LEDGER_ENTRY",
+        "SLE",
+        tx,
+      );
+      const newOnHand = currentOnHand.plus(targetQty);
+
+      await this.repo.createStockLedgerEntry(
+        {
+          companyId: principal.companyId,
+          entryNumber,
+          postingDate: new Date(),
+          sourceType: "opening_balance",
+          sourceId: header.id,
+          sourceReference: `${docNumber} (opening_balance)`,
+          warehouseId: input.warehouseId,
+          locationId: mainLocationId,
+          itemId: input.itemId,
+          brandOfferingId: input.brandOfferingId,
+          direction: "in",
+          quantity: targetQty.toFixed(4),
+          balanceBefore: currentOnHand.toFixed(4),
+          balanceAfter: newOnHand.toFixed(4),
+          unitCost,
+          notes: input.notes ?? "Opening stock imported via Excel Data Exchange",
+          postedByUserId: principal.userId,
+        },
+        tx,
+      );
+
+      await this.repo.updateStockBalanceQuantities(
+        balance.id,
+        newOnHand.toFixed(4),
+        balance.quantityReserved,
+        tx,
+      );
+
+      if (isQueryableTx(tx)) {
+        await this.evaluateLowStockThresholds(
+          tx,
+          principal.companyId,
+          input.warehouseId,
+          [{ itemId: input.itemId, brandOfferingId: input.brandOfferingId }],
+        );
+      }
+
+      return "created";
+    }
+
+    const firstOpening = openingEntries[0]!;
+    const originalUnitCost = firstOpening.unitCost ?? null;
+
+    if (input.includePricing && input.unitCost !== null) {
+      const normalizedIncomingCost = new Decimal(input.unitCost);
+      const costChanged =
+        originalUnitCost === null ||
+        !normalizedIncomingCost.eq(new Decimal(originalUnitCost));
+      if (costChanged) {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          "Opening unit cost can't be changed by import; use the stock adjustment or revaluation workflow once the valuation policy is confirmed.",
+          422,
+        );
+      }
+    }
+
+    const recordedOpeningQty = history.reduce((sum, entry) => {
+      const q = new Decimal(entry.quantity);
+      return entry.direction === "in" ? sum.plus(q) : sum.minus(q);
+    }, new Decimal(0));
+
+    const diff = targetQty.minus(recordedOpeningQty);
+    if (diff.isZero()) {
+      return "updated";
+    }
+
+    const direction: "in" | "out" = diff.gt(0) ? "in" : "out";
+    const deltaQty = diff.abs();
+    const newOnHand =
+      direction === "in"
+        ? currentOnHand.plus(deltaQty)
+        : currentOnHand.minus(deltaQty);
+
+    if (newOnHand.lt(0) || newOnHand.lt(currentReserved)) {
+      throw new ConflictError(
+        `Opening stock adjustment would reduce on-hand stock (${newOnHand.toFixed(4)}) below zero or reserved quantity (${currentReserved.toFixed(4)}).`,
+      );
+    }
+
+    const docNumber = await this.repo.allocateDocumentNumber(
+      principal.companyId,
+      "STOCK_DOCUMENT",
+      "STK-DOC",
+      tx,
+    );
+    const linkedRef = `OPN-ADJ:${firstOpening.entryNumber}`;
+
+    const { header } = await this.repo.createStockDocument(
+      {
+        companyId: principal.companyId,
+        documentNumber: docNumber,
+        documentType: "adjustment",
+        sourceWarehouseId: direction === "out" ? input.warehouseId : null,
+        destinationWarehouseId: direction === "in" ? input.warehouseId : null,
+        projectId: null,
+        referenceNumber: firstOpening.entryNumber,
+        documentDate: docDate,
+        notes:
+          input.notes ??
+          `Opening stock reconciliation against ${firstOpening.entryNumber}`,
+        postedAt: new Date(),
+        postedByUserId: principal.userId,
+        status: "posted",
+      },
+      [
+        {
+          companyId: principal.companyId,
+          lineNumber: 1,
+          itemId: input.itemId,
+          brandOfferingId: input.brandOfferingId,
+          quantity: deltaQty.toFixed(4),
+          unitRate: originalUnitCost,
+          notes: input.notes ?? null,
+        },
+      ],
+      tx,
+    );
+
+    const entryNumber = await this.repo.allocateDocumentNumber(
+      principal.companyId,
+      "STOCK_LEDGER_ENTRY",
+      "SLE",
+      tx,
+    );
+
+    await this.repo.createStockLedgerEntry(
+      {
+        companyId: principal.companyId,
+        entryNumber,
+        postingDate: new Date(),
+        sourceType: "adjustment",
+        sourceId: header.id,
+        sourceReference: linkedRef,
+        warehouseId: input.warehouseId,
+        locationId: mainLocationId,
+        itemId: input.itemId,
+        brandOfferingId: input.brandOfferingId,
+        direction,
+        quantity: deltaQty.toFixed(4),
+        balanceBefore: currentOnHand.toFixed(4),
+        balanceAfter: newOnHand.toFixed(4),
+        unitCost: originalUnitCost,
+        notes:
+          input.notes ??
+          `Opening stock reconciliation against ${firstOpening.entryNumber}`,
+        postedByUserId: principal.userId,
+      },
+      tx,
+    );
+
+    await this.repo.updateStockBalanceQuantities(
+      balance.id,
+      newOnHand.toFixed(4),
+      balance.quantityReserved,
+      tx,
+    );
+
+    if (isQueryableTx(tx)) {
+      await this.evaluateLowStockThresholds(
+        tx,
+        principal.companyId,
+        input.warehouseId,
+        [{ itemId: input.itemId, brandOfferingId: input.brandOfferingId }],
+      );
+    }
+
+    return "updated";
   }
 
   async listStockDocuments(
@@ -1581,38 +1952,10 @@ export class InventoryService {
       );
       const free = rawFree.gte(0) ? rawFree : new Decimal(0);
 
-      const openPoRows = await tx
-        .select({
-          storeReplenishmentQty: purchaseOrderLines.storeReplenishmentQty,
-          storeReceivedQty: purchaseOrderLines.storeReceivedQty,
-        })
-        .from(purchaseOrderLines)
-        .innerJoin(
-          purchaseOrders,
-          eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId),
-        )
-        .where(
-          and(
-            eq(purchaseOrderLines.companyId, companyId),
-            eq(purchaseOrderLines.itemId, pair.itemId),
-            pair.brandOfferingId
-              ? eq(purchaseOrderLines.brandOfferingId, pair.brandOfferingId)
-              : isNull(purchaseOrderLines.brandOfferingId),
-            inArray(purchaseOrders.status, [
-              "approved",
-              "issued",
-              "partially_delivered",
-            ]),
-          ),
-        );
-      const incoming = openPoRows.reduce((sum, row) => {
-        const outstanding = new Decimal(row.storeReplenishmentQty).minus(
-          new Decimal(row.storeReceivedQty),
-        );
-        return sum.plus(outstanding.gte(0) ? outstanding : new Decimal(0));
-      }, new Decimal(0));
-
-      const effective = free.plus(incoming);
+      // Low-stock threshold evaluates strictly MainFree = max(0, MainOnHand - MainReserved)
+      // on the warehouse's MAIN location. Do not include outbound IN_TRANSIT, project SITE,
+      // or unreceived open PO stock here (getFulfillmentPlan accounts for IncomingOpenPO separately).
+      const effective = free;
       const min = new Decimal(threshold.minStock);
       const now = new Date();
       if (effective.lt(min) && !threshold.lowStockAlertActive) {
@@ -1718,6 +2061,12 @@ export class InventoryService {
     this.assertPermission(principal, "inventory.stock.read");
     const conditions = [
       eq(materialIssueRequests.companyId, principal.companyId),
+      storeProjectScopeCondition(
+        principal.companyId,
+        principal.userId,
+        hasCompanyStoreVisibility(principal),
+        materialIssueRequests.projectId,
+      ),
     ];
     if (params.warehouseId)
       conditions.push(
@@ -2564,6 +2913,37 @@ export class InventoryService {
     return enriched ?? this.sanitizeDeliveryChallan(txResult.dc, []);
   }
 
+  async assertCanVerifyPod(principal: AuthenticatedPrincipal, dcId: string) {
+    this.assertPermission(principal, "inventory.pod.verify");
+    await this.repo.withTransaction(async (tx) => {
+      const [dc] = await tx
+        .select({
+          id: deliveryChallans.id,
+          projectId: deliveryChallans.projectId,
+          status: deliveryChallans.status,
+          dispatchedByUserId: deliveryChallans.dispatchedByUserId,
+        })
+        .from(deliveryChallans)
+        .where(
+          and(
+            eq(deliveryChallans.companyId, principal.companyId),
+            eq(deliveryChallans.id, dcId),
+          ),
+        )
+        .limit(1);
+      if (!dc) throw new NotFoundError("Delivery challan not found.");
+      await this.assertStoreProjectAccess(tx, principal, dc.projectId);
+      if (dc.status !== "dispatched") {
+        throw new ConflictError(`DC is already ${dc.status}.`);
+      }
+      if (dc.dispatchedByUserId === principal.userId && !isAdministrator(principal)) {
+        throw new ForbiddenError(
+          "The dispatching storekeeper cannot verify their own delivery challan.",
+        );
+      }
+    });
+  }
+
   async verifyPod(
     principal: AuthenticatedPrincipal,
     dcId: string,
@@ -2593,6 +2973,7 @@ export class InventoryService {
         .for("update")
         .limit(1);
       if (!dc) throw new NotFoundError("Delivery challan not found.");
+      await this.assertStoreProjectAccess(tx, principal, dc.projectId);
       if (dc.status !== "dispatched")
         throw new ConflictError(`DC is already ${dc.status}.`);
       const isOverride =
@@ -2934,6 +3315,7 @@ export class InventoryService {
         .for("update")
         .limit(1);
       if (!dc) throw new NotFoundError("Delivery challan not found.");
+      await this.assertStoreProjectAccess(tx, principal, dc.projectId);
       if (dc.status !== "discrepancy_pending")
         throw new ConflictError(
           `DC status is "${dc.status}" and cannot be resolved.`,
@@ -3133,7 +3515,15 @@ export class InventoryService {
     params?: { projectId?: string; status?: string },
   ) {
     this.assertPermission(principal, "inventory.stock.read");
-    const conditions = [eq(siteReturns.companyId, principal.companyId)];
+    const conditions = [
+      eq(siteReturns.companyId, principal.companyId),
+      storeProjectScopeCondition(
+        principal.companyId,
+        principal.userId,
+        hasCompanyStoreVisibility(principal),
+        siteReturns.projectId,
+      ),
+    ];
     if (params?.projectId)
       conditions.push(eq(siteReturns.projectId, params.projectId));
     if (params?.status)
@@ -3215,6 +3605,8 @@ export class InventoryService {
     }
     const parsed = createSiteReturnSchema.parse(payload);
     return this.repo.withTransaction(async (tx) => {
+      await this.assertStoreProjectAccess(tx, principal, parsed.projectId);
+
       const siteLocation = await this.repo.ensureProjectSiteLocation(
         principal.companyId,
         parsed.warehouseId,
@@ -3545,8 +3937,25 @@ export class InventoryService {
     principal: AuthenticatedPrincipal,
     params: { id?: string; projectId?: string; status?: string },
   ) {
-    this.assertPermission(principal, "inventory.stock.read");
-    const conditions = [eq(deliveryChallans.companyId, principal.companyId)];
+    if (
+      !hasPermission(principal, "inventory.stock.read") &&
+      !hasPermission(principal, "inventory.pod.verify") &&
+      !hasPermission(principal, "inventory.discrepancy.resolve") &&
+      !isAdministrator(principal)
+    ) {
+      throw new ForbiddenError(
+        "Forbidden: missing required permission inventory.stock.read",
+      );
+    }
+    const conditions = [
+      eq(deliveryChallans.companyId, principal.companyId),
+      storeProjectScopeCondition(
+        principal.companyId,
+        principal.userId,
+        hasCompanyStoreVisibility(principal),
+        deliveryChallans.projectId,
+      ),
+    ];
     if (params.id) conditions.push(eq(deliveryChallans.id, params.id));
     if (params.projectId)
       conditions.push(eq(deliveryChallans.projectId, params.projectId));
@@ -3698,6 +4107,7 @@ export class InventoryService {
     if (
       !hasPermission(principal, "inventory.stock.read") &&
       !hasPermission(principal, "inventory.pod.verify") &&
+      !hasPermission(principal, "inventory.discrepancy.resolve") &&
       !isAdministrator(principal)
     ) {
       throw new ForbiddenError();
@@ -3714,6 +4124,12 @@ export class InventoryService {
           and(
             eq(deliveryChallans.companyId, principal.companyId),
             eq(deliveryChallans.id, dcId),
+            storeProjectScopeCondition(
+              principal.companyId,
+              principal.userId,
+              hasCompanyStoreVisibility(principal),
+              deliveryChallans.projectId,
+            ),
           ),
         )
         .limit(1),
@@ -3735,6 +4151,7 @@ export class InventoryService {
     if (
       !hasPermission(principal, "inventory.stock.read") &&
       !hasPermission(principal, "inventory.pod.verify") &&
+      !hasPermission(principal, "inventory.discrepancy.resolve") &&
       !isAdministrator(principal)
     ) {
       throw new ForbiddenError();
@@ -3751,6 +4168,12 @@ export class InventoryService {
           and(
             eq(deliveryChallans.companyId, principal.companyId),
             eq(deliveryChallans.id, dcId),
+            storeProjectScopeCondition(
+              principal.companyId,
+              principal.userId,
+              hasCompanyStoreVisibility(principal),
+              deliveryChallans.projectId,
+            ),
           ),
         )
         .limit(1),

@@ -24,7 +24,7 @@ import {
 
 export type DesignJobAccess = { companyId: string; userId: string };
 
-function accessCondition(executor: DatabaseExecutor, access: DesignJobAccess) {
+export function designJobAccessCondition(executor: DatabaseExecutor, access: DesignJobAccess) {
   return or(
     administratorScope(access.companyId, access.userId),
     eq(designJobs.designerUserId, access.userId),
@@ -128,7 +128,7 @@ export function createEngineeringRepository(executor: DatabaseExecutor) {
       const now = new Date();
       const soonCutoff = new Date(now.getTime() + 24 * 60 * 60 * 1_000);
       const dayAfter = (dateString: string) => new Date(new Date(`${dateString}T00:00:00.000Z`).getTime() + 86_400_000);
-      const filters = [eq(designJobs.companyId, access.companyId), accessCondition(executor, access)];
+      const filters = [eq(designJobs.companyId, access.companyId), designJobAccessCondition(executor, access)];
       if (input.status) filters.push(eq(designJobs.status, input.status));
       if (input.designerUserId === 'unassigned') filters.push(isNull(designJobs.designerUserId));
       else if (input.designerUserId) filters.push(eq(designJobs.designerUserId, input.designerUserId));
@@ -217,7 +217,7 @@ export function createEngineeringRepository(executor: DatabaseExecutor) {
         .innerJoin(sql`${users} design_head`, sql`design_head.id = ${designJobs.designHeadUserId}`)
         .innerJoin(sql`${users} authorized_user`, sql`authorized_user.id = ${designJobs.authorizedByUserId}`)
         .leftJoin(sql`${users} updated_user`, sql`updated_user.id = ${designJobs.updatedByUserId}`)
-        .where(and(eq(designJobs.id, jobId), eq(designJobs.companyId, access.companyId), accessCondition(executor, access))).limit(1);
+        .where(and(eq(designJobs.id, jobId), eq(designJobs.companyId, access.companyId), designJobAccessCondition(executor, access))).limit(1);
       return job;
     },
 

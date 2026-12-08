@@ -2,10 +2,13 @@ import { sql } from 'drizzle-orm';
 import {
   boolean,
   check,
+  date,
   index,
   integer,
   jsonb,
+  numeric,
   pgTable,
+  text,
   timestamp,
   uniqueIndex,
   uuid,
@@ -54,6 +57,10 @@ export const companyCommercialSettings = pgTable(
       () => users.id,
       { onDelete: 'set null' },
     ),
+    adminOverrideDualApprovalThreshold: numeric(
+      'admin_override_dual_approval_threshold',
+      { precision: 18, scale: 2 },
+    ).default('500000.00'),
     rowVersion: integer('row_version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
@@ -80,6 +87,10 @@ export const companyCommercialSettings = pgTable(
       'company_commercial_settings_row_version_positive',
       sql`${table.rowVersion} > 0`,
     ),
+    check(
+      'company_commercial_settings_dual_threshold_nonneg',
+      sql`${table.adminOverrideDualApprovalThreshold} is null or ${table.adminOverrideDualApprovalThreshold} >= 0`,
+    ),
   ],
 );
 
@@ -92,6 +103,7 @@ export const approvalEscalationLogs = pgTable(
       .references(() => companies.id, { onDelete: 'cascade' }),
     entityType: varchar('entity_type', { length: 60 }).notNull(),
     entityId: uuid('entity_id').notNull(),
+    cycleKey: varchar('cycle_key', { length: 120 }).notNull().default('legacy'),
     pendingApproverUserId: uuid('pending_approver_user_id').references(
       () => users.id,
       { onDelete: 'set null' },
@@ -114,6 +126,7 @@ export const approvalEscalationLogs = pgTable(
       table.companyId,
       table.entityType,
       table.entityId,
+      table.cycleKey,
     ),
     index('approval_escalation_logs_company_idx').on(
       table.companyId,
@@ -133,6 +146,7 @@ export const notificationDeliveries = pgTable(
       onDelete: 'set null',
     }),
     channel: varchar('channel', { length: 30 }).notNull(),
+    provider: varchar('provider', { length: 40 }),
     recipientName: varchar('recipient_name', { length: 160 }),
     recipientContact: varchar('recipient_contact', { length: 320 }).notNull(),
     status: varchar('status', { length: 30 }).notNull().default('queued'),
@@ -155,10 +169,100 @@ export const notificationDeliveries = pgTable(
       table.companyId,
       table.providerMessageId,
     ),
+    uniqueIndex('notification_deliveries_provider_msg_uidx')
+      .on(table.provider, table.providerMessageId)
+      .where(sql`${table.provider} is not null and ${table.providerMessageId} is not null`),
     index('notification_deliveries_status_idx').on(
       table.companyId,
       table.status,
       table.createdAt,
     ),
+  ],
+);
+
+export const adminOverrideCountersigns = pgTable(
+  'admin_override_countersigns',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    companyId: uuid('company_id')
+      .notNull()
+      .references(() => companies.id, { onDelete: 'cascade' }),
+    entityType: varchar('entity_type', { length: 80 }).notNull(),
+    entityId: uuid('entity_id').notNull(),
+    revisionId: uuid('revision_id'),
+    action: varchar('action', { length: 120 }).notNull(),
+    amount: numeric('amount', { precision: 18, scale: 2 }),
+    currency: varchar('currency', { length: 10 }),
+    initiatorUserId: uuid('initiator_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    status: varchar('status', { length: 20 }).notNull().default('pending'),
+    countersignerUserId: uuid('countersigner_user_id').references(
+      () => users.id,
+      { onDelete: 'restrict' },
+    ),
+    initiatorReason: text('initiator_reason').notNull(),
+    decisionReason: text('decision_reason'),
+    payloadHash: varchar('payload_hash', { length: 64 }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    uniqueIndex('admin_override_countersigns_pending_uidx')
+      .on(table.companyId, table.entityType, table.entityId, table.action)
+      .where(sql`${table.status} = 'pending'`),
+    index('admin_override_countersigns_company_status_idx').on(
+      table.companyId,
+      table.status,
+      table.createdAt,
+    ),
+    check(
+      'admin_override_countersigns_status_valid',
+      sql`${table.status} in ('pending', 'approved', 'rejected', 'expired')`,
+    ),
+    check(
+      'admin_override_countersigns_distinct_signer',
+      sql`${table.countersignerUserId} is null or ${table.countersignerUserId} <> ${table.initiatorUserId}`,
+    ),
+  ],
+);
+
+export const companyHolidays = pgTable(
+  'company_holidays',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    companyId: uuid('company_id')
+      .notNull()
+      .references(() => companies.id, { onDelete: 'cascade' }),
+    holidayDate: date('holiday_date', { mode: 'string' }).notNull(),
+    name: varchar('name', { length: 120 }).notNull(),
+    holidayType: varchar('holiday_type', { length: 30 }).notNull().default('company'),
+    isActive: boolean('is_active').notNull().default(true),
+    notes: text('notes'),
+    rowVersion: integer('row_version').notNull().default(1),
+    createdByUserId: uuid('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    updatedByUserId: uuid('updated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('company_holidays_company_date_uidx').on(table.companyId, table.holidayDate),
+    index('company_holidays_company_active_date_idx').on(
+      table.companyId,
+      table.isActive,
+      table.holidayDate,
+    ),
+    check(
+      'company_holidays_type_valid',
+      sql`${table.holidayType} in ('national', 'regional', 'company')`,
+    ),
+    check('company_holidays_row_version_positive', sql`${table.rowVersion} > 0`),
   ],
 );

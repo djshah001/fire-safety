@@ -11,6 +11,9 @@ import {
   sql,
 } from 'drizzle-orm';
 import { db, type DatabaseExecutor } from '../../infrastructure/database/db.js';
+import { isModuleEnabled } from '../../core/http/moduleGate.js';
+import { recordAuditEvent } from '../platform/auditWriter.js';
+import { getBusinessDayString } from '../platform/platform.businessDays.js';
 import {
   amcBillingSchedules,
   amcContracts,
@@ -18,7 +21,6 @@ import {
   amcServiceTickets,
   amcSpareConsumptions,
   amcVisits,
-  auditEvents,
   boqLines,
   brands,
   companies,
@@ -556,6 +558,25 @@ export class AmcRepository {
       .from(amcContracts)
       .where(
         and(eq(amcContracts.companyId, companyId), eq(amcContracts.id, contractId)),
+      )
+      .limit(1);
+    const [row] = await (lock && typeof (query as any).for === 'function'
+      ? (query as any).for('update')
+      : query);
+    return row ?? null;
+  }
+
+  async findContractByNumber(
+    companyId: string,
+    amcNumber: string,
+    executor: TxOrDb = this.database,
+    lock = false,
+  ) {
+    const query = executor
+      .select()
+      .from(amcContracts)
+      .where(
+        and(eq(amcContracts.companyId, companyId), eq(amcContracts.amcNumber, amcNumber)),
       )
       .limit(1);
     const [row] = await (lock && typeof (query as any).for === 'function'
@@ -1446,7 +1467,7 @@ export class AmcRepository {
     },
     executor: TxOrDb = this.database,
   ) {
-    await executor.insert(auditEvents).values(data);
+    await recordAuditEvent(executor, data);
   }
 
   async enqueueOutboxEvent(
@@ -1478,6 +1499,20 @@ export class AmcRepository {
   }
 }
 
+async function executeClaimUpdate(
+  query: unknown,
+  returningColumn: unknown,
+  fallbackId: string,
+): Promise<Array<{ id: string }>> {
+  const returningFn = (query as { returning?: (cols: unknown) => Promise<Array<{ id: string }>> })
+    .returning;
+  if (typeof returningFn === 'function') {
+    return returningFn.call(query, { id: returningColumn });
+  }
+  await (query as Promise<unknown>);
+  return [{ id: fallbackId }];
+}
+
 /**
  * Daily AMC Scheduled Worker Checks:
  * 1) Move pending `amc_billing_schedules` with `due_date <= today` to `ready_for_invoicing` & notify Finance/Managers.
@@ -1488,7 +1523,10 @@ export async function processAmcScheduledAlerts(
   executor: TxOrDb,
   now: Date = new Date(),
 ): Promise<{ billingReadyCount: number; expiryAlerts: number; refillAlerts: number }> {
-  const todayStr = now.toISOString().slice(0, 10);
+  if (!isModuleEnabled('amc')) {
+    return { billingReadyCount: 0, expiryAlerts: 0, refillAlerts: 0 };
+  }
+  const todayStr = getBusinessDayString(now);
   const in30DaysStr = addDaysIsoUtc(todayStr, 30);
   const in60DaysStr = addDaysIsoUtc(todayStr, 60);
 
@@ -1496,7 +1534,7 @@ export async function processAmcScheduledAlerts(
   let expiryAlerts = 0;
   let refillAlerts = 0;
 
-  // 1. Mark due billing installments ready for invoicing
+  // 1. Mark due billing installments ready for invoicing (claim BEFORE notifying)
   const dueSchedules = await executor
     .select({
       schedule: amcBillingSchedules,
@@ -1514,15 +1552,20 @@ export async function processAmcScheduledAlerts(
     );
 
   for (const row of dueSchedules) {
-    await executor
-      .update(amcBillingSchedules)
-      .set({ billingStatus: 'ready_for_invoicing', updatedAt: now })
-      .where(
-        and(
-          eq(amcBillingSchedules.id, row.schedule.id),
-          eq(amcBillingSchedules.billingStatus, 'pending'),
+    const claimed = await executeClaimUpdate(
+      executor
+        .update(amcBillingSchedules)
+        .set({ billingStatus: 'ready_for_invoicing', updatedAt: now })
+        .where(
+          and(
+            eq(amcBillingSchedules.id, row.schedule.id),
+            eq(amcBillingSchedules.billingStatus, 'pending'),
+          ),
         ),
-      );
+      amcBillingSchedules.id,
+      row.schedule.id,
+    );
+    if (claimed.length === 0) continue;
     billingReadyCount++;
 
     await executor
@@ -1560,7 +1603,7 @@ export async function processAmcScheduledAlerts(
       .onConflictDoNothing();
   }
 
-  // 2. Contract expiry 60d & 30d alerts
+  // 2. Contract expiry 60d & 30d alerts (claim BEFORE notifying)
   const expiringContracts = await executor
     .select({
       contract: amcContracts,
@@ -1582,6 +1625,31 @@ export async function processAmcScheduledAlerts(
     const needs60Alert = !isWithin30 && !c.expiryAlert60dSentAt;
 
     if (!needs30Alert && !needs60Alert) continue;
+
+    const claimed = await executeClaimUpdate(
+      executor
+        .update(amcContracts)
+        .set(
+          needs30Alert
+            ? {
+                expiryAlert30dSentAt: now,
+                expiryAlert60dSentAt: c.expiryAlert60dSentAt ?? now,
+                updatedAt: now,
+              }
+            : { expiryAlert60dSentAt: now, updatedAt: now },
+        )
+        .where(
+          and(
+            eq(amcContracts.id, c.id),
+            needs30Alert
+              ? isNull(amcContracts.expiryAlert30dSentAt)
+              : isNull(amcContracts.expiryAlert60dSentAt),
+          ),
+        ),
+      amcContracts.id,
+      c.id,
+    );
+    if (claimed.length === 0) continue;
 
     const windowLabel = needs30Alert ? '30d' : '60d';
     const recipientIds = Array.from(
@@ -1621,23 +1689,10 @@ export async function processAmcScheduledAlerts(
         status: 'pending',
       })
       .onConflictDoNothing();
-
-    await executor
-      .update(amcContracts)
-      .set(
-        needs30Alert
-          ? {
-              expiryAlert30dSentAt: now,
-              expiryAlert60dSentAt: c.expiryAlert60dSentAt ?? now,
-              updatedAt: now,
-            }
-          : { expiryAlert60dSentAt: now, updatedAt: now },
-      )
-      .where(eq(amcContracts.id, c.id));
     expiryAlerts++;
   }
 
-  // 3. Asset refill / hydro-test due alerts (30 days)
+  // 3. Asset refill / hydro-test due alerts (30 days; claim BEFORE notifying)
   const dueAssets = await executor
     .select({
       asset: amcInstalledAssets,
@@ -1658,6 +1713,21 @@ export async function processAmcScheduledAlerts(
 
   for (const row of dueAssets) {
     const a = row.asset;
+    const claimed = await executeClaimUpdate(
+      executor
+        .update(amcInstalledAssets)
+        .set({ refillAlertSentAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(amcInstalledAssets.id, a.id),
+            isNull(amcInstalledAssets.refillAlertSentAt),
+          ),
+        ),
+      amcInstalledAssets.id,
+      a.id,
+    );
+    if (claimed.length === 0) continue;
+
     const recipientIds = Array.from(
       new Set([row.managerId, row.technicianId].filter(Boolean) as string[]),
     );
@@ -1695,11 +1765,6 @@ export async function processAmcScheduledAlerts(
         status: 'pending',
       })
       .onConflictDoNothing();
-
-    await executor
-      .update(amcInstalledAssets)
-      .set({ refillAlertSentAt: now, updatedAt: now })
-      .where(eq(amcInstalledAssets.id, a.id));
     refillAlerts++;
   }
 

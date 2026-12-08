@@ -16,9 +16,18 @@ const sensitiveFields = [
   'resetToken',
   'secret',
   'clientSecret',
+  'webhookSecret',
   'apiKey',
   'otp',
+  'rawPayload',
+  'providerWebhookPayloadJson',
 ];
+
+export function sanitizeLoggedPath(rawUrl?: string): string | undefined {
+  if (!rawUrl) return undefined;
+  const pathOnly = rawUrl.split('?')[0] ?? rawUrl;
+  return pathOnly.replace(/(\/webhooks\/messaging\/[^/]+\/)[^/]+/g, '$1[REDACTED]');
+}
 
 export const logger = pino({
   level: env.LOG_LEVEL ?? 'info',
@@ -38,8 +47,8 @@ export const logger = pino({
     req(req: IncomingMessage & { id?: string | number }) {
       return {
         method: req.method,
-        // Exclude query parameters, which may contain sensitive values.
-        path: req.url?.split('?')[0],
+        // Exclude query parameters and webhook path tokens, which may contain secrets.
+        path: sanitizeLoggedPath(req.url),
       };
     },
 
@@ -60,10 +69,12 @@ export const logger = pino({
       'req.headers.authorization',
       'req.headers.cookie',
       'req.headers["x-api-key"]',
+      'req.headers["x-webhook-secret"]',
       'res.headers["set-cookie"]',
       'headers.authorization',
       'headers.cookie',
       'headers["x-api-key"]',
+      'headers["x-webhook-secret"]',
       'headers["set-cookie"]',
     ],
     censor: '[REDACTED]',

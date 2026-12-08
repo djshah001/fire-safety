@@ -256,7 +256,7 @@ export const amcLookupsQuery = () =>
     queryKey: ['amc', 'lookups'],
     queryFn: async () => {
       const { data } = await apiClient.get<ApiEnvelope<AmcLookups>>(
-        '/api/v1/amc/lookups',
+        '/amc/lookups',
       );
       return data.data;
     },
@@ -281,7 +281,7 @@ export const amcContractsQuery = (params: {
           page: number;
           limit: number;
         }>
-      >('/api/v1/amc/contracts', { params });
+      >('/amc/contracts', { params });
       return data.data;
     },
   });
@@ -293,7 +293,7 @@ export const amcContractDetailQuery = (contractId: string) =>
     queryFn: async () => {
       const { data } = await apiClient.get<
         ApiEnvelope<{ contract: AmcContractDetail }>
-      >(`/api/v1/amc/contracts/${contractId}`);
+      >(`/amc/contracts/${contractId}`);
       return data.data.contract;
     },
   });
@@ -317,7 +317,7 @@ export const amcVisitsQuery = (params: {
           page: number;
           limit: number;
         }>
-      >('/api/v1/amc/visits', { params });
+      >('/amc/visits', { params });
       return data.data;
     },
   });
@@ -342,7 +342,7 @@ export const amcTicketsQuery = (params: {
           page: number;
           limit: number;
         }>
-      >('/api/v1/amc/tickets', { params });
+      >('/amc/tickets', { params });
       return data.data;
     },
   });
@@ -363,7 +363,7 @@ export async function createAmcContract(payload: {
 }) {
   const { data } = await apiClient.post<
     ApiEnvelope<{ contract: AmcContractDetail }>
-  >('/api/v1/amc/contracts', payload);
+  >('/amc/contracts', payload);
   return data.data.contract;
 }
 
@@ -383,7 +383,7 @@ export async function createAmcFromProject(
 ) {
   const { data } = await apiClient.post<
     ApiEnvelope<{ contract: AmcContractDetail }>
-  >(`/api/v1/amc/contracts/from-project/${projectId}`, payload);
+  >(`/amc/contracts/from-project/${projectId}`, payload);
   return data.data.contract;
 }
 
@@ -393,7 +393,7 @@ export async function activateAmcContract(
 ) {
   const { data } = await apiClient.post<
     ApiEnvelope<{ contract: AmcContractDetail }>
-  >(`/api/v1/amc/contracts/${contractId}/activate`, { expectedVersion });
+  >(`/amc/contracts/${contractId}/activate`, { expectedVersion });
   return data.data.contract;
 }
 
@@ -411,7 +411,7 @@ export async function renewAmcContract(
 ) {
   const { data } = await apiClient.post<
     ApiEnvelope<{ contract: AmcContractDetail }>
-  >(`/api/v1/amc/contracts/${contractId}/renew`, payload);
+  >(`/amc/contracts/${contractId}/renew`, payload);
   return data.data.contract;
 }
 
@@ -426,7 +426,7 @@ export async function createAmcRenewalLead(
 ) {
   const { data } = await apiClient.post<
     ApiEnvelope<{ lead: { id: string; leadNumber: string } }>
-  >(`/api/v1/amc/contracts/${contractId}/create-renewal-lead`, payload);
+  >(`/amc/contracts/${contractId}/create-renewal-lead`, payload);
   return data.data.lead;
 }
 
@@ -446,7 +446,7 @@ export async function addAmcAsset(
 ) {
   const { data } = await apiClient.post<
     ApiEnvelope<{ asset: AmcInstalledAsset }>
-  >(`/api/v1/amc/contracts/${contractId}/assets`, payload);
+  >(`/amc/contracts/${contractId}/assets`, payload);
   return data.data.asset;
 }
 
@@ -460,7 +460,7 @@ export async function assignAmcVisit(
   },
 ) {
   const { data } = await apiClient.post<ApiEnvelope<{ visit: AmcVisitItem }>>(
-    `/api/v1/amc/visits/${visitId}/assign`,
+    `/amc/visits/${visitId}/assign`,
     payload,
   );
   return data.data.visit;
@@ -495,7 +495,7 @@ export async function completeAmcVisit(
     form.append('photos', file);
   }
   const { data } = await apiClient.post<ApiEnvelope<{ visit: AmcVisitItem }>>(
-    `/api/v1/amc/visits/${visitId}/complete`,
+    `/amc/visits/${visitId}/complete`,
     form,
     { headers: { 'Content-Type': 'multipart/form-data' } },
   );
@@ -504,7 +504,7 @@ export async function completeAmcVisit(
 
 export async function verifyAmcVisit(visitId: string, expectedVersion?: number) {
   const { data } = await apiClient.post<ApiEnvelope<{ visit: AmcVisitItem }>>(
-    `/api/v1/amc/visits/${visitId}/verify`,
+    `/amc/visits/${visitId}/verify`,
     { expectedVersion },
   );
   return data.data.visit;
@@ -527,7 +527,7 @@ export async function createAmcTicket(payload: {
   assignedTechnicianUserId?: string | null;
 }) {
   const { data } = await apiClient.post<ApiEnvelope<{ ticket: AmcTicketItem }>>(
-    '/api/v1/amc/tickets',
+    '/amc/tickets',
     payload,
   );
   return data.data.ticket;
@@ -538,7 +538,7 @@ export async function assignAmcTicket(
   payload: { assignedTechnicianUserId: string; expectedVersion?: number },
 ) {
   const { data } = await apiClient.post<ApiEnvelope<{ ticket: AmcTicketItem }>>(
-    `/api/v1/amc/tickets/${ticketId}/assign`,
+    `/amc/tickets/${ticketId}/assign`,
     payload,
   );
   return data.data.ticket;
@@ -554,7 +554,7 @@ export async function resolveAmcTicket(
   },
 ) {
   const { data } = await apiClient.post<ApiEnvelope<{ ticket: AmcTicketItem }>>(
-    `/api/v1/amc/tickets/${ticketId}/resolve`,
+    `/amc/tickets/${ticketId}/resolve`,
     payload,
   );
   return data.data.ticket;
@@ -562,7 +562,7 @@ export async function resolveAmcTicket(
 
 export async function closeAmcTicket(ticketId: string, expectedVersion?: number) {
   const { data } = await apiClient.post<ApiEnvelope<{ ticket: AmcTicketItem }>>(
-    `/api/v1/amc/tickets/${ticketId}/close`,
+    `/amc/tickets/${ticketId}/close`,
     { expectedVersion },
   );
   return data.data.ticket;
@@ -580,7 +580,7 @@ export async function consumeAmcSpare(payload: {
 }) {
   const { data } = await apiClient.post<
     ApiEnvelope<{ consumption: AmcSpareConsumption }>
-  >('/api/v1/amc/spares/consume', payload);
+  >('/amc/spares/consume', payload);
   return data.data.consumption;
 }
 
@@ -596,6 +596,6 @@ export async function createInvoiceFromAmcSchedule(
 ) {
   const { data } = await apiClient.post<
     ApiEnvelope<{ invoice: { id: string; invoiceNumber: string } }>
-  >(`/api/v1/finance/invoices/from-amc-schedule/${scheduleId}`, payload);
+  >(`/finance/invoices/from-amc-schedule/${scheduleId}`, payload);
   return data.data.invoice;
 }

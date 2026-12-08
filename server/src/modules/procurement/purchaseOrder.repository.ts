@@ -18,13 +18,32 @@ import {
 } from '../../infrastructure/database/schema/index.js';
 import { administratorScope } from '../../core/security/administrator.js';
 
-const access = (companyId: string, userId: string) =>
+/** Single source of truth for purchase-order record scope. Reused by services, search and the approvals inbox. */
+export const purchaseOrderAccess = (companyId: string, userId: string) =>
   and(
     eq(purchaseOrders.companyId, companyId),
     or(
       administratorScope(companyId, userId),
       eq(purchaseOrders.createdByUserId, userId),
-      isNull(purchaseOrders.projectId),
+      and(
+        isNull(purchaseOrders.projectId),
+        sql`exists (
+          select 1 from user_role_assignments po_ura
+          join roles po_role on po_role.id = po_ura.role_id
+          join role_permissions po_rp on po_rp.role_id = po_role.id
+          where po_ura.company_id = ${companyId}
+            and po_ura.user_id = ${userId}
+            and po_role.company_id = ${companyId}
+            and po_role.is_active = true
+            and po_ura.valid_from <= now()
+            and (po_ura.valid_until is null or po_ura.valid_until > now())
+            and po_rp.permission_code in (
+              'procurement.purchase_order.manage',
+              'procurement.purchase_order.approve',
+              'procurement.purchase_order.issue'
+            )
+        )`,
+      ),
       sql`exists (
         select 1 from ${projectMembers} pm
         where pm.project_id = ${purchaseOrders.projectId}
@@ -109,7 +128,7 @@ export function createPurchaseOrderRepository(executor: DatabaseExecutor) {
         direction: 'asc' | 'desc';
       },
     ) {
-      const filters = [access(companyId, userId)];
+      const filters = [purchaseOrderAccess(companyId, userId)];
       if (input.status) filters.push(eq(purchaseOrders.status, input.status as never));
       if (input.vendorId) filters.push(eq(purchaseOrders.vendorId, input.vendorId));
       if (input.projectId) filters.push(eq(purchaseOrders.projectId, input.projectId));
@@ -220,7 +239,7 @@ export function createPurchaseOrderRepository(executor: DatabaseExecutor) {
         .innerJoin(vendors, eq(vendors.id, purchaseOrders.vendorId))
         .innerJoin(users, eq(users.id, purchaseOrders.createdByUserId))
         .leftJoin(procurementRequisitions, eq(procurementRequisitions.id, purchaseOrders.requisitionId))
-        .where(and(eq(purchaseOrders.id, poId), access(companyId, userId)));
+        .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(companyId, userId)));
 
       return po ?? null;
     },

@@ -64,3 +64,15 @@ export const messagingWebhookBodySchema = z
     deliveredAt: z.string().datetime().optional(),
   })
   .passthrough();
+
+export const dualApprovalsQuerySchema = z.object({
+  status: z.enum(['pending', 'approved', 'rejected', 'expired', 'all']).default('pending'),
+});
+
+export const dualApprovalParamsSchema = z.object({
+  id: z.uuid(),
+});
+
+export const dualApprovalDecisionBodySchema = z.object({
+  reason: z.string().trim().min(3, 'Provide a decision reason (at least 3 characters).').max(2_000),
+});

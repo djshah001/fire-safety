@@ -1,38 +1,29 @@
 import { useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { motion, AnimatePresence } from "framer-motion";
 import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
   ArrowUpRight,
   BellRing,
-  BriefcaseBusiness,
   Building2,
-  CheckCircle2,
   Clock,
-  Clock3,
   DraftingCompass,
   FileText,
   FolderKanban,
-  PackageCheck,
   Plus,
   ShieldAlert,
   ShoppingBag,
-  Sparkles,
   Target,
   Truck,
-  Layers,
   ChevronRight,
-  Activity,
 } from "lucide-react";
 
 import type { CurrentUser } from "@/api/auth";
 import {
   customersQuery,
   leadsQuery,
-  opportunitiesQuery,
   remindersQuery,
 } from "@/api/crm";
 import { designJobsQuery } from "@/api/engineering";
@@ -58,12 +49,7 @@ import {
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 function money(amount: number | string | undefined | null) {
@@ -130,10 +116,6 @@ export function DashboardPage() {
   const customers = useQuery({
     ...customersQuery({ status: "active", page: 1, pageSize: 1 }),
     enabled: canReadCustomers,
-  });
-  const opportunities = useQuery({
-    ...opportunitiesQuery({ state: "unawarded", page: 1, pageSize: 1 }),
-    enabled: canReadOpportunities,
   });
 
   // Engineering Queries

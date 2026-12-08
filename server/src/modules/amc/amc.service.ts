@@ -8,8 +8,11 @@ import {
   normalizeEmail,
   normalizePhone,
 } from '../../core/text/normalize.js';
+import { isAdministrator } from '../../core/security/administrator.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { createCrmRepository } from '../crm/crm.repository.js';
+import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
+import { getBusinessDayString } from '../platform/platform.businessDays.js';
 import { AmcRepository } from './amc.repository.js';
 import {
   activateAmcContractSchema,
@@ -443,6 +446,175 @@ export class AmcService {
     return this.repo.findContractDetail(principal.companyId, updatedId);
   }
 
+  async createContractInTx(
+    tx: Parameters<Parameters<AmcRepository['withTransaction']>[0]>[0],
+    principal: AuthenticatedPrincipal,
+    input: {
+      amcNumber?: string;
+      customerId: string;
+      siteId: string;
+      sourceProjectId?: string | null;
+      contractType: 'comprehensive' | 'non_comprehensive';
+      startDate: string;
+      endDate: string;
+      visitFrequency: 'monthly' | 'quarterly' | 'half_yearly';
+      billingFrequency: 'upfront' | 'quarterly' | 'half_yearly';
+      contractValue: string;
+      currency: string;
+      assignedManagerUserId: string;
+      defaultTechnicianUserId?: string | null;
+      termsNotes?: string | null;
+    },
+    requestId = 'data-exchange-amc-create',
+    auditAction = 'data_exchange.amc_contract_created',
+  ) {
+    if (input.endDate <= input.startDate) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        'End date must be strictly after start date.',
+        422,
+      );
+    }
+
+    const amcNumber =
+      input.amcNumber?.trim().toUpperCase() ||
+      (await this.repo.allocateDocumentNumber(
+        principal.companyId,
+        'AMC_CONTRACT',
+        'AMC',
+        5,
+        tx,
+      ));
+
+    const created = await this.repo.createContract(
+      {
+        amcNumber,
+        companyId: principal.companyId,
+        customerId: input.customerId,
+        siteId: input.siteId,
+        sourceProjectId: input.sourceProjectId ?? null,
+        contractType: input.contractType,
+        status: 'draft',
+        startDate: input.startDate,
+        endDate: input.endDate,
+        visitFrequency: input.visitFrequency,
+        billingFrequency: input.billingFrequency,
+        contractValue: new Decimal(input.contractValue).toFixed(2),
+        currency: input.currency,
+        assignedManagerUserId: input.assignedManagerUserId,
+        defaultTechnicianUserId: input.defaultTechnicianUserId ?? null,
+        termsNotes: input.termsNotes ?? null,
+        createdByUserId: principal.userId,
+      },
+      tx,
+    );
+
+    await this.repo.appendAuditEvent(
+      {
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: auditAction,
+        targetType: 'amc_contract',
+        targetId: created.id,
+        requestId,
+        metadata: {
+          amcNumber,
+          contractType: created.contractType,
+        },
+      },
+      tx,
+    );
+
+    return created;
+  }
+
+  async updateContractInTx(
+    tx: Parameters<Parameters<AmcRepository['withTransaction']>[0]>[0],
+    principal: AuthenticatedPrincipal,
+    contractId: string,
+    expectedVersion: number,
+    input: {
+      customerId?: string;
+      siteId?: string;
+      contractType: 'comprehensive' | 'non_comprehensive';
+      startDate: string;
+      endDate: string;
+      visitFrequency: 'monthly' | 'quarterly' | 'half_yearly';
+      billingFrequency: 'upfront' | 'quarterly' | 'half_yearly';
+      contractValue?: string | null;
+      currency?: string;
+      assignedManagerUserId: string;
+      defaultTechnicianUserId?: string | null;
+      termsNotes?: string | null;
+    },
+    requestId = 'data-exchange-amc-update',
+    auditAction = 'data_exchange.amc_contract_updated',
+  ) {
+    const existing = await this.repo.findContractById(
+      principal.companyId,
+      contractId,
+      tx,
+      true,
+    );
+    if (!existing) throw new NotFoundError('AMC contract not found.');
+    if (existing.status !== 'draft') {
+      throw new ConflictError(
+        `AMC contract '${existing.amcNumber}' is in locked status '${existing.status}' and cannot be overwritten by import.`,
+      );
+    }
+    if (expectedVersion !== existing.rowVersion) {
+      throw new ConflictError('Concurrent AMC contract modification detected.');
+    }
+    if (input.endDate <= input.startDate) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        'End date must be strictly after start date.',
+        422,
+      );
+    }
+
+    const updated = await this.repo.updateContract(
+      principal.companyId,
+      contractId,
+      {
+        ...(input.customerId ? { customerId: input.customerId } : {}),
+        ...(input.siteId ? { siteId: input.siteId } : {}),
+        contractType: input.contractType,
+        startDate: input.startDate,
+        endDate: input.endDate,
+        visitFrequency: input.visitFrequency,
+        billingFrequency: input.billingFrequency,
+        ...(input.contractValue !== undefined && input.contractValue !== null
+          ? { contractValue: new Decimal(input.contractValue).toFixed(2) }
+          : {}),
+        ...(input.currency ? { currency: input.currency } : {}),
+        assignedManagerUserId: input.assignedManagerUserId,
+        defaultTechnicianUserId: input.defaultTechnicianUserId ?? null,
+        termsNotes: input.termsNotes ?? null,
+      },
+      expectedVersion,
+      tx,
+    );
+    if (!updated) {
+      throw new ConflictError('Concurrent AMC contract modification detected.');
+    }
+
+    await this.repo.appendAuditEvent(
+      {
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: auditAction,
+        targetType: 'amc_contract',
+        targetId: contractId,
+        requestId,
+        metadata: { amcNumber: existing.amcNumber },
+      },
+      tx,
+    );
+
+    return updated;
+  }
+
   async addAsset(
     principal: AuthenticatedPrincipal,
     contractId: string,
@@ -571,7 +743,7 @@ export class AmcService {
   ) {
     assertAmcPermission(principal, 'amc.contract.manage');
     const parsed = activateAmcContractSchema.parse(payload ?? {});
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getBusinessDayString(new Date());
 
     await this.repo.withTransaction(async (tx) => {
       const contract = await this.repo.findContractById(
@@ -602,6 +774,28 @@ export class AmcService {
           'Add at least one active installed asset before activating the AMC contract.',
           422,
         );
+      }
+
+      const isSelfActivationOverride =
+        isAdministrator(principal) && contract.createdByUserId === principal.userId;
+      let countersignId: string | null = null;
+      if (isSelfActivationOverride) {
+        const dualApproval = await assertAdminDualApprovalInTx(tx, {
+          companyId: principal.companyId,
+          initiatorUserId: principal.userId,
+          entityType: 'amc_contract',
+          entityId: contract.id,
+          action: 'amc.contract_activated',
+          amount: contract.contractValue,
+          currency: contract.currency,
+          payload: {
+            contractId: contract.id,
+            rowVersion: contract.rowVersion,
+            contractValue: contract.contractValue,
+          },
+          requestId,
+        });
+        countersignId = dualApproval.countersignId;
       }
 
       const visitStepMonths =
@@ -694,6 +888,7 @@ export class AmcService {
             amcNumber: contract.amcNumber,
             visitsGenerated: visitInserts.length,
             installmentsGenerated: scheduleInserts.length,
+            ...(isSelfActivationOverride ? { administratorOverride: true, countersignId } : {}),
           },
         },
         tx,

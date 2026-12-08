@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { env } from '../../config/env.js';
 import { getRequestId } from '../../core/http/requestContext.js';
 import { sendData } from '../../core/http/response.js';
@@ -36,8 +37,20 @@ function publicPrincipal(principal: ReturnType<typeof getPrincipal>) {
 
 export function createAuthRouter() {
   const router = Router();
+  const loginRateLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 30,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+  });
+  const passwordResetRateLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 15,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+  });
 
-  router.post('/login', async (request, response) => {
+  router.post('/login', loginRateLimiter, async (request, response) => {
     const input = loginSchema.parse(request.body);
     const metadata = requestMetadata(request);
     const result = await authService.login({ ...input, ...metadata }, metadata.requestId);
@@ -65,7 +78,7 @@ export function createAuthRouter() {
     sendData(request, response, { loggedOut: true });
   });
 
-  router.post('/password-reset/request', async (request, response) => {
+  router.post('/password-reset/request', passwordResetRateLimiter, async (request, response) => {
     const input = passwordResetRequestSchema.parse(request.body);
     await authService.requestPasswordReset(input.email, getRequestId(request));
     sendData(request, response, {
@@ -74,7 +87,7 @@ export function createAuthRouter() {
     }, 202);
   });
 
-  router.post('/password-reset/confirm', async (request, response) => {
+  router.post('/password-reset/confirm', passwordResetRateLimiter, async (request, response) => {
     const input = passwordResetConfirmSchema.parse(request.body);
     await authService.confirmPasswordReset(input.token, input.password, getRequestId(request));
     response.clearCookie(sessionCookieName, cookieOptions);

@@ -265,7 +265,29 @@ export const createVendorInvitationSchema = z.object({
 });
 
 export const onboardingTokenParamsSchema = z.object({
-  token: z.string().trim().min(10).max(64),
+  token: z.string().trim().regex(/^[0-9a-f]{32,128}$/i, 'Invalid registration token.'),
+});
+
+export const vendorOnboardingDocumentTypes = [
+  'gst_certificate',
+  'pan_copy',
+  'cancelled_cheque',
+  'catalogue',
+  'certifications',
+  'other',
+] as const;
+
+export const publicOnboardingDocumentBodySchema = z.object({
+  documentType: z.enum(vendorOnboardingDocumentTypes).default('other'),
+});
+
+export const vendorBankAccountParamsSchema = z.object({
+  id: z.uuid(),
+  bankAccountId: z.uuid(),
+});
+
+export const verifyVendorBankAccountSchema = z.object({
+  makeDefault: z.boolean().default(false),
 });
 
 export const vendorPriceListCreateSchema = z.object({
@@ -318,14 +340,4 @@ export type VendorPriceListCreateInput = z.infer<typeof vendorPriceListCreateSch
 export type VendorPriceListUpdateInput = z.infer<typeof vendorPriceListUpdateSchema>;
 export type ArchiveVendorInput = z.infer<typeof archiveVendorSchema>;
 export type ApproveVendorInput = z.infer<typeof approveVendorSchema>;
-
-export const masterImportTypeParamsSchema = z.object({
-  type: z.enum(['items', 'vendors']),
-});
-
-export const commitMasterImportSchema = z.object({
-  expectedVersion: z.coerce.number().int().positive(),
-});
-
-export type CommitMasterImportInput = z.infer<typeof commitMasterImportSchema>;
 
