@@ -41,13 +41,13 @@ eval "$(
       ENV_FILE: client.envFile,
       UPLOAD_ROOT: client.uploadRoot,
       DB_ENV_KEY: client.databaseEnvKey || "DATABASE_URL",
+      CLIENT_BASE: client.clientRoot || `/www/wwwroot/erp-client/${client.clientKey}`,
     })) {
       console.log(`${k}=${JSON.stringify(String(v))}`);
     }
   ' "${CLIENTS_FILE}" "${CLIENT_KEY}"
 )"
 
-CLIENT_BASE="/srv/erp/clients/${CLIENT_KEY}"
 RELEASE_DIR="${CLIENT_BASE}/releases/${PINNED_TAG}-$(date +%Y%m%d%H%M%S)"
 CURRENT_LINK="${CLIENT_BASE}/current"
 PREVIOUS_TARGET=""

@@ -4,9 +4,9 @@
 # AlmaLinux 8 / RHEL SELinux notes:
 # 1. Allow Nginx (httpd) to proxy to local Node API ports:
 #      sudo setsebool -P httpd_can_network_connect 1
-# 2. Label client SPA static roots under /srv so Nginx can read them without disabling SELinux:
-#      sudo semanage fcontext -a -t httpd_sys_content_t "/srv/erp/clients(/.*)?/current/client/dist(/.*)?"
-#      sudo restorecon -Rv /srv/erp/clients
+# 2. Label client SPA static roots under /www/wwwroot/erp-client so Nginx can read them without disabling SELinux:
+#      sudo semanage fcontext -a -t httpd_sys_content_t "/www/wwwroot/erp-client(/.*)?/current/client/dist(/.*)?"
+#      sudo restorecon -Rv /www/wwwroot/erp-client
 
 # Per-company webhook rate-limit zone (keyed by client IP in http{} context)
 limit_req_zone $binary_remote_addr zone=__CLIENT_KEY___webhook_rl:10m rate=30r/m;

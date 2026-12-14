@@ -34,14 +34,14 @@ Each company runs on the same `main` build artifacts with strict runtime isolati
 
 ```bash
 sudo setsebool -P httpd_can_network_connect 1
-sudo semanage fcontext -a -t httpd_sys_content_t "/srv/erp/clients(/.*)?/current/client/dist(/.*)?"
-sudo restorecon -Rv /srv/erp/clients
+sudo semanage fcontext -a -t httpd_sys_content_t "/www/wwwroot/erp-client(/.*)?/current/client/dist(/.*)?"
+sudo restorecon -Rv /www/wwwroot/erp-client
 ```
 
 ## Rollback
 
-If `GET /api/v1/health/ready` fails after flipping `/srv/erp/clients/<clientKey>/current`:
+If `GET /api/v1/health/ready` fails after flipping `/www/wwwroot/erp-client/<clientKey>/current`:
 ```bash
-ln -sfn /srv/erp/clients/<clientKey>/releases/<previous-release> /srv/erp/clients/<clientKey>/current
+ln -sfn /www/wwwroot/erp-client/<clientKey>/releases/<previous-release> /www/wwwroot/erp-client/<clientKey>/current
 pm2 restart api-<clientKey> worker-<clientKey>
 ```

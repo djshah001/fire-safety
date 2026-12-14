@@ -3,7 +3,7 @@
  *
  * Behavior:
  * - When `deploy/clients.json` exists, spawns isolated `api-<clientKey>` and `worker-<clientKey>`
- *   process pairs rooted at `/srv/erp/clients/<clientKey>/current/server`.
+ *   process pairs rooted at `/www/wwwroot/erp-client/<clientKey>/current/server` (or `client.clientRoot`).
  * - Otherwise preserves single-instance local/default behavior (`fire-safety-api` + `fire-safety-worker`).
  *
  * Memory & Chromium Notes:
@@ -48,7 +48,7 @@ function buildMultiClientApps(rawClients) {
   const apps = [];
 
   for (const client of list) {
-    const clientRoot = `/srv/erp/clients/${client.clientKey}`;
+    const clientRoot = client.clientRoot || `/www/wwwroot/erp-client/${client.clientKey}`;
     const currentServerDir = `${clientRoot}/current/server`;
     const logsDir = `${clientRoot}/logs`;
     const fileEnv = parseEnvFile(client.envFile);
