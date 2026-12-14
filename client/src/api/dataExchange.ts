@@ -8,6 +8,13 @@ export type DataExchangeModule =
   | 'clients'
   | 'vendors'
   | 'employees'
+  | 'hr-employees'
+  | 'hr-attendance-punches'
+  | 'hr-attendance-muster'
+  | 'hr-leave-balances'
+  | 'hr-leave-register'
+  | 'hr-salary-structures'
+  | 'hr-payroll-register'
   | 'opening-stock'
   | 'active-amcs';
 
@@ -84,6 +91,48 @@ export const DATA_EXCHANGE_MODULE_META: Record<
     requireAdmin: true,
     exportPermission: 'identity.employee.export',
     importPermission: 'identity.employee.import',
+  },
+  'hr-employees': {
+    label: 'HR Employees',
+    moduleGate: 'hr',
+    exportPermission: 'hr.employee.export',
+    importPermission: 'hr.employee.import',
+  },
+  'hr-attendance-punches': {
+    label: 'Biometric Attendance Punches',
+    moduleGate: 'hr',
+    exportPermission: 'hr.attendance.export',
+    importPermission: 'hr.attendance.import',
+  },
+  'hr-attendance-muster': {
+    label: 'Monthly Attendance Muster',
+    moduleGate: 'hr',
+    exportPermission: 'hr.attendance.export',
+    importPermission: 'hr.attendance.export',
+  },
+  'hr-leave-balances': {
+    label: 'HR Leave Balances',
+    moduleGate: 'hr',
+    exportPermission: 'hr.leave.export',
+    importPermission: 'hr.leave.import',
+  },
+  'hr-leave-register': {
+    label: 'HR Leave Register',
+    moduleGate: 'hr',
+    exportPermission: 'hr.leave.export',
+    importPermission: 'hr.leave.export',
+  },
+  'hr-salary-structures': {
+    label: 'HR Salary Structures',
+    moduleGate: 'hr',
+    exportPermission: 'hr.payroll.export',
+    importPermission: 'hr.payroll.import',
+  },
+  'hr-payroll-register': {
+    label: 'HR Payroll Register',
+    moduleGate: 'hr',
+    exportPermission: 'hr.payroll.export',
+    importPermission: 'hr.payroll.export',
   },
   'opening-stock': {
     label: 'Opening Stock Balances',

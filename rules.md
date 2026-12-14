@@ -1,7 +1,7 @@
 # Fire Safety — Business and Engineering Rules
 
 > Canonical core invariants. Detailed module specs live under [`docs/modules/`](docs/modules/):
-> [Multi-Company Silos](docs/modules/multi-company.md) · [Excel Data Exchange](docs/modules/data-exchange.md) · [Storage & Workers](docs/modules/storage-workers.md) · [Inventory & Procurement](docs/modules/inventory-procurement.md) · [Security & Admin Controls](docs/modules/security-admin.md)
+> [Multi-Company Silos](docs/modules/multi-company.md) · [Excel Data Exchange](docs/modules/data-exchange.md) · [Storage & Workers](docs/modules/storage-workers.md) · [Inventory & Procurement](docs/modules/inventory-procurement.md) · [Security & Admin Controls](docs/modules/security-admin.md) · [HR Phases 1–4](docs/modules/hr.md)
 
 ## 1. Read & Work Priority
 
@@ -46,6 +46,7 @@
 - **B-35:** See [Multi-Company Silos](docs/modules/multi-company.md).
 - **B-36:** See [Excel Data Exchange](docs/modules/data-exchange.md).
 - **B-37:** See [Storage & Workers](docs/modules/storage-workers.md).
+- **HR Phases 1–4 & Payroll Governance (`0049`–`0053`):** See [HR Phases 1–4](docs/modules/hr.md). Includes `hr_manager` vs finance/management segregation (`bank.verify`, `attendance.unlock`, `payroll.approve`, `advance.approve`, `payroll.mark_paid`, `payroll.payout.export`, `payroll.tally.export`), `mark-paid` exclusion of run preparer/submitter/approver, live-verified-bank NEFT checks, snapshot-based payslips with cross-person PAN masking, audited open-advance exit acknowledgment, and sorted Global Lock Ordering.
 - **Security & Admin Governance:** See [Security & Admin Controls](docs/modules/security-admin.md).
 
 ## 3. Authorization & Privacy

@@ -68,7 +68,7 @@ export async function buildTemplateWorkbook<
     ['Data Sheet', `Enter data on the "${definition.sheetName}" tab starting at Row 3.`],
     ['Header Row (Row 1)', 'Do not rename, reorder, or delete columns. Columns marked with * are mandatory.'],
     ['Example Row (Row 2)', 'Row 2 is an italic example row and is ignored during import.'],
-    ['Row Limit', `Maximum ${MAX_IMPORT_ROWS} data rows per upload (max file size 5 MB, .xlsx only).`],
+    ['Row Limit', `Maximum ${definition.maxImportRows ?? MAX_IMPORT_ROWS} data rows per upload (max file size 5 MB, .xlsx only).`],
     ['Upsert Key', `Matched by ${definition.uniqueKeyLabel}. Existing matching records are updated; new keys are created.`],
     ['Text Columns', 'Codes, GSTIN, PAN, phones, IFSC, bank account numbers, and pincodes are formatted as Text (@). Do not enter them as numeric cells.'],
     ['Dates', 'Use YYYY-MM-DD format (e.g. 2026-12-02).'],
@@ -150,7 +150,7 @@ export async function buildTemplateWorkbook<
       const firstValue = lookups[key]?.[0];
       if (firstValue) return firstValue;
     }
-    return col.exampleValue;
+    return col.getExampleValue ? col.getExampleValue() : col.exampleValue;
   });
 
   const exampleRow = dataSheet.addRow(exampleValues);

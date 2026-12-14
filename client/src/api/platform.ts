@@ -15,7 +15,8 @@ export type ModuleKey =
   | 'execution'
   | 'quality'
   | 'finance'
-  | 'amc';
+  | 'amc'
+  | 'hr';
 
 export type PlatformBootstrapData = {
   companyName: string;
@@ -64,8 +65,12 @@ export type PendingApprovalItem = {
     | 'project_expense'
     | 'customer_invoice'
     | 'vendor_bill'
-    | 'amc_visit';
-  module: 'engineering' | 'procurement' | 'execution' | 'finance' | 'amc';
+    | 'amc_visit'
+    | 'hr_attendance_regularization'
+    | 'hr_leave_request'
+    | 'hr_payroll_run'
+    | 'hr_employee_advance';
+  module: 'engineering' | 'procurement' | 'execution' | 'finance' | 'amc' | 'hr';
   documentNumber: string;
   title: string;
   subtitle: string;
@@ -84,7 +89,7 @@ export type PendingApprovalItem = {
 
 export type PendingApprovalsResponse = {
   items: PendingApprovalItem[];
-  countsByModule: Record<'engineering' | 'procurement' | 'execution' | 'finance' | 'amc', number>;
+  countsByModule: Record<'engineering' | 'procurement' | 'execution' | 'finance' | 'amc' | 'hr', number>;
   total: number;
 };
 
@@ -98,7 +103,7 @@ export type DashboardSummary = {
     escalatedApprovalsCount: number;
   };
   approvalsCountsByModule: Record<
-    'engineering' | 'procurement' | 'execution' | 'finance' | 'amc',
+    'engineering' | 'procurement' | 'execution' | 'finance' | 'amc' | 'hr',
     number
   >;
   store: {
@@ -129,7 +134,14 @@ export type DashboardSummary = {
 };
 
 export const pendingApprovalsQuery = (
-  moduleFilter: 'all' | 'engineering' | 'procurement' | 'execution' | 'finance' | 'amc' = 'all',
+  moduleFilter:
+    | 'all'
+    | 'engineering'
+    | 'procurement'
+    | 'execution'
+    | 'finance'
+    | 'amc'
+    | 'hr' = 'all',
   limit = 100,
 ) =>
   queryOptions({
@@ -219,7 +231,10 @@ export type UploadPolicyKey =
   | 'publicOnboardingDocument'
   | 'financeProof'
   | 'inventoryPod'
-  | 'amcVisitPhoto';
+  | 'amcVisitPhoto'
+  | 'hr_kyc'
+  | 'hr_attendance_photo'
+  | 'hr_leave_attachment';
 
 export type UploadPolicyEntry = {
   key: UploadPolicyKey;

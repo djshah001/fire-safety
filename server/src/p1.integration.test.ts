@@ -72,6 +72,15 @@ async function resetIntegrationFixtures() {
   await pool.query('delete from item_categories');
   await pool.query('delete from units');
   await pool.query("delete from document_counters where document_type in ('LEAD', 'QUOTATION')");
+  await pool.query('delete from hr_attendance_punches');
+  await pool.query('delete from hr_daily_attendance');
+  await pool.query('delete from hr_attendance_regularizations');
+  await pool.query('delete from hr_attendance_month_locks');
+  await pool.query('delete from hr_employee_documents');
+  await pool.query('delete from hr_employees');
+  await pool.query('delete from hr_designations');
+  await pool.query('delete from hr_departments');
+  await pool.query('delete from hr_shifts');
   await pool.query('delete from idempotency_records');
   await pool.query('delete from password_reset_tokens');
   await pool.query('delete from auth_sessions');

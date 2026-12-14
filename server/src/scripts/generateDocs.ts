@@ -8,6 +8,7 @@ import {
   boqAdminApproverPermissionCodes,
   designEngineerPermissionCodes,
   designHeadPermissionCodes,
+  hrManagerPermissionCodes,
   managementPermissionCodes,
   permissionCatalog,
   projectManagerPermissionCodes,
@@ -122,6 +123,12 @@ const ROLE_TEMPLATES: readonly RoleTemplateMeta[] = [
     label: 'Accountant',
     defaultScope: 'COMPANY / PORTFOLIO finance scope (invoices, receipts, vendor bills, Tally export)',
     permissions: accountantPermissionCodes,
+  },
+  {
+    code: 'hr_manager',
+    label: 'HR Manager',
+    defaultScope: 'COMPANY HR profiles, masters, KYC documents & HR data exchange (excludes bank verification)',
+    permissions: hrManagerPermissionCodes,
   },
 ];
 
@@ -270,6 +277,10 @@ const DOMAIN_GROUPS: readonly DomainGroup[] = [
       t.startsWith('vendor_payment') ||
       t.startsWith('accounting_') ||
       t.startsWith('amc_'),
+  },
+  {
+    title: 'HR & People',
+    match: (t) => t.startsWith('hr_'),
   },
 ];
 

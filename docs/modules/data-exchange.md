@@ -1,6 +1,6 @@
 # Generic Excel Data Exchange Rules (`B-36`)
 
-Applies to all Excel template downloads, dry-run validation (`?dryRun=true`), atomic commits (`?dryRun=false`), error-report generation, and filtered exports across `items`, `clients`, `vendors`, `employees`, `opening-stock`, and `active-amcs`.
+Applies to all Excel template downloads, dry-run validation (`?dryRun=true`), atomic commits (`?dryRun=false`), error-report generation, and filtered exports across `items`, `clients`, `vendors`, `employees`, `opening-stock`, `active-amcs`, `hr-employees`, `hr-attendance-punches`, `hr-attendance-muster`, `hr-leave-balances`, `hr-leave-register`, `hr-salary-structures`, and `hr-payroll-register`.
 
 ## Security, Format & XML Invariants
 
@@ -17,4 +17,9 @@ Applies to all Excel template downloads, dry-run validation (`?dryRun=true`), at
 - **`employees`:** Strictly `system_admin` only (`requireAdministrator: true` + `identity.employee.export`/`import`). Imports only existing `users` columns + active company role codes, revokes active sessions on disable/role/email changes, computes `adminGrantCount` cleanly in dry-run, and blocks commits granting `system_admin` without `?confirmAdminGrant=true`.
 - **`opening-stock`:** Exports strictly from `MAIN`-location `opening_balance` + `OPN-ADJ:` ledger entries (excluding GRNs, MIRs, transfers, `IN_TRANSIT`, and `SITE`). Creating new opening stock without pricing visibility/`unitCost` is rejected; quantity-only updates reuse stored `originalUnitCost` (unit-cost changes are rejected) and post quantity deltas as `OPN-ADJ:` entries.
 - **`active-amcs`:** Creating new AMCs without pricing visibility/`contractValue` is rejected (`0` fallback prohibited); updates are restricted to `'draft'` contracts and preserve existing `contractValue`.
+- **HR Modules (`hr-*`, gated by `requireEnabledModule('hr')`):**
+  - `hr-employees`: Manages non-login & ERP-linked employee profiles (`biometricUserId` formatted as Text `@`, never reused), omits/masks sensitive statutory & bank fields without `hr.employee.sensitive.read`, preserves bank verification segregation, and audits cross-person sensitive exports (`hr.employee.sensitive_exported`).
+  - `hr-attendance-punches` (`maxImportRows = 20_000`, chunked `500`-row inserts) & export-only `hr-attendance-muster` (`supportsImport: false`): Strict `+05:30` IST timestamp parsing, duplicate check before locked-month checks, shared sorted `YYYY-MM` locks, and formula neutralization.
+  - `hr-leave-balances` (`maxImportRows = 5_000`, requires `hr.leave.import + hr.leave.manage`) & export-only `hr-leave-register` (omits medical/personal leave `reason` without `hr.leave.manage`).
+  - `hr-salary-structures` (requires `hr.payroll.import + hr.payroll.prepare + hr.employee.sensitive.read`, blocks self-edit, audits `hr.salary_structure.exported`) & export-only `hr-payroll-register` (includes `Non-Employed Days`, `UAN`, `EPS Wages`, `EDLI Wages` from snapshots and audits `hr.payroll.register_exported`).
 - **Retired legacy importers:** `/masters/imports/*` routes/UI are removed (`404`); `/crm/imports/customers/*` returns `410 LEGACY_IMPORT_RETIRED` (retaining `open_leads` and storage audit registry compatibility).

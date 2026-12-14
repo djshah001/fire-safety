@@ -18,6 +18,13 @@ describe('dataExchange client helpers', () => {
       'clients',
       'vendors',
       'employees',
+      'hr-employees',
+      'hr-attendance-punches',
+      'hr-attendance-muster',
+      'hr-leave-balances',
+      'hr-leave-register',
+      'hr-salary-structures',
+      'hr-payroll-register',
       'opening-stock',
       'active-amcs',
     ]);
@@ -30,6 +37,24 @@ describe('dataExchange client helpers', () => {
       exportPermission: 'identity.employee.export',
       importPermission: 'identity.employee.import',
     });
+    expect(DATA_EXCHANGE_MODULE_META['hr-employees']).toEqual({
+      label: 'HR Employees',
+      moduleGate: 'hr',
+      exportPermission: 'hr.employee.export',
+      importPermission: 'hr.employee.import',
+    });
+    expect(DATA_EXCHANGE_MODULE_META['hr-attendance-punches']).toEqual({
+      label: 'Biometric Attendance Punches',
+      moduleGate: 'hr',
+      exportPermission: 'hr.attendance.export',
+      importPermission: 'hr.attendance.import',
+    });
+    expect(DATA_EXCHANGE_MODULE_META['hr-attendance-muster']).toEqual({
+      label: 'Monthly Attendance Muster',
+      moduleGate: 'hr',
+      exportPermission: 'hr.attendance.export',
+      importPermission: 'hr.attendance.export',
+    });
     expect(DATA_EXCHANGE_MODULE_META['opening-stock']).toEqual({
       label: 'Opening Stock Balances',
       moduleGate: 'inventory',
@@ -41,6 +66,18 @@ describe('dataExchange client helpers', () => {
       moduleGate: 'amc',
       exportPermission: 'amc.contract.export',
       importPermission: 'amc.contract.import',
+    });
+    expect(DATA_EXCHANGE_MODULE_META['hr-salary-structures']).toEqual({
+      label: 'HR Salary Structures',
+      moduleGate: 'hr',
+      exportPermission: 'hr.payroll.export',
+      importPermission: 'hr.payroll.import',
+    });
+    expect(DATA_EXCHANGE_MODULE_META['hr-payroll-register']).toEqual({
+      label: 'HR Payroll Register',
+      moduleGate: 'hr',
+      exportPermission: 'hr.payroll.export',
+      importPermission: 'hr.payroll.export',
     });
   });
 

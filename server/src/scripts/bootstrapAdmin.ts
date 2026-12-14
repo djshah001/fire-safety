@@ -9,6 +9,7 @@ import {
   boqAdminApproverPermissionCodes,
   designEngineerPermissionCodes,
   designHeadPermissionCodes,
+  hrManagerPermissionCodes,
   purchaseExecutivePermissionCodes,
   purchaseManagerPermissionCodes,
   receiverPermissionCodes,
@@ -21,6 +22,7 @@ import {
 import { hashPassword } from "../core/security/password.js";
 import { closeDatabase, db } from "../infrastructure/database/db.js";
 import { seedDefaultCompanyHolidaysInTx } from "../modules/platform/defaultHolidays.js";
+import { seedDefaultHrMastersInTx } from "../modules/hr/defaultHrMasters.js";
 import {
   branches,
   companies,
@@ -122,6 +124,11 @@ const roleDefinitions = [
     "accountant",
     "Accountant",
     "Commercial invoicing, cash/non-cash receipts, 3-way vendor matching, project P&L, and Tally exports.",
+  ],
+  [
+    "hr_manager",
+    "HR Manager",
+    "Employee profiles, HR masters, private KYC vault, and HR Data Exchange (excludes bank verification).",
   ],
 ] as const;
 
@@ -250,6 +257,9 @@ async function bootstrap() {
     const accountantRole = createdRoles.find(
       (role) => role.code === "accountant",
     )!;
+    const hrManagerRole = createdRoles.find(
+      (role) => role.code === "hr_manager",
+    )!;
     await transaction.insert(rolePermissions).values([
       ...systemAdminPermissionCodes.map((permissionCode) => ({
         roleId: adminRole.id,
@@ -307,6 +317,10 @@ async function bootstrap() {
         roleId: accountantRole.id,
         permissionCode,
       })),
+      ...hrManagerPermissionCodes.map((permissionCode) => ({
+        roleId: hrManagerRole.id,
+        permissionCode,
+      })),
     ]);
     const [admin] = await transaction
       .insert(users)
@@ -343,6 +357,10 @@ async function bootstrap() {
       roleId: adminRole.id,
     });
     await seedDefaultCompanyHolidaysInTx(transaction, {
+      companyId: company!.id,
+      actorUserId: admin!.id,
+    });
+    await seedDefaultHrMastersInTx(transaction, {
       companyId: company!.id,
       actorUserId: admin!.id,
     });

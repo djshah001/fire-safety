@@ -7,6 +7,7 @@ import { renderDemoQuotationPdf } from '../../../modules/engineering/quotation.p
 import { renderAmcServiceReportPdf } from '../amcReport.pdf.js';
 import { renderDeliveryChallanPdf } from '../deliveryChallan.pdf.js';
 import { renderCreditNotePdf, renderInvoicePdf } from '../invoice.pdf.js';
+import { renderPayslipPdf } from '../payslip.pdf.js';
 import { renderPurchaseOrderPdf } from '../purchaseOrder.pdf.js';
 import { renderSupplierReturnPdf } from '../supplierReturn.pdf.js';
 
@@ -42,6 +43,10 @@ const supplierReturnPdfRenderers: Record<TemplateMap['supplierReturnPdf'], typeo
   'rtv-challan-v1': renderSupplierReturnPdf,
 };
 
+const payslipPdfRenderers: Record<TemplateMap['payslipPdf'], typeof renderPayslipPdf> = {
+  'hr-payslip-v1': renderPayslipPdf,
+};
+
 function resolveTemplate<TKey extends string, TRenderer>(
   table: Record<TKey, TRenderer>,
   key: TKey,
@@ -64,5 +69,6 @@ export function getPdfTemplates(profile: CompanyProfile = activeCompanyProfile) 
     creditNotePdf: resolveTemplate(creditNotePdfRenderers, profile.templates.creditNotePdf, 'creditNotePdf'),
     amcReportPdf: resolveTemplate(amcReportPdfRenderers, profile.templates.amcReportPdf, 'amcReportPdf'),
     supplierReturnPdf: resolveTemplate(supplierReturnPdfRenderers, profile.templates.supplierReturnPdf, 'supplierReturnPdf'),
+    payslipPdf: resolveTemplate(payslipPdfRenderers, profile.templates.payslipPdf, 'payslipPdf'),
   };
 }

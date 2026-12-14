@@ -43,6 +43,7 @@ const KNOWN_APP_MOUNT_PREFIXES = [
   '/api/v1/auth',
   '/api/v1/crm',
   '/api/v1/amc',
+  '/api/v1/hr',
   '/api/v1',
 ];
 

@@ -4,27 +4,28 @@
 
 Policy: deny by default. Every API endpoint and job enforces action permission, record scope, workflow state, field redaction, and non-admin self-approval checks.
 
-- **Total defined permissions:** 122
-- **System role templates:** 14
+- **Total defined permissions:** 161
+- **System role templates:** 15
 
 ## 1. System role templates
 
 | Role Code | Role Name | Granted Count | Default Scope & Notes |
 | --- | --- | ---: | --- |
-| `system_admin` | System Administrator | 122 | COMPANY (audited admin override; >= threshold / identity actions require dual-approval countersign) |
-| `management` | Management / Director | 34 | COMPANY / PORTFOLIO + dual-approval countersignature & override reports |
-| `sales_executive` | Sales Executive | 14 | ASSIGNED leads, opportunities, customer decisions & quotation issue |
-| `sales_manager` | Sales Manager | 22 | PORTFOLIO / ASSIGNED / QUEUE (quote approval, payment plans, project start) |
-| `design_engineer` | Design Engineer | 3 | ASSIGNED design jobs & projects |
-| `design_head` | Design Head | 11 | ASSIGNED design jobs, substitution & quality reviews |
-| `purchase_executive` | Purchase Executive | 24 | ASSIGNED projects & purchasing queue (masters, RFQs, offers, PO drafts) |
-| `purchase_manager` | Purchase Manager | 33 | COMPANY / QUEUE (rates, BOQ purchase review, selection, PO approve/issue/amend) |
+| `system_admin` | System Administrator | 161 | COMPANY (audited admin override; >= threshold / identity actions require dual-approval countersign) |
+| `management` | Management / Director | 61 | COMPANY / PORTFOLIO + dual-approval countersignature & override reports |
+| `sales_executive` | Sales Executive | 20 | ASSIGNED leads, opportunities, customer decisions & quotation issue |
+| `sales_manager` | Sales Manager | 33 | PORTFOLIO / ASSIGNED / QUEUE (quote approval, payment plans, project start) |
+| `design_engineer` | Design Engineer | 9 | ASSIGNED design jobs & projects |
+| `design_head` | Design Head | 21 | ASSIGNED design jobs, substitution & quality reviews |
+| `purchase_executive` | Purchase Executive | 30 | ASSIGNED projects & purchasing queue (masters, RFQs, offers, PO drafts) |
+| `purchase_manager` | Purchase Manager | 43 | COMPANY / QUEUE (rates, BOQ purchase review, selection, PO approve/issue/amend) |
 | `boq_admin_approver` | BOQ Admin Approver | 2 | ASSIGNED BOQ final review (legacy/optional) |
 | `receiver` | Receiver | 19 | WAREHOUSE + linked delivery scope |
-| `storekeeper` | Storekeeper | 22 | WAREHOUSE (stock, opening stock, reservations, dispatches, SRR) |
-| `site_engineer` | Site Engineer | 20 | ASSIGNED projects, POD verify, AMC field visits/tickets |
-| `project_manager` | Project Manager | 46 | ASSIGNED projects, execution, quality, handover & AMC |
-| `accountant` | Accountant | 24 | COMPANY / PORTFOLIO finance scope (invoices, receipts, vendor bills, Tally export) |
+| `storekeeper` | Storekeeper | 28 | WAREHOUSE (stock, opening stock, reservations, dispatches, SRR) |
+| `site_engineer` | Site Engineer | 26 | ASSIGNED projects, POD verify, AMC field visits/tickets |
+| `project_manager` | Project Manager | 56 | ASSIGNED projects, execution, quality, handover & AMC |
+| `accountant` | Accountant | 41 | COMPANY / PORTFOLIO finance scope (invoices, receipts, vendor bills, Tally export) |
+| `hr_manager` | HR Manager | 32 | COMPANY HR profiles, masters, KYC documents & HR data exchange (excludes bank verification) |
 
 ## 2. Complete permission catalog
 
@@ -152,3 +153,42 @@ Policy: deny by default. Every API endpoint and job enforces action permission, 
 | `amc.spares.consume` | Consume warehouse spare parts on AMC PM visits or breakdown tickets. | `system_admin`, `management`, `site_engineer`, `project_manager` |
 | `amc.contract.export` | Export AMC contracts in assigned scope to Excel. | `system_admin`, `management`, `project_manager`, `accountant` |
 | `amc.contract.import` | Import or update draft AMC contracts via Excel. | `system_admin`, `management`, `project_manager` |
+| `hr.employee.read` | View HR employee directory and basic non-sensitive profile fields. | `system_admin`, `management`, `hr_manager` |
+| `hr.employee.manage` | Create and update basic HR employee profiles, employment status, and ERP user links. | `system_admin`, `hr_manager` |
+| `hr.employee.sensitive.read` | View and (with hr.employee.manage) edit employee statutory, personal, and salary bank details. | `system_admin`, `management`, `hr_manager` |
+| `hr.employee.bank.verify` | Independently verify pending employee salary bank accounts. | `system_admin`, `management`, `accountant` |
+| `hr.document.read` | List, preview, and download private employee KYC documents. | `system_admin`, `management`, `hr_manager` |
+| `hr.document.manage` | Upload and archive private employee KYC documents. | `system_admin`, `hr_manager` |
+| `hr.master.manage` | Create, update, and deactivate HR departments, designations, and shifts. | `system_admin`, `hr_manager` |
+| `hr.employee.export` | Export HR employee records to Excel. | `system_admin`, `management`, `hr_manager` |
+| `hr.employee.import` | Import and update HR employee profiles via Excel. | `system_admin`, `hr_manager` |
+| `hr.attendance.self.read` | View own attendance punches, daily status, monthly muster summary, and regularization requests. | `system_admin`, `management`, `sales_executive`, `sales_manager`, `design_engineer`, `design_head`, `purchase_executive`, `purchase_manager`, `storekeeper`, `site_engineer`, `project_manager`, `accountant`, `hr_manager` |
+| `hr.attendance.self.punch` | Submit own mobile or web field attendance check-in/check-out punch. | `system_admin`, `management`, `sales_executive`, `sales_manager`, `design_engineer`, `design_head`, `purchase_executive`, `purchase_manager`, `storekeeper`, `site_engineer`, `project_manager`, `accountant`, `hr_manager` |
+| `hr.attendance.self.regularize` | Submit own attendance regularization and on-duty requests. | `system_admin`, `management`, `sales_executive`, `sales_manager`, `design_engineer`, `design_head`, `purchase_executive`, `purchase_manager`, `storekeeper`, `site_engineer`, `project_manager`, `accountant`, `hr_manager` |
+| `hr.attendance.team.read` | View direct reports' attendance, punches, field photos, and team muster. | `system_admin`, `management`, `sales_manager`, `design_head`, `purchase_manager`, `project_manager`, `hr_manager` |
+| `hr.attendance.approve` | Approve or reject attendance regularization requests for direct reports (or company-wide with hr.attendance.manage). | `system_admin`, `management`, `sales_manager`, `design_head`, `purchase_manager`, `project_manager`, `hr_manager` |
+| `hr.attendance.read` | View company-wide employee attendance records, punches, field photos, and muster. | `system_admin`, `management`, `accountant`, `hr_manager` |
+| `hr.attendance.manage` | Record manual HR punches, apply muster overrides, run recalculations, and manage company-wide regularizations. | `system_admin`, `hr_manager` |
+| `hr.attendance.lock` | Lock completed monthly attendance periods. | `system_admin`, `management`, `hr_manager` |
+| `hr.attendance.unlock` | Unlock a locked monthly attendance period with mandatory reason. | `system_admin`, `management` |
+| `hr.attendance.export` | Export raw biometric punches and monthly attendance muster workbooks to Excel. | `system_admin`, `management`, `accountant`, `hr_manager` |
+| `hr.attendance.import` | Import biometric attendance punch batches via Excel. | `system_admin`, `hr_manager` |
+| `hr.leave.self.read` | View own leave balances, ledger history, leave requests, and active leave policies. | `system_admin`, `management`, `sales_executive`, `sales_manager`, `design_engineer`, `design_head`, `purchase_executive`, `purchase_manager`, `storekeeper`, `site_engineer`, `project_manager`, `accountant`, `hr_manager` |
+| `hr.leave.self.apply` | Preview, submit, and cancel own leave requests and manage supporting attachments. | `system_admin`, `management`, `sales_executive`, `sales_manager`, `design_engineer`, `design_head`, `purchase_executive`, `purchase_manager`, `storekeeper`, `site_engineer`, `project_manager`, `accountant`, `hr_manager` |
+| `hr.leave.team.read` | View direct reports' leave requests, balances, and team leave calendar. | `system_admin`, `management`, `sales_manager`, `design_head`, `purchase_manager`, `project_manager`, `hr_manager` |
+| `hr.leave.approve` | Approve, reject, or revoke leave requests for direct reports (or company-wide with hr.leave.manage). | `system_admin`, `management`, `sales_manager`, `design_head`, `purchase_manager`, `project_manager`, `hr_manager` |
+| `hr.leave.read` | View company-wide employee leave balances, requests, and calendar. | `system_admin`, `management`, `accountant`, `hr_manager` |
+| `hr.leave.manage` | Manage leave policies, year initialization, carry-forward, balance adjustments, medical attachments, and company-wide leaves. | `system_admin`, `hr_manager` |
+| `hr.leave.export` | Export leave balances and leave register workbooks to Excel. | `system_admin`, `management`, `accountant`, `hr_manager` |
+| `hr.leave.import` | Import opening and carry-forward leave balances via Excel (requires hr.leave.manage). | `system_admin`, `hr_manager` |
+| `hr.payslip.self.read` | View and download own payslips for paid payroll runs and view own advances. | `system_admin`, `management`, `sales_executive`, `sales_manager`, `design_engineer`, `design_head`, `purchase_executive`, `purchase_manager`, `storekeeper`, `site_engineer`, `project_manager`, `accountant`, `hr_manager` |
+| `hr.payroll.read` | View salary structures, employee advances, and payroll runs with masked bank accounts. | `system_admin`, `management`, `accountant`, `hr_manager` |
+| `hr.payroll.prepare` | Configure statutory/PT rules, manage salary structures, prepare/recalculate draft payroll runs, and submit runs. | `system_admin`, `hr_manager` |
+| `hr.payroll.approve` | Approve or reject submitted payroll runs. | `system_admin`, `management` |
+| `hr.payroll.mark_paid` | Mark approved payroll runs as paid with payment date and reference. | `system_admin`, `management`, `accountant` |
+| `hr.payroll.payout.export` | Export bank NEFT/RTGS payout files containing verified employee bank accounts. | `system_admin`, `management`, `accountant` |
+| `hr.payroll.tally.export` | Generate balanced Tally salary vouchers logged in accounting export runs. | `system_admin`, `accountant` |
+| `hr.payroll.export` | Export salary structures and payroll registers to Excel. | `system_admin`, `management`, `accountant`, `hr_manager` |
+| `hr.payroll.import` | Import salary structures via Excel (requires hr.payroll.prepare and hr.employee.sensitive.read). | `system_admin`, `hr_manager` |
+| `hr.advance.manage` | Request employee advances and record manual repayments or waiver proposals. | `system_admin`, `hr_manager` |
+| `hr.advance.approve` | Approve, disburse, reject, or waive employee advances. | `system_admin`, `management`, `accountant` |

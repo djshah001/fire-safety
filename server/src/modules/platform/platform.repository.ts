@@ -1,5 +1,5 @@
 import { and, desc, eq, gte, ilike, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
-import type { AnyPgColumn } from 'drizzle-orm/pg-core';
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { ModuleKey } from '../../config/profiles/index.js';
 import { isModuleEnabled } from '../../core/http/moduleGate.js';
 import { db, type DatabaseExecutor } from '../../infrastructure/database/db.js';
@@ -9,6 +9,14 @@ import {
   amcServiceTickets,
   amcVisits,
 } from '../../infrastructure/database/schema/amc.js';
+import {
+  hrAttendanceRegularizations,
+  hrEmployeeAdvances,
+  hrEmployees,
+  hrLeaveRequests,
+  hrLeaveTypes,
+  hrPayrollRuns,
+} from '../../infrastructure/database/schema/hr.js';
 import {
   customers,
   leads,
@@ -124,8 +132,12 @@ export type PendingApprovalItem = {
     | 'project_expense'
     | 'customer_invoice'
     | 'vendor_bill'
-    | 'amc_visit';
-  module: 'engineering' | 'procurement' | 'execution' | 'finance' | 'amc';
+    | 'amc_visit'
+    | 'hr_attendance_regularization'
+    | 'hr_leave_request'
+    | 'hr_payroll_run'
+    | 'hr_employee_advance';
+  module: 'engineering' | 'procurement' | 'execution' | 'finance' | 'amc' | 'hr';
   documentNumber: string;
   title: string;
   subtitle: string;
@@ -718,21 +730,22 @@ export class PlatformRepository {
 
   async listPendingApprovals(
     ctx: ScopeContext,
-    moduleFilter: 'all' | 'engineering' | 'procurement' | 'execution' | 'finance' | 'amc' = 'all',
+    moduleFilter: 'all' | 'engineering' | 'procurement' | 'execution' | 'finance' | 'amc' | 'hr' = 'all',
     limit = 100,
     now = new Date(),
   ): Promise<{
     items: PendingApprovalItem[];
-    countsByModule: Record<'engineering' | 'procurement' | 'execution' | 'finance' | 'amc', number>;
+    countsByModule: Record<'engineering' | 'procurement' | 'execution' | 'finance' | 'amc' | 'hr', number>;
     total: number;
   }> {
     const items: PendingApprovalItem[] = [];
-    const countsByModule: Record<'engineering' | 'procurement' | 'execution' | 'finance' | 'amc', number> = {
+    const countsByModule: Record<'engineering' | 'procurement' | 'execution' | 'finance' | 'amc' | 'hr', number> = {
       engineering: 0,
       procurement: 0,
       execution: 0,
       finance: 0,
       amc: 0,
+      hr: 0,
     };
 
     const holidayDates = await this.listActiveHolidayDates(ctx.companyId);
@@ -1599,6 +1612,308 @@ export class PlatformRepository {
       }
     }
 
+    // 6. HR: Attendance Regularizations (pending)
+    if (includeMod('hr') && this.hasAny(ctx, 'hr.attendance.approve', 'hr.attendance.manage')) {
+      const hasCompanyHrApprove = ctx.isAdmin || this.has(ctx, 'hr.attendance.manage');
+      let callerEmpId: string | null = null;
+      if (!hasCompanyHrApprove) {
+        const [callerEmpRow] = await db
+          .select({ id: hrEmployees.id })
+          .from(hrEmployees)
+          .where(and(eq(hrEmployees.companyId, ctx.companyId), eq(hrEmployees.userId, ctx.userId)))
+          .limit(1);
+        callerEmpId = callerEmpRow?.id ?? null;
+      }
+
+      if (hasCompanyHrApprove || callerEmpId) {
+        const reqUsers = alias(users, 'hr_reg_req_user');
+        const selfRegFilter = ctx.isAdmin
+          ? sql`true`
+          : sql`coalesce(${hrAttendanceRegularizations.requestedByUserId}::text, '') <> ${ctx.userId} and coalesce(${hrEmployees.userId}::text, '') <> ${ctx.userId}`;
+        const regWhere = and(
+          eq(hrAttendanceRegularizations.companyId, ctx.companyId),
+          eq(hrAttendanceRegularizations.status, 'pending'),
+          hasCompanyHrApprove
+            ? sql`true`
+            : eq(hrEmployees.reportingManagerEmployeeId, callerEmpId!),
+          selfRegFilter,
+        );
+
+        const [rows, [cnt]] = await Promise.all([
+          db
+            .select({
+              id: hrAttendanceRegularizations.id,
+              requestNumber: hrAttendanceRegularizations.requestNumber,
+              attendanceDate: hrAttendanceRegularizations.attendanceDate,
+              requestType: hrAttendanceRegularizations.requestType,
+              requestedByUserId: hrAttendanceRegularizations.requestedByUserId,
+              createdAt: hrAttendanceRegularizations.createdAt,
+              employeeCode: hrEmployees.employeeCode,
+              employeeName: hrEmployees.fullName,
+              employeeUserId: hrEmployees.userId,
+              requesterName: reqUsers.name,
+            })
+            .from(hrAttendanceRegularizations)
+            .innerJoin(hrEmployees, eq(hrEmployees.id, hrAttendanceRegularizations.employeeId))
+            .leftJoin(reqUsers, eq(reqUsers.id, hrAttendanceRegularizations.requestedByUserId))
+            .where(regWhere)
+            .orderBy(hrAttendanceRegularizations.createdAt)
+            .limit(limit),
+          db
+            .select({ value: sql<number>`count(*)::int` })
+            .from(hrAttendanceRegularizations)
+            .innerJoin(hrEmployees, eq(hrEmployees.id, hrAttendanceRegularizations.employeeId))
+            .where(regWhere),
+        ]);
+
+        countsByModule.hr += Number(cnt?.value ?? 0);
+        for (const r of rows) {
+          const isSelf =
+            r.requestedByUserId === ctx.userId ||
+            (r.employeeUserId !== null && r.employeeUserId === ctx.userId);
+          items.push({
+            id: r.id,
+            entityType: 'hr_attendance_regularization',
+            module: 'hr',
+            documentNumber: r.requestNumber,
+            title: `${r.employeeCode} · ${r.employeeName}`,
+            subtitle: `${r.requestType.replace(/_/g, ' ')} · Date ${r.attendanceDate}`,
+            projectOrLeadRef: r.attendanceDate,
+            status: 'pending',
+            submittedByUserId: r.requestedByUserId,
+            submittedByName: r.requesterName ?? null,
+            submittedAt: r.createdAt.toISOString(),
+            ageBusinessDays: countBusinessDaysBetween(r.createdAt, now, businessDayOpts),
+            escalationState: 'normal',
+            requiresAdminOverride: isSelf && ctx.isAdmin,
+            amount: null,
+            currency: null,
+            href: '/hr/attendance/regularizations?status=pending',
+          });
+        }
+      }
+    }
+
+    // 7. HR: Leave Requests (pending, privacy-safe summary without reason)
+    if (includeMod('hr') && this.hasAny(ctx, 'hr.leave.approve', 'hr.leave.manage')) {
+      const hasCompanyLeaveApprove = ctx.isAdmin || this.has(ctx, 'hr.leave.manage');
+      let callerEmpId: string | null = null;
+      if (!hasCompanyLeaveApprove) {
+        const [callerEmpRow] = await db
+          .select({ id: hrEmployees.id })
+          .from(hrEmployees)
+          .where(and(eq(hrEmployees.companyId, ctx.companyId), eq(hrEmployees.userId, ctx.userId)))
+          .limit(1);
+        callerEmpId = callerEmpRow?.id ?? null;
+      }
+
+      if (hasCompanyLeaveApprove || callerEmpId) {
+        const reqUsers = alias(users, 'hr_leave_req_user');
+        const selfLeaveFilter = ctx.isAdmin
+          ? sql`true`
+          : sql`coalesce(${hrLeaveRequests.requestedByUserId}::text, '') <> ${ctx.userId} and coalesce(${hrEmployees.userId}::text, '') <> ${ctx.userId}`;
+        const leaveWhere = and(
+          eq(hrLeaveRequests.companyId, ctx.companyId),
+          eq(hrLeaveRequests.status, 'pending'),
+          hasCompanyLeaveApprove
+            ? sql`true`
+            : eq(hrEmployees.reportingManagerEmployeeId, callerEmpId!),
+          selfLeaveFilter,
+        );
+
+        const [rows, [cnt]] = await Promise.all([
+          db
+            .select({
+              id: hrLeaveRequests.id,
+              requestNumber: hrLeaveRequests.requestNumber,
+              startDate: hrLeaveRequests.startDate,
+              endDate: hrLeaveRequests.endDate,
+              totalDays: hrLeaveRequests.totalDays,
+              requestedByUserId: hrLeaveRequests.requestedByUserId,
+              createdAt: hrLeaveRequests.createdAt,
+              employeeCode: hrEmployees.employeeCode,
+              employeeName: hrEmployees.fullName,
+              employeeUserId: hrEmployees.userId,
+              leaveTypeName: hrLeaveTypes.name,
+              requesterName: reqUsers.name,
+            })
+            .from(hrLeaveRequests)
+            .innerJoin(hrEmployees, eq(hrEmployees.id, hrLeaveRequests.employeeId))
+            .innerJoin(hrLeaveTypes, eq(hrLeaveTypes.id, hrLeaveRequests.leaveTypeId))
+            .leftJoin(reqUsers, eq(reqUsers.id, hrLeaveRequests.requestedByUserId))
+            .where(leaveWhere)
+            .orderBy(hrLeaveRequests.createdAt)
+            .limit(limit),
+          db
+            .select({ value: sql<number>`count(*)::int` })
+            .from(hrLeaveRequests)
+            .innerJoin(hrEmployees, eq(hrEmployees.id, hrLeaveRequests.employeeId))
+            .where(leaveWhere),
+        ]);
+
+        countsByModule.hr += Number(cnt?.value ?? 0);
+        for (const r of rows) {
+          const isSelf =
+            r.requestedByUserId === ctx.userId ||
+            (r.employeeUserId !== null && r.employeeUserId === ctx.userId);
+          items.push({
+            id: r.id,
+            entityType: 'hr_leave_request',
+            module: 'hr',
+            documentNumber: r.requestNumber,
+            title: `${r.employeeCode} · ${r.employeeName}`,
+            subtitle: `${r.leaveTypeName} · ${r.startDate} to ${r.endDate} (${r.totalDays}d)`,
+            projectOrLeadRef: r.startDate === r.endDate ? r.startDate : `${r.startDate}..${r.endDate}`,
+            status: 'pending',
+            submittedByUserId: r.requestedByUserId,
+            submittedByName: r.requesterName ?? null,
+            submittedAt: r.createdAt.toISOString(),
+            ageBusinessDays: countBusinessDaysBetween(r.createdAt, now, businessDayOpts),
+            escalationState: 'normal',
+            requiresAdminOverride: isSelf && ctx.isAdmin,
+            amount: null,
+            currency: null,
+            href: '/hr/leaves?status=pending',
+          });
+        }
+      }
+    }
+
+    // 8. HR: Submitted Payroll Runs (summary only, no individual salaries/bank details)
+    if (includeMod('hr') && this.has(ctx, 'hr.payroll.approve')) {
+      const prepUsers = alias(users, 'hr_pay_prep_user');
+      const subUsers = alias(users, 'hr_pay_sub_user');
+      const selfPayrollFilter = ctx.isAdmin
+        ? sql`true`
+        : sql`coalesce(${hrPayrollRuns.preparedByUserId}::text, '') <> ${ctx.userId} and coalesce(${hrPayrollRuns.submittedByUserId}::text, '') <> ${ctx.userId}`;
+      const payWhere = and(
+        eq(hrPayrollRuns.companyId, ctx.companyId),
+        eq(hrPayrollRuns.status, 'submitted'),
+        selfPayrollFilter,
+      );
+
+      const [rows, [cnt]] = await Promise.all([
+        db
+          .select({
+            id: hrPayrollRuns.id,
+            runNumber: hrPayrollRuns.runNumber,
+            year: hrPayrollRuns.year,
+            month: hrPayrollRuns.month,
+            runType: hrPayrollRuns.runType,
+            employeeCount: hrPayrollRuns.employeeCount,
+            preparedByUserId: hrPayrollRuns.preparedByUserId,
+            submittedByUserId: hrPayrollRuns.submittedByUserId,
+            submittedAt: hrPayrollRuns.submittedAt,
+            createdAt: hrPayrollRuns.createdAt,
+            submitterName: subUsers.name,
+            preparerName: prepUsers.name,
+          })
+          .from(hrPayrollRuns)
+          .leftJoin(prepUsers, eq(prepUsers.id, hrPayrollRuns.preparedByUserId))
+          .leftJoin(subUsers, eq(subUsers.id, hrPayrollRuns.submittedByUserId))
+          .where(payWhere)
+          .orderBy(hrPayrollRuns.submittedAt, hrPayrollRuns.createdAt)
+          .limit(limit),
+        db
+          .select({ value: sql<number>`count(*)::int` })
+          .from(hrPayrollRuns)
+          .where(payWhere),
+      ]);
+
+      countsByModule.hr += Number(cnt?.value ?? 0);
+      for (const r of rows) {
+        const subAt = r.submittedAt ?? r.createdAt;
+        const ym = `${r.year}-${String(r.month).padStart(2, '0')}`;
+        const isSelf =
+          r.preparedByUserId === ctx.userId ||
+          (r.submittedByUserId !== null && r.submittedByUserId === ctx.userId);
+        items.push({
+          id: r.id,
+          entityType: 'hr_payroll_run',
+          module: 'hr',
+          documentNumber: r.runNumber,
+          title: `Payroll ${ym} (Regular)`,
+          subtitle: `${r.employeeCount} employee(s) · awaiting approval`,
+          projectOrLeadRef: ym,
+          status: 'submitted',
+          submittedByUserId: r.submittedByUserId ?? r.preparedByUserId,
+          submittedByName: r.submitterName ?? r.preparerName ?? null,
+          submittedAt: subAt.toISOString(),
+          ageBusinessDays: countBusinessDaysBetween(subAt, now, businessDayOpts),
+          escalationState: 'normal',
+          requiresAdminOverride: isSelf && ctx.isAdmin,
+          amount: null,
+          currency: null,
+          href: `/hr/payroll/${r.id}`,
+        });
+      }
+    }
+
+    // 9. HR: Pending Employee Advances (privacy-safe summary without salary/bank details)
+    if (includeMod('hr') && this.has(ctx, 'hr.advance.approve')) {
+      const reqUsers = alias(users, 'hr_adv_req_user');
+      const selfAdvFilter = ctx.isAdmin
+        ? sql`true`
+        : sql`coalesce(${hrEmployeeAdvances.requestedByUserId}::text, '') <> ${ctx.userId} and coalesce(${hrEmployees.userId}::text, '') <> ${ctx.userId}`;
+      const advWhere = and(
+        eq(hrEmployeeAdvances.companyId, ctx.companyId),
+        eq(hrEmployeeAdvances.status, 'pending'),
+        selfAdvFilter,
+      );
+
+      const [rows, [cnt]] = await Promise.all([
+        db
+          .select({
+            id: hrEmployeeAdvances.id,
+            advanceNumber: hrEmployeeAdvances.advanceNumber,
+            recoveryStartMonth: hrEmployeeAdvances.recoveryStartMonth,
+            requestedByUserId: hrEmployeeAdvances.requestedByUserId,
+            createdAt: hrEmployeeAdvances.createdAt,
+            employeeCode: hrEmployees.employeeCode,
+            employeeName: hrEmployees.fullName,
+            employeeUserId: hrEmployees.userId,
+            requesterName: reqUsers.name,
+          })
+          .from(hrEmployeeAdvances)
+          .innerJoin(hrEmployees, eq(hrEmployees.id, hrEmployeeAdvances.employeeId))
+          .leftJoin(reqUsers, eq(reqUsers.id, hrEmployeeAdvances.requestedByUserId))
+          .where(advWhere)
+          .orderBy(hrEmployeeAdvances.createdAt)
+          .limit(limit),
+        db
+          .select({ value: sql<number>`count(*)::int` })
+          .from(hrEmployeeAdvances)
+          .innerJoin(hrEmployees, eq(hrEmployees.id, hrEmployeeAdvances.employeeId))
+          .where(advWhere),
+      ]);
+
+      countsByModule.hr += Number(cnt?.value ?? 0);
+      for (const r of rows) {
+        const isSelf =
+          r.requestedByUserId === ctx.userId ||
+          (r.employeeUserId !== null && r.employeeUserId === ctx.userId);
+        items.push({
+          id: r.id,
+          entityType: 'hr_employee_advance',
+          module: 'hr',
+          documentNumber: r.advanceNumber,
+          title: `${r.employeeCode} · ${r.employeeName}`,
+          subtitle: `Salary advance · Recovery from ${r.recoveryStartMonth}`,
+          projectOrLeadRef: r.recoveryStartMonth,
+          status: 'pending',
+          submittedByUserId: r.requestedByUserId,
+          submittedByName: r.requesterName ?? null,
+          submittedAt: r.createdAt.toISOString(),
+          ageBusinessDays: countBusinessDaysBetween(r.createdAt, now, businessDayOpts),
+          escalationState: 'normal',
+          requiresAdminOverride: isSelf && ctx.isAdmin,
+          amount: null,
+          currency: null,
+          href: '/hr/advances?status=pending',
+        });
+      }
+    }
+
     items.sort((a, b) => new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime());
     const slicedItems = items.slice(0, limit);
 
@@ -1647,7 +1962,8 @@ export class PlatformRepository {
       countsByModule.procurement +
       countsByModule.execution +
       countsByModule.finance +
-      countsByModule.amc;
+      countsByModule.amc +
+      countsByModule.hr;
 
     return {
       items: slicedItems,

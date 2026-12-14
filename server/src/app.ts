@@ -30,6 +30,7 @@ import { createExecutionRouter } from './modules/execution/execution.routes.js';
 import { createQualityRouter } from './modules/quality/quality.routes.js';
 import { createFinanceRouter } from './modules/finance/finance.routes.js';
 import { createAmcRouter } from './modules/amc/amc.routes.js';
+import { createHrRouter } from './modules/hr/hr.routes.js';
 import { createDataExchangeRouter } from './modules/data-exchange/dataExchange.routes.js';
 import { createPlatformRouter } from './modules/platform/platform.routes.js';
 
@@ -122,6 +123,7 @@ export function createApp(dependencies: AppDependencies = {}) {
   app.use('/api/v1/quality', requireEnabledModule('quality'), createQualityRouter());
   app.use('/api/v1/finance', requireEnabledModule('finance'), createFinanceRouter());
   app.use('/api/v1/amc', requireEnabledModule('amc'), createAmcRouter());
+  app.use('/api/v1/hr', requireEnabledModule('hr'), createHrRouter());
   app.use('/api/v1/data-exchange', createDataExchangeRouter());
   app.use('/api/v1', createPlatformRouter());
 

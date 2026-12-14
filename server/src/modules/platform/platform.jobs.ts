@@ -1,8 +1,16 @@
 import { and, eq, gt, gte, inArray, isNull, lte, or } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { isModuleEnabled } from '../../core/http/moduleGate.js';
 import { logger } from '../../core/logger/logger.js';
 import { db } from '../../infrastructure/database/db.js';
 import { amcContracts, amcVisits } from '../../infrastructure/database/schema/amc.js';
+import {
+  hrAttendanceRegularizations,
+  hrEmployeeAdvances,
+  hrEmployees,
+  hrLeaveRequests,
+  hrPayrollRuns,
+} from '../../infrastructure/database/schema/hr.js';
 import {
   roles,
   rolePermissions,
@@ -42,9 +50,9 @@ import {
   computeEscalationCycleKey,
   countBusinessDaysBetween,
   getBusinessDayString,
-  isUserOnLeaveOnDate,
   isWorkingDay,
 } from './platform.businessDays.js';
+import { getEffectiveLeaveUserIdSetOnDate } from '../hr/effectiveLeave.js';
 import { platformRepository } from './platform.repository.js';
 
 // Moved to fileCleanup.ts (registry-guarded, quarantine-first). Re-exported so worker.ts keeps its import.
@@ -80,7 +88,11 @@ type EscalationEntityType =
   | 'project_expense'
   | 'customer_invoice'
   | 'vendor_bill'
-  | 'amc_visit';
+  | 'amc_visit'
+  | 'hr_attendance_regularization'
+  | 'hr_leave_request'
+  | 'hr_payroll_run'
+  | 'hr_employee_advance';
 
 type EscalationCandidate = {
   companyId: string;
@@ -94,6 +106,7 @@ type EscalationCandidate = {
   excludedUserIds: Set<string>;
   projectId: string | null;
   amcContractAccessUserIds?: Set<string>;
+  hrReportingManagerUserId?: string | null;
 };
 
 type DigestEntry = {
@@ -144,6 +157,14 @@ export function formatPiiFreeApprovalSummary(
       return `Vendor bill ${docRef} awaiting approval — ${days}`;
     case 'amc_visit':
       return `AMC visit ${docRef} awaiting verification — ${days}`;
+    case 'hr_attendance_regularization':
+      return `Attendance regularization ${docRef} awaiting approval — ${days}`;
+    case 'hr_leave_request':
+      return `Leave request ${docRef} awaiting approval — ${days}`;
+    case 'hr_payroll_run':
+      return `Payroll run ${docRef} awaiting approval — ${days}`;
+    case 'hr_employee_advance':
+      return `Employee advance ${docRef} awaiting approval — ${days}`;
   }
 }
 
@@ -279,18 +300,20 @@ export async function collectSupervisorUserIds(companyId: string, now: Date): Pr
 
   const companyRoleEligible = new Set<string>();
   const mgmtOrAdminEligible = new Set<string>();
+  const onLeaveUserIds = await getEffectiveLeaveUserIdSetOnDate(
+    db,
+    companyId,
+    assignmentRows.map((row) => ({
+      id: row.userId,
+      isOnLeave: row.isOnLeave,
+      leaveStartDate: row.leaveStartDate,
+      leaveEndDate: row.leaveEndDate,
+    })),
+    dayStr,
+  );
 
   for (const row of assignmentRows) {
-    if (
-      isUserOnLeaveOnDate(
-        {
-          isOnLeave: row.isOnLeave,
-          leaveStartDate: row.leaveStartDate,
-          leaveEndDate: row.leaveEndDate,
-        },
-        dayStr,
-      )
-    ) {
+    if (onLeaveUserIds.has(row.userId)) {
       continue;
     }
     companyRoleEligible.add(row.userId);
@@ -377,6 +400,18 @@ async function loadCompanyUserContext(companyId: string, now: Date) {
       .where(eq(projectMembers.companyId, companyId)),
   ]);
 
+  const activeUsersOnLeaveIds = await getEffectiveLeaveUserIdSetOnDate(
+    db,
+    companyId,
+    userRows.map((row) => ({
+      id: row.id,
+      isOnLeave: row.isOnLeave,
+      leaveStartDate: row.leaveStartDate,
+      leaveEndDate: row.leaveEndDate,
+    })),
+    dayStr,
+  );
+
   const activeUsers = new Map<string, ActiveUserInfo>();
   for (const row of userRows) {
     activeUsers.set(row.id, {
@@ -386,14 +421,7 @@ async function loadCompanyUserContext(companyId: string, now: Date) {
       leaveStartDate: row.leaveStartDate,
       leaveEndDate: row.leaveEndDate,
       coveringEmployeeId: row.coveringEmployeeId,
-      onLeaveToday: isUserOnLeaveOnDate(
-        {
-          isOnLeave: row.isOnLeave,
-          leaveStartDate: row.leaveStartDate,
-          leaveEndDate: row.leaveEndDate,
-        },
-        dayStr,
-      ),
+      onLeaveToday: activeUsersOnLeaveIds.has(row.id),
     });
   }
 
@@ -658,6 +686,82 @@ function resolveReminderRecipients(params: {
       }
       break;
     }
+    case 'hr_attendance_regularization': {
+      if (candidate.hrReportingManagerUserId) {
+        const mgr = activeUsers.get(candidate.hrReportingManagerUserId);
+        const targetUid =
+          mgr && !mgr.onLeaveToday
+            ? mgr.id
+            : mgr?.onLeaveToday && mgr.coveringEmployeeId
+              ? mgr.coveringEmployeeId
+              : null;
+        if (
+          targetUid &&
+          isEligibleRecipient(targetUid) &&
+          userHasAnyPermissionOrAdmin(userAllPerms, targetUid, [
+            'hr.attendance.approve',
+            'hr.attendance.manage',
+          ])
+        ) {
+          matched.add(targetUid);
+          break;
+        }
+      }
+      for (const u of availableUsers) {
+        const g = grantsByUser.get(u.id);
+        if (g?.isSystemAdminCompanyWide || g?.companyPermissions.has('hr.attendance.manage')) {
+          matched.add(u.id);
+        }
+      }
+      break;
+    }
+    case 'hr_leave_request': {
+      if (candidate.hrReportingManagerUserId) {
+        const mgr = activeUsers.get(candidate.hrReportingManagerUserId);
+        const targetUid =
+          mgr && !mgr.onLeaveToday
+            ? mgr.id
+            : mgr?.onLeaveToday && mgr.coveringEmployeeId
+              ? mgr.coveringEmployeeId
+              : null;
+        if (
+          targetUid &&
+          isEligibleRecipient(targetUid) &&
+          userHasAnyPermissionOrAdmin(userAllPerms, targetUid, [
+            'hr.leave.approve',
+            'hr.leave.manage',
+          ])
+        ) {
+          matched.add(targetUid);
+          break;
+        }
+      }
+      for (const u of availableUsers) {
+        const g = grantsByUser.get(u.id);
+        if (g?.isSystemAdminCompanyWide || g?.companyPermissions.has('hr.leave.manage')) {
+          matched.add(u.id);
+        }
+      }
+      break;
+    }
+    case 'hr_payroll_run': {
+      for (const u of availableUsers) {
+        const g = grantsByUser.get(u.id);
+        if (g?.isSystemAdminCompanyWide || g?.companyPermissions.has('hr.payroll.approve')) {
+          matched.add(u.id);
+        }
+      }
+      break;
+    }
+    case 'hr_employee_advance': {
+      for (const u of availableUsers) {
+        const g = grantsByUser.get(u.id);
+        if (g?.isSystemAdminCompanyWide || g?.companyPermissions.has('hr.advance.approve')) {
+          matched.add(u.id);
+        }
+      }
+      break;
+    }
   }
 
   return [...matched].sort();
@@ -676,6 +780,7 @@ export async function processApprovalEscalations(now = new Date()): Promise<{
   const executionEnabled = isModuleEnabled('execution');
   const financeEnabled = isModuleEnabled('finance');
   const amcEnabled = isModuleEnabled('amc');
+  const hrEnabled = isModuleEnabled('hr');
   const quotationRepo = createQuotationRepository(db);
   const todayIst = getBusinessDayString(now);
   const runBatchKey = `${todayIst}:${now.getTime()}`;
@@ -703,6 +808,10 @@ export async function processApprovalEscalations(now = new Date()): Promise<{
       invRows,
       billRows,
       visitRows,
+      hrRegRows,
+      hrLeaveRows,
+      hrPayrollRows,
+      hrAdvanceRows,
     ] = await Promise.all([
       engineeringEnabled
         ? db
@@ -893,6 +1002,88 @@ export async function processApprovalEscalations(now = new Date()): Promise<{
             .from(amcVisits)
             .innerJoin(amcContracts, eq(amcContracts.id, amcVisits.amcContractId))
             .where(and(eq(amcVisits.companyId, companyId), eq(amcVisits.status, 'completed')))
+        : Promise.resolve([]),
+      hrEnabled
+        ? (() => {
+            const mgrEmployees = alias(hrEmployees, 'hr_esc_mgr_emp');
+            return db
+              .select({
+                id: hrAttendanceRegularizations.id,
+                requestNumber: hrAttendanceRegularizations.requestNumber,
+                createdAt: hrAttendanceRegularizations.createdAt,
+                requestedByUserId: hrAttendanceRegularizations.requestedByUserId,
+                employeeUserId: hrEmployees.userId,
+                managerUserId: mgrEmployees.userId,
+              })
+              .from(hrAttendanceRegularizations)
+              .innerJoin(hrEmployees, eq(hrEmployees.id, hrAttendanceRegularizations.employeeId))
+              .leftJoin(mgrEmployees, eq(mgrEmployees.id, hrEmployees.reportingManagerEmployeeId))
+              .where(
+                and(
+                  eq(hrAttendanceRegularizations.companyId, companyId),
+                  eq(hrAttendanceRegularizations.status, 'pending'),
+                ),
+              );
+          })()
+        : Promise.resolve([]),
+      hrEnabled
+        ? (() => {
+            const mgrEmployees = alias(hrEmployees, 'hr_leave_esc_mgr_emp');
+            return db
+              .select({
+                id: hrLeaveRequests.id,
+                requestNumber: hrLeaveRequests.requestNumber,
+                createdAt: hrLeaveRequests.createdAt,
+                requestedByUserId: hrLeaveRequests.requestedByUserId,
+                employeeUserId: hrEmployees.userId,
+                managerUserId: mgrEmployees.userId,
+              })
+              .from(hrLeaveRequests)
+              .innerJoin(hrEmployees, eq(hrEmployees.id, hrLeaveRequests.employeeId))
+              .leftJoin(mgrEmployees, eq(mgrEmployees.id, hrEmployees.reportingManagerEmployeeId))
+              .where(
+                and(
+                  eq(hrLeaveRequests.companyId, companyId),
+                  eq(hrLeaveRequests.status, 'pending'),
+                ),
+              );
+          })()
+        : Promise.resolve([]),
+      hrEnabled
+        ? db
+            .select({
+              id: hrPayrollRuns.id,
+              runNumber: hrPayrollRuns.runNumber,
+              submittedAt: hrPayrollRuns.submittedAt,
+              createdAt: hrPayrollRuns.createdAt,
+              preparedByUserId: hrPayrollRuns.preparedByUserId,
+              submittedByUserId: hrPayrollRuns.submittedByUserId,
+            })
+            .from(hrPayrollRuns)
+            .where(
+              and(
+                eq(hrPayrollRuns.companyId, companyId),
+                eq(hrPayrollRuns.status, 'submitted'),
+              ),
+            )
+        : Promise.resolve([]),
+      hrEnabled
+        ? db
+            .select({
+              id: hrEmployeeAdvances.id,
+              advanceNumber: hrEmployeeAdvances.advanceNumber,
+              createdAt: hrEmployeeAdvances.createdAt,
+              requestedByUserId: hrEmployeeAdvances.requestedByUserId,
+              employeeUserId: hrEmployees.userId,
+            })
+            .from(hrEmployeeAdvances)
+            .innerJoin(hrEmployees, eq(hrEmployees.id, hrEmployeeAdvances.employeeId))
+            .where(
+              and(
+                eq(hrEmployeeAdvances.companyId, companyId),
+                eq(hrEmployeeAdvances.status, 'pending'),
+              ),
+            )
         : Promise.resolve([]),
     ]);
 
@@ -1179,6 +1370,106 @@ export async function processApprovalEscalations(now = new Date()): Promise<{
         excludedUserIds: new Set(r.completedByUserId ? [r.completedByUserId] : []),
         projectId: null,
         amcContractAccessUserIds: accessIds,
+      });
+    }
+    for (const r of hrRegRows) {
+      const excluded = new Set<string>([r.requestedByUserId]);
+      if (r.employeeUserId) excluded.add(r.employeeUserId);
+      candidates.push({
+        companyId,
+        entityType: 'hr_attendance_regularization',
+        entityId: r.id,
+        cycleKey: computeEscalationCycleKey(r.createdAt),
+        docRef: r.requestNumber,
+        link: '/hr/attendance/regularizations?status=pending',
+        submittedAt: r.createdAt,
+        assigneeUserId: null,
+        excludedUserIds: excluded,
+        projectId: null,
+        hrReportingManagerUserId: r.managerUserId,
+      });
+    }
+    for (const r of hrPayrollRows) {
+      const subAt = r.submittedAt ?? r.createdAt;
+      const excluded = new Set<string>([r.preparedByUserId]);
+      if (r.submittedByUserId) excluded.add(r.submittedByUserId);
+      candidates.push({
+        companyId,
+        entityType: 'hr_payroll_run',
+        entityId: r.id,
+        cycleKey: computeEscalationCycleKey(subAt),
+        docRef: r.runNumber,
+        link: `/hr/payroll/${r.id}`,
+        submittedAt: subAt,
+        assigneeUserId: null,
+        excludedUserIds: excluded,
+        projectId: null,
+      });
+    }
+    for (const r of hrAdvanceRows) {
+      const excluded = new Set<string>([r.requestedByUserId]);
+      if (r.employeeUserId) excluded.add(r.employeeUserId);
+      candidates.push({
+        companyId,
+        entityType: 'hr_employee_advance',
+        entityId: r.id,
+        cycleKey: computeEscalationCycleKey(r.createdAt),
+        docRef: r.advanceNumber,
+        link: '/hr/advances?status=pending',
+        submittedAt: r.createdAt,
+        assigneeUserId: null,
+        excludedUserIds: excluded,
+        projectId: null,
+      });
+    }
+    for (const r of hrLeaveRows) {
+      const excluded = new Set<string>([r.requestedByUserId]);
+      if (r.employeeUserId) excluded.add(r.employeeUserId);
+      candidates.push({
+        companyId,
+        entityType: 'hr_leave_request',
+        entityId: r.id,
+        cycleKey: computeEscalationCycleKey(r.createdAt),
+        docRef: r.requestNumber,
+        link: '/hr/leaves?status=pending',
+        submittedAt: r.createdAt,
+        assigneeUserId: null,
+        excludedUserIds: excluded,
+        projectId: null,
+        hrReportingManagerUserId: r.managerUserId,
+      });
+    }
+    for (const r of hrPayrollRows) {
+      const subAt = r.submittedAt ?? r.createdAt;
+      const excluded = new Set<string>([r.preparedByUserId]);
+      if (r.submittedByUserId) excluded.add(r.submittedByUserId);
+      candidates.push({
+        companyId,
+        entityType: 'hr_payroll_run',
+        entityId: r.id,
+        cycleKey: computeEscalationCycleKey(subAt),
+        docRef: r.runNumber,
+        link: `/hr/payroll/${r.id}`,
+        submittedAt: subAt,
+        assigneeUserId: null,
+        excludedUserIds: excluded,
+        projectId: null,
+      });
+    }
+    for (const r of hrAdvanceRows) {
+      const excluded = new Set<string>([r.requestedByUserId]);
+      if (r.employeeUserId) excluded.add(r.employeeUserId);
+      candidates.push({
+        companyId,
+        entityType: 'hr_employee_advance',
+        entityId: r.id,
+        cycleKey: computeEscalationCycleKey(r.createdAt),
+        docRef: r.advanceNumber,
+        link: '/hr/advances?status=pending',
+        submittedAt: r.createdAt,
+        assigneeUserId: null,
+        excludedUserIds: excluded,
+        projectId: null,
       });
     }
 

@@ -6,7 +6,8 @@ import { roles, userRoleAssignments } from '../../infrastructure/database/schema
 import { users } from '../../infrastructure/database/schema/identity.js';
 import { companyCommercialSettings } from '../../infrastructure/database/schema/platform.js';
 import { auditEvents, notifications, outboxJobs } from '../../infrastructure/database/schema/shared.js';
-import { getBusinessDayString, isUserOnLeaveOnDate } from './platform.businessDays.js';
+import { getEffectiveLeaveUserIdSetOnDate } from '../hr/effectiveLeave.js';
+import { getBusinessDayString } from './platform.businessDays.js';
 
 export type AuditEventInput = typeof auditEvents.$inferInsert;
 
@@ -87,20 +88,23 @@ export async function resolveManagementAlertRecipients(
   const companyRoleEligible = new Set<string>();
   const mgmtOrAdminEligible = new Set<string>();
 
+  const onLeaveUserIds = await getEffectiveLeaveUserIdSetOnDate(
+    executor,
+    companyId,
+    assignmentRows.map((row) => ({
+      id: row.userId,
+      isOnLeave: row.isOnLeave,
+      leaveStartDate: row.leaveStartDate,
+      leaveEndDate: row.leaveEndDate,
+    })),
+    dayStr,
+  );
+
   for (const row of assignmentRows) {
     if (excludeUserId && row.userId === excludeUserId) {
       continue;
     }
-    if (
-      isUserOnLeaveOnDate(
-        {
-          isOnLeave: row.isOnLeave,
-          leaveStartDate: row.leaveStartDate,
-          leaveEndDate: row.leaveEndDate,
-        },
-        dayStr,
-      )
-    ) {
+    if (onLeaveUserIds.has(row.userId)) {
       continue;
     }
 

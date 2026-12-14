@@ -99,7 +99,7 @@ export class PlatformService {
 
   async listPendingApprovals(
     principal: AuthenticatedPrincipal,
-    moduleFilter: 'all' | 'engineering' | 'procurement' | 'execution' | 'finance' | 'amc',
+    moduleFilter: 'all' | 'engineering' | 'procurement' | 'execution' | 'finance' | 'amc' | 'hr',
     limit: number,
   ) {
     const wantsAmc = moduleFilter === 'all' || moduleFilter === 'amc';

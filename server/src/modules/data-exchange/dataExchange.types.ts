@@ -11,6 +11,13 @@ export const DATA_EXCHANGE_MODULE_KEYS = [
   'clients',
   'vendors',
   'employees',
+  'hr-employees',
+  'hr-attendance-punches',
+  'hr-attendance-muster',
+  'hr-leave-balances',
+  'hr-leave-register',
+  'hr-salary-structures',
+  'hr-payroll-register',
   'opening-stock',
   'active-amcs',
 ] as const;
@@ -71,12 +78,14 @@ export type ColumnDef<TField extends string = string> = {
   required?: boolean;
   textFormat?: boolean;
   dateFormat?: boolean;
+  datetimeFormat?: boolean;
   numericBounds?: NumericBounds;
   dropdownKey?: string;
   lookupHintKey?: string;
   pricingSensitive?: boolean;
   sensitivityLabel?: string;
   exampleValue: string;
+  getExampleValue?: () => string;
   exportType?: 'string' | 'number' | 'date';
   description?: string;
 };
@@ -108,6 +117,8 @@ export interface DataExchangeModuleDefinition<
   sheetName: string;
   fileNamePrefix: string;
   uniqueKeyLabel: string;
+  maxImportRows?: number;
+  supportsImport?: boolean;
   exportPermission: PermissionCode;
   importPermission: PermissionCode;
   importPricingPermission?: PermissionCode;
@@ -139,11 +150,27 @@ export interface DataExchangeModuleDefinition<
     item: PreparedImportAction<z.infer<TSchema>>,
     requestId: string,
   ) => Promise<'created' | 'updated'>;
+  commitBatch?: (
+    tx: DataExchangeTransaction,
+    principal: AuthenticatedPrincipal,
+    items: ReadonlyArray<PreparedImportAction<z.infer<TSchema>>>,
+    requestId: string,
+  ) => Promise<{ created: number; updated: number }>;
+  streamCustomExport?: (
+    executor: DatabaseExecutor,
+    principal: AuthenticatedPrincipal,
+    filters: z.infer<TFilterSchema>,
+    response: import('express').Response,
+    requestId?: string,
+  ) => Promise<void>;
   exportRows: (
     executor: DatabaseExecutor,
     principal: AuthenticatedPrincipal,
     filters: z.infer<TFilterSchema>,
     includePricing: boolean,
     maxRows: number,
+    requestId?: string,
   ) => Promise<Array<Record<string, string | number | null>>>;
+  sanitizePreviewValues?: (rawValues: Record<string, string | null>) => Record<string, string | null>;
+  sanitizeErrorEntry?: (entry: ValidationErrorEntry) => ValidationErrorEntry;
 }

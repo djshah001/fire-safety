@@ -32,6 +32,14 @@ export function formatExcelDateUtc(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
+export function formatExcelDateTimeUtc(date: Date): string {
+  const d = formatExcelDateUtc(date);
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mm = String(date.getUTCMinutes()).padStart(2, '0');
+  const ss = String(date.getUTCSeconds()).padStart(2, '0');
+  return `${d} ${hh}:${mm}:${ss}`;
+}
+
 /**
  * Inspects ZIP central directory / local file headers before ExcelJS inflates the workbook
  * to reject non-ZIP payloads and zip bombs exceeding MAX_DECOMPRESSED_BYTES or MAX_ZIP_ENTRIES.
@@ -120,16 +128,31 @@ export function extractCellValue(
     };
   }
 
+  if (rawVal instanceof Date) {
+    return {
+      value: colDef.datetimeFormat ? formatExcelDateTimeUtc(rawVal) : formatExcelDateUtc(rawVal),
+    };
+  }
+
+  // Handle native Excel serial datetimes when the cell inherits Text (@) formatting
+  if (
+    colDef.datetimeFormat &&
+    (cell.type === ExcelJS.ValueType.Number || typeof rawVal === 'number') &&
+    typeof rawVal === 'number' &&
+    Number.isFinite(rawVal) &&
+    rawVal > 20_000 &&
+    rawVal < 100_000
+  ) {
+    const dt = new Date(Math.round((rawVal - 25_569) * 86_400 * 1000));
+    return { value: formatExcelDateTimeUtc(dt) };
+  }
+
   // Reject numeric cells in text-format columns (prevents scientific notation / leading-zero loss)
   if (colDef.textFormat && (cell.type === ExcelJS.ValueType.Number || typeof rawVal === 'number')) {
     return {
       value: String(rawVal),
       cellError: `Column "${colDef.header}" must be formatted as Text (@), not a numeric cell, to prevent digit/leading-zero loss.`,
     };
-  }
-
-  if (rawVal instanceof Date) {
-    return { value: formatExcelDateUtc(rawVal) };
   }
 
   if (typeof rawVal === 'object' && rawVal !== null) {
@@ -277,10 +300,11 @@ export async function parseImportWorkbook<
     rows.push({ rowNumber, rawValues });
     cellErrors.push(...rowSpecificErrors);
 
-    if (rows.length > MAX_IMPORT_ROWS) {
+    const maxRows = definition.maxImportRows ?? MAX_IMPORT_ROWS;
+    if (rows.length > maxRows) {
       throw new AppError(
         'VALIDATION_ERROR',
-        `A single import may contain at most ${MAX_IMPORT_ROWS} data rows.`,
+        `A single import may contain at most ${maxRows} data rows.`,
         422,
       );
     }

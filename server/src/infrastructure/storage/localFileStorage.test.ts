@@ -12,6 +12,12 @@ describe('local private file storage', () => {
 
     const nested = resolvePrivateFile('Reliance_Retail_Pvt_Ltd/quotations/00000000-0000-4000-8000-000000000001.pdf');
     expect(nested).toContain(path.join('Reliance_Retail_Pvt_Ltd', 'quotations', '00000000-0000-4000-8000-000000000001.pdf'));
+
+    const hrKyc = resolvePrivateFile('EMP_001_Aarav/hr_kyc/00000000-0000-4000-8000-000000000003.pdf');
+    expect(hrKyc).toContain(path.join('EMP_001_Aarav', 'hr_kyc', '00000000-0000-4000-8000-000000000003.pdf'));
+
+    const hrAtt = resolvePrivateFile('EMP_001_Aarav/hr_attendance/00000000-0000-4000-8000-000000000004.jpg');
+    expect(hrAtt).toContain(path.join('EMP_001_Aarav', 'hr_attendance', '00000000-0000-4000-8000-000000000004.jpg'));
   });
 
   it('rejects traversal, client-supplied flat names, and unallowlisted subfolders', () => {

@@ -39,6 +39,7 @@ export const APPROVAL_MODULE_FILTERS = [
   'execution',
   'finance',
   'amc',
+  'hr',
 ] as const;
 
 export const approvalsQuerySchema = z.object({

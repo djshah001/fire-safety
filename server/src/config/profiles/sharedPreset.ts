@@ -13,6 +13,7 @@ export const sharedEnabledModules: CompanyProfile['enabledModules'] = {
   quality: true,
   finance: true,
   amc: true,
+  hr: true,
 };
 
 export const sharedTemplateSelection: CompanyProfile['templates'] = {
@@ -24,4 +25,5 @@ export const sharedTemplateSelection: CompanyProfile['templates'] = {
   creditNotePdf: 'finance-invoice-v2',
   amcReportPdf: 'amc-service-report-v2',
   supplierReturnPdf: 'rtv-challan-v1',
+  payslipPdf: 'hr-payslip-v1',
 };

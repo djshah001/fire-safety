@@ -52,7 +52,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 
-type ModuleFilter = "all" | "engineering" | "procurement" | "execution" | "finance" | "amc";
+type ModuleFilter = "all" | "engineering" | "procurement" | "execution" | "finance" | "amc" | "hr";
 
 const MODULE_LABELS: Record<ModuleFilter, string> = {
   all: "All Pending",
@@ -61,6 +61,7 @@ const MODULE_LABELS: Record<ModuleFilter, string> = {
   execution: "Execution",
   finance: "Finance",
   amc: "AMC",
+  hr: "HR",
 };
 
 function formatDateTime(iso: string) {
@@ -142,6 +143,7 @@ export function ApprovalsInboxPage() {
     execution: 0,
     finance: 0,
     amc: 0,
+    hr: 0,
   };
 
   return (
@@ -174,7 +176,7 @@ export function ApprovalsInboxPage() {
         </Alert>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid gap-3 sm:grid-cols-4 lg:grid-cols-7">
         <Card>
           <CardHeader className="pb-2">
             <CardDescription className="text-xs">Total Pending</CardDescription>
@@ -183,10 +185,10 @@ export function ApprovalsInboxPage() {
             </CardTitle>
           </CardHeader>
         </Card>
-        {(["engineering", "procurement", "execution", "finance", "amc"] as const).map((mod) => (
+        {(["engineering", "procurement", "execution", "finance", "amc", "hr"] as const).map((mod) => (
           <Card key={mod}>
             <CardHeader className="pb-2">
-              <CardDescription className="text-xs capitalize">{mod}</CardDescription>
+              <CardDescription className="text-xs uppercase">{mod}</CardDescription>
               <CardTitle className="font-mono text-2xl tabular-nums">
                 {counts[mod]}
               </CardTitle>

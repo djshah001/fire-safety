@@ -13,7 +13,10 @@ export type UploadPolicyKey =
   | 'publicOnboardingDocument'
   | 'financeProof'
   | 'inventoryPod'
-  | 'amcVisitPhoto';
+  | 'amcVisitPhoto'
+  | 'hr_kyc'
+  | 'hr_attendance_photo'
+  | 'hr_leave_attachment';
 
 export type UploadPolicySpec = {
   key: UploadPolicyKey;
@@ -148,6 +151,30 @@ export const UPLOAD_POLICIES: Readonly<Record<UploadPolicyKey, UploadPolicySpec>
     allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png'],
     maxFileBytes: 20 * MIB,
     maxFiles: 5,
+  },
+  hr_kyc: {
+    key: 'hr_kyc',
+    label: 'HR Employee KYC Document',
+    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']),
+    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png', '.webp'],
+    maxFileBytes: 20 * MIB,
+    maxFiles: 1,
+  },
+  hr_attendance_photo: {
+    key: 'hr_attendance_photo',
+    label: 'HR Attendance Field Photo',
+    allowedMimeTypes: new Set(['image/jpeg', 'image/png', 'image/webp']),
+    allowedExtensions: ['.jpg', '.jpeg', '.png', '.webp'],
+    maxFileBytes: 10 * MIB,
+    maxFiles: 1,
+  },
+  hr_leave_attachment: {
+    key: 'hr_leave_attachment',
+    label: 'HR Leave Supporting Document',
+    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']),
+    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png', '.webp'],
+    maxFileBytes: 10 * MIB,
+    maxFiles: 1,
   },
 };
 

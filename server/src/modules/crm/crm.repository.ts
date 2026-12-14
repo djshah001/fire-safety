@@ -17,6 +17,8 @@ import {
   sql,
 } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
+import { getEffectiveLeaveUserIdSetOnDate, findEffectiveLeaveUserIdSetByIdsOnDate } from '../hr/effectiveLeave.js';
+import { getBusinessDayString } from '../platform/platform.businessDays.js';
 import {
   formatCompanyPrefixedCode,
   resolveCompanyDocumentPrefix,
@@ -545,44 +547,97 @@ export function createCrmRepository(executor: DatabaseExecutor) {
     },
 
     async listAssignees(companyId: string, now = new Date()) {
-      return executor.select({ id: users.id, name: users.name, email: users.email, isOnLeave: users.isOnLeave })
-        .from(users).where(and(
-          eq(users.companyId, companyId),
-          eq(users.status, 'active'),
-          exists(executor.select({ value: sql`1` }).from(userRoleAssignments)
-            .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
-            .innerJoin(rolePermissions, eq(rolePermissions.roleId, roles.id))
-            .where(and(
-              eq(userRoleAssignments.companyId, companyId),
-              eq(userRoleAssignments.userId, users.id),
-              eq(roles.companyId, companyId),
-              eq(roles.isActive, true),
-              eq(rolePermissions.permissionCode, 'crm.lead.write'),
-              lte(userRoleAssignments.validFrom, now),
-              or(isNull(userRoleAssignments.validUntil), gt(userRoleAssignments.validUntil, now)),
-            ))),
-        ))
+      const rows = await executor
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          isOnLeave: users.isOnLeave,
+          leaveStartDate: users.leaveStartDate,
+          leaveEndDate: users.leaveEndDate,
+        })
+        .from(users)
+        .where(
+          and(
+            eq(users.companyId, companyId),
+            eq(users.status, 'active'),
+            exists(
+              executor
+                .select({ value: sql`1` })
+                .from(userRoleAssignments)
+                .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
+                .innerJoin(rolePermissions, eq(rolePermissions.roleId, roles.id))
+                .where(
+                  and(
+                    eq(userRoleAssignments.companyId, companyId),
+                    eq(userRoleAssignments.userId, users.id),
+                    eq(roles.companyId, companyId),
+                    eq(roles.isActive, true),
+                    eq(rolePermissions.permissionCode, 'crm.lead.write'),
+                    lte(userRoleAssignments.validFrom, now),
+                    or(isNull(userRoleAssignments.validUntil), gt(userRoleAssignments.validUntil, now)),
+                  ),
+                ),
+            ),
+          ),
+        )
         .orderBy(asc(users.name));
+
+      const todayIst = getBusinessDayString(now);
+      const onLeaveIds = await getEffectiveLeaveUserIdSetOnDate(executor, companyId, rows, todayIst);
+      return rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        email: r.email,
+        isOnLeave: onLeaveIds.has(r.id),
+      }));
     },
 
     async listEligibleUsers(companyId: string, permissionCode: string, now = new Date()) {
-      return executor.select({ id: users.id, name: users.name, email: users.email, isOnLeave: users.isOnLeave })
-        .from(users).where(and(
-          eq(users.companyId, companyId),
-          eq(users.status, 'active'),
-          exists(executor.select({ value: sql`1` }).from(userRoleAssignments)
-            .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
-            .innerJoin(rolePermissions, eq(rolePermissions.roleId, roles.id))
-            .where(and(
-              eq(userRoleAssignments.companyId, companyId),
-              eq(userRoleAssignments.userId, users.id),
-              eq(roles.companyId, companyId),
-              eq(roles.isActive, true),
-              inArray(rolePermissions.permissionCode, [permissionCode, 'system.access.all']),
-              lte(userRoleAssignments.validFrom, now),
-              or(isNull(userRoleAssignments.validUntil), gt(userRoleAssignments.validUntil, now)),
-            ))),
-        )).orderBy(asc(users.name));
+      const rows = await executor
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          isOnLeave: users.isOnLeave,
+          leaveStartDate: users.leaveStartDate,
+          leaveEndDate: users.leaveEndDate,
+        })
+        .from(users)
+        .where(
+          and(
+            eq(users.companyId, companyId),
+            eq(users.status, 'active'),
+            exists(
+              executor
+                .select({ value: sql`1` })
+                .from(userRoleAssignments)
+                .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
+                .innerJoin(rolePermissions, eq(rolePermissions.roleId, roles.id))
+                .where(
+                  and(
+                    eq(userRoleAssignments.companyId, companyId),
+                    eq(userRoleAssignments.userId, users.id),
+                    eq(roles.companyId, companyId),
+                    eq(roles.isActive, true),
+                    inArray(rolePermissions.permissionCode, [permissionCode, 'system.access.all']),
+                    lte(userRoleAssignments.validFrom, now),
+                    or(isNull(userRoleAssignments.validUntil), gt(userRoleAssignments.validUntil, now)),
+                  ),
+                ),
+            ),
+          ),
+        )
+        .orderBy(asc(users.name));
+
+      const todayIst = getBusinessDayString(now);
+      const onLeaveIds = await getEffectiveLeaveUserIdSetOnDate(executor, companyId, rows, todayIst);
+      return rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        email: r.email,
+        isOnLeave: onLeaveIds.has(r.id),
+      }));
     },
 
     async findEligibleUser(companyId: string, userId: string, permissionCode: string, now = new Date()) {
@@ -719,14 +774,28 @@ export function createCrmRepository(executor: DatabaseExecutor) {
           .groupBy(leads.source)
           .orderBy(asc(leads.source)),
         executor
-          .select({ id: users.id, name: users.name, email: users.email, isOnLeave: users.isOnLeave })
+          .select({
+            id: users.id,
+            name: users.name,
+            email: users.email,
+            isOnLeave: users.isOnLeave,
+            leaveStartDate: users.leaveStartDate,
+            leaveEndDate: users.leaveEndDate,
+          })
           .from(users)
           .where(and(eq(users.companyId, access.companyId), eq(users.status, 'active')))
           .orderBy(asc(users.name)),
       ]);
+      const todayIst = getBusinessDayString(new Date());
+      const onLeaveIds = await getEffectiveLeaveUserIdSetOnDate(executor, access.companyId, activeUsers, todayIst);
       return {
         sources: sources.map((row) => row.source).filter(Boolean),
-        users: activeUsers,
+        users: activeUsers.map((u) => ({
+          id: u.id,
+          name: u.name,
+          email: u.email,
+          isOnLeave: onLeaveIds.has(u.id),
+        })),
       };
     },
 
@@ -852,7 +921,19 @@ export function createCrmRepository(executor: DatabaseExecutor) {
           .where(where).orderBy(order(sortExpr), order(leads.id)).limit(input.limit).offset(input.offset),
         executor.select({ count: count() }).from(leads).where(where),
       ]);
-      return { items, total: totals[0]?.count ?? 0 };
+      const onLeaveOwnerIds = await findEffectiveLeaveUserIdSetByIdsOnDate(
+        executor,
+        access.companyId,
+        items.map((item) => item.ownerUserId),
+        getBusinessDayString(new Date()),
+      );
+      return {
+        items: items.map((item) => ({
+          ...item,
+          ownerIsOnLeave: item.ownerIsOnLeave || onLeaveOwnerIds.has(item.ownerUserId),
+        })),
+        total: totals[0]?.count ?? 0,
+      };
     },
 
     async findLead(access: CrmAccess, leadId: string) {
@@ -906,7 +987,17 @@ export function createCrmRepository(executor: DatabaseExecutor) {
           eq(leads.id, leadId),
           leadAccessCondition(executor, access),
         )).limit(1);
-      return lead;
+      if (!lead) return lead;
+      const onLeaveIds = await findEffectiveLeaveUserIdSetByIdsOnDate(
+        executor,
+        access.companyId,
+        [lead.ownerUserId],
+        getBusinessDayString(new Date()),
+      );
+      return {
+        ...lead,
+        ownerIsOnLeave: Boolean(lead.ownerIsOnLeave) || onLeaveIds.has(lead.ownerUserId),
+      };
     },
 
     async listLeadMembers(companyId: string, leadId: string) {

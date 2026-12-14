@@ -2,8 +2,9 @@ import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { isModuleEnabled } from "../../core/http/moduleGate.js";
 import { administratorScope } from "../../core/security/administrator.js";
+import { getEffectiveLeaveUserIdSetOnDate } from "../hr/effectiveLeave.js";
 import { recordAuditEvent } from "../platform/auditWriter.js";
-import { getBusinessDayString, isUserOnLeaveOnDate } from "../platform/platform.businessDays.js";
+import { getBusinessDayString } from "../platform/platform.businessDays.js";
 import {
   deliveryChallans,
   documentCounters,
@@ -895,9 +896,22 @@ export async function processNocExpiryAlerts(
         ),
       );
 
+    const combinedUsers = [...pmMembers, ...mgmtUsers];
+    const onLeaveUserIds = await getEffectiveLeaveUserIdSetOnDate(
+      database,
+      row.companyId,
+      combinedUsers.map((r) => ({
+        id: r.userId,
+        isOnLeave: r.isOnLeave,
+        leaveStartDate: r.leaveStartDate,
+        leaveEndDate: r.leaveEndDate,
+      })),
+      todayStr,
+    );
+
     const recipients = new Map<string, string>();
-    for (const r of [...pmMembers, ...mgmtUsers]) {
-      if (!isUserOnLeaveOnDate(r, todayStr)) {
+    for (const r of combinedUsers) {
+      if (!onLeaveUserIds.has(r.userId)) {
         recipients.set(r.userId, r.email);
       }
     }

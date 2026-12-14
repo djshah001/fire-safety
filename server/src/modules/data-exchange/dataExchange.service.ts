@@ -61,6 +61,15 @@ export class DataExchangeService {
     if (!hasPermission(principal, def.importPermission)) {
       throw new ForbiddenError(`Missing permission (${def.importPermission}) to import ${def.displayName}.`);
     }
+    if (
+      def.moduleKey === 'hr-leave-balances' &&
+      !hasPermission(principal, 'hr.leave.manage') &&
+      !isAdministrator(principal)
+    ) {
+      throw new ForbiddenError(
+        'Importing leave balances requires both hr.leave.import and hr.leave.manage permissions.',
+      );
+    }
   }
 
   private assertExportPermission(principal: AuthenticatedPrincipal, def: RuntimeModuleDefinition) {
@@ -98,9 +107,9 @@ export class DataExchangeService {
       isDryRun: options.isDryRun,
     });
 
-    const errors = [...cellErrors, ...batchValidation.errors].sort(
-      (a, b) => a.rowNumber - b.rowNumber,
-    );
+    const errors = [...cellErrors, ...batchValidation.errors]
+      .sort((a, b) => a.rowNumber - b.rowNumber)
+      .map((entry) => (def.sanitizeErrorEntry ? def.sanitizeErrorEntry(entry) : entry));
 
     return {
       includePricing,
@@ -114,6 +123,13 @@ export class DataExchangeService {
 
   async getTemplate(principal: AuthenticatedPrincipal, moduleKey: DataExchangeModuleKey) {
     const def = getDataExchangeModule(moduleKey);
+    if (def.supportsImport === false) {
+      throw new AppError(
+        'METHOD_NOT_ALLOWED',
+        `${def.displayName} is export-only and does not support templates or imports.`,
+        405,
+      );
+    }
     this.assertExportOrTemplatePermission(principal, def);
 
     const includePricing = def.hasPricingGrant(principal);
@@ -133,6 +149,13 @@ export class DataExchangeService {
     options: { confirmAdminGrant?: boolean } = {},
   ): Promise<DryRunResult> {
     const def = getDataExchangeModule(moduleKey);
+    if (def.supportsImport === false) {
+      throw new AppError(
+        'METHOD_NOT_ALLOWED',
+        `${def.displayName} is export-only and does not support imports.`,
+        405,
+      );
+    }
     this.assertImportPermission(principal, def);
 
     const { totalRows, errors, prepared, meta } = await this.validateUploadedWorkbook(
@@ -169,7 +192,7 @@ export class DataExchangeService {
         action: item.action,
         key: item.key,
         summary: item.summary,
-        data: item.rawValues,
+        data: def.sanitizePreviewValues ? def.sanitizePreviewValues(item.rawValues) : item.rawValues,
       })),
     };
   }
@@ -182,6 +205,13 @@ export class DataExchangeService {
     options: { confirmAdminGrant?: boolean } = {},
   ): Promise<CommitResult> {
     const def = getDataExchangeModule(moduleKey);
+    if (def.supportsImport === false) {
+      throw new AppError(
+        'METHOD_NOT_ALLOWED',
+        `${def.displayName} is export-only and does not support imports.`,
+        405,
+      );
+    }
     this.assertImportPermission(principal, def);
 
     const includePricing = def.hasPricingGrant(principal);
@@ -219,12 +249,23 @@ export class DataExchangeService {
       let created = 0;
       let updated = 0;
 
-      for (let i = 0; i < batchValidation.prepared.length; i += COMMIT_CHUNK_SIZE) {
-        const chunk = batchValidation.prepared.slice(i, i + COMMIT_CHUNK_SIZE);
-        for (const item of chunk) {
-          const outcome = await def.commitRow(tx, principal, item, requestId);
-          if (outcome === 'created') created += 1;
-          else updated += 1;
+      if (def.commitBatch) {
+        const batchOutcome = await def.commitBatch(
+          tx,
+          principal,
+          batchValidation.prepared,
+          requestId,
+        );
+        created = batchOutcome.created;
+        updated = batchOutcome.updated;
+      } else {
+        for (let i = 0; i < batchValidation.prepared.length; i += COMMIT_CHUNK_SIZE) {
+          const chunk = batchValidation.prepared.slice(i, i + COMMIT_CHUNK_SIZE);
+          for (const item of chunk) {
+            const outcome = await def.commitRow(tx, principal, item, requestId);
+            if (outcome === 'created') created += 1;
+            else updated += 1;
+          }
         }
       }
 
@@ -264,6 +305,13 @@ export class DataExchangeService {
     options: { confirmAdminGrant?: boolean } = {},
   ) {
     const def = getDataExchangeModule(moduleKey);
+    if (def.supportsImport === false) {
+      throw new AppError(
+        'METHOD_NOT_ALLOWED',
+        `${def.displayName} is export-only and does not support error reports.`,
+        405,
+      );
+    }
     this.assertImportPermission(principal, def);
 
     const { includePricing, rows, errors } = await this.validateUploadedWorkbook(
@@ -274,7 +322,14 @@ export class DataExchangeService {
       options,
     );
 
-    const buffer = await buildErrorReportWorkbook(def as never, includePricing, rows, errors);
+    const sanitizedRows = def.sanitizePreviewValues
+      ? rows.map((row) => ({
+          ...row,
+          rawValues: def.sanitizePreviewValues!(row.rawValues),
+        }))
+      : rows;
+
+    const buffer = await buildErrorReportWorkbook(def as never, includePricing, sanitizedRows, errors);
     return {
       buffer,
       fileName: `${def.fileNamePrefix}-error-report.xlsx`,
@@ -286,18 +341,24 @@ export class DataExchangeService {
     moduleKey: DataExchangeModuleKey,
     rawQuery: unknown,
     response: Response,
+    requestId?: string,
   ): Promise<void> {
     const def = getDataExchangeModule(moduleKey);
     this.assertExportPermission(principal, def);
 
     const filters = def.exportFilterSchema.parse(rawQuery);
     const includePricing = def.hasPricingGrant(principal);
+    if (def.streamCustomExport) {
+      await def.streamCustomExport(this.database, principal, filters, response, requestId);
+      return;
+    }
     const rows = await def.exportRows(
       this.database,
       principal,
       filters,
       includePricing,
       MAX_EXPORT_ROWS,
+      requestId,
     );
 
     await streamExportWorkbook(response, def as never, includePricing, rows);

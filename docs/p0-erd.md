@@ -2,10 +2,10 @@
 
 > **Auto-generated** from `server/src/infrastructure/database/schema/` by `server/src/scripts/generateDocs.ts`. Do not edit manually; run `npm run docs:generate`.
 
-- **Total PostgreSQL tables:** 152
-- **Total columns:** 2176
-- **Total foreign keys:** 605
-- **Total check constraints:** 329
+- **Total PostgreSQL tables:** 174
+- **Total columns:** 2647
+- **Total foreign keys:** 699
+- **Total check constraints:** 470
 
 ## Core Identity, Organizations, RBAC & Platform
 
@@ -3407,6 +3407,687 @@ erDiagram
 | `reversed_at` | `timestamp with time zone` | NULL | — |
 | `notes` | `text` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+## HR & People
+
+```mermaid
+erDiagram
+  AMC_VISITS ||--o{ HR_ATTENDANCE_PUNCHES : "amc_visit_id"
+  BRANCHES ||--o{ HR_EMPLOYEES : "branch_id"
+  COMPANIES ||--o{ HR_ADVANCE_LEDGER : "company_id"
+  COMPANIES ||--o{ HR_ATTENDANCE_MONTH_LOCKS : "company_id"
+  COMPANIES ||--o{ HR_ATTENDANCE_PUNCHES : "company_id"
+  COMPANIES ||--o{ HR_ATTENDANCE_REGULARIZATIONS : "company_id"
+  COMPANIES ||--o{ HR_DAILY_ATTENDANCE : "company_id"
+  COMPANIES ||--o{ HR_DEPARTMENTS : "company_id"
+  COMPANIES ||--o{ HR_DESIGNATIONS : "company_id"
+  COMPANIES ||--o{ HR_EMPLOYEES : "company_id"
+  COMPANIES ||--o{ HR_EMPLOYEE_ADVANCES : "company_id"
+  COMPANIES ||--o{ HR_EMPLOYEE_DOCUMENTS : "company_id"
+  COMPANIES ||--o{ HR_EMPLOYEE_LEAVE_BALANCES : "company_id"
+  COMPANIES ||--o{ HR_LEAVE_BALANCE_LEDGER : "company_id"
+  COMPANIES ||--o{ HR_LEAVE_REQUESTS : "company_id"
+  COMPANIES ||--o{ HR_LEAVE_REQUEST_DAYS : "company_id"
+  COMPANIES ||--o{ HR_LEAVE_TYPES : "company_id"
+  COMPANIES ||--o{ HR_PAYROLL_LINES : "company_id"
+  COMPANIES ||--o{ HR_PAYROLL_LINE_ADJUSTMENTS : "company_id"
+  COMPANIES ||--o{ HR_PAYROLL_RUNS : "company_id"
+  COMPANIES ||--o{ HR_PT_SLABS : "company_id"
+  COMPANIES ||--o{ HR_SALARY_STRUCTURES : "company_id"
+  COMPANIES ||--o{ HR_SHIFTS : "company_id"
+  COMPANIES ||--o{ HR_STATUTORY_CONFIGS : "company_id"
+  HR_ATTENDANCE_REGULARIZATIONS ||--o{ HR_ATTENDANCE_PUNCHES : "regularization_id"
+  HR_ATTENDANCE_REGULARIZATIONS ||--o{ HR_DAILY_ATTENDANCE : "approved_regularization_id"
+  HR_DEPARTMENTS ||--o{ HR_DESIGNATIONS : "department_id"
+  HR_DEPARTMENTS ||--o{ HR_EMPLOYEES : "department_id"
+  HR_DESIGNATIONS ||--o{ HR_EMPLOYEES : "designation_id"
+  HR_EMPLOYEES o|--o{ HR_EMPLOYEES : "reporting_manager_employee_id"
+  HR_EMPLOYEES ||--o{ HR_ADVANCE_LEDGER : "employee_id"
+  HR_EMPLOYEES ||--o{ HR_ATTENDANCE_PUNCHES : "employee_id"
+  HR_EMPLOYEES ||--o{ HR_ATTENDANCE_REGULARIZATIONS : "employee_id"
+  HR_EMPLOYEES ||--o{ HR_DAILY_ATTENDANCE : "employee_id"
+  HR_EMPLOYEES ||--o{ HR_EMPLOYEE_ADVANCES : "employee_id"
+  HR_EMPLOYEES ||--o{ HR_EMPLOYEE_DOCUMENTS : "employee_id"
+  HR_EMPLOYEES ||--o{ HR_EMPLOYEE_LEAVE_BALANCES : "employee_id"
+  HR_EMPLOYEES ||--o{ HR_LEAVE_BALANCE_LEDGER : "employee_id"
+  HR_EMPLOYEES ||--o{ HR_LEAVE_REQUESTS : "employee_id"
+  HR_EMPLOYEES ||--o{ HR_LEAVE_REQUEST_DAYS : "employee_id"
+  HR_EMPLOYEES ||--o{ HR_PAYROLL_LINES : "employee_id"
+  HR_EMPLOYEES ||--o{ HR_SALARY_STRUCTURES : "employee_id"
+  HR_EMPLOYEE_ADVANCES ||--o{ HR_ADVANCE_LEDGER : "advance_id"
+  HR_EMPLOYEE_LEAVE_BALANCES ||--o{ HR_LEAVE_BALANCE_LEDGER : "balance_id"
+  HR_LEAVE_REQUESTS ||--o{ HR_LEAVE_BALANCE_LEDGER : "leave_request_id"
+  HR_LEAVE_REQUESTS ||--o{ HR_LEAVE_REQUEST_DAYS : "leave_request_id"
+  HR_LEAVE_TYPES ||--o{ HR_EMPLOYEE_LEAVE_BALANCES : "leave_type_id"
+  HR_LEAVE_TYPES ||--o{ HR_LEAVE_BALANCE_LEDGER : "leave_type_id"
+  HR_LEAVE_TYPES ||--o{ HR_LEAVE_REQUESTS : "leave_type_id"
+  HR_LEAVE_TYPES ||--o{ HR_LEAVE_REQUEST_DAYS : "leave_type_id"
+  HR_PAYROLL_LINES ||--o{ HR_PAYROLL_LINE_ADJUSTMENTS : "payroll_line_id"
+  HR_PAYROLL_RUNS ||--o{ HR_ADVANCE_LEDGER : "payroll_run_id"
+  HR_PAYROLL_RUNS ||--o{ HR_PAYROLL_LINES : "payroll_run_id"
+  HR_SALARY_STRUCTURES ||--o{ HR_PAYROLL_LINES : "salary_structure_id"
+  HR_SHIFTS ||--o{ HR_DAILY_ATTENDANCE : "shift_id"
+  HR_SHIFTS ||--o{ HR_EMPLOYEES : "default_shift_id"
+  PROJECTS ||--o{ HR_ATTENDANCE_PUNCHES : "project_id"
+  USERS ||--o{ HR_ADVANCE_LEDGER : "created_by_user_id"
+  USERS ||--o{ HR_ATTENDANCE_MONTH_LOCKS : "locked_by_user_id"
+  USERS ||--o{ HR_ATTENDANCE_MONTH_LOCKS : "unlocked_by_user_id"
+  USERS ||--o{ HR_ATTENDANCE_PUNCHES : "created_by_user_id"
+  USERS ||--o{ HR_ATTENDANCE_REGULARIZATIONS : "decided_by_user_id"
+  USERS ||--o{ HR_ATTENDANCE_REGULARIZATIONS : "requested_by_user_id"
+  USERS ||--o{ HR_DAILY_ATTENDANCE : "overridden_by_user_id"
+  USERS ||--o{ HR_DEPARTMENTS : "created_by_user_id"
+  USERS ||--o{ HR_DEPARTMENTS : "updated_by_user_id"
+  USERS ||--o{ HR_DESIGNATIONS : "created_by_user_id"
+  USERS ||--o{ HR_DESIGNATIONS : "updated_by_user_id"
+  USERS ||--o{ HR_EMPLOYEES : "bank_updated_by_user_id"
+  USERS ||--o{ HR_EMPLOYEES : "bank_verified_by_user_id"
+  USERS ||--o{ HR_EMPLOYEES : "created_by_user_id"
+  USERS ||--o{ HR_EMPLOYEES : "updated_by_user_id"
+  USERS ||--o{ HR_EMPLOYEES : "user_id"
+  USERS ||--o{ HR_EMPLOYEE_ADVANCES : "approved_by_user_id"
+  USERS ||--o{ HR_EMPLOYEE_ADVANCES : "requested_by_user_id"
+  USERS ||--o{ HR_EMPLOYEE_DOCUMENTS : "uploaded_by_user_id"
+  USERS ||--o{ HR_LEAVE_BALANCE_LEDGER : "created_by_user_id"
+  USERS ||--o{ HR_LEAVE_REQUESTS : "covering_user_id"
+  USERS ||--o{ HR_LEAVE_REQUESTS : "decided_by_user_id"
+  USERS ||--o{ HR_LEAVE_REQUESTS : "requested_by_user_id"
+  USERS ||--o{ HR_LEAVE_REQUESTS : "revoked_by_user_id"
+  USERS ||--o{ HR_LEAVE_TYPES : "created_by_user_id"
+  USERS ||--o{ HR_LEAVE_TYPES : "updated_by_user_id"
+  USERS ||--o{ HR_PAYROLL_LINE_ADJUSTMENTS : "created_by_user_id"
+  USERS ||--o{ HR_PAYROLL_RUNS : "approved_by_user_id"
+  USERS ||--o{ HR_PAYROLL_RUNS : "cancelled_by_user_id"
+  USERS ||--o{ HR_PAYROLL_RUNS : "paid_by_user_id"
+  USERS ||--o{ HR_PAYROLL_RUNS : "prepared_by_user_id"
+  USERS ||--o{ HR_PAYROLL_RUNS : "submitted_by_user_id"
+  USERS ||--o{ HR_SALARY_STRUCTURES : "created_by_user_id"
+  USERS ||--o{ HR_SALARY_STRUCTURES : "updated_by_user_id"
+  USERS ||--o{ HR_SHIFTS : "created_by_user_id"
+  USERS ||--o{ HR_SHIFTS : "updated_by_user_id"
+  USERS ||--o{ HR_STATUTORY_CONFIGS : "updated_by_user_id"
+```
+
+### `hr_advance_ledger`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `advance_id` | `uuid` | NOT NULL | FK -> `hr_employee_advances.id` |
+| `employee_id` | `uuid` | NOT NULL | FK -> `hr_employees.id` |
+| `entry_type` | `varchar(30)` | NOT NULL | — |
+| `amount_delta` | `numeric(18, 2)` | NOT NULL | — |
+| `balance_after` | `numeric(18, 2)` | NOT NULL | — |
+| `payroll_run_id` | `uuid` | NULL | FK -> `hr_payroll_runs.id` |
+| `reason` | `text` | NOT NULL | — |
+| `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_attendance_month_locks`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `year` | `integer` | NOT NULL | — |
+| `month` | `integer` | NOT NULL | — |
+| `status` | `varchar(20)` | NOT NULL | — |
+| `locked_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `locked_at` | `timestamp with time zone` | NULL | — |
+| `unlocked_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `unlocked_at` | `timestamp with time zone` | NULL | — |
+| `unlock_reason` | `text` | NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_attendance_punches`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `employee_id` | `uuid` | NOT NULL | FK -> `hr_employees.id` |
+| `punched_at` | `timestamp with time zone` | NOT NULL | — |
+| `attendance_date` | `date` | NOT NULL | — |
+| `is_debounced` | `boolean` | NOT NULL | — |
+| `direction` | `varchar(10)` | NOT NULL | — |
+| `source` | `varchar(30)` | NOT NULL | — |
+| `device_label` | `varchar(80)` | NULL | — |
+| `project_id` | `uuid` | NULL | FK -> `projects.id` |
+| `amc_visit_id` | `uuid` | NULL | FK -> `amc_visits.id` |
+| `latitude` | `numeric(9, 6)` | NULL | — |
+| `longitude` | `numeric(9, 6)` | NULL | — |
+| `location_accuracy_meters` | `integer` | NULL | — |
+| `photo_storage_name` | `varchar(255)` | NULL | — |
+| `photo_original_name` | `varchar(255)` | NULL | — |
+| `photo_mime_type` | `varchar(120)` | NULL | — |
+| `photo_size_bytes` | `integer` | NULL | — |
+| `photo_checksum_sha256` | `varchar(64)` | NULL | — |
+| `regularization_id` | `uuid` | NULL | FK -> `hr_attendance_regularizations.id` |
+| `notes` | `text` | NULL | — |
+| `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_attendance_regularizations`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `request_number` | `varchar(40)` | NOT NULL | — |
+| `employee_id` | `uuid` | NOT NULL | FK -> `hr_employees.id` |
+| `attendance_date` | `date` | NOT NULL | — |
+| `request_type` | `varchar(30)` | NOT NULL | — |
+| `requested_in_at` | `timestamp with time zone` | NULL | — |
+| `requested_out_at` | `timestamp with time zone` | NULL | — |
+| `requested_status` | `varchar(20)` | NULL | — |
+| `reason` | `text` | NOT NULL | — |
+| `status` | `varchar(20)` | NOT NULL | — |
+| `requested_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `decided_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `decision_reason` | `text` | NULL | — |
+| `decided_at` | `timestamp with time zone` | NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_daily_attendance`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `employee_id` | `uuid` | NOT NULL | FK -> `hr_employees.id` |
+| `attendance_date` | `date` | NOT NULL | — |
+| `shift_id` | `uuid` | NULL | FK -> `hr_shifts.id` |
+| `status` | `varchar(20)` | NOT NULL | — |
+| `first_in_at` | `timestamp with time zone` | NULL | — |
+| `last_out_at` | `timestamp with time zone` | NULL | — |
+| `gross_minutes` | `integer` | NOT NULL | — |
+| `worked_minutes` | `integer` | NOT NULL | — |
+| `late_minutes` | `integer` | NOT NULL | — |
+| `early_exit_minutes` | `integer` | NOT NULL | — |
+| `overtime_minutes` | `integer` | NOT NULL | — |
+| `punch_count` | `integer` | NOT NULL | — |
+| `is_late` | `boolean` | NOT NULL | — |
+| `worked_on_holiday` | `boolean` | NOT NULL | — |
+| `worked_on_week_off` | `boolean` | NOT NULL | — |
+| `leave_day_fraction` | `numeric(3, 1)` | NOT NULL | — |
+| `paid_leave_fraction` | `numeric(3, 1)` | NOT NULL | — |
+| `unpaid_leave_fraction` | `numeric(3, 1)` | NOT NULL | — |
+| `approved_regularization_id` | `uuid` | NULL | FK -> `hr_attendance_regularizations.id` |
+| `is_manual_override` | `boolean` | NOT NULL | — |
+| `override_reason` | `text` | NULL | — |
+| `overridden_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `overridden_at` | `timestamp with time zone` | NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `computed_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_departments`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `code` | `varchar(30)` | NOT NULL | — |
+| `name` | `varchar(120)` | NOT NULL | — |
+| `description` | `text` | NULL | — |
+| `is_active` | `boolean` | NOT NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `updated_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_designations`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `code` | `varchar(30)` | NOT NULL | — |
+| `name` | `varchar(120)` | NOT NULL | — |
+| `department_id` | `uuid` | NULL | FK -> `hr_departments.id` |
+| `is_active` | `boolean` | NOT NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `updated_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_employee_advances`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `advance_number` | `varchar(40)` | NOT NULL | — |
+| `employee_id` | `uuid` | NOT NULL | FK -> `hr_employees.id` |
+| `principal_amount` | `numeric(18, 2)` | NOT NULL | — |
+| `monthly_emi_amount` | `numeric(18, 2)` | NOT NULL | — |
+| `remaining_balance` | `numeric(18, 2)` | NOT NULL | — |
+| `status` | `varchar(20)` | NOT NULL | — |
+| `disbursed_at` | `date` | NULL | — |
+| `recovery_start_month` | `varchar(7)` | NOT NULL | — |
+| `reason` | `text` | NOT NULL | — |
+| `requested_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `approved_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `approved_at` | `timestamp with time zone` | NULL | — |
+| `decision_reason` | `text` | NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_employee_documents`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `employee_id` | `uuid` | NOT NULL | FK -> `hr_employees.id` |
+| `document_type` | `varchar(40)` | NOT NULL | — |
+| `title` | `varchar(160)` | NOT NULL | — |
+| `original_name` | `varchar(255)` | NOT NULL | — |
+| `storage_name` | `varchar(255)` | NOT NULL | — |
+| `mime_type` | `varchar(120)` | NOT NULL | — |
+| `size_bytes` | `integer` | NOT NULL | — |
+| `checksum_sha256` | `varchar(64)` | NOT NULL | — |
+| `issued_date` | `date` | NULL | — |
+| `expiry_date` | `date` | NULL | — |
+| `is_archived` | `boolean` | NOT NULL | — |
+| `uploaded_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_employee_leave_balances`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `employee_id` | `uuid` | NOT NULL | FK -> `hr_employees.id` |
+| `leave_type_id` | `uuid` | NOT NULL | FK -> `hr_leave_types.id` |
+| `leave_year` | `integer` | NOT NULL | — |
+| `opening_days` | `numeric(6, 1)` | NOT NULL | — |
+| `accrued_days` | `numeric(6, 1)` | NOT NULL | — |
+| `carry_forward_days` | `numeric(6, 1)` | NOT NULL | — |
+| `adjusted_days` | `numeric(6, 1)` | NOT NULL | — |
+| `used_days` | `numeric(6, 1)` | NOT NULL | — |
+| `pending_days` | `numeric(6, 1)` | NOT NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_employees`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `user_id` | `uuid` | NULL | FK -> `users.id` |
+| `employee_code` | `varchar(50)` | NOT NULL | — |
+| `biometric_user_id` | `varchar(64)` | NULL | — |
+| `full_name` | `varchar(160)` | NOT NULL | — |
+| `work_email` | `varchar(180)` | NULL | — |
+| `personal_email` | `varchar(180)` | NULL | — |
+| `phone` | `varchar(20)` | NULL | — |
+| `alternate_phone` | `varchar(20)` | NULL | — |
+| `emergency_contact_name` | `varchar(120)` | NULL | — |
+| `emergency_contact_phone` | `varchar(20)` | NULL | — |
+| `emergency_contact_relation` | `varchar(60)` | NULL | — |
+| `date_of_birth` | `date` | NULL | — |
+| `gender` | `varchar(20)` | NULL | — |
+| `current_address` | `text` | NULL | — |
+| `permanent_address` | `text` | NULL | — |
+| `branch_id` | `uuid` | NULL | FK -> `branches.id` |
+| `department_id` | `uuid` | NULL | FK -> `hr_departments.id` |
+| `designation_id` | `uuid` | NULL | FK -> `hr_designations.id` |
+| `reporting_manager_employee_id` | `uuid` | NULL | FK -> `hr_employees.id` |
+| `default_shift_id` | `uuid` | NULL | FK -> `hr_shifts.id` |
+| `employment_type` | `varchar(30)` | NOT NULL | — |
+| `employment_status` | `varchar(30)` | NOT NULL | — |
+| `joining_date` | `date` | NOT NULL | — |
+| `probation_end_date` | `date` | NULL | — |
+| `confirmation_date` | `date` | NULL | — |
+| `resignation_date` | `date` | NULL | — |
+| `exit_date` | `date` | NULL | — |
+| `pan` | `varchar(10)` | NULL | — |
+| `aadhaar_last4` | `varchar(4)` | NULL | — |
+| `pf_uan` | `varchar(20)` | NULL | — |
+| `esic_number` | `varchar(30)` | NULL | — |
+| `esic_covered_until_period_end` | `date` | NULL | — |
+| `bank_account_holder_name` | `varchar(160)` | NULL | — |
+| `bank_name` | `varchar(120)` | NULL | — |
+| `bank_branch` | `varchar(120)` | NULL | — |
+| `bank_account_number` | `varchar(40)` | NULL | — |
+| `bank_ifsc_code` | `varchar(11)` | NULL | — |
+| `upi_id` | `varchar(100)` | NULL | — |
+| `bank_verification_status` | `varchar(30)` | NOT NULL | — |
+| `bank_updated_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `bank_verified_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `bank_verified_at` | `timestamp with time zone` | NULL | — |
+| `notes` | `text` | NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `updated_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_leave_balance_ledger`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `balance_id` | `uuid` | NOT NULL | FK -> `hr_employee_leave_balances.id` |
+| `employee_id` | `uuid` | NOT NULL | FK -> `hr_employees.id` |
+| `leave_type_id` | `uuid` | NOT NULL | FK -> `hr_leave_types.id` |
+| `leave_year` | `integer` | NOT NULL | — |
+| `entry_type` | `varchar(30)` | NOT NULL | — |
+| `days_delta` | `numeric(6, 1)` | NOT NULL | — |
+| `balance_after` | `numeric(6, 1)` | NOT NULL | — |
+| `leave_request_id` | `uuid` | NULL | FK -> `hr_leave_requests.id` |
+| `dedup_key` | `varchar(160)` | NULL | — |
+| `reason` | `text` | NOT NULL | — |
+| `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_leave_request_days`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `leave_request_id` | `uuid` | NOT NULL | FK -> `hr_leave_requests.id` |
+| `employee_id` | `uuid` | NOT NULL | FK -> `hr_employees.id` |
+| `leave_type_id` | `uuid` | NOT NULL | FK -> `hr_leave_types.id` |
+| `leave_date` | `date` | NOT NULL | — |
+| `session` | `varchar(20)` | NOT NULL | — |
+| `day_fraction` | `numeric(3, 1)` | NOT NULL | — |
+| `is_paid` | `boolean` | NOT NULL | — |
+| `is_sandwiched` | `boolean` | NOT NULL | — |
+| `is_active` | `boolean` | NOT NULL | — |
+
+### `hr_leave_requests`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `request_number` | `varchar(40)` | NOT NULL | — |
+| `employee_id` | `uuid` | NOT NULL | FK -> `hr_employees.id` |
+| `leave_type_id` | `uuid` | NOT NULL | FK -> `hr_leave_types.id` |
+| `leave_year` | `integer` | NOT NULL | — |
+| `start_date` | `date` | NOT NULL | — |
+| `end_date` | `date` | NOT NULL | — |
+| `start_session` | `varchar(20)` | NOT NULL | — |
+| `end_session` | `varchar(20)` | NOT NULL | — |
+| `total_days` | `numeric(6, 1)` | NOT NULL | — |
+| `sandwiched_days` | `numeric(6, 1)` | NOT NULL | — |
+| `reason` | `text` | NOT NULL | — |
+| `status` | `varchar(20)` | NOT NULL | — |
+| `covering_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `attachment_storage_name` | `varchar(255)` | NULL | — |
+| `attachment_original_name` | `varchar(255)` | NULL | — |
+| `attachment_mime_type` | `varchar(120)` | NULL | — |
+| `attachment_size_bytes` | `integer` | NULL | — |
+| `attachment_checksum_sha256` | `varchar(64)` | NULL | — |
+| `requested_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `decided_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `decision_reason` | `text` | NULL | — |
+| `decided_at` | `timestamp with time zone` | NULL | — |
+| `revoked_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `revoke_reason` | `text` | NULL | — |
+| `revoked_at` | `timestamp with time zone` | NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_leave_types`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `code` | `varchar(30)` | NOT NULL | — |
+| `name` | `varchar(120)` | NOT NULL | — |
+| `description` | `text` | NULL | — |
+| `is_paid` | `boolean` | NOT NULL | — |
+| `annual_quota_days` | `numeric(6, 1)` | NOT NULL | — |
+| `allow_half_day` | `boolean` | NOT NULL | — |
+| `allow_negative_balance` | `boolean` | NOT NULL | — |
+| `include_sandwiched_off_days` | `boolean` | NOT NULL | — |
+| `max_carry_forward_days` | `numeric(6, 1)` | NOT NULL | — |
+| `max_consecutive_days` | `integer` | NULL | — |
+| `requires_document_after_days` | `numeric(6, 1)` | NULL | — |
+| `is_active` | `boolean` | NOT NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `updated_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_payroll_line_adjustments`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `payroll_line_id` | `uuid` | NOT NULL | FK -> `hr_payroll_lines.id` |
+| `adjustment_type` | `varchar(30)` | NOT NULL | — |
+| `direction` | `varchar(10)` | NOT NULL | — |
+| `is_esic_taxable` | `boolean` | NOT NULL | — |
+| `amount` | `numeric(18, 2)` | NOT NULL | — |
+| `description` | `varchar(200)` | NOT NULL | — |
+| `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_payroll_lines`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `payroll_run_id` | `uuid` | NOT NULL | FK -> `hr_payroll_runs.id` |
+| `employee_id` | `uuid` | NOT NULL | FK -> `hr_employees.id` |
+| `salary_structure_id` | `uuid` | NULL | FK -> `hr_salary_structures.id` |
+| `days_in_month` | `integer` | NOT NULL | — |
+| `employed_days` | `integer` | NOT NULL | — |
+| `non_employed_days` | `integer` | NOT NULL | — |
+| `payable_days` | `numeric(5, 1)` | NOT NULL | — |
+| `lop_days` | `numeric(5, 1)` | NOT NULL | — |
+| `paid_leave_days` | `numeric(5, 1)` | NOT NULL | — |
+| `unpaid_leave_days` | `numeric(5, 1)` | NOT NULL | — |
+| `late_penalty_days` | `numeric(5, 1)` | NOT NULL | — |
+| `unresolved_missed_punch_days` | `integer` | NOT NULL | — |
+| `overtime_minutes` | `integer` | NOT NULL | — |
+| `worked_on_holiday_days` | `integer` | NOT NULL | — |
+| `worked_on_week_off_days` | `integer` | NOT NULL | — |
+| `earned_basic` | `numeric(18, 2)` | NOT NULL | — |
+| `earned_da` | `numeric(18, 2)` | NOT NULL | — |
+| `earned_hra` | `numeric(18, 2)` | NOT NULL | — |
+| `earned_conveyance` | `numeric(18, 2)` | NOT NULL | — |
+| `earned_special` | `numeric(18, 2)` | NOT NULL | — |
+| `earned_other_fixed` | `numeric(18, 2)` | NOT NULL | — |
+| `overtime_pay` | `numeric(18, 2)` | NOT NULL | — |
+| `holiday_work_pay` | `numeric(18, 2)` | NOT NULL | — |
+| `week_off_work_pay` | `numeric(18, 2)` | NOT NULL | — |
+| `positive_adjustments_total` | `numeric(18, 2)` | NOT NULL | — |
+| `gross_earnings` | `numeric(18, 2)` | NOT NULL | — |
+| `pf_wages` | `numeric(18, 2)` | NOT NULL | — |
+| `eps_wages` | `numeric(18, 2)` | NOT NULL | — |
+| `edli_wages` | `numeric(18, 2)` | NOT NULL | — |
+| `emp_epf` | `numeric(18, 2)` | NOT NULL | — |
+| `esic_wages` | `numeric(18, 2)` | NOT NULL | — |
+| `emp_esic` | `numeric(18, 2)` | NOT NULL | — |
+| `pt_amount` | `numeric(18, 2)` | NOT NULL | — |
+| `tds_amount` | `numeric(18, 2)` | NOT NULL | — |
+| `negative_adjustments_total` | `numeric(18, 2)` | NOT NULL | — |
+| `net_before_advance` | `numeric(18, 2)` | NOT NULL | — |
+| `advance_recovery_amount` | `numeric(18, 2)` | NOT NULL | — |
+| `total_deductions` | `numeric(18, 2)` | NOT NULL | — |
+| `net_pay` | `numeric(18, 2)` | NOT NULL | — |
+| `empr_epf` | `numeric(18, 2)` | NOT NULL | — |
+| `empr_eps` | `numeric(18, 2)` | NOT NULL | — |
+| `empr_edli` | `numeric(18, 2)` | NOT NULL | — |
+| `epf_admin_charges` | `numeric(18, 2)` | NOT NULL | — |
+| `empr_esic` | `numeric(18, 2)` | NOT NULL | — |
+| `total_employer_contributions` | `numeric(18, 2)` | NOT NULL | — |
+| `planned_advance_recoveries_jsonb` | `jsonb` | NOT NULL | — |
+| `payout_mode` | `varchar(20)` | NOT NULL | — |
+| `hold_reason` | `text` | NULL | — |
+| `employee_code_snapshot` | `varchar(50)` | NOT NULL | — |
+| `employee_name_snapshot` | `varchar(160)` | NOT NULL | — |
+| `department_name_snapshot` | `varchar(120)` | NULL | — |
+| `designation_name_snapshot` | `varchar(120)` | NULL | — |
+| `pan_snapshot` | `varchar(10)` | NULL | — |
+| `pf_uan_snapshot` | `varchar(20)` | NULL | — |
+| `esic_number_snapshot` | `varchar(30)` | NULL | — |
+| `bank_verification_status_snapshot` | `varchar(30)` | NOT NULL | — |
+| `bank_masked_snapshot` | `varchar(60)` | NULL | — |
+| `payslip_storage_name` | `varchar(255)` | NULL | — |
+| `payslip_checksum_sha256` | `varchar(64)` | NULL | — |
+| `payslip_generated_at` | `timestamp with time zone` | NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_payroll_runs`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `run_number` | `varchar(40)` | NOT NULL | — |
+| `year` | `integer` | NOT NULL | — |
+| `month` | `integer` | NOT NULL | — |
+| `run_type` | `varchar(20)` | NOT NULL | — |
+| `status` | `varchar(20)` | NOT NULL | — |
+| `employee_count` | `integer` | NOT NULL | — |
+| `total_gross_earnings` | `numeric(18, 2)` | NOT NULL | — |
+| `total_employee_deductions` | `numeric(18, 2)` | NOT NULL | — |
+| `total_advance_recoveries` | `numeric(18, 2)` | NOT NULL | — |
+| `total_net_pay` | `numeric(18, 2)` | NOT NULL | — |
+| `total_employer_contributions` | `numeric(18, 2)` | NOT NULL | — |
+| `statutory_config_snapshot_jsonb` | `jsonb` | NOT NULL | — |
+| `prepared_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `submitted_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `submitted_at` | `timestamp with time zone` | NULL | — |
+| `approved_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `approved_at` | `timestamp with time zone` | NULL | — |
+| `approval_notes` | `text` | NULL | — |
+| `paid_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `paid_at` | `timestamp with time zone` | NULL | — |
+| `payment_date` | `date` | NULL | — |
+| `payment_reference` | `varchar(120)` | NULL | — |
+| `cancelled_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `cancelled_at` | `timestamp with time zone` | NULL | — |
+| `cancel_reason` | `text` | NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_pt_slabs`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `min_gross` | `numeric(18, 2)` | NOT NULL | — |
+| `max_gross` | `numeric(18, 2)` | NULL | — |
+| `monthly_tax` | `numeric(18, 2)` | NOT NULL | — |
+| `is_active` | `boolean` | NOT NULL | — |
+| `sort_order` | `integer` | NOT NULL | — |
+
+### `hr_salary_structures`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `employee_id` | `uuid` | NOT NULL | FK -> `hr_employees.id` |
+| `effective_from` | `date` | NOT NULL | — |
+| `basic_salary` | `numeric(18, 2)` | NOT NULL | — |
+| `dearness_allowance` | `numeric(18, 2)` | NOT NULL | — |
+| `hra` | `numeric(18, 2)` | NOT NULL | — |
+| `conveyance_allowance` | `numeric(18, 2)` | NOT NULL | — |
+| `special_allowance` | `numeric(18, 2)` | NOT NULL | — |
+| `other_fixed_allowance` | `numeric(18, 2)` | NOT NULL | — |
+| `monthly_gross` | `numeric(18, 2)` | NOT NULL | — |
+| `pf_applicable` | `boolean` | NOT NULL | — |
+| `pf_capped_at_ceiling` | `boolean` | NOT NULL | — |
+| `eps_eligible` | `boolean` | NOT NULL | — |
+| `esic_applicable` | `boolean` | NOT NULL | — |
+| `is_disabled_employee` | `boolean` | NOT NULL | — |
+| `pt_applicable` | `boolean` | NOT NULL | — |
+| `default_payout_mode` | `varchar(20)` | NOT NULL | — |
+| `notes` | `text` | NULL | — |
+| `is_active` | `boolean` | NOT NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `updated_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_shifts`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `code` | `varchar(30)` | NOT NULL | — |
+| `name` | `varchar(120)` | NOT NULL | — |
+| `start_time` | `varchar(5)` | NOT NULL | — |
+| `end_time` | `varchar(5)` | NOT NULL | — |
+| `is_overnight` | `boolean` | NOT NULL | — |
+| `break_minutes` | `integer` | NOT NULL | — |
+| `grace_minutes` | `integer` | NOT NULL | — |
+| `late_marks_per_half_day` | `integer` | NOT NULL | — |
+| `min_half_day_minutes` | `integer` | NOT NULL | — |
+| `min_full_day_minutes` | `integer` | NOT NULL | — |
+| `overtime_eligible` | `boolean` | NOT NULL | — |
+| `overtime_threshold_minutes` | `integer` | NOT NULL | — |
+| `is_default` | `boolean` | NOT NULL | — |
+| `is_active` | `boolean` | NOT NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `updated_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `hr_statutory_configs`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `epf_enabled` | `boolean` | NOT NULL | — |
+| `epf_wage_ceiling` | `numeric(18, 2)` | NOT NULL | — |
+| `eps_wage_ceiling` | `numeric(18, 2)` | NOT NULL | — |
+| `epf_employee_rate` | `numeric(6, 4)` | NOT NULL | — |
+| `epf_employer_rate` | `numeric(6, 4)` | NOT NULL | — |
+| `eps_employer_rate` | `numeric(6, 4)` | NOT NULL | — |
+| `edli_rate` | `numeric(6, 4)` | NOT NULL | — |
+| `epf_admin_rate` | `numeric(6, 4)` | NOT NULL | — |
+| `esic_enabled` | `boolean` | NOT NULL | — |
+| `esic_wage_ceiling` | `numeric(18, 2)` | NOT NULL | — |
+| `esic_disabled_wage_ceiling` | `numeric(18, 2)` | NOT NULL | — |
+| `esic_employee_rate` | `numeric(6, 4)` | NOT NULL | — |
+| `esic_employer_rate` | `numeric(6, 4)` | NOT NULL | — |
+| `pt_enabled` | `boolean` | NOT NULL | — |
+| `pt_state_code` | `varchar(10)` | NOT NULL | — |
+| `apply_late_mark_penalty` | `boolean` | NOT NULL | — |
+| `overtime_wage_basis` | `varchar(10)` | NOT NULL | — |
+| `overtime_rate_multiplier` | `numeric(5, 2)` | NOT NULL | — |
+| `holiday_work_multiplier` | `numeric(5, 2)` | NOT NULL | — |
+| `week_off_work_multiplier` | `numeric(5, 2)` | NOT NULL | — |
+| `tally_ledger_mapping_jsonb` | `jsonb` | NOT NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `updated_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
 

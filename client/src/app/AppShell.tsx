@@ -8,6 +8,7 @@ import {
   CalendarDays,
   ChevronRight,
   ClipboardCheck,
+  Clock,
   Cog,
   FileSearch,
   Flame,
@@ -127,6 +128,14 @@ const pageTitles: Record<string, string> = {
   "/amc/contracts": "AMC Contracts",
   "/amc/visits": "PM Visits",
   "/amc/tickets": "Breakdown Tickets",
+  "/hr/employees": "HR Employee Directory",
+  "/hr/masters": "HR Departments, Designations & Shifts",
+  "/hr/my-attendance": "My Attendance & Field Check-In",
+  "/hr/attendance": "Attendance & Monthly Muster",
+  "/hr/attendance/regularizations": "Attendance Regularizations",
+  "/hr/my-leaves": "My Leaves & Balances",
+  "/hr/leaves": "Leave Management & Balances",
+  "/hr/leaves/policies": "HR Leave Policies",
 };
 
 function initials(name: string) {
@@ -713,6 +722,139 @@ export function AppShell({ user }: { user: CurrentUser }) {
     },
   ];
 
+  const hr: NavItem[] = [
+    {
+      to: "/hr/my-attendance",
+      label: "My Attendance",
+      icon: CalendarDays,
+      visible:
+        isModuleEnabled("hr") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("hr.attendance.self.read") ||
+          user.permissions.includes("hr.attendance.self.punch")),
+    },
+    {
+      to: "/hr/attendance",
+      label: "Attendance Muster",
+      icon: CalendarCheck2,
+      visible:
+        isModuleEnabled("hr") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("hr.attendance.read") ||
+          user.permissions.includes("hr.attendance.team.read")),
+    },
+    {
+      to: "/hr/attendance/regularizations",
+      label: "Regularizations",
+      icon: ClipboardCheck,
+      visible:
+        isModuleEnabled("hr") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("hr.attendance.self.regularize") ||
+          user.permissions.includes("hr.attendance.approve") ||
+          user.permissions.includes("hr.attendance.manage")),
+    },
+    {
+      to: "/hr/my-leaves",
+      label: "My Leaves",
+      icon: CalendarDays,
+      visible:
+        isModuleEnabled("hr") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("hr.leave.self.read") ||
+          user.permissions.includes("hr.leave.self.apply")),
+    },
+    {
+      to: "/hr/leaves",
+      label: "Leave Management",
+      icon: ClipboardList,
+      visible:
+        isModuleEnabled("hr") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("hr.leave.read") ||
+          user.permissions.includes("hr.leave.team.read") ||
+          user.permissions.includes("hr.leave.approve") ||
+          user.permissions.includes("hr.leave.manage")),
+    },
+    {
+      to: "/hr/leaves/policies",
+      label: "Leave Policies",
+      icon: ShieldCheck,
+      visible:
+        isModuleEnabled("hr") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("hr.leave.manage")),
+    },
+    {
+      to: "/hr/my-payslips",
+      label: "My Payslips",
+      icon: FileText,
+      visible:
+        isModuleEnabled("hr") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("hr.payslip.self.read")),
+    },
+    {
+      to: "/hr/payroll",
+      label: "Payroll Runs",
+      icon: IndianRupee,
+      visible:
+        isModuleEnabled("hr") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("hr.payroll.read")),
+    },
+    {
+      to: "/hr/salary-structures",
+      label: "Salary Structures",
+      icon: Wallet,
+      visible:
+        isModuleEnabled("hr") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("hr.payroll.read") ||
+          user.permissions.includes("hr.payroll.prepare")),
+    },
+    {
+      to: "/hr/advances",
+      label: "Employee Advances",
+      icon: ClipboardCheck,
+      visible:
+        isModuleEnabled("hr") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("hr.payroll.read") ||
+          user.permissions.includes("hr.advance.manage") ||
+          user.permissions.includes("hr.advance.approve")),
+    },
+    {
+      to: "/hr/payroll/settings",
+      label: "Statutory Settings",
+      icon: Cog,
+      visible:
+        isModuleEnabled("hr") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("hr.payroll.read") ||
+          user.permissions.includes("hr.payroll.prepare")),
+    },
+    {
+      to: "/hr/employees",
+      label: "HR Employees",
+      icon: Users,
+      visible:
+        isModuleEnabled("hr") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("hr.employee.read")),
+    },
+    {
+      to: "/hr/masters",
+      label: "HR Masters & Shifts",
+      icon: Clock,
+      visible:
+        isModuleEnabled("hr") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("hr.master.manage") ||
+          user.permissions.includes("hr.employee.read")),
+    },
+  ];
+
   const overview: NavItem = {
     to: "/",
     label: "Overview",
@@ -776,6 +918,7 @@ export function AppShell({ user }: { user: CurrentUser }) {
   const filteredProcurement = filterGroupItems(procurement);
   const filteredFinance = filterGroupItems(finance);
   const filteredAmc = filterGroupItems(amc);
+  const filteredHr = filterGroupItems(hr);
   const filteredAdmin = filterGroupItems(admin);
 
   const totalVisibleMatches =
@@ -790,6 +933,7 @@ export function AppShell({ user }: { user: CurrentUser }) {
     filteredProcurement.length +
     filteredFinance.length +
     filteredAmc.length +
+    filteredHr.length +
     filteredAdmin.length;
 
   return (
@@ -951,6 +1095,15 @@ export function AppShell({ user }: { user: CurrentUser }) {
                       icon={Wrench}
                       items={filteredAmc}
                       openByDefault
+                      isSearching={isSearching}
+                    />
+                  )}
+
+                  {filteredHr.length > 0 && (
+                    <NavigationGroup
+                      label="HR & People"
+                      icon={Users}
+                      items={filteredHr}
                       isSearching={isSearching}
                     />
                   )}

@@ -4,10 +4,15 @@ import type { DatabaseExecutor } from "../../infrastructure/database/db.js";
 import { getBusinessDayString } from "../platform/platform.businessDays.js";
 import {
   amcContracts,
+  branches,
   brands,
   customerAddresses,
   customerContacts,
   customers,
+  hrDepartments,
+  hrDesignations,
+  hrEmployees,
+  hrShifts,
   itemBrandOfferings,
   itemCategories,
   itemFamilies,
@@ -27,6 +32,7 @@ import {
   vendors,
   warehouses,
 } from "../../infrastructure/database/schema/index.js";
+import { alias } from "drizzle-orm/pg-core";
 import {
   customerAccessCondition,
   type CrmAccess,
@@ -1441,6 +1447,207 @@ export function createDataExchangeRepository(executor: DatabaseExecutor) {
         roleCodes: (roleCodesByUserId.get(row.id) ?? []).join(", "),
         status: row.status,
       }));
+    },
+
+    // ---- HR Employees Lookups & Export ----
+    async loadHrEmployeeLookups(companyId: string) {
+      const [branchRows, departmentRows, designationRows, shiftRows] = await Promise.all([
+        executor
+          .select({ id: branches.id, code: branches.code, name: branches.name })
+          .from(branches)
+          .where(and(eq(branches.companyId, companyId), eq(branches.isActive, true)))
+          .orderBy(asc(branches.code)),
+        executor
+          .select({ id: hrDepartments.id, code: hrDepartments.code, name: hrDepartments.name })
+          .from(hrDepartments)
+          .where(and(eq(hrDepartments.companyId, companyId), eq(hrDepartments.isActive, true)))
+          .orderBy(asc(hrDepartments.code)),
+        executor
+          .select({ id: hrDesignations.id, code: hrDesignations.code, name: hrDesignations.name })
+          .from(hrDesignations)
+          .where(and(eq(hrDesignations.companyId, companyId), eq(hrDesignations.isActive, true)))
+          .orderBy(asc(hrDesignations.code)),
+        executor
+          .select({ id: hrShifts.id, code: hrShifts.code, name: hrShifts.name })
+          .from(hrShifts)
+          .where(and(eq(hrShifts.companyId, companyId), eq(hrShifts.isActive, true)))
+          .orderBy(desc(hrShifts.isDefault), asc(hrShifts.code)),
+      ]);
+      return {
+        branches: branchRows,
+        departments: departmentRows,
+        designations: designationRows,
+        shifts: shiftRows,
+      };
+    },
+
+    async loadHrEmployeeValidationContext(companyId: string) {
+      const [lookups, existingEmployees, companyUsers] = await Promise.all([
+        this.loadHrEmployeeLookups(companyId),
+        executor
+          .select({
+            id: hrEmployees.id,
+            employeeCode: hrEmployees.employeeCode,
+            fullName: hrEmployees.fullName,
+            userId: hrEmployees.userId,
+            biometricUserId: hrEmployees.biometricUserId,
+            reportingManagerEmployeeId: hrEmployees.reportingManagerEmployeeId,
+            employmentStatus: hrEmployees.employmentStatus,
+            joiningDate: hrEmployees.joiningDate,
+            exitDate: hrEmployees.exitDate,
+            rowVersion: hrEmployees.rowVersion,
+          })
+          .from(hrEmployees)
+          .where(eq(hrEmployees.companyId, companyId)),
+        executor
+          .select({
+            id: users.id,
+            email: users.email,
+            emailNormalized: users.emailNormalized,
+            name: users.name,
+            status: users.status,
+          })
+          .from(users)
+          .where(eq(users.companyId, companyId)),
+      ]);
+      return {
+        ...lookups,
+        existingEmployees,
+        companyUsers,
+      };
+    },
+
+    async listHrEmployeesForExport(
+      companyId: string,
+      input: {
+        employmentStatus?: string;
+        employmentType?: string;
+        departmentId?: string;
+        designationId?: string;
+        branchId?: string;
+        search?: string;
+        sort: "employeeCode" | "fullName" | "joiningDate" | "employmentStatus" | "updatedAt";
+        direction: "asc" | "desc";
+      },
+      includeSensitive: boolean,
+      maxRows: number,
+    ) {
+      const manager = alias(hrEmployees, "manager");
+      const conditions = [eq(hrEmployees.companyId, companyId)];
+      if (input.employmentStatus) {
+        conditions.push(eq(hrEmployees.employmentStatus, input.employmentStatus));
+      }
+      if (input.employmentType) {
+        conditions.push(eq(hrEmployees.employmentType, input.employmentType));
+      }
+      if (input.departmentId) {
+        conditions.push(eq(hrEmployees.departmentId, input.departmentId));
+      }
+      if (input.designationId) {
+        conditions.push(eq(hrEmployees.designationId, input.designationId));
+      }
+      if (input.branchId) {
+        conditions.push(eq(hrEmployees.branchId, input.branchId));
+      }
+      if (input.search) {
+        const pattern = `%${input.search}%`;
+        conditions.push(
+          or(
+            ilike(hrEmployees.employeeCode, pattern),
+            ilike(hrEmployees.fullName, pattern),
+            ilike(hrEmployees.biometricUserId, pattern),
+            ilike(hrEmployees.workEmail, pattern),
+            ilike(hrEmployees.phone, pattern),
+          )!,
+        );
+      }
+
+      const sortColumn =
+        input.sort === "employeeCode"
+          ? hrEmployees.employeeCode
+          : input.sort === "joiningDate"
+            ? hrEmployees.joiningDate
+            : input.sort === "employmentStatus"
+              ? hrEmployees.employmentStatus
+              : input.sort === "updatedAt"
+                ? hrEmployees.updatedAt
+                : hrEmployees.fullName;
+      const orderFn = input.direction === "desc" ? desc : asc;
+
+      const rows = await executor
+        .select({
+          employeeCode: hrEmployees.employeeCode,
+          fullName: hrEmployees.fullName,
+          employmentType: hrEmployees.employmentType,
+          employmentStatus: hrEmployees.employmentStatus,
+          joiningDate: hrEmployees.joiningDate,
+          exitDate: hrEmployees.exitDate,
+          biometricUserId: hrEmployees.biometricUserId,
+          linkedUserEmail: users.email,
+          branchCode: branches.code,
+          departmentCode: hrDepartments.code,
+          designationCode: hrDesignations.code,
+          shiftCode: hrShifts.code,
+          reportingManagerCode: manager.employeeCode,
+          workEmail: hrEmployees.workEmail,
+          phone: hrEmployees.phone,
+          pan: hrEmployees.pan,
+          aadhaarLast4: hrEmployees.aadhaarLast4,
+          pfUan: hrEmployees.pfUan,
+          esicNumber: hrEmployees.esicNumber,
+          bankAccountHolderName: hrEmployees.bankAccountHolderName,
+          bankName: hrEmployees.bankName,
+          bankBranch: hrEmployees.bankBranch,
+          bankAccountNumber: hrEmployees.bankAccountNumber,
+          bankIfscCode: hrEmployees.bankIfscCode,
+          upiId: hrEmployees.upiId,
+        })
+        .from(hrEmployees)
+        .leftJoin(users, eq(users.id, hrEmployees.userId))
+        .leftJoin(branches, eq(branches.id, hrEmployees.branchId))
+        .leftJoin(hrDepartments, eq(hrDepartments.id, hrEmployees.departmentId))
+        .leftJoin(hrDesignations, eq(hrDesignations.id, hrEmployees.designationId))
+        .leftJoin(hrShifts, eq(hrShifts.id, hrEmployees.defaultShiftId))
+        .leftJoin(manager, eq(manager.id, hrEmployees.reportingManagerEmployeeId))
+        .where(and(...conditions))
+        .orderBy(orderFn(sortColumn), asc(hrEmployees.id))
+        .limit(maxRows);
+
+      return rows.map((row) => {
+        const base = {
+          employeeCode: row.employeeCode,
+          fullName: row.fullName,
+          employmentType: row.employmentType,
+          employmentStatus: row.employmentStatus,
+          joiningDate: row.joiningDate ?? "",
+          exitDate: row.exitDate ?? "",
+          biometricUserId: row.biometricUserId ?? "",
+          linkedUserEmail: row.linkedUserEmail ?? "",
+          branchCode: row.branchCode ?? "",
+          departmentCode: row.departmentCode ?? "",
+          designationCode: row.designationCode ?? "",
+          shiftCode: row.shiftCode ?? "",
+          reportingManagerCode: row.reportingManagerCode ?? "",
+          workEmail: row.workEmail ?? "",
+          phone: row.phone ?? "",
+        };
+        if (!includeSensitive) {
+          return base;
+        }
+        return {
+          ...base,
+          pan: row.pan ?? "",
+          aadhaarLast4: row.aadhaarLast4 ?? "",
+          pfUan: row.pfUan ?? "",
+          esicNumber: row.esicNumber ?? "",
+          bankAccountHolderName: row.bankAccountHolderName ?? "",
+          bankName: row.bankName ?? "",
+          bankBranch: row.bankBranch ?? "",
+          bankAccountNumber: row.bankAccountNumber ?? "",
+          bankIfscCode: row.bankIfscCode ?? "",
+          upiId: row.upiId ?? "",
+        };
+      });
     },
   };
 }

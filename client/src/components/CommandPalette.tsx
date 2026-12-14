@@ -9,6 +9,7 @@ import {
   CalendarDays,
   ClipboardCheck,
   ClipboardList,
+  Clock,
   DraftingCompass,
   FileCheck2,
   FileText,
@@ -337,6 +338,127 @@ export function CommandPalette({
               <span className="text-xs">AMC · Service Contracts</span>
             </CommandItem>
           )}
+
+          {isModuleEnabled("hr") &&
+            (hasPerm("hr.attendance.self.read") || hasPerm("hr.attendance.self.punch")) && (
+              <CommandItem
+                onSelect={() => runAction(() => navigate("/hr/my-attendance"))}
+              >
+                <CalendarDays className="mr-2 size-3.5" />
+                <span className="text-xs">HR · My Attendance</span>
+              </CommandItem>
+            )}
+
+          {isModuleEnabled("hr") &&
+            (hasPerm("hr.attendance.read") || hasPerm("hr.attendance.team.read")) && (
+              <CommandItem
+                onSelect={() => runAction(() => navigate("/hr/attendance"))}
+              >
+                <CalendarDays className="mr-2 size-3.5" />
+                <span className="text-xs">HR · Attendance Muster</span>
+              </CommandItem>
+            )}
+
+          {isModuleEnabled("hr") &&
+            (hasPerm("hr.attendance.self.regularize") ||
+              hasPerm("hr.attendance.approve") ||
+              hasPerm("hr.attendance.manage")) && (
+              <CommandItem
+                onSelect={() => runAction(() => navigate("/hr/attendance/regularizations"))}
+              >
+                <ClipboardCheck className="mr-2 size-3.5" />
+                <span className="text-xs">HR · Attendance Regularizations</span>
+              </CommandItem>
+            )}
+
+          {isModuleEnabled("hr") &&
+            (hasPerm("hr.leave.self.read") || hasPerm("hr.leave.self.apply")) && (
+              <CommandItem onSelect={() => runAction(() => navigate("/hr/my-leaves"))}>
+                <CalendarDays className="mr-2 size-3.5" />
+                <span className="text-xs">HR · My Leaves</span>
+              </CommandItem>
+            )}
+
+          {isModuleEnabled("hr") &&
+            (hasPerm("hr.leave.read") ||
+              hasPerm("hr.leave.team.read") ||
+              hasPerm("hr.leave.approve") ||
+              hasPerm("hr.leave.manage")) && (
+              <CommandItem onSelect={() => runAction(() => navigate("/hr/leaves"))}>
+                <ClipboardList className="mr-2 size-3.5" />
+                <span className="text-xs">HR · Leave Management</span>
+              </CommandItem>
+            )}
+
+          {isModuleEnabled("hr") && hasPerm("hr.leave.manage") && (
+            <CommandItem onSelect={() => runAction(() => navigate("/hr/leaves/policies"))}>
+              <ShieldCheck className="mr-2 size-3.5" />
+              <span className="text-xs">HR · Leave Policies</span>
+            </CommandItem>
+          )}
+
+          {isModuleEnabled("hr") && hasPerm("hr.payslip.self.read") && (
+            <CommandItem onSelect={() => runAction(() => navigate("/hr/my-payslips"))}>
+              <FileText className="mr-2 size-3.5" />
+              <span className="text-xs">HR · My Payslips</span>
+            </CommandItem>
+          )}
+
+          {isModuleEnabled("hr") && hasPerm("hr.payroll.read") && (
+            <CommandItem onSelect={() => runAction(() => navigate("/hr/payroll"))}>
+              <IndianRupee className="mr-2 size-3.5" />
+              <span className="text-xs">HR · Payroll Runs</span>
+            </CommandItem>
+          )}
+
+          {isModuleEnabled("hr") &&
+            (hasPerm("hr.payroll.read") || hasPerm("hr.payroll.prepare")) && (
+              <CommandItem
+                onSelect={() => runAction(() => navigate("/hr/salary-structures"))}
+              >
+                <IndianRupee className="mr-2 size-3.5" />
+                <span className="text-xs">HR · Salary Structures</span>
+              </CommandItem>
+            )}
+
+          {isModuleEnabled("hr") &&
+            (hasPerm("hr.payroll.read") ||
+              hasPerm("hr.advance.manage") ||
+              hasPerm("hr.advance.approve")) && (
+              <CommandItem onSelect={() => runAction(() => navigate("/hr/advances"))}>
+                <ClipboardCheck className="mr-2 size-3.5" />
+                <span className="text-xs">HR · Employee Advances</span>
+              </CommandItem>
+            )}
+
+          {isModuleEnabled("hr") &&
+            (hasPerm("hr.payroll.read") || hasPerm("hr.payroll.prepare")) && (
+              <CommandItem
+                onSelect={() => runAction(() => navigate("/hr/payroll/settings"))}
+              >
+                <ShieldCheck className="mr-2 size-3.5" />
+                <span className="text-xs">HR · Statutory &amp; PT Settings</span>
+              </CommandItem>
+            )}
+
+          {isModuleEnabled("hr") && hasPerm("hr.employee.read") && (
+            <CommandItem
+              onSelect={() => runAction(() => navigate("/hr/employees"))}
+            >
+              <Users className="mr-2 size-3.5" />
+              <span className="text-xs">HR · Employees</span>
+            </CommandItem>
+          )}
+
+          {isModuleEnabled("hr") &&
+            (hasPerm("hr.master.manage") || hasPerm("hr.employee.read")) && (
+              <CommandItem
+                onSelect={() => runAction(() => navigate("/hr/masters"))}
+              >
+                <Clock className="mr-2 size-3.5" />
+                <span className="text-xs">HR · Masters &amp; Shifts</span>
+              </CommandItem>
+            )}
 
           {hasPerm("identity.users.read") && (
             <CommandItem

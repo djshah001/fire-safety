@@ -9,6 +9,7 @@ import {
   type MailDeliveryMode,
   type MailDeliveryOptions,
 } from '../mail/mailDelivery.js';
+import { payrollService } from '../../modules/hr/payroll.service.js';
 
 export type ClaimedJob = {
   id: string;
@@ -104,6 +105,9 @@ const monthlyOverrideReportPayloadSchema = z.object({
     count: z.number().int().min(0),
   })).default([]),
   recipients: z.array(z.email()).default([]),
+});
+const payslipGenerateBatchPayloadSchema = z.object({
+  payrollRunId: z.uuid(),
 });
 
 export type OutboxHandlerOptions = Omit<MailDeliveryOptions, 'mode'> & {
@@ -207,6 +211,10 @@ export async function handleOutboxJob(job: ClaimedJob, options: OutboxHandlerOpt
   }
   if (job.type === 'amc.refill_due_alert') {
     amcRefillDuePayloadSchema.parse(job.payload);
+    return;
+  }
+  if (job.type === 'hr.payslip.generate_batch') {
+    payslipGenerateBatchPayloadSchema.parse(job.payload);
     return;
   }
   if (job.type === 'platform.admin_override_alert') {
@@ -505,6 +513,12 @@ export async function processOneOutboxJob(
     }
     if (job.type === 'engineering.design_deadline') {
       await materializeDesignDeadlineNotifications(pool, job);
+    }
+    if (job.type === 'hr.payslip.generate_batch') {
+      const { payrollRunId } = payslipGenerateBatchPayloadSchema.parse(job.payload);
+      await payrollService.generateMissingPayslipsForRunBatch(job.companyId, payrollRunId, async () => {
+        await extendOutboxJobLease(pool, job.id, workerId, 120);
+      });
     }
     await markCompleted(pool, job.id, workerId);
     logger.info({ jobId: job.id, jobType: job.type }, 'Outbox job completed');

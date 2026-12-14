@@ -123,6 +123,17 @@ describe('outbox handlers', () => {
       text: expect.stringContaining('https://erp.example.test/reset-password?token='),
     })]);
 
+    await expect(handleOutboxJob({
+      ...job,
+      type: 'hr.payslip.generate_batch',
+      payload: { payrollRunId: '00000000-0000-4000-8000-000000000055' },
+    })).resolves.toBeUndefined();
+    await expect(handleOutboxJob({
+      ...job,
+      type: 'hr.payslip.generate_batch',
+      payload: { payrollRunId: 'invalid' },
+    })).rejects.toThrow();
+
     await expect(handleOutboxJob(job, {
       mailDeliveryMode: 'smtp',
       smtpFrom: 'notifications@example.test',

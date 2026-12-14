@@ -79,6 +79,10 @@ const FOLDER_LABELS: Record<DocumentSubfolder, string> = {
   quality_handover: 'Quality & Statutory Handover',
   finance: 'Finance (Invoices, Receipts & Bills)',
   amc: 'AMC & Maintenance',
+  hr_kyc: 'HR KYC Documents',
+  hr_attendance: 'HR Attendance Photos',
+  hr_leave: 'HR Leave Attachments',
+  hr_payslips: 'HR Payslips',
 };
 
 function canAny(principal: AuthenticatedPrincipal, permissions: string[]): boolean {

@@ -20,6 +20,7 @@ export const moduleKeys = [
   'quality',
   'finance',
   'amc',
+  'hr',
 ] as const;
 export type ModuleKey = (typeof moduleKeys)[number];
 
@@ -34,6 +35,7 @@ export const MODULE_DEPENDENCIES: Record<ModuleKey, readonly ModuleKey[]> = {
   quality: ['projects', 'execution'],
   finance: ['crm', 'projects'],
   amc: ['crm', 'masters'],
+  hr: [],
 };
 
 const enabledModulesShape = {
@@ -47,6 +49,7 @@ const enabledModulesShape = {
   quality: z.boolean(),
   finance: z.boolean(),
   amc: z.boolean(),
+  hr: z.boolean(),
 };
 
 export const companyProfileSchema = z
@@ -87,6 +90,7 @@ export const companyProfileSchema = z
       creditNotePdf: z.enum(['finance-invoice-v2']),
       amcReportPdf: z.enum(['amc-service-report-v2']),
       supplierReturnPdf: z.enum(['rtv-challan-v1']),
+      payslipPdf: z.enum(['hr-payslip-v1']),
     }),
   })
   .superRefine((profile, context) => {

@@ -28,7 +28,8 @@ Each domain module is built vertically (`PostgreSQL Drizzle migration -> service
 | **Multi-Company Silos** | Single-repo isolated silos (`fire_relief`, `kanha_fire_safety`), profile registry, module gates, bootstrap endpoint, dynamic prefixing | `0041`+ config | Complete locally |
 | **Data Exchange** | Generic Excel `.xlsx` templates, dry-runs, atomic imports & scoped exports (`items`, `clients`, `vendors`, `employees`, `opening-stock`, `active-amcs`) | `0042`–`0044` | Complete locally |
 | **Workstreams A/B/C** | Webhook/CSRF/PO-scope parity, vendor bank verification, `Asia/Kolkata` business-day clocks (`workWeekDays`), upload/staging/quarantine pipeline, `MAIN`-only low-stock fix, ExcelJS XML hardening | `0045`–`0046` | Complete locally |
-| **Governance & Schema Guard** | Append-only `audit_events` DB triggers, override alerts, monthly IST override reports, `409 DUAL_APPROVAL_REQUIRED` countersigns, startup `assertSchemaUpToDate` & `/api/v1/health`, canonical docs overhaul | `0047_admin_override_compensating_controls` | Complete locally |
+| **Governance & Schema Guard** | Append-only `audit_events` DB triggers, override alerts, monthly IST override reports, `409 DUAL_APPROVAL_REQUIRED` countersigns, startup `assertSchemaUpToDate` & `/api/v1/health`, company holiday calendar, canonical docs overhaul | `0047`–`0048_company_holiday_calendar` | Complete locally |
+| **HR Phases 1–4 (`hr` + `hr-*`)** | Profiles/Shifts/KYC (`HR-1`), Hardware-Agnostic Attendance (`HR-2`), Leave Policies/Balances/Handover (`HR-3`), Statutory/Salary/Advances/Payroll/Payslips/Tally (`HR-4`) & `0053` hardening | `0049`–`0053_hr_phase4_hardening` | Complete locally; per-silo statutory/leave defaults (`O05`) await company sign-off |
 
 ## 3. P0 — Planning & Docs Baseline
 
@@ -86,7 +87,15 @@ Complete locally (`0038`–`0047`):
 - **Platform & Hardening:** Scoped `Cmd+K` search, `/approvals` + `Asia/Kolkata` business-day (`workWeekDays`) escalation worker, CRM merge/reopen, offboarding handover cascade, `/api/v1/data-exchange` Runs 1–3 (`items`, `clients`, `vendors`, `employees`, `opening-stock`, `active-amcs`), hardened `.staging/` uploads & `.trash/` quarantine sweep, messaging webhooks (`/webhooks/messaging/:provider`), and CSRF/PO-scope parity.
 - **Admin Compensating Controls & Schema Guard (`0047_admin_override_compensating_controls`):** Unconditional append-only `audit_events` DB triggers (`55000`), real-time override alerts (`security.admin_override_alert` + `platform.admin_override_alert`), monthly IST override worker (`monthly-admin-override-report`) + `/api/v1/admin/audit-logs/override-report`, `409 DUAL_APPROVAL_REQUIRED` second-approver countersignatures above threshold and on sensitive admin identity actions, startup `assertSchemaUpToDate(db)` (`server.ts`/`worker.ts`), and `GET /api/v1/health` `schemaVersion`.
 
-## 15. Deadline Control & Phase Handoff
+## 15. HR Module Phases 1–4 (`0049`–`0053_hr_phase4_hardening`)
+
+Complete locally behind the `'hr'` module gate (`docs/modules/hr.md`):
+- **HR-1 (`0049`):** `hr_employees` (nullable `user_id`, non-reused `biometric_user_id`, independent `employee_code`), `hr_departments`/`hr_designations`/`hr_shifts` (`GEN-DAY`), salary bank verification SoD (`hr.employee.bank.verify`), private `hr_kyc` vault (`ON DELETE RESTRICT`), and `hr-employees` Data Exchange.
+- **HR-2 (`0050`):** `hr_attendance_punches` (`biometric_import`, EXIF-preserved `mobile_field`, `manual_hr`, `regularization`), `hr_daily_attendance`, `ATREG-*` regularizations, completed-month locks (`hr.attendance.unlock` segregated from `hr_manager`), `hr-attendance-punches` (`20,000` rows), and export-only `hr-attendance-muster`.
+- **HR-3 (`0051`):** `hr_leave_types` / `hr_employee_leave_balances` / `hr_leave_balance_ledger`, `LRQ-*` requests with `hr_leave_request_days` overlap indexes, restricted medical `hr_leave` attachments, `effectiveLeave.ts` routing, atomic workload handover on near-term approval, HR-2 recalculation integration, `hr-leave-balances`, and export-only `hr-leave-register`.
+- **HR-4 & Hardening (`0052`–`0053_hr_phase4_hardening`):** Configurable statutory toggles + editable `tally_ledger_mapping_jsonb` + 2-band Gujarat `hr_pt_slabs` (`O05`), immutable 1st-of-month `hr_salary_structures` (moving `esic_covered_until_period_end` onto `hr_employees`), `hr_employee_advances` & append-only `hr_advance_ledger` (audited open-advance exit acknowledgment + full final-month settlement), regular-only `hr_payroll_runs` (`PAY-*`) with `hr_payroll_lines` display snapshots, `eps_wages`/`edli_wages`, negative-draft `net_before_advance` (`submit` blocked), `ON CONFLICT DO UPDATE` recalculation preservation, approval `ADVANCE_BALANCE_CHANGED` re-validation, `mark-paid` self-actor SoD, live-bank NEFT verification, cross-person payslip PAN masking + `hr.payslip.downloaded` audit, `hr.payslip.generate_batch` PDF caching (`hr_payslips`), balanced Tally vouchers, and `hr-salary-structures` / export-only `hr-payroll-register` (all 4 salary exports audited).
+
+## 16. Deadline Control & Phase Handoff
 
 If rollout scope must prioritize core operations, optional dashboards or live SMS/WhatsApp sends may defer cleanly; never weaken RBAC, non-admin anti-self-approval, immutable revisions, `audit_events` immutability, dual-approval controls, idempotent transactions, or backup recovery.
 

@@ -13,6 +13,13 @@ import type {
 import { activeAmcsDataExchangeModule } from './activeAmcs.module.js';
 import { clientsDataExchangeModule } from './clients.module.js';
 import { employeesDataExchangeModule } from './employees.module.js';
+import { hrAttendanceMusterDataExchangeModule } from './hrAttendanceMuster.module.js';
+import { hrAttendancePunchesDataExchangeModule } from './hrAttendancePunches.module.js';
+import { hrEmployeesDataExchangeModule } from './hrEmployees.module.js';
+import { hrLeaveBalancesDataExchangeModule } from './hrLeaveBalances.module.js';
+import { hrLeaveRegisterDataExchangeModule } from './hrLeaveRegister.module.js';
+import { hrPayrollRegisterDataExchangeModule } from './hrPayrollRegister.module.js';
+import { hrSalaryStructuresDataExchangeModule } from './hrSalaryStructures.module.js';
 import { itemsDataExchangeModule } from './items.module.js';
 import { openingStockDataExchangeModule } from './openingStock.module.js';
 import { vendorsDataExchangeModule } from './vendors.module.js';
@@ -25,6 +32,8 @@ export type RuntimeModuleDefinition = {
   sheetName: string;
   fileNamePrefix: string;
   uniqueKeyLabel: string;
+  maxImportRows?: number;
+  supportsImport?: boolean;
   exportPermission: DataExchangeModuleDefinition<z.ZodType<Record<string, unknown>>>['exportPermission'];
   importPermission: DataExchangeModuleDefinition<z.ZodType<Record<string, unknown>>>['importPermission'];
   hasPricingGrant: (principal: AuthenticatedPrincipal) => boolean;
@@ -54,13 +63,29 @@ export type RuntimeModuleDefinition = {
     item: PreparedImportAction<Record<string, unknown>>,
     requestId: string,
   ) => Promise<'created' | 'updated'>;
+  commitBatch?: (
+    tx: DataExchangeTransaction,
+    principal: AuthenticatedPrincipal,
+    items: ReadonlyArray<PreparedImportAction<Record<string, unknown>>>,
+    requestId: string,
+  ) => Promise<{ created: number; updated: number }>;
+  streamCustomExport?: (
+    executor: DatabaseExecutor,
+    principal: AuthenticatedPrincipal,
+    filters: unknown,
+    response: import('express').Response,
+    requestId?: string,
+  ) => Promise<void>;
   exportRows: (
     executor: DatabaseExecutor,
     principal: AuthenticatedPrincipal,
     filters: unknown,
     includePricing: boolean,
     maxRows: number,
+    requestId?: string,
   ) => Promise<Array<Record<string, string | number | null>>>;
+  sanitizePreviewValues?: (rawValues: Record<string, string | null>) => Record<string, string | null>;
+  sanitizeErrorEntry?: (entry: ValidationErrorEntry) => ValidationErrorEntry;
 };
 
 // Registers Run 1 (items, clients, vendors), Run 2 (employees), and Run 3 (opening-stock, active-amcs).
@@ -69,6 +94,13 @@ export const MODULE_REGISTRY = {
   clients: clientsDataExchangeModule,
   vendors: vendorsDataExchangeModule,
   employees: employeesDataExchangeModule,
+  'hr-employees': hrEmployeesDataExchangeModule,
+  'hr-attendance-punches': hrAttendancePunchesDataExchangeModule,
+  'hr-attendance-muster': hrAttendanceMusterDataExchangeModule,
+  'hr-leave-balances': hrLeaveBalancesDataExchangeModule,
+  'hr-leave-register': hrLeaveRegisterDataExchangeModule,
+  'hr-salary-structures': hrSalaryStructuresDataExchangeModule,
+  'hr-payroll-register': hrPayrollRegisterDataExchangeModule,
   'opening-stock': openingStockDataExchangeModule,
   'active-amcs': activeAmcsDataExchangeModule,
 } as const;

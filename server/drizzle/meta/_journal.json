@@ -344,6 +344,41 @@
       "when": 1796653209742,
       "tag": "0048_company_holiday_calendar",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796737308386,
+      "tag": "0049_hr_phase1_profiles_shifts_kyc",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1796905584248,
+      "tag": "0050_hr_phase2_attendance",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1796913166027,
+      "tag": "0051_hr_phase3_leaves",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1796919417728,
+      "tag": "0052_hr_phase4_payroll",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1796972905545,
+      "tag": "0053_hr_phase4_hardening",
+      "breakpoints": true
     }
   ]
 }

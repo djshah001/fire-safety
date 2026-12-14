@@ -36,6 +36,16 @@ function resolveModuleAndGate(action: 'template' | 'import' | 'export') {
           next(new AppError('FORBIDDEN', 'System administrator access is required for this module.', 403));
           return;
         }
+        if (def.supportsImport === false && action !== 'export') {
+          next(
+            new AppError(
+              'METHOD_NOT_ALLOWED',
+              `${def.displayName} is export-only and does not support templates or imports.`,
+              405,
+            ),
+          );
+          return;
+        }
         const allowed =
           action === 'import'
             ? hasPermission(principal, def.importPermission)

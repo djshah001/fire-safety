@@ -13,3 +13,4 @@ export * from './quality.js';
 export * from './finance.js';
 export * from './amc.js';
 export * from './platform.js';
+export * from './hr.js';

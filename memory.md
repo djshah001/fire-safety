@@ -1,37 +1,31 @@
 # Fire Safety — Current Decision & Status Memory
 
-> Detailed chronological history is archived in [December 2026](docs/changelog/2026-12.md), [November 2026](docs/changelog/2026-11.md), and [October 2026](docs/changelog/2026-10.md).
+> Detailed release logs: [2026-12](docs/changelog/2026-12.md), [2026-11](docs/changelog/2026-11.md), [2026-10](docs/changelog/2026-10.md).
 
 ## 1. Current Status
 
-- **Implementation:** Core modules P1–P10 (Identity/RBAC, CRM/Masters, Engineering/BOQ/Quotations, Projects, Procurement/PO/GRN/RTV, Store Inventory/DC/POD, Execution/DPR/Variations, Quality/Handover, Finance/P&L/Tally Export, AMC Contracts/Visits/Tickets), Generic Excel Data Exchange (Runs 1–3), Single-Repo Multi-Company Silos (`fire_relief`, `kanha_fire_safety`), Security Hardening (Sections A/B/C), Admin Compensating Controls, Per-Silo Schema-Version Guard, and Company Holiday Calendar are implemented on the shared codebase. Latest Drizzle migration: `0048_company_holiday_calendar`.
-- **Canonical Specs & Auto-Generated Docs:** [prd.md](prd.md), [architechture.md](architechture.md), [rules.md](rules.md), [phase.md](phase.md), [design.md](design.md). Module deep-dives live under `docs/modules/`. [docs/p0-permission-matrix.md](docs/p0-permission-matrix.md) and [docs/p0-erd.md](docs/p0-erd.md) are generated directly from TypeScript/Drizzle sources via `npm run docs:generate` (`npm run docs:check` verifies zero drift).
+- **Implemented Modules:** P1–P10 core/extended ERP (`auth`, `admin`, `crm`, `masters`, `engineering`, `projects`, `procurement`, `inventory`, `execution`, `quality`, `finance`, `amc`, `platform`), **HR Phases 1–4 (`hr`)**, Excel Data Exchange (`items`, `clients`, `vendors`, `employees`, `opening-stock`, `active-amcs`, `hr-employees`, `hr-attendance-punches`, `hr-attendance-muster`, `hr-leave-balances`, `hr-leave-register`, `hr-salary-structures`, `hr-payroll-register`), Multi-Company Silos (`fire_relief`, `kanha_fire_safety`), Workstreams A/B/C Hardening, Admin Compensating Controls, Schema Guard, and Holiday Calendar.
+- **Latest Migration Head:** `0053_hr_phase4_hardening` (`docs/p0-permission-matrix.md` and `docs/p0-erd.md` auto-generated via `npm run docs:generate` / verified by `npm run docs:check`).
 
 ## 2. Active Confirmed Decisions
 
-- **Multi-Company Single-Repo Silos (`B-35`, 2026-12-02):** `fire_relief` and `kanha_fire_safety` share one codebase/`main` branch with separate `.env`, PostgreSQL DBs, absolute `UPLOAD_ROOT` (bound via `.root-id`), cookie names, and PM2 API+worker pairs. Company wiring stays in `server/src/config/profiles/` and `server/src/infrastructure/documents/templates/registry.ts`.
-- **Work Week & Holidays (2026-12-07):** `workWeekDays` is configurable per company profile (`Mon`–`Fri` default) alongside company-scoped `company_holidays` (`0048_company_holiday_calendar`, seeded with Dec 2026 + 2027 Indian/Gujarat holidays and editable at `/admin/holidays`) for `Asia/Kolkata` business-day clocks (`platform.businessDays.ts`), Unified Approvals Inbox aging, and escalation worker pauses.
-- **Strict Project-Start Gate (`B-06`/`B-22`, 2026-11-26):** A project can start ONLY after both customer-approved CAD design AND an **Accepted** quotation revision exist (superseding D21).
-- **Administrator Compensating Controls (2026-12-06):**
-  - `system_admin` holds company-wide permissions and audited self-approval override, constrained by append-only `audit_events` PostgreSQL triggers (`prevent_audit_events_mutation()` SQLSTATE `55000`), real-time alerts (in-app `security.admin_override_alert` notification + `platform.admin_override_alert` outbox email + `SECURITY_ALERT_EMAIL` fallback; `security.admin_override_unmonitored` audit if zero recipients), monthly IST governance reports (`monthly-admin-override-report` worker -> `platform.monthly_override_report` outbox + `/api/v1/admin/audit-logs/override-report`), and second-approver countersignature (`admin_override_countersigns`, `409 DUAL_APPROVAL_REQUIRED`, configurable `adminOverrideDualApprovalThreshold` defaulting to `500000.00` INR, plus unconditional countersign for admin self-role changes and disabling another active `system_admin`).
-- **Silo Schema-Version Guard (2026-12-06):** `assertSchemaUpToDate()` validates `drizzle.__drizzle_migrations` against `server/drizzle/meta/_journal.json` on both API and worker boot; `GET /api/v1/health` exposes `schemaVersion` (`200` / `503`).
-- **Storage Cleanup Rollout (2026-12-06):** Start production with `FILE_CLEANUP_MODE=dry_run`, audit `platform.file_cleanup.dry_run` events, then promote to `quarantine`.
-- **Employee Passwords (`B-03`, 2026-12-03):** 6–8 chars with upper, lower, and digit; existing legacy passwords continue to log in.
-- **Image EXIF Policy (Confirmed 2026-12-07):** Preserve native EXIF timestamps/GPS on private field photos (AMC/DPR/POD); do not strip with `sharp` while images stay behind authenticated `sendPrivateFile` (`no-store`). Revisit only if public image URLs are ever added.
-- **Antivirus Provisioning (`UPLOAD_AV_MODE`, Confirmed 2026-12-07):** Keep `UPLOAD_AV_MODE=disabled` at launch to preserve AlmaLinux 8 VPS RAM headroom alongside PostgreSQL, Chromium, and per-silo PM2 API+worker processes; rely on Section B magic-byte, PDF active-content, ZIP-limit, CAD-header, `nosniff`, and sandboxed CSP guards unless an enterprise audit mandates ClamAV.
-- **Public Token Rate Limits (Confirmed 2026-12-07):** Keep `publicTokenLimiter` defaults at `60 req/15m` and `15 invalid/15m` for `/vendor-onboarding` and `/vendor-price`; monitor Nginx/Pino logs for `429` hits on shared NAT IPs post-launch and tune only if needed.
+- **Multi-Company Silos (`B-35`):** Shared `main` codebase powers isolated `fire_relief` & `kanha_fire_safety` deployments (separate DBs, `.env`, `UPLOAD_ROOT` `.root-id`, cookies, PM2 pairs).
+- **Accepted-Quote Project Gate (`B-06`/`B-22`):** `POST /projects/from-design/:jobId` requires both customer-approved CAD and **Accepted** quotation.
+- **Governance (`0047`):** Append-only `audit_events` DB triggers (`55000`), override alerts, monthly IST override reports, and `409 DUAL_APPROVAL_REQUIRED` countersigns (`500000.00` INR default + sensitive admin identity actions + HR advances/payroll overrides; single-admin silos need an active `management` or 2nd `system_admin` user to countersign).
+- **Holidays & Business Clocks (`0048`):** Configurable `workWeekDays` + `company_holidays` (`/admin/holidays`) drive `Asia/Kolkata` escalation/leave/attendance clocks.
+- **Storage & EXIF (`B-37`):** Start production with `FILE_CLEANUP_MODE=dry_run` before `quarantine`; `UPLOAD_AV_MODE=disabled` at launch; preserve field EXIF on private routes (`no-store`); keep `fileStorageRegistry.ts` complete (`ON DELETE RESTRICT`).
+- **Passwords & Public Rate Limits:** 6–8 char passwords (upper/lower/digit); `publicTokenLimiter` stays `60 req/15m`, `15 invalid/15m`.
+- **HR Phases 1–4 (`0049`–`0053_hr_phase4_hardening`):**
+  - **HR-1:** Nullable `user_id`, non-reused `biometric_user_id`, exited-active-ERP warning, `hr.employee.bank.verify` SoD, private `hr_kyc`.
+  - **HR-2:** Hardware-agnostic punches + EXIF `mobile_field`, IST calculator, `ATREG-*`, `hr.attendance.unlock` SoD, `20k`-row punch import + muster export.
+  - **HR-3:** Policies/balances/ledger, `LRQ-*`, private `hr_leave` attachments, `effectiveLeave.ts` (no cron overwrite), atomic near-term handover, sorted Global Lock Ordering (`acquireAttendanceMonthLocks` -> balances/payroll -> requests/advances, zero shared->exclusive upgrades).
+  - **HR-4 & `0053` Hardening:** `hr_employees.esic_covered_until_period_end` (immutable 1st-of-month `hr_salary_structures`), `regular`-only payroll (`PAY-*`), editable `tally_ledger_mapping_jsonb` on `hr_statutory_configs`, `hr_payroll_lines` display snapshots + `eps_wages`/`edli_wages`/`net_before_advance` (negative drafts allowed, `submit` blocked), never-structured exclusion vs prior-structured block, `ON CONFLICT DO UPDATE` recalc preservation, `ADVANCE_BALANCE_CHANGED` approval check, final-month full advance recovery + audited exit ack (`OPEN_EMPLOYEE_ADVANCES_REQUIRE_ACKNOWLEDGMENT`), `mark-paid` preparer/submitter/approver SoD, live-bank NEFT check, cross-person payslip PAN masking + audit, and audits on all 4 salary/payroll exports.
 
-## 3. Open Decisions, Post-Launch Deferrals & Rollout Inputs
+## 3. Open Decisions & Rollout Inputs
 
-- **Deferred Post-Launch (Not Launch Blockers):**
-  - Per-company custom approval workflows (`fire_relief` vs `kanha_fire_safety`).
-- **Company Production Rollout Inputs:** Real SMTP credentials (`MAIL_DELIVERY_MODE=smtp`), `SECURITY_ALERT_EMAIL` distribution list, `MSG91` live credentials & static webhook CIDRs (`deploy/nginx/client-site.conf.template`), non-superuser PostgreSQL runtime role (not `audit_events` owner), and live customer legal/tax/bank/logo setup via `CompanySettingsPage`.
+- **HR-3 / HR-4 Sign-Off (`O05`):** Confirm per-silo leave quotas (`CL 12 / SL 6 / EL 15 / COMP_OFF 0 / LOP`) and statutory EPF/ESIC/PT/late-penalty toggles, OT/holiday multipliers, Tally ledger names, and Gujarat PT `₹12,000` cutoff (`<=` vs `>=`, all disabled/editable defaults pending finance sign-off). Advance disbursements & manual repayments post in Tally directly by the accountant.
+- **Production Secrets & Cutover:** Non-superuser DB runtime role (not `audit_events` owner), `SMTP_*`, `SECURITY_ALERT_EMAIL`, `MSG91` keys/webhook CIDRs, and legal/GST/bank/logo commercial activation (`CompanySettingsPage`).
 
 ## 4. Next Action
 
-- Provision production silo secrets (`SECURITY_ALERT_EMAIL`, `SMTP_*`, non-superuser PostgreSQL runtime role not owning `audit_events`) and execute deployment rollouts per [deploy/README.md](deploy/README.md).
-
-## 5. Update Rule
-
-- Keep root `memory.md` strictly `< 8 KB` (`<= 8,192` bytes) covering only current status, active decisions, open items, and next action. Archive chronological phase logs, changed paths, and test outputs in `docs/changelog/YYYY-MM.md`.
-
+- Provision isolated silo secrets (`SECURITY_ALERT_EMAIL`, `SMTP_*`, non-superuser PostgreSQL role), confirm `O05` commercial/HR policies per company, and deploy per [deploy/README.md](deploy/README.md).

@@ -18,12 +18,16 @@ export const DOCUMENT_SUBFOLDERS = [
   'quality_handover',
   'finance',
   'amc',
+  'hr_kyc',
+  'hr_attendance',
+  'hr_leave',
+  'hr_payslips',
 ] as const;
 
 export type DocumentSubfolder = (typeof DOCUMENT_SUBFOLDERS)[number];
 
 const SUBFOLDER_SET: ReadonlySet<string> = new Set(DOCUMENT_SUBFOLDERS);
-const UUID_FILENAME_REGEX = /^[a-f0-9-]{36}(?:\.[a-z0-9]{1,10})?$/i;
+const UUID_FILENAME_REGEX = /^(?:\d{4}-\d{2}_)?[a-f0-9-]{36}(?:\.[a-z0-9]{1,10})?$/i;
 
 export function sanitizeEntityFolderSlug(entityName?: string | null): string {
   const original = (entityName ?? '').normalize('NFC').trim();

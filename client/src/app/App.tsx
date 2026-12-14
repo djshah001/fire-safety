@@ -125,6 +125,20 @@ const AmcVisitsPage = lazy(() => import('@/features/amc/AmcVisitsPage').then((mo
 const AmcTicketsPage = lazy(() => import('@/features/amc/AmcTicketsPage').then((module) => ({ default: module.AmcTicketsPage })));
 const PublicVendorRegistrationPage = lazy(() => import('@/features/masters/PublicVendorRegistrationPage').then((module) => ({ default: module.PublicVendorRegistrationPage })));
 const PublicPriceSubmissionPage = lazy(() => import('@/features/procurement/PublicPriceSubmissionPage').then((module) => ({ default: module.PublicPriceSubmissionPage })));
+const HrEmployeesPage = lazy(() => import('@/features/hr/HrEmployeesPage').then((module) => ({ default: module.HrEmployeesPage })));
+const HrMastersPage = lazy(() => import('@/features/hr/HrMastersPage').then((module) => ({ default: module.HrMastersPage })));
+const MyAttendancePage = lazy(() => import('@/features/hr/MyAttendancePage').then((module) => ({ default: module.MyAttendancePage })));
+const AttendanceMusterPage = lazy(() => import('@/features/hr/AttendanceMusterPage').then((module) => ({ default: module.AttendanceMusterPage })));
+const AttendanceRegularizationsPage = lazy(() => import('@/features/hr/AttendanceRegularizationsPage').then((module) => ({ default: module.AttendanceRegularizationsPage })));
+const MyLeavesPage = lazy(() => import('@/features/hr/MyLeavesPage').then((module) => ({ default: module.MyLeavesPage })));
+const LeaveManagementPage = lazy(() => import('@/features/hr/LeaveManagementPage').then((module) => ({ default: module.LeaveManagementPage })));
+const LeavePoliciesPage = lazy(() => import('@/features/hr/LeavePoliciesPage').then((module) => ({ default: module.LeavePoliciesPage })));
+const MyPayslipsPage = lazy(() => import('@/features/hr/MyPayslipsPage').then((module) => ({ default: module.MyPayslipsPage })));
+const StatutorySettingsPage = lazy(() => import('@/features/hr/StatutorySettingsPage').then((module) => ({ default: module.StatutorySettingsPage })));
+const SalaryStructuresPage = lazy(() => import('@/features/hr/SalaryStructuresPage').then((module) => ({ default: module.SalaryStructuresPage })));
+const EmployeeAdvancesPage = lazy(() => import('@/features/hr/EmployeeAdvancesPage').then((module) => ({ default: module.EmployeeAdvancesPage })));
+const PayrollRunsPage = lazy(() => import('@/features/hr/PayrollRunsPage').then((module) => ({ default: module.PayrollRunsPage })));
+const PayrollRunDetailPage = lazy(() => import('@/features/hr/PayrollRunDetailPage').then((module) => ({ default: module.PayrollRunDetailPage })));
 
 function NotFoundPage() {
   return (
@@ -203,6 +217,20 @@ const router = createBrowserRouter([
           { path: "/amc/contracts/:contractId", element: <ModuleRoute module="amc"><AmcContractWorkspacePage /></ModuleRoute> },
           { path: "/amc/visits", element: <ModuleRoute module="amc"><AmcVisitsPage /></ModuleRoute> },
           { path: "/amc/tickets", element: <ModuleRoute module="amc"><AmcTicketsPage /></ModuleRoute> },
+          { path: "/hr/employees", element: <ModuleRoute module="hr"><HrEmployeesPage /></ModuleRoute> },
+          { path: "/hr/masters", element: <ModuleRoute module="hr"><HrMastersPage /></ModuleRoute> },
+          { path: "/hr/my-attendance", element: <ModuleRoute module="hr"><MyAttendancePage /></ModuleRoute> },
+          { path: "/hr/attendance", element: <ModuleRoute module="hr"><AttendanceMusterPage /></ModuleRoute> },
+          { path: "/hr/attendance/regularizations", element: <ModuleRoute module="hr"><AttendanceRegularizationsPage /></ModuleRoute> },
+          { path: "/hr/my-leaves", element: <ModuleRoute module="hr"><MyLeavesPage /></ModuleRoute> },
+          { path: "/hr/leaves", element: <ModuleRoute module="hr"><LeaveManagementPage /></ModuleRoute> },
+          { path: "/hr/leaves/policies", element: <ModuleRoute module="hr"><LeavePoliciesPage /></ModuleRoute> },
+          { path: "/hr/my-payslips", element: <ModuleRoute module="hr"><MyPayslipsPage /></ModuleRoute> },
+          { path: "/hr/payroll", element: <ModuleRoute module="hr"><PayrollRunsPage /></ModuleRoute> },
+          { path: "/hr/payroll/settings", element: <ModuleRoute module="hr"><StatutorySettingsPage /></ModuleRoute> },
+          { path: "/hr/payroll/:id", element: <ModuleRoute module="hr"><PayrollRunDetailPage /></ModuleRoute> },
+          { path: "/hr/salary-structures", element: <ModuleRoute module="hr"><SalaryStructuresPage /></ModuleRoute> },
+          { path: "/hr/advances", element: <ModuleRoute module="hr"><EmployeeAdvancesPage /></ModuleRoute> },
         ],
       },
       { path: "*", element: <NotFoundPage /> },

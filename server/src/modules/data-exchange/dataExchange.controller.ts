@@ -88,6 +88,7 @@ export const dataExchangeController = {
       module,
       request.query,
       response,
+      getRequestId(request),
     );
   },
 };

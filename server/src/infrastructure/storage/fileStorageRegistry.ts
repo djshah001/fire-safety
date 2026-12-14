@@ -46,6 +46,10 @@ export const FILE_REFERENCES: readonly FileReference[] = [
   { table: 'project_handover_records', column: 'noc_file_url' },
   { table: 'project_handover_records', column: 'completion_document_file_url' },
   { table: 'quality_test_reports', column: 'certificate_url' },
+  { table: 'hr_employee_documents', column: 'storage_name' },
+  { table: 'hr_attendance_punches', column: 'photo_storage_name' },
+  { table: 'hr_leave_requests', column: 'attachment_storage_name' },
+  { table: 'hr_payroll_lines', column: 'payslip_storage_name' },
 ];
 
 /** JSON array columns whose elements carry `{ storageName }`. */

@@ -74,6 +74,7 @@ export function useFileUpload(options: UseFileUploadOptions = {}) {
       files: File[];
       fieldName?: string;
       extraFields?: Record<string, string>;
+      headers?: Record<string, string>;
     }): Promise<TResponse> => {
       const validationMessage = validateFilesAgainstPolicy(params.files, policy);
       if (validationMessage) {
@@ -106,6 +107,7 @@ export function useFileUpload(options: UseFileUploadOptions = {}) {
       try {
         const response = await apiClient.post<ApiEnvelope<TResponse>>(params.url, formData, {
           signal: controller.signal,
+          headers: params.headers,
           onUploadProgress: (evt) => {
             if (evt.total && evt.total > 0) {
               setProgress(Math.min(100, Math.round((evt.loaded * 100) / evt.total)));

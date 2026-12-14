@@ -2,6 +2,11 @@ import { administratorScope } from '../../core/security/administrator.js';
 import { and, asc, count, desc, eq, exists, gt, gte, ilike, isNull, lt, lte, max, notInArray, or, sql } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
+  findEffectiveLeaveUserIdSetByIdsOnDate,
+  getEffectiveLeaveUserIdSetOnDate,
+} from '../hr/effectiveLeave.js';
+import { getBusinessDayString } from '../platform/platform.businessDays.js';
+import {
   boqRevisions,
   customers,
   designDeadlineExtensions,
@@ -88,7 +93,14 @@ export function createEngineeringRepository(executor: DatabaseExecutor) {
     async listFilterOptions(access: DesignJobAccess) {
       const [activeUsers, sectors, categories] = await Promise.all([
         executor
-          .select({ id: users.id, name: users.name, email: users.email, isOnLeave: users.isOnLeave })
+          .select({
+            id: users.id,
+            name: users.name,
+            email: users.email,
+            isOnLeave: users.isOnLeave,
+            leaveStartDate: users.leaveStartDate,
+            leaveEndDate: users.leaveEndDate,
+          })
           .from(users)
           .where(and(eq(users.companyId, access.companyId), eq(users.status, 'active')))
           .orderBy(asc(users.name)),
@@ -103,7 +115,22 @@ export function createEngineeringRepository(executor: DatabaseExecutor) {
           .where(and(eq(serviceCategories.companyId, access.companyId), eq(serviceCategories.status, 'active')))
           .orderBy(asc(serviceCategories.name)),
       ]);
-      return { users: activeUsers, sectors, serviceCategories: categories };
+      const onLeaveUserIds = await getEffectiveLeaveUserIdSetOnDate(
+        executor,
+        access.companyId,
+        activeUsers,
+        getBusinessDayString(new Date()),
+      );
+      return {
+        users: activeUsers.map((u) => ({
+          id: u.id,
+          name: u.name,
+          email: u.email,
+          isOnLeave: onLeaveUserIds.has(u.id),
+        })),
+        sectors,
+        serviceCategories: categories,
+      };
     },
 
     async listJobs(access: DesignJobAccess, input: {
@@ -203,7 +230,25 @@ export function createEngineeringRepository(executor: DatabaseExecutor) {
           .innerJoin(customers, eq(customers.id, opportunities.customerId))
           .where(where),
       ]);
-      return { items, total: Number(totals[0]?.value ?? 0) };
+      const userIds = items.flatMap((j) =>
+        j.designerUserId ? [j.designerUserId, j.designHeadUserId] : [j.designHeadUserId],
+      );
+      const onLeaveIds = await findEffectiveLeaveUserIdSetByIdsOnDate(
+        executor,
+        access.companyId,
+        userIds,
+        getBusinessDayString(new Date()),
+      );
+      return {
+        items: items.map((j) => ({
+          ...j,
+          designerIsOnLeave: j.designerUserId
+            ? Boolean(j.designerIsOnLeave) || onLeaveIds.has(j.designerUserId)
+            : j.designerIsOnLeave,
+          designHeadIsOnLeave: Boolean(j.designHeadIsOnLeave) || onLeaveIds.has(j.designHeadUserId),
+        })),
+        total: Number(totals[0]?.value ?? 0),
+      };
     },
 
     async findJob(access: DesignJobAccess, jobId: string) {
@@ -218,7 +263,23 @@ export function createEngineeringRepository(executor: DatabaseExecutor) {
         .innerJoin(sql`${users} authorized_user`, sql`authorized_user.id = ${designJobs.authorizedByUserId}`)
         .leftJoin(sql`${users} updated_user`, sql`updated_user.id = ${designJobs.updatedByUserId}`)
         .where(and(eq(designJobs.id, jobId), eq(designJobs.companyId, access.companyId), designJobAccessCondition(executor, access))).limit(1);
-      return job;
+      if (!job) return job;
+      const userIds = job.designerUserId
+        ? [job.designerUserId, job.designHeadUserId]
+        : [job.designHeadUserId];
+      const onLeaveIds = await findEffectiveLeaveUserIdSetByIdsOnDate(
+        executor,
+        access.companyId,
+        userIds,
+        getBusinessDayString(new Date()),
+      );
+      return {
+        ...job,
+        designerIsOnLeave: job.designerUserId
+          ? Boolean(job.designerIsOnLeave) || onLeaveIds.has(job.designerUserId)
+          : job.designerIsOnLeave,
+        designHeadIsOnLeave: Boolean(job.designHeadIsOnLeave) || onLeaveIds.has(job.designHeadUserId),
+      };
     },
 
     async touchJobUpdatedBy(companyId: string, jobId: string, userId: string, now: Date) {
