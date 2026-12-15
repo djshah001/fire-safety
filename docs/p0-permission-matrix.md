@@ -14,7 +14,7 @@ Policy: deny by default. Every API endpoint and job enforces action permission, 
 | `system_admin` | System Administrator | 161 | COMPANY (audited admin override; >= threshold / identity actions require dual-approval countersign) |
 | `management` | Management / Director | 61 | COMPANY / PORTFOLIO + dual-approval countersignature & override reports |
 | `sales_executive` | Sales Executive | 20 | ASSIGNED leads, opportunities, customer decisions & quotation issue |
-| `sales_manager` | Sales Manager | 33 | PORTFOLIO / ASSIGNED / QUEUE (quote approval, payment plans, project start) |
+| `sales_manager` | Sales Manager | 32 | PORTFOLIO / ASSIGNED / QUEUE (quote approval, payment plans, project start) |
 | `design_engineer` | Design Engineer | 9 | ASSIGNED design jobs & projects |
 | `design_head` | Design Head | 21 | ASSIGNED design jobs, substitution & quality reviews |
 | `purchase_executive` | Purchase Executive | 30 | ASSIGNED projects & purchasing queue (masters, RFQs, offers, PO drafts) |

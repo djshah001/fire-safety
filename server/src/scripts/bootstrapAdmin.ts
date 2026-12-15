@@ -321,7 +321,7 @@ async function bootstrap() {
         roleId: hrManagerRole.id,
         permissionCode,
       })),
-    ]);
+    ]).onConflictDoNothing();
     const [admin] = await transaction
       .insert(users)
       .values({

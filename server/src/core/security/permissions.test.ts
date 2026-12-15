@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   accountantPermissionCodes,
+  boqAdminApproverPermissionCodes,
   designEngineerPermissionCodes,
   designHeadPermissionCodes,
   hrManagerPermissionCodes,
@@ -14,6 +15,7 @@ import {
   salesManagerPermissionCodes,
   siteEngineerPermissionCodes,
   storekeeperPermissionCodes,
+  systemAdminPermissionCodes,
 } from './permissions.js';
 
 describe('inventory & procurement role permission boundaries', () => {
@@ -353,6 +355,28 @@ describe('HR Phase 4 payroll & advance role permission boundaries', () => {
       expect(rolePerms).not.toContain('hr.payroll.read');
       expect(rolePerms).not.toContain('hr.payroll.prepare');
       expect(rolePerms).not.toContain('hr.payroll.approve');
+    }
+  });
+
+  it('contains zero duplicate permission codes within any system role definition', () => {
+    for (const [roleName, rolePerms] of [
+      ['system_admin', systemAdminPermissionCodes],
+      ['sales_executive', salesExecutivePermissionCodes],
+      ['sales_manager', salesManagerPermissionCodes],
+      ['design_engineer', designEngineerPermissionCodes],
+      ['design_head', designHeadPermissionCodes],
+      ['purchase_executive', purchaseExecutivePermissionCodes],
+      ['purchase_manager', purchaseManagerPermissionCodes],
+      ['boq_admin_approver', boqAdminApproverPermissionCodes],
+      ['receiver', receiverPermissionCodes],
+      ['storekeeper', storekeeperPermissionCodes],
+      ['site_engineer', siteEngineerPermissionCodes],
+      ['management', managementPermissionCodes],
+      ['project_manager', projectManagerPermissionCodes],
+      ['accountant', accountantPermissionCodes],
+      ['hr_manager', hrManagerPermissionCodes],
+    ] as const) {
+      expect(new Set(rolePerms).size, `duplicate permission in ${roleName}`).toBe(rolePerms.length);
     }
   });
 });

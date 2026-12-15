@@ -255,7 +255,6 @@ export const salesManagerPermissionCodes: PermissionCode[] = [
   "hr.attendance.approve",
   "hr.leave.team.read",
   "hr.leave.approve",
-  "hr.payslip.self.read",
 ];
 
 export const designEngineerPermissionCodes: PermissionCode[] = [
