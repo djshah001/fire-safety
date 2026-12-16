@@ -1,73 +1,21 @@
-#!/usr/bin/env bash
-set -euo pipefail
-
-# Usage: ./deploy/scripts/deploy-client.sh <clientKey> [repoUrlOrLocalMirror]
-#
-# Notes:
-# - PM2 `pm2 reload` behaves as a full restart for `exec_mode: "fork"` processes.
-#   We explicitly call `pm2 restart` so both API and worker pick up the new symlink cleanly.
-# - Restarting an API instance mid-PDF-render terminates its in-flight Chromium render;
-#   background outbox jobs automatically retry after their lease expires.
-# - Pair PM2 `max_memory_restart` (Node RSS only, excluding Chromium child processes) with a
-#   systemd/cgroup memory limit, configured VPS swap, and `PDF_RENDER_CONCURRENCY=1`.
-
-CLIENT_KEY="${1:-}"
-REPO_URL="${2:-}"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-CLIENTS_FILE="${CLIENTS_FILE:-${REPO_ROOT}/deploy/clients.json}"
-
-if [[ -z "${CLIENT_KEY}" ]]; then
-  echo "Usage: $0 <clientKey> [gitRepoUrl]" >&2
+# Prevent overlapping deploys from compounding CPU/RAM load
+LOCK_FILE="/tmp/erp-deploy.lock"
+exec 9>"${LOCK_FILE}"
+if ! flock -n 9; then
+  echo "Another deploy is already running (${LOCK_FILE}). Aborting to prevent server overload." >&2
   exit 1
-fi
-
-if [[ ! -f "${CLIENTS_FILE}" ]]; then
-  echo "Missing ${CLIENTS_FILE}. Copy deploy/clients.json.example to deploy/clients.json first." >&2
-  exit 1
-fi
-
-eval "$(
-  node -e '
-    const fs = require("node:fs");
-    const raw = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-    const list = Array.isArray(raw) ? raw : raw.clients ?? [];
-    const client = list.find((c) => c.clientKey === process.argv[2]);
-    if (!client) process.exit(2);
-    for (const [k, v] of Object.entries({
-      PROFILE_KEY: client.profileKey,
-      PINNED_TAG: client.pinnedTag,
-      API_PORT: String(client.apiPort),
-      ENV_FILE: client.envFile,
-      UPLOAD_ROOT: client.uploadRoot,
-      DB_ENV_KEY: client.databaseEnvKey || "DATABASE_URL",
-      CLIENT_BASE: client.clientRoot || `/www/wwwroot/erp-client/${client.clientKey}`,
-    })) {
-      console.log(`${k}=${JSON.stringify(String(v))}`);
-    }
-  ' "${CLIENTS_FILE}" "${CLIENT_KEY}"
-)"
-
-RELEASE_DIR="${CLIENT_BASE}/releases/${PINNED_TAG}-$(date +%Y%m%d%H%M%S)"
-CURRENT_LINK="${CLIENT_BASE}/current"
-PREVIOUS_TARGET=""
-if [[ -L "${CURRENT_LINK}" ]]; then
-  PREVIOUS_TARGET="$(readlink -f "${CURRENT_LINK}")"
-fi
-
-echo "==> Deploying ${CLIENT_KEY} (profile=${PROFILE_KEY}, tag=${PINNED_TAG}) into ${RELEASE_DIR}"
-mkdir -p "${CLIENT_BASE}/releases" "${CLIENT_BASE}/logs" "${UPLOAD_ROOT}"
-
-if [[ -n "${REPO_URL}" ]]; then
-  git clone --branch "${PINNED_TAG}" --depth 1 "${REPO_URL}" "${RELEASE_DIR}"
-else
-  mkdir -p "${RELEASE_DIR}"
-  git -C "${REPO_ROOT}" archive "${PINNED_TAG}" | tar -x -C "${RELEASE_DIR}"
 fi
 
 cd "${RELEASE_DIR}"
-npm ci
-npm run build
+
+# Prevent Puppeteer/Playwright from re-downloading Chromium on every deploy
+export PUPPETEER_SKIP_DOWNLOAD=true
+export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+
+# Throttle install and build so live tenants and PostgreSQL are not starved
+nice -n 19 ionice -c 3 npm ci --prefer-offline --no-audit --no-fund
+nice -n 19 ionice -c 3 env NODE_OPTIONS="--max-old-space-size=1024" npm run build
+nice -n 19 ionice -c 3 npm prune --omit=dev
 
 if [[ ! -f "${ENV_FILE}" ]]; then
   echo "Missing client env file: ${ENV_FILE}" >&2
@@ -88,7 +36,7 @@ ln -sfn "${RELEASE_DIR}" "${CURRENT_LINK}"
 
 echo "==> Restarting PM2 processes (fork mode: full restart)..."
 cd "${REPO_ROOT}"
-pm2 startOrRestart ecosystem.config.cjs --only "api-${CLIENT_KEY},worker-${CLIENT_KEY}" --env production
+pm2 startOrRestart ecosystem.config.cjs --only "api-${CLIENT_KEY},worker-${CLIENT_KEY}" --env production --update-env
 
 echo "==> Checking readiness and schema version at http://127.0.0.1:${API_PORT}/api/v1/health ..."
 EXPECTED_SCHEMA_VERSION="$(
@@ -102,8 +50,8 @@ EXPECTED_SCHEMA_VERSION="$(
 
 READY=0
 for i in $(seq 1 20); do
-  if curl -fsS "http://127.0.0.1:${API_PORT}/api/v1/health/ready" >/dev/null; then
-    HEALTH_JSON="$(curl -fsS "http://127.0.0.1:${API_PORT}/api/v1/health" || true)"
+  if curl -fsS --max-time 3 "http://127.0.0.1:${API_PORT}/api/v1/health/ready" >/dev/null; then
+    HEALTH_JSON="$(curl -fsS --max-time 3 "http://127.0.0.1:${API_PORT}/api/v1/health" || true)"
     if [[ -n "${HEALTH_JSON}" ]] && node -e '
       const payload = JSON.parse(process.argv[1]);
       const expected = process.argv[2];
@@ -119,18 +67,19 @@ for i in $(seq 1 20); do
 done
 
 if [[ "${READY}" -ne 1 ]]; then
-  echo "ERROR: ${CLIENT_KEY} failed readiness/schema-version check (expected schemaVersion=${EXPECTED_SCHEMA_VERSION}) on port ${API_PORT}." >&2
+  echo "ERROR: ${CLIENT_KEY} failed readiness check (expected schemaVersion=${EXPECTED_SCHEMA_VERSION})." >&2
   if [[ -n "${PREVIOUS_TARGET}" ]]; then
-    echo "Rollback commands:" >&2
-    echo "  ln -sfn ${PREVIOUS_TARGET} ${CURRENT_LINK}" >&2
-    echo "  pm2 restart api-${CLIENT_KEY} worker-${CLIENT_KEY}" >&2
+    echo "==> Auto-rolling back to ${PREVIOUS_TARGET} to stop PM2 crash loops..." >&2
+    ln -sfn "${PREVIOUS_TARGET}" "${CURRENT_LINK}"
+    pm2 restart "api-${CLIENT_KEY}" "worker-${CLIENT_KEY}" --update-env
+  else
+    pm2 stop "api-${CLIENT_KEY}" "worker-${CLIENT_KEY}" || true
   fi
   exit 1
 fi
 
+# Keep only the 3 most recent releases to prevent disk/inode exhaustion
+echo "==> Pruning old releases (keeping last 3)..."
+ls -1dt "${CLIENT_BASE}/releases"/* | tail -n +4 | xargs -r rm -rf
+
 echo "==> Deployment succeeded for ${CLIENT_KEY} (${PINNED_TAG})."
-if [[ -n "${PREVIOUS_TARGET}" ]]; then
-  echo "Rollback steps (if needed later):"
-  echo "  ln -sfn ${PREVIOUS_TARGET} ${CURRENT_LINK}"
-  echo "  pm2 restart api-${CLIENT_KEY} worker-${CLIENT_KEY}"
-fi
