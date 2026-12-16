@@ -11,9 +11,13 @@ export const masterIdParamsSchema = z.object({ id: z.uuid() });
 
 export const masterListQuerySchema = z.object({
   status: z.enum(['active', 'inactive']).optional(),
+  isActive: z.preprocess((val) => val === 'true' ? true : val === 'false' ? false : val, z.boolean().optional()),
+  categoryId: z.uuid().optional(),
+  familyId: z.uuid().optional(),
   search: optionalText(120),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(500).default(20),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
   sort: z.enum(['code', 'name', 'status', 'updatedAt']).default('name'),
   direction: z.enum(['asc', 'desc']).default('asc'),
   approvalStatus: z.string().optional(),

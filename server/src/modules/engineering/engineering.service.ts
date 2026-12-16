@@ -145,7 +145,11 @@ export class EngineeringService {
     if (!hasPermission(principal, 'engineering.design.assign_engineer') || (!isAdministrator(principal) && job.designHeadUserId !== principal.userId)) {
       throw new ForbiddenError('Only the assigned design head can choose the design engineer.');
     }
-    return createCrmRepository(this.database).listEligibleUsers(principal.companyId, 'engineering.design.write');
+    const eligible = await createCrmRepository(this.database).listEligibleUsers(principal.companyId, 'engineering.design.write');
+    return eligible.map((u) => ({
+      ...u,
+      isAssignedDesignHead: u.id === job.designHeadUserId,
+    }));
   }
 
   async assignDesigner(
@@ -159,13 +163,11 @@ export class EngineeringService {
     if (!hasPermission(principal, 'engineering.design.assign_engineer') || (!isAdministrator(principal) && job.designHeadUserId !== principal.userId)) {
       throw new ForbiddenError('Only the assigned design head can choose the design engineer.');
     }
-    if (!isAdministrator(principal) && input.designerUserId === principal.userId) {
-      throw new AppError('VALIDATION_ERROR', 'The design engineer must be different from the design head.', 422);
-    }
     const designer = await createCrmRepository(this.database).findEligibleUser(
       principal.companyId, input.designerUserId, 'engineering.design.write',
     );
     if (!designer) throw new AppError('VALIDATION_ERROR', 'Choose an active employee eligible for design work.', 422);
+    const selfAssigned = input.designerUserId === principal.userId;
     return this.database.transaction(async (transaction) => {
       const now = new Date();
       const dueAt = addCalendarDays(now, 2);
@@ -174,18 +176,20 @@ export class EngineeringService {
       );
       if (!updated) throw new ConflictError('The design job changed or already has a design engineer.');
       await createEngineeringRepository(transaction).enqueueDeadline(principal.companyId, jobId, dueAt);
-      await createNotificationRepository(transaction).create({
-        companyId: principal.companyId,
-        recipientUserId: input.designerUserId,
-        type: 'engineering.design_assigned',
-        severity: 'info',
-        title: 'Design task assigned',
-        message: `${job.title} is due in 2 calendar days.`,
-        link: `/engineering/design-jobs/${jobId}`,
-        targetType: 'design_job',
-        targetId: jobId,
-        dedupKey: `design-assigned:${jobId}`,
-      });
+      if (!selfAssigned) {
+        await createNotificationRepository(transaction).create({
+          companyId: principal.companyId,
+          recipientUserId: input.designerUserId,
+          type: 'engineering.design_assigned',
+          severity: 'info',
+          title: 'Design task assigned',
+          message: `${job.title} is due in 2 calendar days.`,
+          link: `/engineering/design-jobs/${jobId}`,
+          targetType: 'design_job',
+          targetId: jobId,
+          dedupKey: `design-assigned:${jobId}`,
+        });
+      }
       await createAuthRepository(transaction).appendAuditEvent({
         companyId: principal.companyId,
         actorUserId: principal.userId,
@@ -193,7 +197,7 @@ export class EngineeringService {
         targetType: 'design_job',
         targetId: jobId,
         requestId,
-        metadata: { designerUserId: input.designerUserId },
+        metadata: { designerUserId: input.designerUserId, selfAssigned },
       });
       return updated;
     });
@@ -651,12 +655,26 @@ export class EngineeringService {
       const updated = await tx.transitionRevision(principal.companyId, revisionId, expectedVersion, 'draft', { status: 'submitted', submittedByUserId: principal.userId, submittedAt: now });
       if (!updated) throw new ConflictError('The revision changed or is no longer a draft.');
       if (!await tx.submitJobForReview(principal.companyId, jobId, job.rowVersion, now, principal.userId)) throw new ConflictError('The design job changed. Refresh and try again.');
-      await createNotificationRepository(transaction).create({
-        companyId: principal.companyId, recipientUserId: job.designHeadUserId,
-        type: 'engineering.design_submitted', severity: 'info', title: 'Design ready for review',
-        message: `${job.title} revision R${revision.revisionNumber} was submitted.`, link: `/engineering/design-jobs/${jobId}`,
-        targetType: 'design_job', targetId: jobId, dedupKey: `design-submitted:${revisionId}`,
-      });
+      if (job.designHeadUserId && job.designHeadUserId !== principal.userId) {
+        await createNotificationRepository(transaction).create({
+          companyId: principal.companyId, recipientUserId: job.designHeadUserId,
+          type: 'engineering.design_submitted', severity: 'info', title: 'Design ready for review',
+          message: `${job.title} revision R${revision.revisionNumber} was submitted.`, link: `/engineering/design-jobs/${jobId}`,
+          targetType: 'design_job', targetId: jobId, dedupKey: `design-submitted:${revisionId}`,
+        });
+      } else {
+        const peerReviewers = await createCrmRepository(transaction).listEligibleUsers(principal.companyId, 'engineering.design.review');
+        for (const reviewer of peerReviewers) {
+          if (reviewer.id === principal.userId || reviewer.isOnLeave) continue;
+          await createNotificationRepository(transaction).create({
+            companyId: principal.companyId, recipientUserId: reviewer.id,
+            type: 'engineering.design_submitted', severity: 'info', title: 'Design ready for review',
+            message: `${job.title} revision R${revision.revisionNumber} was self-submitted and requires peer review.`,
+            link: `/engineering/design-jobs/${jobId}`,
+            targetType: 'design_job', targetId: jobId, dedupKey: `design-submitted:${revisionId}:${reviewer.id}`,
+          });
+        }
+      }
       await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: 'engineering.revision_submitted', targetType: 'design_revision', targetId: revisionId, requestId, metadata: { designJobId: jobId, revisionNumber: revision.revisionNumber } });
       return updated;
     });
@@ -666,10 +684,16 @@ export class EngineeringService {
     if (!hasPermission(principal, 'engineering.design.review')) throw new ForbiddenError();
     const job = await this.job(principal, jobId);
     assertJobNotFrozen(job);
-    if (!isAdministrator(principal) && job.designHeadUserId !== principal.userId) throw new ForbiddenError('Only the assigned design head can review this revision.');
     const repository = createEngineeringRepository(this.database);
     const revision = await repository.findRevision(principal.companyId, jobId, revisionId);
     if (!revision) throw new NotFoundError('Design revision not found.');
+    const isSelfSubmittedByHead =
+      job.designerUserId === job.designHeadUserId ||
+      revision.createdByUserId === job.designHeadUserId ||
+      revision.submittedByUserId === job.designHeadUserId;
+    if (!isAdministrator(principal) && job.designHeadUserId !== principal.userId && !isSelfSubmittedByHead) {
+      throw new ForbiddenError('Only the assigned design head can review this revision.');
+    }
     if (!isAdministrator(principal) && (revision.createdByUserId === principal.userId || revision.submittedByUserId === principal.userId)) throw new ForbiddenError('You cannot approve or return your own revision.');
     const target = input.decision === 'approved' ? 'internally_approved' : 'returned';
     return this.database.transaction(async (transaction) => {

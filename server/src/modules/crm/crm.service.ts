@@ -17,7 +17,7 @@ import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { createNotificationRepository } from '../notifications/notification.repository.js';
 import { createCrmRepository, type CrmAccess } from './crm.repository.js';
 import { readImportWorkbook, type CrmImportType } from './crm.imports.js';
-import { customerInputSchema, customerUpdateSchema, leadInputSchema } from './crm.schemas.js';
+import { customerInputSchema, customerUpdateSchema, leadInputSchema, leadUpdateSchema } from './crm.schemas.js';
 import type {
   addressInputSchema,
   contactInputSchema,
@@ -37,6 +37,7 @@ type ContactInput = z.infer<typeof contactInputSchema>;
 type AddressInput = z.infer<typeof addressInputSchema>;
 type SiteInput = z.infer<typeof siteInputSchema>;
 type LeadInput = z.infer<typeof leadInputSchema>;
+type LeadUpdateInput = z.infer<typeof leadUpdateSchema>;
 type QualifyLeadInput = z.infer<typeof qualifyLeadInputSchema>;
 type ActivityInput = z.infer<typeof activityInputSchema>;
 type ReminderInput = z.infer<typeof reminderInputSchema>;
@@ -106,6 +107,43 @@ async function sha256File(filePath: string) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(filePath)) hash.update(chunk);
   return hash.digest('hex');
+}
+
+function resolveServiceCategoryIds(input: {
+  serviceCategoryIds?: string[];
+  serviceCategoryId?: string | null;
+}): string[] {
+  const raw =
+    input.serviceCategoryIds !== undefined
+      ? input.serviceCategoryIds
+      : input.serviceCategoryId
+        ? [input.serviceCategoryId]
+        : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of raw) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+function splitServiceCategoryTokens(raw?: string | null): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toUpperCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      tokens.push(trimmed);
+    }
+  }
+  return tokens;
 }
 
 function validationError(message: string, details?: unknown) {
@@ -625,11 +663,21 @@ export class CrmService {
             })));
           }
         } else {
-          const categoryCode = importValue(row.payload, 'service_category_code')?.toUpperCase();
-          const category = categoryCode
-            ? await repository.findServiceCategoryByCode(principal.companyId, categoryCode)
-            : undefined;
-          if (!category) issues.push({ field: 'service_category_code', message: 'Choose an active service category code.' });
+          const categoryTokens = splitServiceCategoryTokens(importValue(row.payload, 'service_category_code'));
+          const matchedCategories = await Promise.all(
+            categoryTokens.map((token) => repository.findServiceCategoryByCodeOrName(principal.companyId, token)),
+          );
+          const categoryIds: string[] = [];
+          const seenCatIds = new Set<string>();
+          for (const cat of matchedCategories) {
+            if (cat && !seenCatIds.has(cat.id)) {
+              seenCatIds.add(cat.id);
+              categoryIds.push(cat.id);
+            }
+          }
+          if (categoryTokens.length === 0 || matchedCategories.some((cat) => !cat)) {
+            issues.push({ field: 'service_category_code', message: 'Choose active service category code(s).' });
+          }
           const purposeCode = importValue(row.payload, 'purpose_code')?.toUpperCase();
           const sectorCode = importValue(row.payload, 'sector_code')?.toUpperCase();
           const [purpose, sector] = await Promise.all([
@@ -654,7 +702,7 @@ export class CrmService {
             email: importValue(row.payload, 'email'),
             address: importValue(row.payload, 'address'),
             source: importValue(row.payload, 'source') ?? '',
-            serviceCategoryId: category?.id ?? 'invalid',
+            serviceCategoryIds: categoryIds.length > 0 ? categoryIds : ['invalid'],
             purposeId: purpose?.id ?? 'invalid',
             sectorId: sector?.id ?? 'invalid',
             ownerUserId: owner?.id,
@@ -803,9 +851,14 @@ export class CrmService {
     requestId: string,
   ) {
     const lookupRepository = createCrmRepository(this.database);
-    const categoryCode = importValue(payload, 'service_category_code')?.toUpperCase() ?? '';
-    const category = await lookupRepository.findServiceCategoryByCode(principal.companyId, categoryCode);
-    if (!category) throw validationError('The service category is no longer active.');
+    const categoryTokens = splitServiceCategoryTokens(importValue(payload, 'service_category_code'));
+    const matchedCategories = await Promise.all(
+      categoryTokens.map((token) => lookupRepository.findServiceCategoryByCodeOrName(principal.companyId, token)),
+    );
+    if (categoryTokens.length === 0 || matchedCategories.some((cat) => !cat)) {
+      throw validationError('One or more service categories are no longer active.');
+    }
+    const categoryIds = [...new Set(matchedCategories.map((cat) => cat!.id))];
     const purposeCode = importValue(payload, 'purpose_code')?.toUpperCase() ?? '';
     const sectorCode = importValue(payload, 'sector_code')?.toUpperCase() ?? '';
     const [purpose, sector] = await Promise.all([
@@ -830,7 +883,7 @@ export class CrmService {
       email: importValue(payload, 'email'),
       address: importValue(payload, 'address'),
       source: importValue(payload, 'source') ?? '',
-      serviceCategoryId: category.id,
+      serviceCategoryIds: categoryIds,
       purposeId: purpose.id,
       sectorId: sector.id,
       ownerUserId: owner.id,
@@ -854,13 +907,14 @@ export class CrmService {
         emailNormalized,
         address: input.address,
         source: input.source,
-        serviceCategoryId: category.id,
+        serviceCategoryId: categoryIds[0]!,
         purposeId: purpose.id,
         sectorId: sector.id,
         ownerUserId: owner.id,
         createdByUserId: principal.userId,
         updatedByUserId: principal.userId,
       });
+      await repository.replaceLeadServiceCategories(principal.companyId, lead!.id, categoryIds);
       await repository.addLeadMembers([...new Set([principal.userId, owner.id])].map((userId) => ({
         companyId: principal.companyId,
         leadId: lead!.id,
@@ -928,15 +982,27 @@ export class CrmService {
     if (ownerUserId !== principal.userId && !hasPermission(principal, 'crm.lead.assign')) {
       throw new ForbiddenError('You cannot assign this lead to another employee.');
     }
+    const serviceCategoryIds = resolveServiceCategoryIds(input);
+    if (serviceCategoryIds.length === 0) {
+      throw validationError('Select at least one active service category.');
+    }
     const access = crmAccess(principal);
     const repository = createCrmRepository(this.database);
-    const [category, purpose, sector, owner] = await Promise.all([
-      repository.findServiceCategory(principal.companyId, input.serviceCategoryId),
+    const [foundCategories, purpose, sector, owner] = await Promise.all([
+      repository.findServiceCategoriesByIds(principal.companyId, serviceCategoryIds),
       repository.findLeadPurpose(principal.companyId, input.purposeId),
       repository.findMarketSector(principal.companyId, input.sectorId),
       repository.findActiveUser(principal.companyId, ownerUserId),
     ]);
-    if (!category || category.status !== 'active') throw validationError('Choose an active service category.');
+    const categoryById = new Map(foundCategories.map((c) => [c.id, c]));
+    if (
+      serviceCategoryIds.some((id) => {
+        const cat = categoryById.get(id);
+        return !cat || cat.status !== 'active';
+      })
+    ) {
+      throw validationError('Choose active service categories from your company.');
+    }
     if (!purpose || purpose.status !== 'active') throw validationError('Choose an active lead purpose.');
     if (!sector || sector.status !== 'active') throw validationError('Choose an active market sector.');
     if (!owner) throw validationError('Choose an active employee as lead owner.');
@@ -973,7 +1039,7 @@ export class CrmService {
         emailNormalized,
         address: input.address,
         source: input.source,
-        serviceCategoryId: input.serviceCategoryId,
+        serviceCategoryId: serviceCategoryIds[0]!,
         purposeId: input.purposeId,
         sectorId: input.sectorId,
         ownerUserId,
@@ -983,6 +1049,11 @@ export class CrmService {
         createdByUserId: principal.userId,
         updatedByUserId: principal.userId,
       });
+      await transactionalRepository.replaceLeadServiceCategories(
+        principal.companyId,
+        lead!.id,
+        serviceCategoryIds,
+      );
       const memberIds = [...new Set([principal.userId, ownerUserId])];
       await transactionalRepository.addLeadMembers(memberIds.map((userId) => ({
         companyId: principal.companyId,
@@ -997,11 +1068,123 @@ export class CrmService {
         targetType: 'lead',
         targetId: lead!.id,
         requestId,
-        metadata: { leadNumber, ownerUserId, purposeId: input.purposeId, sectorId: input.sectorId },
+        metadata: {
+          leadNumber,
+          ownerUserId,
+          purposeId: input.purposeId,
+          sectorId: input.sectorId,
+          serviceCategoryIds,
+        },
       });
       return lead!.id;
     });
     return { lead: await this.getLead(principal, leadId), duplicateHints };
+  }
+
+  async updateLead(
+    principal: AuthenticatedPrincipal,
+    leadId: string,
+    input: LeadUpdateInput,
+    requestId: string,
+  ) {
+    const current = await this.getLead(principal, leadId);
+    const repository = createCrmRepository(this.database);
+
+    const nextPhone = input.phone !== undefined ? input.phone : current.phone;
+    const nextEmail = input.email !== undefined ? input.email : current.email;
+    const phoneNormalized = normalizePhone(nextPhone ?? undefined);
+    const emailNormalized = normalizeEmail(nextEmail ?? undefined);
+    if (!phoneNormalized && !emailNormalized) {
+      throw validationError('Provide a valid phone number or email address.');
+    }
+
+    if (input.ownerUserId && input.ownerUserId !== current.ownerUserId) {
+      if (!hasPermission(principal, 'crm.lead.assign')) {
+        throw new ForbiddenError('You cannot assign this lead to another employee.');
+      }
+      const owner = await repository.findActiveUser(principal.companyId, input.ownerUserId);
+      if (!owner) throw validationError('Choose an active employee as lead owner.');
+    }
+
+    const hasServiceUpdate =
+      input.serviceCategoryIds !== undefined || input.serviceCategoryId !== undefined;
+    const requestedServiceIds = hasServiceUpdate ? resolveServiceCategoryIds(input) : undefined;
+    if (requestedServiceIds !== undefined) {
+      if (requestedServiceIds.length === 0) {
+        throw validationError('Select at least one service category.');
+      }
+      const existingAttached = new Set(current.serviceCategoryIds ?? [current.serviceCategoryId]);
+      const foundCategories = await repository.findServiceCategoriesByIds(
+        principal.companyId,
+        requestedServiceIds,
+      );
+      const categoryById = new Map(foundCategories.map((c) => [c.id, c]));
+      for (const id of requestedServiceIds) {
+        const cat = categoryById.get(id);
+        if (!cat) {
+          throw validationError('Choose valid service categories from your company.');
+        }
+        if (cat.status !== 'active' && !existingAttached.has(id)) {
+          throw validationError('Newly selected service categories must be active.');
+        }
+      }
+    }
+
+    if (input.purposeId && input.purposeId !== current.purposeId) {
+      const purpose = await repository.findLeadPurpose(principal.companyId, input.purposeId);
+      if (!purpose || purpose.status !== 'active') throw validationError('Choose an active lead purpose.');
+    }
+    if (input.sectorId && input.sectorId !== current.sectorId) {
+      const sector = await repository.findMarketSector(principal.companyId, input.sectorId);
+      if (!sector || sector.status !== 'active') throw validationError('Choose an active market sector.');
+    }
+
+    await this.database.transaction(async (transaction) => {
+      const txRepo = createCrmRepository(transaction);
+      const now = new Date();
+      const updated = await txRepo.updateLead(
+        principal.companyId,
+        leadId,
+        input.expectedVersion,
+        {
+          ...(input.inquiryName !== undefined ? { inquiryName: input.inquiryName } : {}),
+          ...(input.companyName !== undefined ? { companyName: input.companyName } : {}),
+          ...(input.contactName !== undefined ? { contactName: input.contactName } : {}),
+          ...(input.phone !== undefined ? { phone: input.phone, phoneNormalized } : {}),
+          ...(input.email !== undefined ? { email: input.email, emailNormalized } : {}),
+          ...(input.address !== undefined ? { address: input.address } : {}),
+          ...(input.source !== undefined ? { source: input.source } : {}),
+          ...(requestedServiceIds !== undefined ? { serviceCategoryId: requestedServiceIds[0]! } : {}),
+          ...(input.purposeId !== undefined ? { purposeId: input.purposeId } : {}),
+          ...(input.sectorId !== undefined ? { sectorId: input.sectorId } : {}),
+          ...(input.ownerUserId !== undefined ? { ownerUserId: input.ownerUserId } : {}),
+          updatedByUserId: principal.userId,
+        },
+        now,
+      );
+      if (!updated) {
+        throw new ConflictError('The lead changed before this update. Refresh and try again.');
+      }
+      if (requestedServiceIds !== undefined) {
+        await txRepo.replaceLeadServiceCategories(principal.companyId, leadId, requestedServiceIds);
+      }
+      if (input.ownerUserId && input.ownerUserId !== current.ownerUserId) {
+        await txRepo.replaceLeadOwnerMember(principal.companyId, leadId, input.ownerUserId);
+      }
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'crm.lead_updated',
+        targetType: 'lead',
+        targetId: leadId,
+        requestId,
+        metadata: {
+          serviceCategoryIds: requestedServiceIds ?? current.serviceCategoryIds,
+          ownerUserId: input.ownerUserId ?? current.ownerUserId,
+        },
+      });
+    });
+    return this.getLead(principal, leadId);
   }
 
   async bulkAssignLeads(

@@ -357,7 +357,7 @@ export function BoqWorkspacePage() {
         return createBoqRevision(jobId, {
           designRevisionId,
           sourceBoqRevisionId:
-            source && ["returned", "approved"].includes(source.status)
+            source && source.status === "returned"
               ? source.id
               : undefined,
           title: String(form.get("title")),
@@ -523,14 +523,14 @@ export function BoqWorkspacePage() {
   } = workspace.data;
   const latestDesignId = eligibleDesignRevisions[0]?.id;
   const isAdmin = user.permissions.includes("system.access.all");
+  const hasApprovedBoq = boqs.some((item) => item.status === "approved");
   const canCreate =
     canCreateBoq ??
     ((user.id === job.designerUserId || isAdmin) &&
       Boolean(latestDesignId) &&
       !boqs.some((item) => item.status === "draft") &&
-      (boqs.length === 0 ||
-        isAdmin ||
-        ["returned", "approved"].includes(boqs[0]!.status)));
+      !hasApprovedBoq &&
+      (boqs.length === 0 || boqs[0]!.status === "returned"));
 
   const moveRowByDelta = (
     revision: BoqRevision,
@@ -599,6 +599,20 @@ export function BoqWorkspacePage() {
             </Button>
           )}
         </div>
+
+        {job.designerUserId && job.designerUserId === job.designHeadUserId && (
+          <Alert className="mt-4">
+            <ShieldCheck className="h-4 w-4 text-primary" />
+            <AlertTitle className="text-xs font-semibold">
+              Self-assigned Design Head job
+            </AlertTitle>
+            <AlertDescription className="text-xs mt-0.5">
+              Self-assigned job: you can prepare and submit CAD revisions and
+              Technical BOQs, while internal approval requires another
+              authorized reviewer (or audited administrator override).
+            </AlertDescription>
+          </Alert>
+        )}
 
         {conflictBanner && (
           <Alert variant="destructive" className="mt-5">

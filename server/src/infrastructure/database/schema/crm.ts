@@ -251,6 +251,18 @@ export const leads = pgTable('leads', {
   check('leads_row_version_positive', sql`${table.rowVersion} > 0`),
 ]);
 
+export const leadServiceCategories = pgTable('lead_service_categories', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
+  leadId: uuid('lead_id').notNull().references(() => leads.id, { onDelete: 'cascade' }),
+  serviceCategoryId: uuid('service_category_id').notNull().references(() => serviceCategories.id, { onDelete: 'restrict' }),
+  sortOrder: integer('sort_order').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('lead_service_categories_company_lead_cat_uidx').on(table.companyId, table.leadId, table.serviceCategoryId),
+  index('lead_service_categories_company_cat_lead_idx').on(table.companyId, table.serviceCategoryId, table.leadId),
+]);
+
 export const leadMembers = pgTable('lead_members', {
   leadId: uuid('lead_id').notNull().references(() => leads.id, { onDelete: 'cascade' }),
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
@@ -414,7 +426,10 @@ export const opportunityAttachments = pgTable('opportunity_attachments', {
 }, (table) => [
   uniqueIndex('opportunity_attachments_storage_name_uidx').on(table.storageName),
   index('opportunity_attachments_opportunity_created_idx').on(table.companyId, table.opportunityId, table.createdAt),
-  check('opportunity_attachments_size_positive', sql`${table.sizeBytes} > 0 and ${table.sizeBytes} <= 20971520`),
+  check(
+    'opportunity_attachments_size_positive',
+    sql`${table.sizeBytes} > 0 and ((lower(${table.originalName}) ~ '\\.(dwg|dxf)$' and ${table.sizeBytes} <= 104857600) or (lower(${table.originalName}) !~ '\\.(dwg|dxf)$' and ${table.sizeBytes} <= 20971520))`,
+  ),
 ]);
 
 export const opportunityMembers = pgTable('opportunity_members', {
@@ -431,6 +446,7 @@ export const opportunityMembers = pgTable('opportunity_members', {
 
 export type Customer = typeof customers.$inferSelect;
 export type Lead = typeof leads.$inferSelect;
+export type LeadServiceCategory = typeof leadServiceCategories.$inferSelect;
 export type Opportunity = typeof opportunities.$inferSelect;
 export type OpportunityAttachment = typeof opportunityAttachments.$inferSelect;
 export type CrmActivity = typeof crmActivities.$inferSelect;

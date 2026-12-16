@@ -10,13 +10,14 @@ import {
   pgEnum,
   pgTable,
   primaryKey,
+  text,
   timestamp,
   uniqueIndex,
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
 import type { CommercialDocumentDetails } from "../../../core/documents/commercialDocument.js";
-import { leads, marketSectors, opportunities } from "./crm.js";
+import { leadPurposes, leads, marketSectors, opportunities } from "./crm.js";
 import {
   brands,
   itemBrandOfferings,
@@ -108,10 +109,6 @@ export const designJobs = pgTable(
     check(
       "design_jobs_status_valid",
       sql`${table.status} in ('awaiting_designer', 'authorized', 'draft', 'under_review', 'returned', 'internally_approved', 'sent_to_customer', 'customer_approved', 'changes_requested', 'paused', 'cancelled', 'abandoned')`,
-    ),
-    check(
-      "design_jobs_assignees_distinct",
-      sql`${table.designerUserId} <> ${table.designHeadUserId}`,
     ),
     check(
       "design_jobs_buffer_extensions_valid",
@@ -467,7 +464,16 @@ export const boqTemplates = pgTable(
     sectorId: uuid("sector_id")
       .notNull()
       .references(() => marketSectors.id, { onDelete: "restrict" }),
+    purposeId: uuid("lead_purpose_id").references(() => leadPurposes.id, {
+      onDelete: "restrict",
+    }),
+    code: varchar("code", { length: 60 })
+      .notNull()
+      .default(
+        sql`'TPL-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8))`,
+      ),
     name: varchar("name", { length: 160 }).notNull(),
+    description: text("description"),
     costingUserId: uuid("costing_user_id")
       .references(() => users.id, { onDelete: "restrict" }),
     purchaseHeadUserId: uuid("purchase_head_user_id")
@@ -487,14 +493,18 @@ export const boqTemplates = pgTable(
       .defaultNow(),
   },
   (table) => [
-    uniqueIndex("boq_templates_company_sector_uidx").on(
+    uniqueIndex("boq_templates_company_code_uidx").on(
+      table.companyId,
+      table.code,
+    ),
+    index("boq_templates_company_sector_idx").on(
       table.companyId,
       table.sectorId,
     ),
     index("boq_templates_company_status_idx").on(table.companyId, table.status),
     check(
       "boq_templates_status_valid",
-      sql`${table.status} in ('active', 'inactive')`,
+      sql`${table.status} in ('draft', 'active', 'inactive')`,
     ),
     check("boq_templates_row_version_positive", sql`${table.rowVersion} > 0`),
   ],
@@ -513,17 +523,17 @@ export const boqTemplateItems = pgTable(
     itemId: uuid("item_id")
       .notNull()
       .references(() => items.id, { onDelete: "restrict" }),
-    section: varchar("section", { length: 120 }).notNull(),
+    section: varchar("section", { length: 120 }).notNull().default("General"),
     sortOrder: integer("sort_order").notNull(),
+    defaultQuantity: numeric("default_quantity", { precision: 18, scale: 4 })
+      .notNull()
+      .default("1.0000"),
+    notes: text("notes"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
   },
   (table) => [
-    uniqueIndex("boq_template_items_template_item_uidx").on(
-      table.templateId,
-      table.itemId,
-    ),
     uniqueIndex("boq_template_items_template_order_uidx").on(
       table.templateId,
       table.sortOrder,
@@ -533,6 +543,10 @@ export const boqTemplateItems = pgTable(
       table.itemId,
     ),
     check("boq_template_items_sort_positive", sql`${table.sortOrder} > 0`),
+    check(
+      "boq_template_items_default_quantity_positive",
+      sql`${table.defaultQuantity} > 0`,
+    ),
   ],
 );
 

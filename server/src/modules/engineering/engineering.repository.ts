@@ -16,6 +16,7 @@ import {
   designRevisionFiles,
   designReviewActions,
   leadMembers,
+  leadServiceCategories,
   leads,
   marketSectors,
   opportunities,
@@ -29,11 +30,59 @@ import {
 
 export type DesignJobAccess = { companyId: string; userId: string };
 
+const designReviewerScope = (companyId: string, userId: string) => sql<boolean>`(
+  exists (
+    select 1 from user_role_assignments ura
+    join roles r on r.id = ura.role_id
+    join role_permissions rp on rp.role_id = r.id
+    where ura.company_id = ${companyId} and ura.user_id = ${userId}
+      and r.company_id = ${companyId} and r.is_active = true
+      and rp.permission_code = 'engineering.design.review'
+      and ura.valid_from <= now()
+      and (ura.valid_until is null or ura.valid_until > now())
+  )
+  or exists (
+    select 1 from scoped_grants sg
+    where sg.company_id = ${companyId} and sg.user_id = ${userId}
+      and sg.permission_code = 'engineering.design.review'
+      and sg.scope_kind = 'company'
+      and sg.valid_from <= now()
+      and (sg.valid_until is null or sg.valid_until > now())
+  )
+)`;
+
 export function designJobAccessCondition(executor: DatabaseExecutor, access: DesignJobAccess) {
   return or(
     administratorScope(access.companyId, access.userId),
     eq(designJobs.designerUserId, access.userId),
     eq(designJobs.designHeadUserId, access.userId),
+    and(
+      designReviewerScope(access.companyId, access.userId),
+      or(
+        eq(designJobs.designerUserId, designJobs.designHeadUserId),
+        exists(executor.select({ value: sql`1` }).from(designPackageRevisions).where(and(
+          eq(designPackageRevisions.designJobId, designJobs.id),
+          eq(designPackageRevisions.companyId, access.companyId),
+          eq(designPackageRevisions.status, 'submitted'),
+          or(
+            eq(designPackageRevisions.submittedByUserId, designJobs.designHeadUserId),
+            eq(designPackageRevisions.createdByUserId, designJobs.designHeadUserId),
+          ),
+        ))),
+        exists(executor.select({ value: sql`1` }).from(boqRevisions).where(and(
+          eq(boqRevisions.designJobId, designJobs.id),
+          eq(boqRevisions.companyId, access.companyId),
+          or(
+            eq(boqRevisions.status, 'design_head_review'),
+            and(eq(boqRevisions.status, 'submitted'), isNull(boqRevisions.templateId)),
+          ),
+          or(
+            eq(boqRevisions.submittedByUserId, designJobs.designHeadUserId),
+            eq(boqRevisions.createdByUserId, designJobs.designHeadUserId),
+          ),
+        ))),
+      ),
+    ),
     exists(executor.select({ value: sql`1` }).from(leadMembers).where(and(
       eq(leadMembers.leadId, designJobs.leadId), eq(leadMembers.companyId, access.companyId), eq(leadMembers.userId, access.userId),
     ))),
@@ -162,7 +211,25 @@ export function createEngineeringRepository(executor: DatabaseExecutor) {
       if (input.designHeadUserId) filters.push(eq(designJobs.designHeadUserId, input.designHeadUserId));
       if (input.surveyRequested) filters.push(eq(designJobs.surveyRequested, input.surveyRequested === 'yes'));
       if (input.sectorId) filters.push(eq(leads.sectorId, input.sectorId));
-      if (input.serviceCategoryId) filters.push(eq(leads.serviceCategoryId, input.serviceCategoryId));
+      if (input.serviceCategoryId) {
+        filters.push(
+          or(
+            eq(leads.serviceCategoryId, input.serviceCategoryId),
+            exists(
+              executor
+                .select({ value: sql`1` })
+                .from(leadServiceCategories)
+                .where(
+                  and(
+                    eq(leadServiceCategories.companyId, leads.companyId),
+                    eq(leadServiceCategories.leadId, leads.id),
+                    eq(leadServiceCategories.serviceCategoryId, input.serviceCategoryId),
+                  ),
+                ),
+            ),
+          )!,
+        );
+      }
       if (input.updatedByUserId) {
         filters.push(sql`coalesce(${designJobs.updatedByUserId}, ${designJobs.authorizedByUserId}) = ${input.updatedByUserId}`);
       }

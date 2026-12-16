@@ -28,8 +28,8 @@
 - **B-15:** Daily progress reports support the specified fields but are not mandatory daily; stock consumption posts once per approved posting step.
 - **B-16:** Tally remains the external accounting system during pilot (`finance.export.execute`); full double-entry GL awaits later scope.
 - **B-17:** Never fabricate customer legal/tax/bank facts or unverified provider credentials as production truths.
-- **B-18:** Lead purposes and market sectors select versioned technical BOQ templates (`boq_templates`).
-- **B-19:** Sales management assigns the Design Head; the Design Head assigns the Design Engineer. Packages accept multiple CAD originals and PDF previews.
+- **B-18:** *(2026-12-16)* Market sectors and optional lead purposes organize versioned technical BOQ templates (`boq_templates` / `boq_template_items`, supporting section grouping, line ordering, `default_quantity`, notes, and draft cloning — strictly technical, zero rates).
+- **B-19:** *(2026-12-16)* Sales management assigns the Design Head; the Design Head assigns the Design Engineer (including self-assignment, while non-admin anti-self-approval `B-09` routes self-submitted design revisions and BOQs to another `engineering.design.review` user). Packages accept multiple CAD originals and PDF previews.
 - **B-20:** Design assignment starts a 2-day first-submission clock (up to three 3-day reasoned extensions); clocks pause on first submission.
 - **B-21:** Notifications are strictly recipient-scoped, transactional, and deduplicated (`dedup_key`).
 - **B-22:** Project start is idempotent (`1` project per opportunity) binding immutable design + Accepted quotation baselines, site, and explicit members.
@@ -39,7 +39,7 @@
 - **B-26:** Sourcing requisitions bind to Accepted Quotations or `SRR`s, preview `(warehouse, item, brand)` availability, and support per-line split awards.
 - **B-27:** Costing formula: `markup = (supply + labour) × % / 100`, `quotedUnit = supply + labour + markup + misc`, rounded half-up. Misc is excluded from markup base.
 - **B-28:** Vendor price inquiries (`PRI-000001`) support public tokens/MSG91 and feed price comparisons.
-- **B-29:** *(2026-11-26)* Raw Leads disable file uploads; files attach on Lead -> Opportunity conversion / Opportunities. Leave handover, abandonment, lead hold/lost, and quotation decline stay transactionally synced.
+- **B-29:** *(2026-12-16)* Raw Leads disable file uploads (`409 LEAD_ATTACHMENTS_DISABLED`); Leads support multiple ordered services (`lead_service_categories`), and files attach on Lead -> Opportunity conversion / Opportunities (including `.dwg`/`.dxf` reference CAD files up to `100 MiB` with forced attachment download, alongside `20 MiB` PDFs/images). Leave handover, abandonment, lead hold/lost, and quotation decline stay transactionally synced.
 - **B-30:** *(2026-11-26)* Customer Quotation PDFs (`boq-reference-v6-customer`) redact all internal cost/markup columns; internal UI/Excel retain them for authorized roles.
 - **B-31 – B-32:** See [Inventory & Procurement Invariants](docs/modules/inventory-procurement.md) (Store/Purchase RBAC boundaries, `MAIN`-only low-stock alert episodes, DC/POD/discrepancy, short-close, PO dispatches, overdelivery, RTV).
 - **B-33 – B-34:** Platform finalization (global search & approvals inbox scoping, soft customer merge, offboarding workload handover, last-branch protection, hierarchical `<entity_slug>/<subfolder>/<uuid>.<ext>` storage, `nextStepReadiness`).

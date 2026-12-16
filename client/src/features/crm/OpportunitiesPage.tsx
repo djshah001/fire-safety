@@ -45,6 +45,7 @@ import {
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { OpportunityDocumentsCard } from "@/features/crm/OpportunityDocumentsCard";
+import { ServiceCategoryBadges } from "@/features/crm/ServiceCategoryMultiSelect";
 
 const states: CommercialState[] = ["unawarded", "quoted", "awarded", "lost", "on_hold"];
 const label = (value: string) =>
@@ -375,6 +376,19 @@ export function OpportunitiesPage() {
                       )}
                     </div>
                   </div>
+
+                  {selectedOpportunity.data.serviceCategories &&
+                    selectedOpportunity.data.serviceCategories.length > 0 && (
+                      <div className="rounded-xl border bg-card p-3.5 text-xs space-y-1.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          Service Categories
+                        </p>
+                        <ServiceCategoryBadges
+                          services={selectedOpportunity.data.serviceCategories}
+                          maxVisible={10}
+                        />
+                      </div>
+                    )}
 
                   {selectedOpportunity.data.qualificationNotes && (
                     <div className="rounded-xl border bg-muted/20 p-3.5 text-xs space-y-1">

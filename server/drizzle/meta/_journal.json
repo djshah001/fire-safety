@@ -379,6 +379,13 @@
       "when": 1796972905545,
       "tag": "0053_hr_phase4_hardening",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797405689459,
+      "tag": "0054_crm_design_boq_enhancements",
+      "breakpoints": true
     }
   ]
 }

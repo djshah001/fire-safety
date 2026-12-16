@@ -47,4 +47,36 @@ describe('useFileUpload helpers & error mapping', () => {
     expect(getApiErrorMessage(makeErr(429))).toContain('limit reached');
     expect(getApiErrorMessage(makeErr(507))).toContain('storage capacity');
   });
+
+  it('enforces per-extension limits (20 MiB PDF vs 100 MiB .dwg/.dxf) on crmAttachment policy', () => {
+    const crmPolicy: UploadPolicyEntry = {
+      key: 'crmAttachment',
+      label: 'Opportunity Document / CAD',
+      allowedMimeTypes: ['application/pdf', 'image/jpeg', 'image/png', 'application/acad', 'application/dxf'],
+      allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png', '.dwg', '.dxf'],
+      accept: '.pdf,.jpg,.jpeg,.png,.dwg,.dxf',
+      maxFileBytes: 100 * 1024 * 1024,
+      maxFileBytesByExtension: {
+        '.pdf': 20 * 1024 * 1024,
+        '.jpg': 20 * 1024 * 1024,
+        '.jpeg': 20 * 1024 * 1024,
+        '.png': 20 * 1024 * 1024,
+        '.dwg': 100 * 1024 * 1024,
+        '.dxf': 100 * 1024 * 1024,
+      },
+      maxFiles: 10,
+    };
+
+    const bigPdf = new File([new Uint8Array(10)], 'large.pdf', { type: 'application/pdf' });
+    Object.defineProperty(bigPdf, 'size', { value: 25 * 1024 * 1024 });
+    expect(validateFilesAgainstPolicy([bigPdf], crmPolicy)).toContain('20.0 MiB');
+
+    const validDwg = new File([new Uint8Array(10)], 'layout.dwg', { type: '' });
+    Object.defineProperty(validDwg, 'size', { value: 25 * 1024 * 1024 });
+    expect(validateFilesAgainstPolicy([validDwg], crmPolicy)).toBeNull();
+
+    const oversizedDxf = new File([new Uint8Array(10)], 'huge.dxf', { type: 'application/dxf' });
+    Object.defineProperty(oversizedDxf, 'size', { value: 105 * 1024 * 1024 });
+    expect(validateFilesAgainstPolicy([oversizedDxf], crmPolicy)).toContain('100.0 MiB');
+  });
 });

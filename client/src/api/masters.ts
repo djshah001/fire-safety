@@ -4,7 +4,9 @@ import { apiClient, type ApiEnvelope } from '@/api/client';
 export type MasterStatus = 'active' | 'inactive';
 export type MasterSort = 'code' | 'name' | 'status' | 'updatedAt';
 export type MasterFilters = {
-  search?: string; status?: MasterStatus; page?: number; pageSize?: number;
+  search?: string; status?: MasterStatus; isActive?: boolean;
+  categoryId?: string; familyId?: string;
+  page?: number; pageSize?: number; limit?: number;
   sort?: MasterSort; direction?: 'asc' | 'desc';
 };
 export type Unit = {

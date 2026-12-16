@@ -763,7 +763,14 @@ export class PlatformRepository {
         const dpWhere = and(
           eq(designPackageRevisions.companyId, ctx.companyId),
           eq(designPackageRevisions.status, 'submitted'),
-          ctx.isAdmin ? sql`true` : eq(designJobs.designHeadUserId, ctx.userId),
+          ctx.isAdmin
+            ? sql`true`
+            : or(
+                eq(designJobs.designHeadUserId, ctx.userId),
+                eq(designJobs.designerUserId, designJobs.designHeadUserId),
+                eq(designPackageRevisions.submittedByUserId, designJobs.designHeadUserId),
+                eq(designPackageRevisions.createdByUserId, designJobs.designHeadUserId),
+              ),
           dpSelfFilter,
         );
         const [rows, [cnt]] = await Promise.all([
@@ -828,7 +835,14 @@ export class PlatformRepository {
         const boqDhWhere = and(
           eq(boqRevisions.companyId, ctx.companyId),
           eq(boqRevisions.status, 'design_head_review'),
-          ctx.isAdmin ? sql`true` : eq(designJobs.designHeadUserId, ctx.userId),
+          ctx.isAdmin
+            ? sql`true`
+            : or(
+                eq(designJobs.designHeadUserId, ctx.userId),
+                eq(designJobs.designerUserId, designJobs.designHeadUserId),
+                eq(boqRevisions.submittedByUserId, designJobs.designHeadUserId),
+                eq(boqRevisions.createdByUserId, designJobs.designHeadUserId),
+              ),
           boqDhSelfFilter,
         );
         const [boqDhRows, [cnt]] = await Promise.all([

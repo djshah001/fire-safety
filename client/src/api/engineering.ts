@@ -93,7 +93,7 @@ export const eligibleDesignersQuery = (jobId?: string) => queryOptions({
   queryKey: ['engineering', 'design-job', jobId, 'eligible-designers'] as const,
   enabled: Boolean(jobId),
   queryFn: async ({ signal }) => {
-    const response = await apiClient.get<ApiEnvelope<{ items: Array<{ id: string; name: string; email: string; isOnLeave?: boolean }> }>>(`/engineering/design-jobs/${jobId}/eligible-designers`, { signal });
+    const response = await apiClient.get<ApiEnvelope<{ items: Array<{ id: string; name: string; email: string; isOnLeave?: boolean; isAssignedDesignHead?: boolean }> }>>(`/engineering/design-jobs/${jobId}/eligible-designers`, { signal });
     return response.data.data.items;
   },
 });
@@ -196,6 +196,8 @@ export type BoqCatalogItem = {
   categoryId: string; categoryName: string; familyId: string | null; familyName: string | null;
   unitId: string; unitName: string; unitSymbol: string; allowFractional: boolean;
 };
+export type BoqTemplateStatus = 'draft' | 'active' | 'inactive';
+
 export type BoqTemplateSummary = { id: string; sectorId: string; sectorName: string; name: string; itemCount: number };
 export type BoqWorkspace = {
   job: DesignJob;
@@ -205,17 +207,99 @@ export type BoqWorkspace = {
   boqs: BoqRevision[];
 };
 
-export type BoqTemplate = {
-  id: string; sectorId: string; sectorName: string; name: string;
-  costingUserId?: string | null; costingUserName?: string | null;
-  purchaseHeadUserId?: string | null; purchaseHeadUserName?: string | null;
-  adminApproverUserId?: string | null; adminApproverUserName?: string | null;
-  status: 'active' | 'inactive'; rowVersion: number; updatedAt: string;
-  items: Array<{ id: string; itemId: string; section: string; sortOrder: number; itemCode: string; itemName: string; unitSymbol: string }>;
+export type BoqTemplateItem = {
+  id: string;
+  itemId: string;
+  section: string;
+  sortOrder: number;
+  defaultQuantity: string;
+  notes: string | null;
+  itemCode: string;
+  itemName: string;
+  specification?: string | null;
+  itemStatus?: 'active' | 'inactive';
+  categoryId?: string;
+  categoryName?: string;
+  familyId?: string | null;
+  familyName?: string | null;
+  unitId: string;
+  unitSymbol: string;
+  unitStatus?: 'active' | 'inactive';
+  allowFractional: boolean;
 };
+
+export type BoqTemplate = {
+  id: string;
+  code: string;
+  sectorId: string;
+  sectorName: string;
+  purposeId: string | null;
+  purposeName: string | null;
+  name: string;
+  description: string | null;
+  costingUserId?: string | null;
+  costingUserName?: string | null;
+  purchaseHeadUserId?: string | null;
+  purchaseHeadUserName?: string | null;
+  adminApproverUserId?: string | null;
+  adminApproverUserName?: string | null;
+  status: BoqTemplateStatus;
+  rowVersion: number;
+  updatedAt: string;
+  itemCount: number;
+  sectionCount: number;
+  items?: BoqTemplateItem[];
+};
+
+export type BoqTemplateListFilters = {
+  search?: string;
+  sectorId?: string;
+  purposeId?: string;
+  status?: BoqTemplateStatus;
+  page?: number;
+  pageSize?: number;
+};
+
+export type BoqTemplateListResponse = {
+  items: BoqTemplate[];
+  total: number;
+  page: number;
+  pageSize: number;
+};
+
 export type BoqTemplateOptions = {
   sectors: Array<{ id: string; name: string; code: string; status: 'active' | 'inactive'; rowVersion: number }>;
+  purposes: Array<{ id: string; code: string; name: string; status: 'active' | 'inactive' }>;
+  categories: Array<{ id: string; code: string; name: string }>;
+  families: Array<{ id: string; code: string; name: string; categoryId: string }>;
   items: BoqCatalogItem[];
+};
+
+export type BoqTemplateCatalogFilters = {
+  search?: string;
+  categoryId?: string;
+  familyId?: string;
+  page?: number;
+  limit?: number;
+};
+
+export type BoqTemplateSaveInput = {
+  sectorId: string;
+  purposeId?: string | null;
+  code?: string;
+  name: string;
+  description?: string | null;
+  status?: BoqTemplateStatus;
+  costingUserId?: string;
+  purchaseHeadUserId?: string;
+  adminApproverUserId?: string;
+  expectedVersion?: number;
+  items: Array<{
+    itemId: string;
+    section: string;
+    defaultQuantity?: string;
+    notes?: string | null;
+  }>;
 };
 
 export const boqWorkspaceQuery = (jobId?: string) => queryOptions({
@@ -236,16 +320,71 @@ export const boqCatalogQuery = (jobId?: string) => queryOptions({
   },
 });
 
-export const boqTemplatesQuery = queryOptions({
-  queryKey: ['engineering', 'boq-templates'] as const,
-  queryFn: async ({ signal }) => (await apiClient.get<ApiEnvelope<{ items: BoqTemplate[] }>>('/engineering/boq-templates', { signal })).data.data.items,
+export const boqTemplatesQuery = (filters: BoqTemplateListFilters = {}) => queryOptions({
+  queryKey: ['engineering', 'boq-templates', filters] as const,
+  queryFn: async ({ signal }) => {
+    const response = await apiClient.get<ApiEnvelope<BoqTemplateListResponse>>('/engineering/boq-templates', {
+      params: filters,
+      signal,
+    });
+    return response.data.data;
+  },
 });
+
+export const boqTemplateDetailQuery = (templateId?: string) => queryOptions({
+  queryKey: ['engineering', 'boq-templates', 'detail', templateId] as const,
+  enabled: Boolean(templateId),
+  queryFn: async ({ signal }) => {
+    const response = await apiClient.get<ApiEnvelope<{ template: BoqTemplate & { items: BoqTemplateItem[] } }>>(
+      `/engineering/boq-templates/${templateId}`,
+      { signal },
+    );
+    return response.data.data.template;
+  },
+});
+
+export const boqTemplateCatalogQuery = (filters: BoqTemplateCatalogFilters = {}) => queryOptions({
+  queryKey: ['engineering', 'boq-templates', 'catalog', filters] as const,
+  queryFn: async ({ signal }) => {
+    const response = await apiClient.get<ApiEnvelope<{ items: BoqCatalogItem[]; total: number; page: number; limit: number }>>(
+      '/engineering/boq-templates/catalog',
+      { params: filters, signal },
+    );
+    return response.data.data;
+  },
+});
+
 export const boqTemplateOptionsQuery = queryOptions({
   queryKey: ['engineering', 'boq-templates', 'options'] as const,
   queryFn: async ({ signal }) => (await apiClient.get<ApiEnvelope<BoqTemplateOptions>>('/engineering/boq-templates/options', { signal })).data.data,
 });
-export async function saveBoqTemplate(templateId: string | undefined, input: { sectorId: string; name: string; costingUserId?: string; purchaseHeadUserId?: string; adminApproverUserId?: string; expectedVersion?: number; items: Array<{ itemId: string; section: string }> }) {
-  await apiClient.request({ method: templateId ? 'patch' : 'post', url: `/engineering/boq-templates${templateId ? `/${templateId}` : ''}`, data: input });
+
+export async function saveBoqTemplate(templateId: string | undefined, input: BoqTemplateSaveInput) {
+  const response = await apiClient.request<ApiEnvelope<{ template: BoqTemplate }>>({
+    method: templateId ? 'patch' : 'post',
+    url: `/engineering/boq-templates${templateId ? `/${templateId}` : ''}`,
+    data: input,
+  });
+  return response.data.data.template;
+}
+
+export async function cloneBoqTemplate(templateId: string, input: { name?: string; code?: string } = {}) {
+  const response = await apiClient.post<ApiEnvelope<{ template: BoqTemplate }>>(
+    `/engineering/boq-templates/${templateId}/clone`,
+    input,
+  );
+  return response.data.data.template;
+}
+
+export async function updateBoqTemplateStatus(
+  templateId: string,
+  input: { status: BoqTemplateStatus; expectedVersion: number },
+) {
+  const response = await apiClient.patch<ApiEnvelope<{ template: BoqTemplate }>>(
+    `/engineering/boq-templates/${templateId}/status`,
+    input,
+  );
+  return response.data.data.template;
 }
 
 export async function createBoqRevision(jobId: string, input: { designRevisionId: string; sourceBoqRevisionId?: string; title: string; changeSummary: string }) { await apiClient.post(`/engineering/design-jobs/${jobId}/boqs`, input); }

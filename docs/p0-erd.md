@@ -2,9 +2,9 @@
 
 > **Auto-generated** from `server/src/infrastructure/database/schema/` by `server/src/scripts/generateDocs.ts`. Do not edit manually; run `npm run docs:generate`.
 
-- **Total PostgreSQL tables:** 174
-- **Total columns:** 2647
-- **Total foreign keys:** 699
+- **Total PostgreSQL tables:** 175
+- **Total columns:** 2658
+- **Total foreign keys:** 703
 - **Total check constraints:** 470
 
 ## Core Identity, Organizations, RBAC & Platform
@@ -392,6 +392,7 @@ erDiagram
   COMPANIES ||--o{ LEAD_ATTACHMENTS : "company_id"
   COMPANIES ||--o{ LEAD_MEMBERS : "company_id"
   COMPANIES ||--o{ LEAD_PURPOSES : "company_id"
+  COMPANIES ||--o{ LEAD_SERVICE_CATEGORIES : "company_id"
   COMPANIES ||--o{ MASTER_IMPORT_BATCHES : "company_id"
   COMPANIES ||--o{ MASTER_IMPORT_ROWS : "company_id"
   COMPANIES ||--o{ OPPORTUNITIES : "company_id"
@@ -438,6 +439,7 @@ erDiagram
   LEADS ||--o{ CRM_ACTIVITIES : "lead_id"
   LEADS ||--o{ LEAD_ATTACHMENTS : "lead_id"
   LEADS ||--o{ LEAD_MEMBERS : "lead_id"
+  LEADS ||--o{ LEAD_SERVICE_CATEGORIES : "lead_id"
   LEADS ||--o{ OPPORTUNITIES : "lead_id"
   LEADS ||--o{ REMINDER_OCCURRENCES : "lead_id"
   LEADS ||--o{ REMINDER_RULES : "lead_id"
@@ -453,6 +455,7 @@ erDiagram
   PURCHASE_ORDER_LINES ||--o{ VENDOR_BILL_LINES : "purchase_order_line_id"
   REMINDER_RULES ||--o{ REMINDER_OCCURRENCES : "rule_id"
   SERVICE_CATEGORIES ||--o{ LEADS : "service_category_id"
+  SERVICE_CATEGORIES ||--o{ LEAD_SERVICE_CATEGORIES : "service_category_id"
   SITES ||--o{ LEADS : "site_id"
   SITES ||--o{ OPPORTUNITIES : "site_id"
   UNITS ||--o{ ITEMS : "unit_id"
@@ -808,6 +811,17 @@ erDiagram
 | `created_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `lead_service_categories`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `lead_id` | `uuid` | NOT NULL | FK -> `leads.id` |
+| `service_category_id` | `uuid` | NOT NULL | FK -> `service_categories.id` |
+| `sort_order` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
 
 ### `leads`
 
@@ -1356,6 +1370,7 @@ erDiagram
   ITEM_BRAND_OFFERINGS ||--o{ QUOTATION_LINES : "offering_id"
   ITEM_RATE_VERSIONS ||--o{ QUOTATION_LINES : "default_rate_version_id"
   LEADS ||--o{ DESIGN_JOBS : "lead_id"
+  LEAD_PURPOSES ||--o{ BOQ_TEMPLATES : "lead_purpose_id"
   MARKET_SECTORS ||--o{ BOQ_TEMPLATES : "sector_id"
   OPPORTUNITIES ||--o{ DESIGN_JOBS : "opportunity_id"
   OPPORTUNITIES ||--o{ PROJECTS : "opportunity_id"
@@ -1500,6 +1515,8 @@ erDiagram
 | `item_id` | `uuid` | NOT NULL | FK -> `items.id` |
 | `section` | `varchar(120)` | NOT NULL | — |
 | `sort_order` | `integer` | NOT NULL | — |
+| `default_quantity` | `numeric(18, 4)` | NOT NULL | — |
+| `notes` | `text` | NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 
 ### `boq_templates`
@@ -1509,7 +1526,10 @@ erDiagram
 | `id` | `uuid` | NOT NULL | PK |
 | `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
 | `sector_id` | `uuid` | NOT NULL | FK -> `market_sectors.id` |
+| `lead_purpose_id` | `uuid` | NULL | FK -> `lead_purposes.id` |
+| `code` | `varchar(60)` | NOT NULL | — |
 | `name` | `varchar(160)` | NOT NULL | — |
+| `description` | `text` | NULL | — |
 | `costing_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `purchase_head_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `admin_approver_user_id` | `uuid` | NULL | FK -> `users.id` |

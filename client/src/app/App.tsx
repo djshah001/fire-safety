@@ -102,6 +102,7 @@ const DesignJobPage = lazy(() => import('@/features/engineering/DesignJobPage').
 const BoqWorkspacePage = lazy(() => import('@/features/engineering/BoqWorkspacePage').then((module) => ({ default: module.BoqWorkspacePage })));
 const BoqQueuePage = lazy(() => import('@/features/engineering/BoqQueuePage').then((module) => ({ default: module.BoqQueuePage })));
 const BoqTemplatesPage = lazy(() => import('@/features/engineering/BoqTemplatesPage').then((module) => ({ default: module.BoqTemplatesPage })));
+const BoqTemplateBuilderPage = lazy(() => import('@/features/engineering/BoqTemplateBuilderPage').then((module) => ({ default: module.BoqTemplateBuilderPage })));
 const QuotationQueuePage = lazy(() => import('@/features/engineering/QuotationQueuePage').then((module) => ({ default: module.QuotationQueuePage })));
 const QuotationWorkspacePage = lazy(() => import('@/features/engineering/QuotationWorkspacePage').then((module) => ({ default: module.QuotationWorkspacePage })));
 const NotificationsPage = lazy(() => import('@/features/notifications/NotificationsPage').then((module) => ({ default: module.NotificationsPage })));
@@ -188,7 +189,12 @@ const router = createBrowserRouter([
           { path: "/engineering/design-jobs/:jobId", element: <ModuleRoute module="engineering"><DesignJobPage /></ModuleRoute> },
           { path: "/engineering/design-jobs/:jobId/boq", element: <ModuleRoute module="engineering"><BoqWorkspacePage /></ModuleRoute> },
           { path: "/engineering/boqs", element: <ModuleRoute module="engineering"><BoqQueuePage /></ModuleRoute> },
+          { path: "/engineering/boq-templates", element: <ModuleRoute module={["masters", "engineering"]}><BoqTemplatesPage /></ModuleRoute> },
+          { path: "/engineering/boq-templates/new", element: <ModuleRoute module={["masters", "engineering"]}><BoqTemplateBuilderPage /></ModuleRoute> },
+          { path: "/engineering/boq-templates/:templateId/edit", element: <ModuleRoute module={["masters", "engineering"]}><BoqTemplateBuilderPage /></ModuleRoute> },
           { path: "/masters/boq-templates", element: <ModuleRoute module={["masters", "engineering"]}><BoqTemplatesPage /></ModuleRoute> },
+          { path: "/masters/boq-templates/new", element: <ModuleRoute module={["masters", "engineering"]}><BoqTemplateBuilderPage /></ModuleRoute> },
+          { path: "/masters/boq-templates/:templateId/edit", element: <ModuleRoute module={["masters", "engineering"]}><BoqTemplateBuilderPage /></ModuleRoute> },
           { path: "/engineering/quotations", element: <ModuleRoute module="engineering"><QuotationQueuePage /></ModuleRoute> },
           { path: "/engineering/design-jobs/:jobId/quotations", element: <ModuleRoute module="engineering"><QuotationWorkspacePage /></ModuleRoute> },
           { path: "/masters/vendors", element: <ModuleRoute module="masters"><MasterDataPage /></ModuleRoute> },

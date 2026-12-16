@@ -243,6 +243,7 @@ export type UploadPolicyEntry = {
   allowedExtensions: string[];
   accept: string;
   maxFileBytes: number;
+  maxFileBytesByExtension?: Record<string, number>;
   maxFiles: number;
 };
 

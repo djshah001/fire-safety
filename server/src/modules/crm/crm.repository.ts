@@ -17,6 +17,7 @@ import {
   sql,
 } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
+import { normalizeName } from '../../core/text/normalize.js';
 import { getEffectiveLeaveUserIdSetOnDate, findEffectiveLeaveUserIdSetByIdsOnDate } from '../hr/effectiveLeave.js';
 import { getBusinessDayString } from '../platform/platform.businessDays.js';
 import {
@@ -36,6 +37,7 @@ import {
   leadAttachments,
   leadMembers,
   leadPurposes,
+  leadServiceCategories,
   leads,
   marketSectors,
   opportunities,
@@ -135,6 +137,75 @@ export function createCrmRepository(executor: DatabaseExecutor) {
         eq(serviceCategories.status, 'active'),
       )).limit(1);
       return category;
+    },
+
+    async findServiceCategoryByCodeOrName(companyId: string, token: string) {
+      const trimmed = token.trim();
+      if (!trimmed) return undefined;
+      const upper = trimmed.toUpperCase();
+      const normalized = normalizeName(trimmed);
+      const [category] = await executor.select().from(serviceCategories).where(and(
+        eq(serviceCategories.companyId, companyId),
+        eq(serviceCategories.status, 'active'),
+        or(eq(serviceCategories.code, upper), eq(serviceCategories.nameNormalized, normalized)),
+      )).limit(1);
+      return category;
+    },
+
+    async findServiceCategoriesByIds(companyId: string, ids: string[]) {
+      if (ids.length === 0) return [];
+      return executor.select().from(serviceCategories).where(and(
+        eq(serviceCategories.companyId, companyId),
+        inArray(serviceCategories.id, ids),
+      ));
+    },
+
+    async replaceLeadServiceCategories(companyId: string, leadId: string, serviceCategoryIds: string[]) {
+      await executor.delete(leadServiceCategories).where(and(
+        eq(leadServiceCategories.companyId, companyId),
+        eq(leadServiceCategories.leadId, leadId),
+      ));
+      if (serviceCategoryIds.length === 0) return;
+      await executor.insert(leadServiceCategories).values(serviceCategoryIds.map((serviceCategoryId, index) => ({
+        companyId,
+        leadId,
+        serviceCategoryId,
+        sortOrder: index,
+      })));
+    },
+
+    async listLeadServiceCategoriesBatch(companyId: string, leadIds: string[]) {
+      const map = new Map<string, Array<{ id: string; code: string; name: string; isActive: boolean }>>();
+      if (leadIds.length === 0) return map;
+      const rows = await executor
+        .select({
+          leadId: leadServiceCategories.leadId,
+          id: serviceCategories.id,
+          code: serviceCategories.code,
+          name: serviceCategories.name,
+          status: serviceCategories.status,
+        })
+        .from(leadServiceCategories)
+        .innerJoin(serviceCategories, eq(serviceCategories.id, leadServiceCategories.serviceCategoryId))
+        .where(and(
+          eq(leadServiceCategories.companyId, companyId),
+          inArray(leadServiceCategories.leadId, leadIds),
+        ))
+        .orderBy(asc(leadServiceCategories.sortOrder), asc(leadServiceCategories.createdAt));
+      for (const row of rows) {
+        let bucket = map.get(row.leadId);
+        if (!bucket) {
+          bucket = [];
+          map.set(row.leadId, bucket);
+        }
+        bucket.push({
+          id: row.id,
+          code: row.code,
+          name: row.name,
+          isActive: row.status === 'active',
+        });
+      }
+      return map;
     },
 
     async createServiceCategory(input: typeof serviceCategories.$inferInsert) {
@@ -667,6 +738,41 @@ export function createCrmRepository(executor: DatabaseExecutor) {
       return lead;
     },
 
+    async updateLead(
+      companyId: string,
+      leadId: string,
+      expectedVersion: number,
+      values: Partial<Pick<
+        typeof leads.$inferInsert,
+        | 'inquiryName'
+        | 'companyName'
+        | 'contactName'
+        | 'phone'
+        | 'phoneNormalized'
+        | 'email'
+        | 'emailNormalized'
+        | 'address'
+        | 'source'
+        | 'serviceCategoryId'
+        | 'purposeId'
+        | 'sectorId'
+        | 'ownerUserId'
+        | 'updatedByUserId'
+      >>,
+      now: Date,
+    ) {
+      const [lead] = await executor.update(leads).set({
+        ...values,
+        rowVersion: sql`${leads.rowVersion} + 1`,
+        updatedAt: now,
+      }).where(and(
+        eq(leads.companyId, companyId),
+        eq(leads.id, leadId),
+        eq(leads.rowVersion, expectedVersion),
+      )).returning();
+      return lead;
+    },
+
     async findDuplicateHints(access: CrmAccess, input: {
       phoneNormalized: string | null;
       emailNormalized: string | null;
@@ -851,7 +957,23 @@ export function createCrmRepository(executor: DatabaseExecutor) {
       const where = and(
         eq(leads.companyId, access.companyId),
         input.stage ? eq(leads.stage, input.stage) : undefined,
-        input.serviceCategoryId ? eq(leads.serviceCategoryId, input.serviceCategoryId) : undefined,
+        input.serviceCategoryId
+          ? or(
+              eq(leads.serviceCategoryId, input.serviceCategoryId),
+              exists(
+                executor
+                  .select({ value: sql`1` })
+                  .from(leadServiceCategories)
+                  .where(
+                    and(
+                      eq(leadServiceCategories.companyId, leads.companyId),
+                      eq(leadServiceCategories.leadId, leads.id),
+                      eq(leadServiceCategories.serviceCategoryId, input.serviceCategoryId),
+                    ),
+                  ),
+              ),
+            )
+          : undefined,
         input.purposeId ? eq(leads.purposeId, input.purposeId) : undefined,
         input.sectorId ? eq(leads.sectorId, input.sectorId) : undefined,
         input.source ? ilike(leads.source, input.source) : undefined,
@@ -892,7 +1014,9 @@ export function createCrmRepository(executor: DatabaseExecutor) {
         createdAt: leads.createdAt,
         updatedAt: leads.updatedAt,
         serviceCategoryId: leads.serviceCategoryId,
+        serviceCategoryCode: serviceCategories.code,
         serviceCategoryName: serviceCategories.name,
+        serviceCategoryStatus: serviceCategories.status,
         purposeId: leads.purposeId,
         purposeName: leadPurposes.name,
         sectorId: leads.sectorId,
@@ -921,17 +1045,33 @@ export function createCrmRepository(executor: DatabaseExecutor) {
           .where(where).orderBy(order(sortExpr), order(leads.id)).limit(input.limit).offset(input.offset),
         executor.select({ count: count() }).from(leads).where(where),
       ]);
-      const onLeaveOwnerIds = await findEffectiveLeaveUserIdSetByIdsOnDate(
-        executor,
-        access.companyId,
-        items.map((item) => item.ownerUserId),
-        getBusinessDayString(new Date()),
-      );
+      const [onLeaveOwnerIds, serviceMap] = await Promise.all([
+        findEffectiveLeaveUserIdSetByIdsOnDate(
+          executor,
+          access.companyId,
+          items.map((item) => item.ownerUserId),
+          getBusinessDayString(new Date()),
+        ),
+        this.listLeadServiceCategoriesBatch(access.companyId, items.map((item) => item.id)),
+      ]);
       return {
-        items: items.map((item) => ({
-          ...item,
-          ownerIsOnLeave: item.ownerIsOnLeave || onLeaveOwnerIds.has(item.ownerUserId),
-        })),
+        items: items.map((item) => {
+          const attached = serviceMap.get(item.id);
+          const services = attached && attached.length > 0
+            ? attached
+            : [{
+                id: item.serviceCategoryId,
+                code: item.serviceCategoryCode,
+                name: item.serviceCategoryName,
+                isActive: item.serviceCategoryStatus === 'active',
+              }];
+          return {
+            ...item,
+            serviceCategoryIds: services.map((s) => s.id),
+            serviceCategories: services,
+            ownerIsOnLeave: item.ownerIsOnLeave || onLeaveOwnerIds.has(item.ownerUserId),
+          };
+        }),
         total: totals[0]?.count ?? 0,
       };
     },
@@ -948,7 +1088,9 @@ export function createCrmRepository(executor: DatabaseExecutor) {
         address: leads.address,
         source: leads.source,
         serviceCategoryId: leads.serviceCategoryId,
+        serviceCategoryCode: serviceCategories.code,
         serviceCategoryName: serviceCategories.name,
+        serviceCategoryStatus: serviceCategories.status,
         purposeId: leads.purposeId,
         sectorId: leads.sectorId,
         purposeName: leadPurposes.name,
@@ -988,14 +1130,28 @@ export function createCrmRepository(executor: DatabaseExecutor) {
           leadAccessCondition(executor, access),
         )).limit(1);
       if (!lead) return lead;
-      const onLeaveIds = await findEffectiveLeaveUserIdSetByIdsOnDate(
-        executor,
-        access.companyId,
-        [lead.ownerUserId],
-        getBusinessDayString(new Date()),
-      );
+      const [onLeaveIds, serviceMap] = await Promise.all([
+        findEffectiveLeaveUserIdSetByIdsOnDate(
+          executor,
+          access.companyId,
+          [lead.ownerUserId],
+          getBusinessDayString(new Date()),
+        ),
+        this.listLeadServiceCategoriesBatch(access.companyId, [lead.id]),
+      ]);
+      const attached = serviceMap.get(lead.id);
+      const services = attached && attached.length > 0
+        ? attached
+        : [{
+            id: lead.serviceCategoryId,
+            code: lead.serviceCategoryCode,
+            name: lead.serviceCategoryName,
+            isActive: lead.serviceCategoryStatus === 'active',
+          }];
       return {
         ...lead,
+        serviceCategoryIds: services.map((s) => s.id),
+        serviceCategories: services,
         ownerIsOnLeave: Boolean(lead.ownerIsOnLeave) || onLeaveIds.has(lead.ownerUserId),
       };
     },
@@ -1542,7 +1698,21 @@ export function createCrmRepository(executor: DatabaseExecutor) {
           .innerJoin(customers, eq(customers.id, opportunities.customerId))
           .where(where),
       ]);
-      return { items, total: totals[0]?.count ?? 0 };
+      const serviceMap = await this.listLeadServiceCategoriesBatch(
+        access.companyId,
+        items.map((item) => item.leadId),
+      );
+      return {
+        items: items.map((item) => {
+          const services = serviceMap.get(item.leadId) ?? [];
+          return {
+            ...item,
+            serviceCategoryIds: services.map((s) => s.id),
+            serviceCategories: services,
+          };
+        }),
+        total: totals[0]?.count ?? 0,
+      };
     },
 
     async findOpportunityDetail(access: CrmAccess, opportunityId: string) {
@@ -1581,7 +1751,14 @@ export function createCrmRepository(executor: DatabaseExecutor) {
           eq(opportunities.id, opportunityId),
           opportunityAccessCondition(executor, access),
         )).limit(1);
-      return item;
+      if (!item) return item;
+      const serviceMap = await this.listLeadServiceCategoriesBatch(access.companyId, [item.leadId]);
+      const services = serviceMap.get(item.leadId) ?? [];
+      return {
+        ...item,
+        serviceCategoryIds: services.map((s) => s.id),
+        serviceCategories: services,
+      };
     },
   };
 }

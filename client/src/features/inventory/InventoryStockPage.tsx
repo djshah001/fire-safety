@@ -1,24 +1,34 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowDown,
   ArrowDownLeft,
   ArrowRight,
   ArrowRightLeft,
+  ArrowUp,
+  ArrowUpDown,
   ArrowUpRight,
   BookmarkCheck,
   Boxes,
+  Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ClipboardList,
+  Copy,
+  Download,
   FileText,
   History,
   Image as ImageIcon,
+  Info,
+  Layers,
   Loader2,
   MoreHorizontal,
+  Package,
   PackageCheck,
   Plus,
   RefreshCw,
@@ -27,8 +37,10 @@ import {
   Send,
   ShieldAlert,
   SlidersHorizontal,
+  Trash2,
   Truck,
   Warehouse as WarehouseIcon,
+  X,
 } from "lucide-react";
 
 import {
@@ -63,6 +75,7 @@ import {
 } from "@/api/inventory";
 import { currentUserQuery } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
+import { masterListQuery, type Item } from "@/api/masters";
 import { DataExchangeToolbar } from "@/components/data-exchange/DataExchangeToolbar";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -92,6 +105,11 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -119,9 +137,132 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
-// ─── Semantic Status Badges ────────────────────────────────────────────────
+// ─── Shared Constants & Types ──────────────────────────────────────────────
 
 const STATUS_BADGE_BASE = "text-[10px] font-medium capitalize border";
+const SELECT_TRIGGER_CLASS = "w-full min-w-0 h-9 text-xs [&>span]:truncate";
+
+const VALID_TABS = [
+  "balances",
+  "thresholds",
+  "mir",
+  "challans",
+  "returns",
+  "ledger",
+  "transfers",
+  "reservations",
+  "warehouses",
+] as const;
+
+type TabValue = (typeof VALID_TABS)[number];
+type BalanceHealthFilter =
+  | "all"
+  | "available"
+  | "low_stock"
+  | "reserved"
+  | "out_of_stock"
+  | "in_transit";
+type BalanceSortKey = "itemName" | "onHand" | "available" | "reserved";
+
+type ThresholdTarget = {
+  warehouseId: string;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  brandOfferingId: string | null;
+  brandName: string | null;
+  unitSymbol: string;
+  minStock: string;
+  maxStock: string;
+};
+
+type CatalogItemOption = {
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  brandName: string | null;
+  unitSymbol: string;
+  availableByWarehouse: Record<string, number>;
+  totalAvailable: number;
+};
+
+const DOC_TYPE_META: Record<
+  "opening_balance" | "site_issue" | "site_return" | "adjustment",
+  {
+    label: string;
+    shortDesc: string;
+    hint: string;
+    direction: "in" | "out";
+    needsSource: boolean;
+    needsDest: boolean;
+  }
+> = {
+  opening_balance: {
+    label: "Opening Balance",
+    shortDesc: "Initial physical stock",
+    hint: "Credits initial physical stock into the Destination Warehouse (MAIN).",
+    direction: "in",
+    needsSource: false,
+    needsDest: true,
+  },
+  site_return: {
+    label: "Site Return",
+    shortDesc: "Unused material return",
+    hint: "Credits unused site material back into the Destination Warehouse (MAIN).",
+    direction: "in",
+    needsSource: false,
+    needsDest: true,
+  },
+  adjustment: {
+    label: "Audited Adjustment",
+    shortDesc: "Positive stock variance",
+    hint: "Credits audited physical count surplus into the Destination Warehouse (MAIN).",
+    direction: "in",
+    needsSource: false,
+    needsDest: true,
+  },
+  site_issue: {
+    label: "Site Issue",
+    shortDesc: "Deduct for field use",
+    hint: "Deducts available stock out of the Source Warehouse (MAIN) for field usage.",
+    direction: "out",
+    needsSource: true,
+    needsDest: false,
+  },
+};
+
+function escapeCsvCell(value: unknown): string {
+  let str = String(value ?? "");
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function downloadCsv(
+  filename: string,
+  headers: string[],
+  rows: Array<Array<unknown>>,
+) {
+  const csv = [
+    headers.map(escapeCsvCell).join(","),
+    ...rows.map((row) => row.map(escapeCsvCell).join(",")),
+  ].join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+// ─── Semantic Status Badges ────────────────────────────────────────────────
 
 function MirStatusBadge({ status }: { status: string }) {
   const map: Record<string, string> = {
@@ -129,7 +270,7 @@ function MirStatusBadge({ status }: { status: string }) {
     partially_dispatched:
       "bg-amber-500/10 text-amber-600 border-amber-500/20 dark:text-amber-400",
     dispatched:
-      "bg-blue-500/10 text-blue-600 border-blue-500/20 dark:text-blue-400",
+      "bg-indigo-500/10 text-indigo-600 border-indigo-500/20 dark:text-indigo-400",
     completed:
       "bg-emerald-500/10 text-emerald-600 border-emerald-500/20 dark:text-emerald-400",
     short_closed:
@@ -170,29 +311,305 @@ function DcStatusBadge({ status }: { status: string }) {
   );
 }
 
-type ThresholdTarget = {
-  warehouseId: string;
-  itemId: string;
-  itemCode: string;
-  itemName: string;
-  brandOfferingId: string | null;
-  brandName: string | null;
-  unitSymbol: string;
-  minStock: string;
-  maxStock: string;
-};
+function TransferStatusBadge({ status }: { status: string }) {
+  const map: Record<string, string> = {
+    draft: "bg-zinc-500/10 text-zinc-600 border-zinc-500/25 dark:text-zinc-300",
+    dispatched:
+      "bg-blue-500/10 text-blue-600 border-blue-500/20 dark:text-blue-400",
+    received:
+      "bg-emerald-500/10 text-emerald-600 border-emerald-500/20 dark:text-emerald-400",
+    cancelled:
+      "bg-rose-500/10 text-rose-600 border-rose-500/20 dark:text-rose-400",
+  };
+  return (
+    <Badge
+      variant="outline"
+      className={cn(STATUS_BADGE_BASE, map[status] ?? "")}
+    >
+      {status.replace(/_/g, " ")}
+    </Badge>
+  );
+}
 
-const VALID_TABS = [
-  "balances",
-  "thresholds",
-  "mir",
-  "challans",
-  "returns",
-  "ledger",
-  "transfers",
-  "reservations",
-  "warehouses",
-] as const;
+function ReturnStatusBadge({ status }: { status: string }) {
+  const map: Record<string, string> = {
+    submitted:
+      "bg-amber-500/10 text-amber-600 border-amber-500/20 dark:text-amber-400",
+    accepted:
+      "bg-emerald-500/10 text-emerald-600 border-emerald-500/20 dark:text-emerald-400",
+    rejected:
+      "bg-rose-500/10 text-rose-600 border-rose-500/20 dark:text-rose-400",
+  };
+  return (
+    <Badge
+      variant="outline"
+      className={cn(STATUS_BADGE_BASE, map[status] ?? "")}
+    >
+      {status.replace(/_/g, " ")}
+    </Badge>
+  );
+}
+
+// ─── Smart Searchable Inventory Item Picker (with Manual UUID Fallback) ────
+
+function masterItemToCatalogOption(item: Item): CatalogItemOption {
+  return {
+    itemId: item.id,
+    itemCode: item.code,
+    itemName: item.name,
+    brandName:
+      item.brands.length === 1 ? (item.brands[0]?.name ?? null) : null,
+    unitSymbol: item.unitSymbol,
+    availableByWarehouse: {},
+    totalAvailable: 0,
+  };
+}
+
+function InventoryItemPicker({
+  value,
+  onChange,
+  items,
+  warehouseId,
+  placeholder = "Search item code or name…",
+  enableMasterSearch = false,
+}: {
+  value: string;
+  onChange: (itemId: string) => void;
+  items: CatalogItemOption[];
+  warehouseId?: string;
+  placeholder?: string;
+  enableMasterSearch?: boolean;
+}) {
+  const [manualMode, setManualMode] = useState(false);
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const [pickedOption, setPickedOption] = useState<CatalogItemOption | null>(
+    null,
+  );
+
+  const trimmedQuery = query.trim();
+  const { data: searchedMasterPage, isFetching: isSearchingMaster } = useQuery({
+    ...masterListQuery<Item>("items", {
+      status: "active",
+      search: trimmedQuery,
+      page: 1,
+      pageSize: 40,
+      sort: "code",
+      direction: "asc",
+    }),
+    enabled: enableMasterSearch && open && trimmedQuery.length >= 2,
+  });
+
+  const mergedItems = useMemo(() => {
+    const extra = searchedMasterPage?.items ?? [];
+    if (extra.length === 0) return items;
+    const seen = new Set(items.map((item) => item.itemId));
+    const additions = extra
+      .filter((item) => !seen.has(item.id))
+      .map(masterItemToCatalogOption);
+    return additions.length > 0 ? [...items, ...additions] : items;
+  }, [items, searchedMasterPage]);
+
+  const selectedItem = useMemo(
+    () =>
+      mergedItems.find((i) => i.itemId === value) ??
+      (pickedOption?.itemId === value ? pickedOption : undefined),
+    [mergedItems, pickedOption, value],
+  );
+
+  const filteredItems = useMemo(() => {
+    const q = trimmedQuery.toLowerCase();
+    const list = q
+      ? mergedItems.filter(
+          (item) =>
+            item.itemCode.toLowerCase().includes(q) ||
+            item.itemName.toLowerCase().includes(q) ||
+            (item.brandName ?? "").toLowerCase().includes(q) ||
+            item.itemId.toLowerCase().includes(q),
+        )
+      : mergedItems;
+    return list.slice(0, 40);
+  }, [mergedItems, trimmedQuery]);
+
+  if (manualMode || (items.length === 0 && !enableMasterSearch)) {
+    return (
+      <div className="space-y-1">
+        <div className="flex items-center gap-1.5">
+          <Input
+            className="h-9 font-mono text-xs flex-1 min-w-0"
+            placeholder="UUID of inventory item"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+          />
+          {items.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-9 px-2 text-[11px] shrink-0"
+              onClick={() => setManualMode(false)}
+            >
+              Pick List
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex items-center gap-1.5 min-w-0">
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            className={cn(
+              "flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-left text-xs shadow-2xs transition-colors hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              !selectedItem && !value && "text-muted-foreground",
+            )}
+          >
+            <span className="truncate">
+              {selectedItem ? (
+                <span>
+                  <span className="font-mono font-semibold text-foreground">
+                    {selectedItem.itemCode}
+                  </span>{" "}
+                  · {selectedItem.itemName}
+                </span>
+              ) : value ? (
+                <span className="font-mono">{value}</span>
+              ) : (
+                placeholder
+              )}
+            </span>
+            <ChevronDown className="size-3.5 shrink-0 opacity-60" />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          align="start"
+          className="w-[var(--radix-popover-trigger-width)] min-w-[300px] p-0 overflow-hidden"
+        >
+          <div className="flex items-center border-b px-2.5 py-2 gap-1.5 bg-muted/20">
+            <Search className="size-3.5 text-muted-foreground shrink-0" />
+            <input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter by code, name, or make…"
+              className="w-full bg-transparent text-xs outline-none placeholder:text-muted-foreground"
+            />
+            {isSearchingMaster && (
+              <Loader2 className="size-3 animate-spin text-muted-foreground shrink-0" />
+            )}
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3" />
+              </button>
+            )}
+          </div>
+          <div
+            className="max-h-56 overflow-y-auto p-1"
+            onWheel={(e) => e.stopPropagation()}
+          >
+            {filteredItems.length === 0 ? (
+              <div className="px-3 py-4 text-center text-xs text-muted-foreground space-y-2">
+                <p>
+                  {query
+                    ? `No active item matches "${query}".`
+                    : "No active items available."}
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-[11px]"
+                  onClick={() => {
+                    setOpen(false);
+                    setManualMode(true);
+                  }}
+                >
+                  Switch to Manual UUID
+                </Button>
+              </div>
+            ) : (
+              filteredItems.map((item) => {
+                const avail = warehouseId
+                  ? (item.availableByWarehouse[warehouseId] ?? 0)
+                  : item.totalAvailable;
+                const isSelected = item.itemId === value;
+                return (
+                  <button
+                    key={item.itemId}
+                    type="button"
+                    onClick={() => {
+                      setPickedOption(item);
+                      onChange(item.itemId);
+                      setOpen(false);
+                    }}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors hover:bg-accent",
+                      isSelected && "bg-accent/70",
+                    )}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-semibold text-foreground shrink-0">
+                          {item.itemCode}
+                        </span>
+                        {item.brandName && (
+                          <span className="truncate text-[10px] text-muted-foreground">
+                            ({item.brandName})
+                          </span>
+                        )}
+                      </div>
+                      <p className="truncate text-[11px] text-muted-foreground">
+                        {item.itemName}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={cn(
+                          "font-mono text-[11px] font-medium",
+                          avail > 0
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-muted-foreground",
+                        )}
+                      >
+                        {avail > 0
+                          ? `${avail.toLocaleString("en-IN", { maximumFractionDigits: 2 })} ${item.unitSymbol}`
+                          : `0 ${item.unitSymbol}`}
+                      </span>
+                      {isSelected && (
+                        <Check className="size-3.5 text-primary" />
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        title="Enter raw UUID manually"
+        className="h-9 px-2 text-[11px] text-muted-foreground shrink-0"
+        onClick={() => {
+          setOpen(false);
+          setManualMode(true);
+        }}
+      >
+        UUID
+      </Button>
+    </div>
+  );
+}
 
 // ─── Set Min/Max Dialog ────────────────────────────────────────────────────
 
@@ -234,49 +651,64 @@ function SetThresholdDialog({
 
   if (!threshold) return null;
 
+  const isInvalidRange =
+    Number(form.maxStock) > 0 && Number(form.minStock) > Number(form.maxStock);
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Set Min/Max Stock</DialogTitle>
+      <DialogContent className="sm:max-w-md p-0 overflow-hidden gap-0">
+        <DialogHeader className="border-b bg-muted/20 px-6 py-4">
+          <DialogTitle className="text-base">Set Min/Max Stock</DialogTitle>
           <DialogDescription className="text-xs">
-            {threshold.itemCode} · {threshold.itemName}
+            <span className="font-mono font-medium text-foreground">
+              {threshold.itemCode}
+            </span>{" "}
+            · {threshold.itemName}
             {threshold.brandName && <> · {threshold.brandName}</>}
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-4 py-2">
-          <div className="space-y-1.5">
-            <Label className="text-xs font-semibold">
-              Min Stock ({threshold.unitSymbol})
-            </Label>
-            <Input
-              type="number"
-              min="0"
-              step="0.0001"
-              className="h-9 text-sm font-mono"
-              value={form.minStock}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, minStock: e.target.value }))
-              }
-            />
+        <div className="px-6 py-5 space-y-4">
+          <div className="grid grid-cols-2 gap-3.5">
+            <div className="min-w-0 space-y-1.5">
+              <Label className="text-xs font-semibold">
+                Min Stock ({threshold.unitSymbol})
+              </Label>
+              <Input
+                type="number"
+                min="0"
+                step="0.0001"
+                className="h-9 text-sm font-mono"
+                value={form.minStock}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, minStock: e.target.value }))
+                }
+              />
+            </div>
+            <div className="min-w-0 space-y-1.5">
+              <Label className="text-xs font-semibold">
+                Max Stock ({threshold.unitSymbol})
+              </Label>
+              <Input
+                type="number"
+                min="0"
+                step="0.0001"
+                className="h-9 text-sm font-mono"
+                value={form.maxStock}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, maxStock: e.target.value }))
+                }
+              />
+            </div>
           </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs font-semibold">
-              Max Stock ({threshold.unitSymbol})
-            </Label>
-            <Input
-              type="number"
-              min="0"
-              step="0.0001"
-              className="h-9 text-sm font-mono"
-              value={form.maxStock}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, maxStock: e.target.value }))
-              }
-            />
-          </div>
+          {isInvalidRange && (
+            <Alert variant="destructive" className="py-2">
+              <AlertDescription className="text-xs">
+                Min stock should not exceed Max stock.
+              </AlertDescription>
+            </Alert>
+          )}
         </div>
-        <DialogFooter className="border-t pt-3">
+        <DialogFooter className="border-t bg-muted/20 px-6 py-3">
           <Button
             variant="outline"
             size="sm"
@@ -286,7 +718,7 @@ function SetThresholdDialog({
           </Button>
           <Button
             size="sm"
-            disabled={mutation.isPending}
+            disabled={mutation.isPending || isInvalidRange}
             onClick={() =>
               mutation.mutate({
                 warehouseId: threshold.warehouseId,
@@ -370,6 +802,19 @@ function DispatchMirSheet({
 
   if (!mir) return null;
 
+  const totalDispatchNow = form.lines.reduce(
+    (sum, l) => sum + Math.max(0, Number(l.dispatchedQty) || 0),
+    0,
+  );
+  const hasInvalidMirLine = mir.lines.some((line, idx) => {
+    const remaining = Math.max(
+      0,
+      Number(line.requestedQty) - Number(line.dispatchedQty),
+    );
+    const val = Number(form.lines[idx]?.dispatchedQty ?? 0);
+    return Number.isNaN(val) || val < 0 || val > remaining;
+  });
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
@@ -377,9 +822,12 @@ function DispatchMirSheet({
         className="w-full p-0 sm:max-w-2xl flex flex-col gap-0"
       >
         <SheetHeader className="border-b bg-card/60 px-6 py-4">
-          <SheetTitle className="text-base">
-            Dispatch MIR — <span className="font-mono">{mir.mirNumber}</span>
-          </SheetTitle>
+          <div className="flex items-center gap-2">
+            <SheetTitle className="text-base">
+              Dispatch MIR — <span className="font-mono">{mir.mirNumber}</span>
+            </SheetTitle>
+            <MirStatusBadge status={mir.status} />
+          </div>
           <SheetDescription className="text-xs">
             {mir.projectTitle} · From {mir.warehouseName}
           </SheetDescription>
@@ -387,7 +835,7 @@ function DispatchMirSheet({
 
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <Label className="text-xs font-semibold">Transporter Name</Label>
               <Input
                 placeholder="Optional"
@@ -398,10 +846,10 @@ function DispatchMirSheet({
                 }
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <Label className="text-xs font-semibold">Vehicle Number</Label>
               <Input
-                placeholder="Optional"
+                placeholder="e.g. GJ-06-XX-1234"
                 className="h-9 text-sm font-mono"
                 value={form.vehicleNumber}
                 onChange={(e) =>
@@ -416,7 +864,7 @@ function DispatchMirSheet({
               Receiver Name at Site
             </Label>
             <Input
-              placeholder="Optional"
+              placeholder="Site engineer / store receiver"
               className="h-9 text-sm"
               value={form.receiverName}
               onChange={(e) =>
@@ -428,18 +876,71 @@ function DispatchMirSheet({
           <Separator />
 
           <div className="space-y-3">
-            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Dispatch Quantities
-            </p>
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Dispatch Quantities ({mir.lines.length} line
+                {mir.lines.length === 1 ? "" : "s"})
+              </p>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 text-[11px] px-2"
+                  onClick={() =>
+                    setForm((prev) => ({
+                      ...prev,
+                      lines: mir.lines.map((l) => ({
+                        mirLineId: l.id,
+                        dispatchedQty: String(
+                          Math.max(
+                            0,
+                            Number(l.requestedQty) - Number(l.dispatchedQty),
+                          ),
+                        ),
+                      })),
+                    }))
+                  }
+                >
+                  Fill Remaining
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 text-[11px] px-2 text-muted-foreground"
+                  onClick={() =>
+                    setForm((prev) => ({
+                      ...prev,
+                      lines: mir.lines.map((l) => ({
+                        mirLineId: l.id,
+                        dispatchedQty: "0",
+                      })),
+                    }))
+                  }
+                >
+                  Zero All
+                </Button>
+              </div>
+            </div>
+
             {mir.lines.map((line, idx) => {
               const remaining = Math.max(
                 0,
                 Number(line.requestedQty) - Number(line.dispatchedQty),
               );
+              const pct =
+                Number(line.requestedQty) > 0
+                  ? Math.min(
+                      100,
+                      (Number(line.dispatchedQty) / Number(line.requestedQty)) *
+                        100,
+                    )
+                  : 0;
               return (
                 <div
                   key={line.id}
-                  className="rounded-lg border bg-muted/20 p-3 space-y-2.5"
+                  className="rounded-lg border bg-muted/20 p-3.5 space-y-2.5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -461,9 +962,15 @@ function DispatchMirSheet({
                       <p>Sent: {Number(line.dispatchedQty).toFixed(2)}</p>
                     </div>
                   </div>
+                  <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-500 transition-all"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
                   <div className="flex items-center gap-2">
                     <Label className="text-xs whitespace-nowrap">
-                      Dispatch Qty
+                      Dispatch Now
                     </Label>
                     <Input
                       type="number"
@@ -485,8 +992,8 @@ function DispatchMirSheet({
                         })
                       }
                     />
-                    <span className="text-xs font-mono text-muted-foreground">
-                      {line.unitSymbol}
+                    <span className="text-xs font-mono text-muted-foreground shrink-0">
+                      / {remaining.toFixed(2)} {line.unitSymbol}
                     </span>
                   </div>
                 </div>
@@ -495,27 +1002,36 @@ function DispatchMirSheet({
           </div>
         </div>
 
-        <SheetFooter className="border-t bg-card px-6 py-3 shrink-0">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            disabled={
-              mutation.isPending ||
-              form.lines.every((l) => Number(l.dispatchedQty) <= 0)
-            }
-            onClick={() => mutation.mutate()}
-          >
-            {mutation.isPending && (
-              <Loader2 className="size-3.5 animate-spin mr-1.5" />
-            )}
-            Generate Delivery Challan
-          </Button>
+        <SheetFooter className="border-t bg-card px-6 py-3 shrink-0 flex-row items-center justify-between sm:justify-between">
+          <span className="text-xs font-mono text-muted-foreground">
+            Total Dispatch:{" "}
+            <strong className="text-foreground">
+              {totalDispatchNow.toLocaleString("en-IN", {
+                maximumFractionDigits: 2,
+              })}
+            </strong>
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => onOpenChange(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              disabled={
+                mutation.isPending || totalDispatchNow <= 0 || hasInvalidMirLine
+              }
+              onClick={() => mutation.mutate()}
+            >
+              {mutation.isPending && (
+                <Loader2 className="size-3.5 animate-spin mr-1.5" />
+              )}
+              Generate Delivery Challan
+            </Button>
+          </div>
         </SheetFooter>
       </SheetContent>
     </Sheet>
@@ -527,19 +1043,44 @@ function DispatchMirSheet({
 export function InventoryStockPage() {
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const { data: user } = useQuery(currentUserQuery);
+  const p = user?.permissions ?? [];
+  const isAdmin = p.includes("system.access.all");
+  const canReadMasterItems = isAdmin || p.includes("procurement.item.read");
 
   // URL-synced filters & tab state
   const rawTab = params.get("tab") ?? "balances";
   const activeTab = (
-    VALID_TABS.includes(rawTab as (typeof VALID_TABS)[number])
-      ? rawTab
-      : "balances"
-  ) as (typeof VALID_TABS)[number];
+    VALID_TABS.includes(rawTab as TabValue) ? rawTab : "balances"
+  ) as TabValue;
   const selectedWarehouseId = params.get("warehouseId") || "all";
   const searchQuery = params.get("search") ?? "";
   const lowStockOnly = params.get("lowStockOnly") === "true";
   const dcStatusFilter = params.get("dcStatus") || "all";
+
+  // Client-side UI refinement states
+  const [balanceHealth, setBalanceHealth] =
+    useState<BalanceHealthFilter>("all");
+  const [balanceSort, setBalanceSort] = useState<{
+    key: BalanceSortKey;
+    dir: "asc" | "desc";
+  }>({ key: "itemName", dir: "asc" });
+  const [ledgerDirection, setLedgerDirection] = useState<"all" | "in" | "out">(
+    "all",
+  );
+  const [ledgerSourceFilter, setLedgerSourceFilter] = useState<string>("all");
+  const [mirStatusFilter, setMirStatusFilter] = useState<string>("all");
+  const [expandedMirId, setExpandedMirId] = useState<string | null>(null);
+  const [transferStatusFilter, setTransferStatusFilter] =
+    useState<string>("all");
+  const [returnStatusFilter, setReturnStatusFilter] = useState<string>("all");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Stock Item Detail Drawer state
+  const [selectedBalanceId, setSelectedBalanceId] = useState<string | null>(
+    null,
+  );
 
   const updateParams = (updates: Record<string, string | undefined>) => {
     const next = new URLSearchParams(params);
@@ -549,6 +1090,25 @@ export function InventoryStockPage() {
     }
     setParams(next, { replace: true });
   };
+
+  // Focus search on "/" key
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (
+        e.key === "/" &&
+        !(
+          e.target instanceof HTMLInputElement ||
+          e.target instanceof HTMLTextAreaElement ||
+          e.target instanceof HTMLSelectElement
+        )
+      ) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   // Dialog / Sheet states
   const [isWarehouseDialogOpen, setIsWarehouseDialogOpen] = useState(false);
@@ -631,20 +1191,46 @@ export function InventoryStockPage() {
     lines: [{ itemId: "", quantity: "1", unitRate: "", notes: "" }],
   });
 
-  // Queries (Lazy-loaded by activeTab where appropriate)
+  // Queries
   const filterWhId =
     selectedWarehouseId === "all" ? undefined : selectedWarehouseId;
 
-  const { data: warehouses = [] } = useQuery(warehousesQuery(true));
-  const { data: balances = [], isLoading: isLoadingBalances } = useQuery(
+  const { data: warehouses = [], isFetching: isFetchingWarehouses } = useQuery(
+    warehousesQuery(true),
+  );
+  const {
+    data: balances = [],
+    isLoading: isLoadingBalances,
+    isFetching: isFetchingBalances,
+  } = useQuery(
     stockBalancesQuery({
       warehouseId: filterWhId,
       search: searchQuery || undefined,
     }),
   );
+  // Also keep an unfiltered balances snapshot for cross-warehouse comparison & item picker
+  const { data: allBalances = [] } = useQuery(
+    stockBalancesQuery({
+      warehouseId: undefined,
+      search: undefined,
+    }),
+  );
   const { data: thresholds = [], isLoading: isLoadingThresholds } = useQuery(
     thresholdsQuery(filterWhId),
   );
+  const { data: masterItemsPage } = useQuery({
+    ...masterListQuery<Item>("items", {
+      status: "active",
+      page: 1,
+      pageSize: 500,
+      sort: "code",
+      direction: "asc",
+    }),
+    enabled: canReadMasterItems,
+  });
+  const hasMoreMasterItems =
+    canReadMasterItems &&
+    (masterItemsPage?.total ?? 0) > (masterItemsPage?.items.length ?? 0);
   const { data: replenishmentRequests = [] } = useQuery({
     ...replenishmentRequestsQuery({ warehouseId: filterWhId }),
     enabled: activeTab === "thresholds",
@@ -678,11 +1264,255 @@ export function InventoryStockPage() {
       enabled: activeTab === "reservations",
     });
 
-  // Derived
-  const lowStockAlerts = thresholds.filter((t) => t.lowStockAlertActive);
-  const pendingReturnsCount = siteReturns.filter(
-    (r) => r.status === "submitted",
-  ).length;
+  // Deduplicated item catalog for searchable pickers
+  const catalogItems = useMemo<CatalogItemOption[]>(() => {
+    const map = new Map<string, CatalogItemOption>();
+    for (const row of allBalances) {
+      const existing = map.get(row.itemId);
+      const avail = Number(row.quantityAvailable) || 0;
+      if (!existing) {
+        map.set(row.itemId, {
+          itemId: row.itemId,
+          itemCode: row.itemCode,
+          itemName: row.itemName,
+          brandName: row.brandName,
+          unitSymbol: row.unitSymbol,
+          availableByWarehouse: { [row.warehouseId]: avail },
+          totalAvailable: avail,
+        });
+      } else {
+        existing.availableByWarehouse[row.warehouseId] =
+          (existing.availableByWarehouse[row.warehouseId] ?? 0) + avail;
+        existing.totalAvailable += avail;
+      }
+    }
+    for (const t of thresholds) {
+      if (!map.has(t.itemId)) {
+        map.set(t.itemId, {
+          itemId: t.itemId,
+          itemCode: t.itemCode,
+          itemName: t.itemName,
+          brandName: t.brandName,
+          unitSymbol: t.unitSymbol,
+          availableByWarehouse: {},
+          totalAvailable: 0,
+        });
+      }
+    }
+    for (const item of masterItemsPage?.items ?? []) {
+      if (!map.has(item.id)) {
+        map.set(item.id, masterItemToCatalogOption(item));
+      }
+    }
+    return [...map.values()].sort((a, b) =>
+      a.itemCode.localeCompare(b.itemCode),
+    );
+  }, [allBalances, thresholds, masterItemsPage]);
+
+  // Derived data & filters
+  const lowStockAlerts = useMemo(
+    () => thresholds.filter((t) => t.lowStockAlertActive),
+    [thresholds],
+  );
+  const pendingReturnsCount = useMemo(
+    () => siteReturns.filter((r) => r.status === "submitted").length,
+    [siteReturns],
+  );
+  const pendingDiscrepanciesCount = useMemo(
+    () =>
+      deliveryChallans.filter((dc) => dc.status === "discrepancy_pending")
+        .length,
+    [deliveryChallans],
+  );
+
+  // Balances health counts + filtered + sorted rows
+  const balanceHealthCounts = useMemo(() => {
+    let available = 0;
+    let lowStock = 0;
+    let reserved = 0;
+    let outOfStock = 0;
+    let inTransit = 0;
+    for (const row of balances) {
+      const onHand = Number(row.quantityOnHand);
+      const avail = Number(row.quantityAvailable);
+      const transit = Number(row.inTransitQty ?? 0);
+      if (onHand === 0) outOfStock++;
+      else if (avail <= 0) reserved++;
+      else available++;
+      if (row.locationType === "main" && row.lowStockAlertActive) lowStock++;
+      if (transit > 0) inTransit++;
+    }
+    return {
+      all: balances.length,
+      available,
+      low_stock: lowStock,
+      reserved,
+      out_of_stock: outOfStock,
+      in_transit: inTransit,
+    };
+  }, [balances]);
+
+  const filteredBalances = useMemo(() => {
+    const filtered = balances.filter((row) => {
+      const onHand = Number(row.quantityOnHand);
+      const avail = Number(row.quantityAvailable);
+      const transit = Number(row.inTransitQty ?? 0);
+      switch (balanceHealth) {
+        case "available":
+          return onHand > 0 && avail > 0;
+        case "low_stock":
+          return (
+            row.locationType === "main" && Boolean(row.lowStockAlertActive)
+          );
+        case "reserved":
+          return onHand > 0 && avail <= 0;
+        case "out_of_stock":
+          return onHand === 0;
+        case "in_transit":
+          return transit > 0;
+        default:
+          return true;
+      }
+    });
+
+    const dir = balanceSort.dir === "asc" ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      switch (balanceSort.key) {
+        case "onHand":
+          return (Number(a.quantityOnHand) - Number(b.quantityOnHand)) * dir;
+        case "available":
+          return (
+            (Number(a.quantityAvailable) - Number(b.quantityAvailable)) * dir
+          );
+        case "reserved":
+          return (
+            (Number(a.quantityReserved) - Number(b.quantityReserved)) * dir
+          );
+        default:
+          return a.itemName.localeCompare(b.itemName) * dir;
+      }
+    });
+  }, [balances, balanceHealth, balanceSort]);
+
+  // Selected balance row for Detail Drawer + cross-warehouse matches
+  const selectedBalance = useMemo(
+    () =>
+      selectedBalanceId
+        ? (balances.find((b) => b.id === selectedBalanceId) ??
+          allBalances.find((b) => b.id === selectedBalanceId) ??
+          null)
+        : null,
+    [selectedBalanceId, balances, allBalances],
+  );
+
+  const crossWarehouseBalances = useMemo(() => {
+    if (!selectedBalance) return [];
+    return allBalances.filter((b) => b.itemId === selectedBalance.itemId);
+  }, [selectedBalance, allBalances]);
+
+  // Filtered Ledger + Movement Totals
+  const ledgerSourceTypes = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of ledger) set.add(entry.sourceType);
+    return [...set].sort();
+  }, [ledger]);
+
+  const filteredLedger = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return ledger.filter((entry) => {
+      if (ledgerDirection !== "all" && entry.direction !== ledgerDirection)
+        return false;
+      if (
+        ledgerSourceFilter !== "all" &&
+        entry.sourceType !== ledgerSourceFilter
+      )
+        return false;
+      if (q) {
+        const hay =
+          `${entry.entryNumber} ${entry.itemCode} ${entry.itemName} ${entry.sourceReference} ${entry.warehouseName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [ledger, ledgerDirection, ledgerSourceFilter, searchQuery]);
+
+  const ledgerSummary = useMemo(() => {
+    let totalIn = 0;
+    let totalOut = 0;
+    for (const entry of filteredLedger) {
+      const qty = Number(entry.quantity) || 0;
+      if (entry.direction === "in") totalIn += qty;
+      else totalOut += qty;
+    }
+    return { totalIn, totalOut, net: totalIn - totalOut };
+  }, [filteredLedger]);
+
+  // Filtered MIR, Transfers, Returns
+  const filteredMirRequests = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return mirRequests.filter((m) => {
+      if (mirStatusFilter !== "all" && m.status !== mirStatusFilter)
+        return false;
+      if (q) {
+        const hay =
+          `${m.mirNumber} ${m.projectTitle} ${m.warehouseName} ${m.requestedByUserName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [mirRequests, mirStatusFilter, searchQuery]);
+
+  const filteredTransfers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return transfers.filter((t) => {
+      if (transferStatusFilter !== "all" && t.status !== transferStatusFilter)
+        return false;
+      if (q) {
+        const hay =
+          `${t.transferNumber} ${t.sourceWarehouseName} ${t.destinationWarehouseName} ${t.challanNumber ?? ""} ${t.vehicleNumber ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [transfers, transferStatusFilter, searchQuery]);
+
+  const filteredSiteReturns = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return siteReturns.filter((sr) => {
+      if (returnStatusFilter !== "all" && sr.status !== returnStatusFilter)
+        return false;
+      if (q) {
+        const hay =
+          `${sr.returnNumber} ${sr.projectTitle} ${sr.warehouseName} ${sr.reason}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [siteReturns, returnStatusFilter, searchQuery]);
+
+  const filteredReservations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return reservations.filter((res) => {
+      if (selectedWarehouseId !== "all" && res.warehouseId !== selectedWarehouseId)
+        return false;
+      if (q) {
+        const hay =
+          `${res.reservationNumber} ${res.projectTitle} ${res.warehouseName} ${res.itemCode} ${res.itemName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [reservations, selectedWarehouseId, searchQuery]);
+
+  const filteredWarehouses = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return warehouses;
+    return warehouses.filter((wh) => {
+      const hay =
+        `${wh.code} ${wh.name} ${wh.warehouseType} ${wh.city} ${wh.state} ${wh.projectTitle ?? ""} ${wh.inChargeUserName ?? ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [warehouses, searchQuery]);
 
   // Mutations
   const createWarehouseMutation = useMutation({
@@ -724,6 +1554,15 @@ export function InventoryStockPage() {
     onSuccess: () => {
       toast.success("Stock transfer challan created.");
       setIsTransferDialogOpen(false);
+      setTransferForm({
+        sourceWarehouseId: "",
+        destinationWarehouseId: "",
+        challanNumber: "",
+        vehicleNumber: "",
+        transporterName: "",
+        notes: "",
+        lines: [{ itemId: "", dispatchedQuantity: "1", notes: "" }],
+      });
       queryClient.invalidateQueries({ queryKey: ["inventory", "transfers"] });
     },
     onError: (err) =>
@@ -780,6 +1619,15 @@ export function InventoryStockPage() {
     onSuccess: () => {
       toast.success("Stock movement document posted to ledger.");
       setIsDocumentDialogOpen(false);
+      setDocumentForm({
+        documentType: "opening_balance",
+        sourceWarehouseId: "",
+        destinationWarehouseId: "",
+        documentDate: new Date().toISOString().slice(0, 10),
+        referenceNumber: "",
+        notes: "",
+        lines: [{ itemId: "", quantity: "1", unitRate: "", notes: "" }],
+      });
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
     },
     onError: (err) =>
@@ -829,13 +1677,14 @@ export function InventoryStockPage() {
   });
 
   // Permissions
-  const p = user?.permissions ?? [];
-  const isAdmin = p.includes("system.access.all");
   const canManageWarehouse =
     isAdmin || p.includes("inventory.warehouse.manage");
   const canPostReceipt = isAdmin || p.includes("inventory.receipt.post");
   const canTransfer = isAdmin || p.includes("inventory.transfer.create");
   const canAdjust = isAdmin || p.includes("inventory.adjustment.manage");
+  const canSiteIssue = isAdmin || p.includes("inventory.site_issue.create");
+  const canSiteReturn = isAdmin || p.includes("inventory.site_return.create");
+  const canAnyMovement = canAdjust || canSiteIssue || canSiteReturn;
   const canManageThreshold =
     isAdmin || p.includes("inventory.threshold.manage");
   const canRequestReplenishment =
@@ -844,7 +1693,15 @@ export function InventoryStockPage() {
   const canResolveDiscrepancy =
     isAdmin || p.includes("inventory.discrepancy.resolve");
 
-  const hasStockActions = canPostReceipt || canTransfer || canAdjust;
+  const hasStockActions = canPostReceipt || canTransfer || canAnyMovement;
+  const allowedDocTypes = useMemo(() => {
+    const list: Array<"opening_balance" | "site_return" | "adjustment" | "site_issue"> = [];
+    if (canAdjust) list.push("opening_balance");
+    if (canSiteReturn) list.push("site_return");
+    if (canAdjust) list.push("adjustment");
+    if (canSiteIssue) list.push("site_issue");
+    return list;
+  }, [canAdjust, canSiteIssue, canSiteReturn]);
 
   // Summary Metrics
   const totalOnHand = balances.reduce(
@@ -855,7 +1712,403 @@ export function InventoryStockPage() {
     (sum, b) => sum + Number(b.quantityReserved),
     0,
   );
+  const totalInTransit = balances.reduce(
+    (sum, b) => sum + Number(b.inTransitQty ?? 0),
+    0,
+  );
   const totalAvailable = totalOnHand - totalReserved;
+  const reservedRatio =
+    totalOnHand > 0 ? Math.round((totalReserved / totalOnHand) * 100) : 0;
+  const activeWarehouses = warehouses.filter((w) => w.isActive === 1);
+  const activeWarehousesCount = activeWarehouses.length;
+  const openMirCount = mirRequests.filter(
+    (m) => m.status === "open" || m.status === "partially_dispatched",
+  ).length;
+  const activeTransfersCount = transfers.filter(
+    (t) => t.status === "draft" || t.status === "dispatched",
+  ).length;
+  const activeReservationsCount = reservations.filter(
+    (r) => r.status === "active",
+  ).length;
+
+  // Helpers
+  async function copyText(key: string, text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      toast.success(`${label} copied`);
+      window.setTimeout(() => {
+        setCopiedKey((current) => (current === key ? null : current));
+      }, 1400);
+    } catch {
+      toast.error("Unable to copy to clipboard");
+    }
+  }
+
+  function toggleBalanceSort(key: BalanceSortKey) {
+    setBalanceSort((prev) =>
+      prev.key === key
+        ? { key, dir: prev.dir === "asc" ? "desc" : "asc" }
+        : { key, dir: key === "itemName" ? "asc" : "desc" },
+    );
+  }
+
+  function renderBalanceSortIcon(key: BalanceSortKey) {
+    if (balanceSort.key !== key) {
+      return <ArrowUpDown className="size-3 opacity-50" />;
+    }
+    return balanceSort.dir === "asc" ? (
+      <ArrowUp className="size-3 text-primary" />
+    ) : (
+      <ArrowDown className="size-3 text-primary" />
+    );
+  }
+
+  function openPrefilledTransfer(sourceWhId: string, itemId: string) {
+    setTransferForm({
+      sourceWarehouseId: sourceWhId,
+      destinationWarehouseId: "",
+      challanNumber: "",
+      vehicleNumber: "",
+      transporterName: "",
+      notes: "",
+      lines: [{ itemId, dispatchedQuantity: "1", notes: "" }],
+    });
+    setIsTransferDialogOpen(true);
+  }
+
+  function openMovementDialog(
+    docType?:
+      | "opening_balance"
+      | "site_issue"
+      | "site_return"
+      | "adjustment",
+  ) {
+    const resolvedType = docType ?? allowedDocTypes[0] ?? "opening_balance";
+    const defaultWh =
+      selectedWarehouseId !== "all"
+        ? selectedWarehouseId
+        : activeWarehouses.length === 1
+          ? (activeWarehouses[0]?.id ?? "")
+          : "";
+    setDocumentForm({
+      documentType: resolvedType,
+      sourceWarehouseId: resolvedType === "site_issue" ? defaultWh : "",
+      destinationWarehouseId: resolvedType === "site_issue" ? "" : defaultWh,
+      documentDate: new Date().toISOString().slice(0, 10),
+      referenceNumber: "",
+      notes: "",
+      lines: [{ itemId: "", quantity: "1", unitRate: "", notes: "" }],
+    });
+    setIsDocumentDialogOpen(true);
+  }
+
+  function openPrefilledMovement(
+    warehouseId: string,
+    itemId: string,
+    docType:
+      | "opening_balance"
+      | "site_issue"
+      | "site_return"
+      | "adjustment" = "adjustment",
+  ) {
+    setDocumentForm({
+      documentType: docType,
+      sourceWarehouseId: docType === "site_issue" ? warehouseId : "",
+      destinationWarehouseId: docType === "site_issue" ? "" : warehouseId,
+      documentDate: new Date().toISOString().slice(0, 10),
+      referenceNumber: "",
+      notes: "",
+      lines: [{ itemId, quantity: "1", unitRate: "", notes: "" }],
+    });
+    setIsDocumentDialogOpen(true);
+  }
+
+  function handleExportActiveTabCsv() {
+    const stamp = new Date().toISOString().slice(0, 10);
+    switch (activeTab) {
+      case "balances":
+        downloadCsv(
+          `stock-balances-${stamp}.csv`,
+          [
+            "Item Code",
+            "Item Name",
+            "Brand",
+            "Warehouse",
+            "Location",
+            "On Hand",
+            "Reserved",
+            "Available",
+            "In Transit",
+            "Unit",
+            "Min Stock",
+            "Max Stock",
+            "Low Stock Alert",
+          ],
+          filteredBalances.map((r) => [
+            r.itemCode,
+            r.itemName,
+            r.brandName ?? "Generic",
+            `${r.warehouseCode} - ${r.warehouseName}`,
+            r.locationCode,
+            r.quantityOnHand,
+            r.quantityReserved,
+            r.quantityAvailable,
+            r.inTransitQty ?? 0,
+            r.unitSymbol,
+            r.minStock ?? "",
+            r.maxStock ?? "",
+            r.lowStockAlertActive ? "YES" : "NO",
+          ]),
+        );
+        break;
+      case "thresholds":
+        downloadCsv(
+          `stock-thresholds-${stamp}.csv`,
+          [
+            "Warehouse",
+            "Item Code",
+            "Item Name",
+            "Brand",
+            "Min Stock",
+            "Max Stock",
+            "Unit",
+            "Low Stock Alert",
+            "Updated At",
+          ],
+          (lowStockOnly ? lowStockAlerts : thresholds).map((t) => [
+            t.warehouseName,
+            t.itemCode,
+            t.itemName,
+            t.brandName ?? "",
+            t.minStock,
+            t.maxStock,
+            t.unitSymbol,
+            t.lowStockAlertActive ? "LOW" : "OK",
+            t.updatedAt,
+          ]),
+        );
+        break;
+      case "ledger":
+        downloadCsv(
+          `stock-ledger-${stamp}.csv`,
+          [
+            "Entry #",
+            "Date",
+            "Source Type",
+            "Reference",
+            "Warehouse",
+            "Item Code",
+            "Item Name",
+            "Direction",
+            "Qty",
+            "Unit",
+            "Balance Before",
+            "Balance After",
+          ],
+          filteredLedger.map((e) => [
+            e.entryNumber,
+            e.postingDate,
+            e.sourceType,
+            e.sourceReference,
+            e.warehouseName,
+            e.itemCode,
+            e.itemName,
+            e.direction.toUpperCase(),
+            e.quantity,
+            e.unitSymbol,
+            e.balanceBefore,
+            e.balanceAfter,
+          ]),
+        );
+        break;
+      case "mir":
+        downloadCsv(
+          `mir-queue-${stamp}.csv`,
+          [
+            "MIR #",
+            "Project",
+            "Warehouse",
+            "Status",
+            "Lines",
+            "Requested By",
+            "Created At",
+          ],
+          filteredMirRequests.map((m) => [
+            m.mirNumber,
+            m.projectTitle,
+            m.warehouseName,
+            m.status,
+            m.lines.length,
+            m.requestedByUserName,
+            m.createdAt,
+          ]),
+        );
+        break;
+      case "challans":
+        downloadCsv(
+          `delivery-challans-${stamp}.csv`,
+          [
+            "DC #",
+            "MIR #",
+            "Project",
+            "Warehouse",
+            "Status",
+            "Dispatched At",
+            "Dispatched By",
+            "Verified At",
+          ],
+          deliveryChallans.map((dc) => [
+            dc.dcNumber,
+            dc.mirNumber,
+            dc.projectTitle,
+            dc.warehouseName,
+            dc.status,
+            dc.dispatchedAt,
+            dc.dispatchedByUserName,
+            dc.verifiedAt ?? "",
+          ]),
+        );
+        break;
+      case "transfers":
+        downloadCsv(
+          `stock-transfers-${stamp}.csv`,
+          [
+            "Transfer #",
+            "Status",
+            "Source",
+            "Destination",
+            "Challan",
+            "Vehicle",
+            "Dispatched At",
+            "Received At",
+          ],
+          filteredTransfers.map((t) => [
+            t.transferNumber,
+            t.status,
+            t.sourceWarehouseName,
+            t.destinationWarehouseName,
+            t.challanNumber ?? "",
+            t.vehicleNumber ?? "",
+            t.dispatchedAt ?? "",
+            t.receivedAt ?? "",
+          ]),
+        );
+        break;
+      case "reservations":
+        downloadCsv(
+          `stock-reservations-${stamp}.csv`,
+          [
+            "Reservation #",
+            "Project",
+            "Warehouse",
+            "Item Code",
+            "Item Name",
+            "Reserved Qty",
+            "Unit",
+            "Status",
+          ],
+          reservations.map((r) => [
+            r.reservationNumber,
+            r.projectTitle,
+            r.warehouseName,
+            r.itemCode,
+            r.itemName,
+            r.quantityReserved,
+            r.unitSymbol,
+            r.status,
+          ]),
+        );
+        break;
+      case "returns":
+        downloadCsv(
+          `site-returns-${stamp}.csv`,
+          [
+            "Return #",
+            "Project",
+            "Warehouse",
+            "Reason",
+            "Status",
+            "Submitted By",
+          ],
+          filteredSiteReturns.map((sr) => [
+            sr.returnNumber,
+            sr.projectTitle,
+            sr.warehouseName,
+            sr.reason,
+            sr.status,
+            sr.submittedByUserName,
+          ]),
+        );
+        break;
+      case "warehouses":
+        downloadCsv(
+          `warehouses-${stamp}.csv`,
+          [
+            "Code",
+            "Name",
+            "Type",
+            "Project",
+            "Address",
+            "City",
+            "State",
+            "In-Charge",
+            "Active",
+          ],
+          warehouses.map((w) => [
+            w.code,
+            w.name,
+            w.warehouseType,
+            w.projectTitle ?? "",
+            w.addressLine1,
+            w.city,
+            w.state,
+            w.inChargeUserName ?? "",
+            w.isActive === 1 ? "Active" : "Inactive",
+          ]),
+        );
+        break;
+    }
+    toast.success(`Exported ${activeTab} CSV.`);
+  }
+
+  const sameTransferWarehouse =
+    Boolean(transferForm.sourceWarehouseId) &&
+    transferForm.sourceWarehouseId === transferForm.destinationWarehouseId;
+
+  const transferValidLines = transferForm.lines.every(
+    (l) => l.itemId.trim().length > 0 && Number(l.dispatchedQuantity) > 0,
+  );
+
+  const documentValidLines = documentForm.lines.every(
+    (l) =>
+      l.itemId.trim().length > 0 &&
+      /^\d+(\.\d{1,4})?$/.test(l.quantity.trim()) &&
+      Number(l.quantity) > 0 &&
+      (!l.unitRate.trim() || /^\d+(\.\d{1,2})?$/.test(l.unitRate.trim())),
+  );
+
+  const activeDocMeta = DOC_TYPE_META[documentForm.documentType];
+  const documentTargetWarehouseId =
+    documentForm.documentType === "site_issue"
+      ? documentForm.sourceWarehouseId
+      : documentForm.destinationWarehouseId;
+  const documentHasTargetWarehouse = Boolean(documentTargetWarehouseId);
+  const documentTotalValue = documentForm.lines.reduce(
+    (sum, l) => sum + (Number(l.quantity) || 0) * (Number(l.unitRate) || 0),
+    0,
+  );
+  const isWarehouseFormValid =
+    warehouseForm.code.trim().length >= 2 &&
+    warehouseForm.name.trim().length >= 2 &&
+    warehouseForm.addressLine1.trim().length >= 3 &&
+    warehouseForm.city.trim().length >= 2 &&
+    warehouseForm.state.trim().length >= 2;
+  const isReceiveFormValid =
+    receiveForm.lines.length > 0 &&
+    receiveForm.lines.every(
+      (l) => l.receivedQuantity.trim() !== "" && Number(l.receivedQuantity) >= 0,
+    );
 
   return (
     <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">
@@ -888,20 +2141,51 @@ export function InventoryStockPage() {
 
       {/* Page Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-primary">
-            Inventory & Store
-          </p>
-          <h1 className="mt-1 text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+              Inventory & Store
+            </p>
+            <span className="hidden sm:inline-flex items-center rounded-md border bg-muted/40 px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">
+              / Search
+            </span>
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
             Warehouse Ledger
           </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Perpetual stock balances, MIR dispatch, delivery challans, and BOQ
-            reservations.
+          <p className="text-sm text-muted-foreground">
+            Perpetual stock balances, MIR dispatch, delivery challans,
+            inter-depot transfers, and BOQ reservations.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 text-xs"
+            disabled={isFetchingBalances || isFetchingWarehouses}
+            onClick={() =>
+              queryClient.invalidateQueries({ queryKey: ["inventory"] })
+            }
+          >
+            <RefreshCw
+              className={cn(
+                "size-3.5 mr-1.5",
+                (isFetchingBalances || isFetchingWarehouses) && "animate-spin",
+              )}
+            />
+            Refresh
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 text-xs"
+            onClick={handleExportActiveTabCsv}
+          >
+            <Download className="size-3.5 mr-1.5" />
+            Export CSV
+          </Button>
           <DataExchangeToolbar
             module="opening-stock"
             currentFilters={{
@@ -915,6 +2199,16 @@ export function InventoryStockPage() {
               ["procurement", "requisitions", "options"],
             ]}
           />
+          {canAdjust && (
+            <Button
+              size="sm"
+              className="h-8 text-xs shadow-xs"
+              onClick={() => openMovementDialog("opening_balance")}
+            >
+              <Plus className="size-3.5 mr-1.5" />
+              Add Opening Stock
+            </Button>
+          )}
           {hasStockActions && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -924,7 +2218,7 @@ export function InventoryStockPage() {
                   <ChevronDown className="size-3 ml-1 opacity-60" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-52">
+              <DropdownMenuContent align="end" className="w-56">
                 {canPostReceipt && (
                   <DropdownMenuItem
                     onClick={() => setIsPostGrnDialogOpen(true)}
@@ -941,11 +2235,11 @@ export function InventoryStockPage() {
                     New Transfer Challan
                   </DropdownMenuItem>
                 )}
-                {canAdjust && (
+                {canAnyMovement && (
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
-                      onClick={() => setIsDocumentDialogOpen(true)}
+                      onClick={() => openMovementDialog()}
                     >
                       <Plus className="size-3.5 mr-2 text-amber-600" />
                       Stock Movement / Issue
@@ -957,6 +2251,7 @@ export function InventoryStockPage() {
           )}
           {canManageWarehouse && (
             <Button
+              variant="outline"
               size="sm"
               className="h-8 text-xs"
               onClick={() => setIsWarehouseDialogOpen(true)}
@@ -968,100 +2263,278 @@ export function InventoryStockPage() {
         </div>
       </div>
 
-      {/* KPI Summary Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="shadow-2xs">
-          <CardHeader className="p-4 pb-2">
-            <CardDescription className="text-[11px] uppercase font-medium tracking-wider">
-              Warehouses & Depots
+      {/* 5-Card Interactive KPI Strip */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() => updateParams({ tab: "warehouses" })}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ")
+              updateParams({ tab: "warehouses" });
+          }}
+          className={cn(
+            "py-0 gap-0 shadow-2xs border-border/70 bg-card/80 cursor-pointer transition-all hover:border-primary/40",
+            activeTab === "warehouses" && "ring-2 ring-primary/25 border-primary/40",
+          )}
+        >
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 p-3.5 pb-1.5">
+            <CardDescription className="text-[11px] uppercase font-semibold tracking-wider">
+              Warehouses
             </CardDescription>
-            <CardTitle className="text-2xl font-semibold tabular-nums">
-              {warehouses.length}
-            </CardTitle>
+            <div className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <WarehouseIcon className="size-3.5" />
+            </div>
           </CardHeader>
-          <CardContent className="px-4 pb-3 text-[11px] text-muted-foreground">
-            Central warehouses, depots & site stores
+          <CardContent className="px-3.5 pb-3.5">
+            <div className="text-2xl font-semibold tabular-nums">
+              {warehouses.length}
+            </div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {activeWarehousesCount} active storage locations
+            </p>
           </CardContent>
         </Card>
 
-        <Card className="shadow-2xs">
-          <CardHeader className="p-4 pb-2">
-            <CardDescription className="text-[11px] uppercase font-medium tracking-wider">
-              Total Stock On Hand
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            setBalanceHealth("all");
+            updateParams({ tab: "balances" });
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              setBalanceHealth("all");
+              updateParams({ tab: "balances" });
+            }
+          }}
+          className={cn(
+            "py-0 gap-0 shadow-2xs border-border/70 bg-card/80 cursor-pointer transition-all hover:border-emerald-500/40",
+            activeTab === "balances" &&
+              balanceHealth === "all" &&
+              "ring-2 ring-emerald-500/25 border-emerald-500/40",
+          )}
+        >
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 p-3.5 pb-1.5">
+            <CardDescription className="text-[11px] uppercase font-semibold tracking-wider">
+              Stock On Hand
             </CardDescription>
-            <CardTitle className="text-2xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+            <div className="flex size-7 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+              <Boxes className="size-3.5" />
+            </div>
+          </CardHeader>
+          <CardContent className="px-3.5 pb-3.5">
+            <div className="text-2xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
               {totalOnHand.toLocaleString("en-IN", {
                 maximumFractionDigits: 2,
               })}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="px-4 pb-3 text-[11px] text-muted-foreground">
-            Physical material in storage locations
+            </div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              Across {balances.length} stock balance row
+              {balances.length === 1 ? "" : "s"}
+            </p>
           </CardContent>
         </Card>
 
-        <Card className="shadow-2xs">
-          <CardHeader className="p-4 pb-2">
-            <CardDescription className="text-[11px] uppercase font-medium tracking-wider">
-              Reserved for Projects
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() => updateParams({ tab: "reservations" })}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ")
+              updateParams({ tab: "reservations" });
+          }}
+          className={cn(
+            "py-0 gap-0 shadow-2xs border-border/70 bg-card/80 cursor-pointer transition-all hover:border-amber-500/40",
+            activeTab === "reservations" &&
+              "ring-2 ring-amber-500/25 border-amber-500/40",
+          )}
+        >
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 p-3.5 pb-1.5">
+            <CardDescription className="text-[11px] uppercase font-semibold tracking-wider">
+              BOQ Reserved
             </CardDescription>
-            <CardTitle className="text-2xl font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+            <div className="flex size-7 items-center justify-center rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400">
+              <BookmarkCheck className="size-3.5" />
+            </div>
+          </CardHeader>
+          <CardContent className="px-3.5 pb-3.5">
+            <div className="text-2xl font-semibold tabular-nums text-amber-600 dark:text-amber-400">
               {totalReserved.toLocaleString("en-IN", {
                 maximumFractionDigits: 2,
               })}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="px-4 pb-3 text-[11px] text-muted-foreground">
-            Allocated to active project BOQs
+            </div>
+            <div className="mt-1.5 flex items-center gap-2">
+              <div className="h-1 flex-1 rounded-full bg-muted overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-amber-500 transition-all"
+                  style={{ width: `${Math.min(100, reservedRatio)}%` }}
+                />
+              </div>
+              <span className="text-[11px] font-mono text-muted-foreground shrink-0">
+                {reservedRatio}%
+              </span>
+            </div>
           </CardContent>
         </Card>
 
-        <Card className="shadow-2xs">
-          <CardHeader className="p-4 pb-2">
-            <CardDescription className="text-[11px] uppercase font-medium tracking-wider">
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            setBalanceHealth("available");
+            updateParams({ tab: "balances" });
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              setBalanceHealth("available");
+              updateParams({ tab: "balances" });
+            }
+          }}
+          className={cn(
+            "py-0 gap-0 shadow-2xs border-border/70 bg-card/80 cursor-pointer transition-all hover:border-blue-500/40",
+            activeTab === "balances" &&
+              balanceHealth === "available" &&
+              "ring-2 ring-blue-500/25 border-blue-500/40",
+          )}
+        >
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 p-3.5 pb-1.5">
+            <CardDescription className="text-[11px] uppercase font-semibold tracking-wider">
               Available to Issue
             </CardDescription>
-            <CardTitle className="text-2xl font-semibold tabular-nums text-blue-600 dark:text-blue-400">
+            <div className="flex size-7 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400">
+              <Package className="size-3.5" />
+            </div>
+          </CardHeader>
+          <CardContent className="px-3.5 pb-3.5">
+            <div className="text-2xl font-semibold tabular-nums text-blue-600 dark:text-blue-400">
               {totalAvailable.toLocaleString("en-IN", {
                 maximumFractionDigits: 2,
               })}
-            </CardTitle>
+            </div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {totalInTransit > 0
+                ? `+ ${totalInTransit.toLocaleString("en-IN", { maximumFractionDigits: 2 })} in transit`
+                : "Free unrestricted stock"}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() =>
+            updateParams({ tab: "thresholds", lowStockOnly: "true" })
+          }
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ")
+              updateParams({ tab: "thresholds", lowStockOnly: "true" });
+          }}
+          className={cn(
+            "py-0 gap-0 shadow-2xs cursor-pointer transition-all",
+            lowStockAlerts.length > 0
+              ? "border-rose-500/35 bg-rose-500/5 hover:border-rose-500/60"
+              : "border-border/70 bg-card/80 hover:border-emerald-500/40",
+            activeTab === "thresholds" &&
+              lowStockOnly &&
+              "ring-2 ring-rose-500/30",
+          )}
+        >
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 p-3.5 pb-1.5">
+            <CardDescription className="text-[11px] uppercase font-semibold tracking-wider">
+              Low Stock Alerts
+            </CardDescription>
+            <div
+              className={cn(
+                "flex size-7 items-center justify-center rounded-lg",
+                lowStockAlerts.length > 0
+                  ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                  : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+              )}
+            >
+              {lowStockAlerts.length > 0 ? (
+                <AlertTriangle className="size-3.5" />
+              ) : (
+                <CheckCircle2 className="size-3.5" />
+              )}
+            </div>
           </CardHeader>
-          <CardContent className="px-4 pb-3 text-[11px] text-muted-foreground">
-            Unrestricted quantity ready for dispatch
+          <CardContent className="px-3.5 pb-3.5">
+            <div
+              className={cn(
+                "text-2xl font-semibold tabular-nums",
+                lowStockAlerts.length > 0
+                  ? "text-rose-600 dark:text-rose-400"
+                  : "text-emerald-600 dark:text-emerald-400",
+              )}
+            >
+              {lowStockAlerts.length}
+            </div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {lowStockAlerts.length > 0
+                ? "Click to review & replenish"
+                : "All monitored SKUs healthy"}
+            </p>
           </CardContent>
         </Card>
       </div>
 
       {/* Global Search & Warehouse Filter */}
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px] max-w-sm">
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card/60 p-3">
+        <div className="relative flex-1 min-w-[220px] max-w-md">
           <Search className="absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" />
           <Input
-            placeholder="Search item code, name…"
+            ref={searchInputRef}
+            placeholder="Search item code, name, reference, or challan…"
             value={searchQuery}
             onChange={(e) => updateParams({ search: e.target.value })}
-            className="h-9 pl-8 text-xs"
+            className="h-9 pl-8 pr-8 text-xs"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => updateParams({ search: undefined })}
+              className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground"
+            >
+              <X className="size-3.5" />
+            </button>
+          )}
         </div>
-        <Select
-          value={selectedWarehouseId}
-          onValueChange={(v) => updateParams({ warehouseId: v })}
-        >
-          <SelectTrigger className="h-9 w-56 text-xs">
-            <SelectValue placeholder="All Warehouses" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all" className="text-xs">
-              All Warehouses & Sites
-            </SelectItem>
-            {warehouses.map((wh) => (
-              <SelectItem key={wh.id} value={wh.id} className="text-xs">
-                {wh.code} · {wh.name}
+        <div className="w-full sm:w-64 min-w-0">
+          <Select
+            value={selectedWarehouseId}
+            onValueChange={(v) => updateParams({ warehouseId: v })}
+          >
+            <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+              <SelectValue placeholder="All Warehouses" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all" className="text-xs">
+                All Warehouses & Sites
               </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+              {warehouses.map((wh) => (
+                <SelectItem key={wh.id} value={wh.id} className="text-xs">
+                  {wh.code} · {wh.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {(searchQuery || selectedWarehouseId !== "all") && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8 text-xs text-muted-foreground"
+            onClick={() =>
+              updateParams({ search: undefined, warehouseId: undefined })
+            }
+          >
+            Reset Scope
+          </Button>
+        )}
       </div>
 
       {/* Single-Row Scrollable Underline Tabs */}
@@ -1078,6 +2551,9 @@ export function InventoryStockPage() {
             >
               <Boxes className="size-3.5" />
               Balances
+              <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                {balances.length}
+              </Badge>
             </TabsTrigger>
             <TabsTrigger
               value="thresholds"
@@ -1088,7 +2564,7 @@ export function InventoryStockPage() {
               {lowStockAlerts.length > 0 && (
                 <Badge
                   variant="destructive"
-                  className="h-4 px-1 text-[10px] rounded-full"
+                  className="h-4 px-1.5 text-[10px] rounded-full"
                 >
                   {lowStockAlerts.length}
                 </Badge>
@@ -1100,6 +2576,11 @@ export function InventoryStockPage() {
             >
               <ClipboardList className="size-3.5" />
               MIR Queue
+              {openMirCount > 0 && (
+                <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                  {openMirCount}
+                </Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger
               value="challans"
@@ -1107,6 +2588,14 @@ export function InventoryStockPage() {
             >
               <Truck className="size-3.5" />
               Delivery Challans
+              {pendingDiscrepanciesCount > 0 && (
+                <Badge
+                  variant="destructive"
+                  className="h-4 px-1.5 text-[10px] rounded-full"
+                >
+                  {pendingDiscrepanciesCount}
+                </Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger
               value="returns"
@@ -1117,7 +2606,7 @@ export function InventoryStockPage() {
               {pendingReturnsCount > 0 && (
                 <Badge
                   variant="secondary"
-                  className="h-4 px-1 text-[10px] rounded-full"
+                  className="h-4 px-1.5 text-[10px] rounded-full"
                 >
                   {pendingReturnsCount}
                 </Badge>
@@ -1136,6 +2625,11 @@ export function InventoryStockPage() {
             >
               <ArrowRightLeft className="size-3.5" />
               Transfers
+              {activeTransfersCount > 0 && (
+                <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                  {activeTransfersCount}
+                </Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger
               value="reservations"
@@ -1143,6 +2637,11 @@ export function InventoryStockPage() {
             >
               <BookmarkCheck className="size-3.5" />
               Reservations
+              {activeReservationsCount > 0 && (
+                <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                  {activeReservationsCount}
+                </Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger
               value="warehouses"
@@ -1157,23 +2656,90 @@ export function InventoryStockPage() {
           </TabsList>
         </div>
 
-        {/* TAB 1: STOCK BALANCES (Streamlined 7-Column Table) */}
-        <TabsContent value="balances" className="mt-0">
-          <Card className="shadow-xs overflow-hidden">
+        {/* TAB 1: STOCK BALANCES */}
+        <TabsContent value="balances" className="mt-0 space-y-3">
+          {/* Stock Health Quick Filters */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "all", label: "All Items" },
+                  { id: "available", label: "Available" },
+                  { id: "low_stock", label: "Low Stock" },
+                  { id: "reserved", label: "Fully Reserved" },
+                  { id: "out_of_stock", label: "Out of Stock" },
+                  { id: "in_transit", label: "In Transit" },
+                ] as const
+              ).map((pill) => {
+                const count = balanceHealthCounts[pill.id];
+                const isActive = balanceHealth === pill.id;
+                return (
+                  <Button
+                    key={pill.id}
+                    type="button"
+                    size="sm"
+                    variant={isActive ? "secondary" : "ghost"}
+                    className={cn(
+                      "h-7 px-2.5 text-[11px] gap-1.5",
+                      pill.id === "low_stock" &&
+                        count > 0 &&
+                        !isActive &&
+                        "text-rose-600 dark:text-rose-400",
+                    )}
+                    onClick={() => setBalanceHealth(pill.id)}
+                  >
+                    <span>{pill.label}</span>
+                    <span className="font-mono text-[10px] opacity-70">
+                      {count}
+                    </span>
+                  </Button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              Click any item row to inspect cross-warehouse availability & quick
+              actions
+            </p>
+          </div>
+
+          <Card className="shadow-xs overflow-hidden border-border/80">
             <CardContent className="p-0 overflow-x-auto">
               <Table>
                 <TableHeader className="bg-muted/40">
                   <TableRow>
-                    <TableHead className="text-xs">Item & Make</TableHead>
+                    <TableHead className="text-xs">
+                      <button
+                        type="button"
+                        onClick={() => toggleBalanceSort("itemName")}
+                        className="inline-flex items-center gap-1 font-medium hover:text-foreground"
+                      >
+                        Item & Make
+                        {renderBalanceSortIcon("itemName")}
+                      </button>
+                    </TableHead>
                     <TableHead className="text-xs">Warehouse & Loc</TableHead>
                     <TableHead className="text-right text-xs">
-                      On Hand / Reserved
+                      <button
+                        type="button"
+                        onClick={() => toggleBalanceSort("onHand")}
+                        className="inline-flex items-center gap-1 font-medium hover:text-foreground ml-auto"
+                      >
+                        On Hand / Reserved
+                        {renderBalanceSortIcon("onHand")}
+                      </button>
                     </TableHead>
                     <TableHead className="text-right text-xs">
-                      Available / Transit
+                      <button
+                        type="button"
+                        onClick={() => toggleBalanceSort("available")}
+                        className="inline-flex items-center gap-1 font-medium hover:text-foreground ml-auto"
+                      >
+                        Available / Transit
+                        {renderBalanceSortIcon("available")}
+                      </button>
                     </TableHead>
                     <TableHead className="text-right text-xs">
-                      Min / Max
+                      Min / Max Health
                     </TableHead>
                     <TableHead className="text-xs">Status</TableHead>
                     <TableHead className="text-right text-xs w-12">
@@ -1192,35 +2758,97 @@ export function InventoryStockPage() {
                         Loading stock balances…
                       </TableCell>
                     </TableRow>
-                  ) : balances.length === 0 ? (
+                  ) : filteredBalances.length === 0 ? (
                     <TableRow>
-                      <TableCell
-                        colSpan={7}
-                        className="text-center py-10 text-xs text-muted-foreground"
-                      >
-                        No inventory stock balances found matching criteria.
+                      <TableCell colSpan={7} className="py-12 text-center">
+                        <div className="mx-auto max-w-sm space-y-2.5">
+                          <div className="mx-auto flex size-10 items-center justify-center rounded-full bg-muted/60 text-muted-foreground">
+                            <Boxes className="size-5" />
+                          </div>
+                          {balances.length === 0 ? (
+                            <>
+                              <p className="text-sm font-medium text-foreground">
+                                No inventory balances recorded yet
+                              </p>
+                              <p className="text-xs text-muted-foreground">
+                                Post an opening balance from Item Master or
+                                import stock via Excel to initialize warehouse
+                                quantities.
+                              </p>
+                              {canAdjust && (
+                                <div className="pt-1">
+                                  <Button
+                                    size="sm"
+                                    className="h-8 text-xs"
+                                    onClick={() =>
+                                      openMovementDialog("opening_balance")
+                                    }
+                                  >
+                                    <Plus className="size-3.5 mr-1.5" />
+                                    Add Opening Stock
+                                  </Button>
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <p className="text-sm font-medium text-foreground">
+                                No balances match your current filters
+                              </p>
+                              <p className="text-xs text-muted-foreground">
+                                Try clearing the search query, warehouse scope,
+                                or stock health pill.
+                              </p>
+                              <div className="pt-1">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-8 text-xs"
+                                  onClick={() => {
+                                    setBalanceHealth("all");
+                                    updateParams({
+                                      search: undefined,
+                                      warehouseId: undefined,
+                                    });
+                                  }}
+                                >
+                                  Clear Filters
+                                </Button>
+                              </div>
+                            </>
+                          )}
+                        </div>
                       </TableCell>
                     </TableRow>
                   ) : (
-                    balances.map((row) => {
+                    filteredBalances.map((row) => {
                       const onHand = Number(row.quantityOnHand);
                       const reserved = Number(row.quantityReserved);
                       const avail = Number(row.quantityAvailable);
                       const inTransit = Number(row.inTransitQty ?? 0);
                       const isMain = row.locationType === "main";
                       const isLow = Boolean(row.lowStockAlertActive);
+                      const minVal =
+                        row.minStock !== null ? Number(row.minStock) : null;
+                      const maxVal =
+                        row.maxStock !== null ? Number(row.maxStock) : null;
+                      const gaugePct =
+                        maxVal && maxVal > 0
+                          ? Math.min(100, Math.max(4, (avail / maxVal) * 100))
+                          : null;
 
                       return (
                         <TableRow
                           key={row.id}
-                          className="transition-colors hover:bg-muted/30"
+                          onClick={() => setSelectedBalanceId(row.id)}
+                          className="cursor-pointer transition-colors hover:bg-muted/35"
                         >
-                          <TableCell className="py-2.5 max-w-[280px]">
+                          <TableCell className="py-2.5 max-w-[290px]">
                             <p className="text-xs font-medium text-foreground truncate">
                               {row.itemName}
                             </p>
                             <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-muted-foreground">
-                              <span className="font-mono font-medium text-foreground/80">
+                              <span className="font-mono font-medium text-foreground/85">
                                 {row.itemCode}
                               </span>
                               <span>·</span>
@@ -1260,7 +2888,14 @@ export function InventoryStockPage() {
                           </TableCell>
 
                           <TableCell className="py-2.5 text-right tabular-nums">
-                            <p className="font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                            <p
+                              className={cn(
+                                "font-mono text-xs font-bold",
+                                avail > 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-muted-foreground",
+                              )}
+                            >
                               {avail.toLocaleString("en-IN", {
                                 minimumFractionDigits: 2,
                               })}{" "}
@@ -1278,10 +2913,34 @@ export function InventoryStockPage() {
                             )}
                           </TableCell>
 
-                          <TableCell className="py-2.5 text-right font-mono text-xs text-muted-foreground tabular-nums">
-                            {row.minStock !== null
-                              ? `${Number(row.minStock).toFixed(0)} / ${Number(row.maxStock ?? 0).toFixed(0)}`
-                              : "—"}
+                          <TableCell className="py-2.5 text-right tabular-nums">
+                            {minVal !== null ? (
+                              <div className="inline-flex flex-col items-end gap-1 min-w-[78px]">
+                                <span className="font-mono text-xs text-muted-foreground">
+                                  {minVal.toFixed(0)} /{" "}
+                                  {(maxVal ?? 0).toFixed(0)}
+                                </span>
+                                {gaugePct !== null && (
+                                  <div className="h-1.5 w-20 rounded-full bg-muted overflow-hidden">
+                                    <div
+                                      className={cn(
+                                        "h-full rounded-full transition-all",
+                                        isLow
+                                          ? "bg-rose-500"
+                                          : avail > (maxVal ?? Infinity)
+                                            ? "bg-blue-500"
+                                            : "bg-emerald-500",
+                                      )}
+                                      style={{ width: `${gaugePct}%` }}
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="font-mono text-xs text-muted-foreground">
+                                —
+                              </span>
+                            )}
                           </TableCell>
 
                           <TableCell className="py-2.5">
@@ -1320,77 +2979,132 @@ export function InventoryStockPage() {
                             </div>
                           </TableCell>
 
-                          <TableCell className="py-2.5 text-right">
-                            {isMain &&
-                              (canManageThreshold ||
-                                (canRequestReplenishment && isLow)) && (
-                                <DropdownMenu>
-                                  <DropdownMenuTrigger asChild>
-                                    <Button
-                                      variant="ghost"
-                                      size="icon-sm"
-                                      className="size-7"
-                                      aria-label={`Actions for ${row.itemCode}`}
-                                    >
-                                      <MoreHorizontal className="size-4" />
-                                    </Button>
-                                  </DropdownMenuTrigger>
-                                  <DropdownMenuContent
-                                    align="end"
-                                    className="w-44"
+                          <TableCell
+                            className="py-2.5 text-right"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  className="size-7"
+                                  aria-label={`Actions for ${row.itemCode}`}
+                                >
+                                  <MoreHorizontal className="size-4" />
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="w-52">
+                                <DropdownMenuItem
+                                  onClick={() => setSelectedBalanceId(row.id)}
+                                >
+                                  <Layers className="size-3.5 mr-2" />
+                                  Inspect Stock Details
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  onClick={() =>
+                                    updateParams({
+                                      tab: "ledger",
+                                      warehouseId: row.warehouseId,
+                                      search: row.itemCode,
+                                    })
+                                  }
+                                >
+                                  <History className="size-3.5 mr-2" />
+                                  View Item Ledger
+                                </DropdownMenuItem>
+                                {canTransfer && avail > 0 && (
+                                  <DropdownMenuItem
+                                    onClick={() =>
+                                      openPrefilledTransfer(
+                                        row.warehouseId,
+                                        row.itemId,
+                                      )
+                                    }
                                   >
-                                    {canManageThreshold && (
-                                      <DropdownMenuItem
-                                        onClick={() => {
-                                          setThresholdTarget({
-                                            warehouseId: row.warehouseId,
-                                            itemId: row.itemId,
-                                            itemCode: row.itemCode,
-                                            itemName: row.itemName,
-                                            brandOfferingId:
-                                              row.brandOfferingId,
-                                            brandName: row.brandName,
-                                            unitSymbol: row.unitSymbol,
-                                            minStock: row.minStock ?? "0",
-                                            maxStock: row.maxStock ?? "0",
-                                          });
-                                          setIsThresholdDialogOpen(true);
-                                        }}
-                                      >
-                                        <SlidersHorizontal className="size-3.5 mr-2" />
-                                        Set Min/Max
-                                      </DropdownMenuItem>
-                                    )}
-                                    {canRequestReplenishment && isLow && (
-                                      <DropdownMenuItem
-                                        onClick={() => {
-                                          const suggested = Math.max(
-                                            1,
-                                            Number(row.maxStock ?? 0) - avail,
-                                          );
-                                          setReplenishTarget({
-                                            warehouseId: row.warehouseId,
-                                            itemId: row.itemId,
-                                            itemCode: row.itemCode,
-                                            itemName: row.itemName,
-                                            brandOfferingId:
-                                              row.brandOfferingId,
-                                            brandName: row.brandName,
-                                            unitSymbol: row.unitSymbol,
-                                            minStock: row.minStock ?? "0",
-                                            maxStock: row.maxStock ?? "0",
-                                          });
-                                          setReplenishQty(String(suggested));
-                                          setIsReplenishDialogOpen(true);
-                                        }}
-                                      >
-                                        <RefreshCw className="size-3.5 mr-2 text-amber-600" />
-                                        Request Replenishment
-                                      </DropdownMenuItem>
-                                    )}
-                                  </DropdownMenuContent>
-                                </DropdownMenu>
-                              )}
+                                    <ArrowRightLeft className="size-3.5 mr-2 text-blue-600" />
+                                    Transfer From Here
+                                  </DropdownMenuItem>
+                                )}
+                                {canAdjust && (
+                                  <DropdownMenuItem
+                                    onClick={() =>
+                                      openPrefilledMovement(
+                                        row.warehouseId,
+                                        row.itemId,
+                                        "adjustment",
+                                      )
+                                    }
+                                  >
+                                    <Plus className="size-3.5 mr-2 text-amber-600" />
+                                    Post Movement / Adjust
+                                  </DropdownMenuItem>
+                                )}
+                                {isMain && canManageThreshold && (
+                                  <>
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem
+                                      onClick={() => {
+                                        setThresholdTarget({
+                                          warehouseId: row.warehouseId,
+                                          itemId: row.itemId,
+                                          itemCode: row.itemCode,
+                                          itemName: row.itemName,
+                                          brandOfferingId: row.brandOfferingId,
+                                          brandName: row.brandName,
+                                          unitSymbol: row.unitSymbol,
+                                          minStock: row.minStock ?? "0",
+                                          maxStock: row.maxStock ?? "0",
+                                        });
+                                        setIsThresholdDialogOpen(true);
+                                      }}
+                                    >
+                                      <SlidersHorizontal className="size-3.5 mr-2" />
+                                      Set Min/Max
+                                    </DropdownMenuItem>
+                                  </>
+                                )}
+                                {isMain && canRequestReplenishment && isLow && (
+                                  <DropdownMenuItem
+                                    onClick={() => {
+                                      const suggested = Math.max(
+                                        1,
+                                        Number(row.maxStock ?? 0) - avail,
+                                      );
+                                      setReplenishTarget({
+                                        warehouseId: row.warehouseId,
+                                        itemId: row.itemId,
+                                        itemCode: row.itemCode,
+                                        itemName: row.itemName,
+                                        brandOfferingId: row.brandOfferingId,
+                                        brandName: row.brandName,
+                                        unitSymbol: row.unitSymbol,
+                                        minStock: row.minStock ?? "0",
+                                        maxStock: row.maxStock ?? "0",
+                                      });
+                                      setReplenishQty(String(suggested));
+                                      setIsReplenishDialogOpen(true);
+                                    }}
+                                  >
+                                    <RefreshCw className="size-3.5 mr-2 text-amber-600" />
+                                    Request Replenishment
+                                  </DropdownMenuItem>
+                                )}
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  onClick={() =>
+                                    void copyText(
+                                      `uuid-${row.id}`,
+                                      row.itemId,
+                                      "Item UUID",
+                                    )
+                                  }
+                                >
+                                  <Copy className="size-3.5 mr-2" />
+                                  Copy Item UUID
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
                           </TableCell>
                         </TableRow>
                       );
@@ -1413,8 +3127,8 @@ export function InventoryStockPage() {
                     Min/Max Stock Thresholds & Alerts
                   </CardTitle>
                   <CardDescription className="text-xs mt-0.5">
-                    Alerts trigger when Free Available + Incoming Open PO &lt;
-                    Min Stock.
+                    Alerts trigger strictly when MAIN Free Available (On Hand −
+                    Reserved) &lt; Min Stock.
                   </CardDescription>
                 </div>
                 <Button
@@ -1429,7 +3143,7 @@ export function InventoryStockPage() {
                 >
                   <AlertTriangle className="size-3.5" />
                   {lowStockOnly
-                    ? "Low Stock Only"
+                    ? "Showing Low Stock Only"
                     : `Low Stock (${lowStockAlerts.length})`}
                 </Button>
               </div>
@@ -1633,28 +3347,50 @@ export function InventoryStockPage() {
           )}
         </TabsContent>
 
-        {/* TAB 3: MIR QUEUE */}
-        <TabsContent value="mir" className="mt-0">
+        {/* TAB 3: MIR QUEUE (with Status Filter & Expandable Line Preview) */}
+        <TabsContent value="mir" className="mt-0 space-y-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: "all", label: "All MIRs" },
+              { id: "open", label: "Open" },
+              { id: "partially_dispatched", label: "Partially Dispatched" },
+              { id: "dispatched", label: "Dispatched" },
+              { id: "completed", label: "Completed" },
+            ].map((st) => (
+              <Button
+                key={st.id}
+                type="button"
+                size="sm"
+                variant={mirStatusFilter === st.id ? "secondary" : "ghost"}
+                className="h-7 px-2.5 text-[11px]"
+                onClick={() => setMirStatusFilter(st.id)}
+              >
+                {st.label}
+              </Button>
+            ))}
+          </div>
+
           <Card className="shadow-xs overflow-hidden">
             <CardHeader className="border-b bg-card/60 p-4 pb-3">
               <CardTitle className="text-sm font-semibold">
                 Material Issue Request Queue
               </CardTitle>
               <CardDescription className="text-xs">
-                MIRs raised against accepted quotations. Storekeepers dispatch
-                and generate delivery challans.
+                Expand any MIR row to preview requested line items before
+                dispatching a delivery challan.
               </CardDescription>
             </CardHeader>
             <CardContent className="p-0 overflow-x-auto">
               <Table>
                 <TableHeader className="bg-muted/40">
                   <TableRow>
+                    <TableHead className="w-8" />
                     <TableHead className="text-xs">MIR #</TableHead>
                     <TableHead className="text-xs">Project</TableHead>
                     <TableHead className="text-xs">Warehouse</TableHead>
+                    <TableHead className="text-xs">Progress</TableHead>
                     <TableHead className="text-xs">Status</TableHead>
                     <TableHead className="text-xs">Requested By</TableHead>
-                    <TableHead className="text-xs">Date</TableHead>
                     <TableHead className="text-right text-xs">Action</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -1662,62 +3398,169 @@ export function InventoryStockPage() {
                   {isLoadingMir ? (
                     <TableRow>
                       <TableCell
-                        colSpan={7}
+                        colSpan={8}
                         className="text-center py-8 text-xs text-muted-foreground"
                       >
                         <Loader2 className="size-4 animate-spin mx-auto mb-1" />
                         Loading MIR queue…
                       </TableCell>
                     </TableRow>
-                  ) : mirRequests.length === 0 ? (
+                  ) : filteredMirRequests.length === 0 ? (
                     <TableRow>
                       <TableCell
-                        colSpan={7}
+                        colSpan={8}
                         className="text-center py-8 text-xs text-muted-foreground"
                       >
                         No material issue requests found.
                       </TableCell>
                     </TableRow>
                   ) : (
-                    mirRequests.map((mir) => (
-                      <TableRow key={mir.id}>
-                        <TableCell className="py-2.5 font-mono text-xs font-semibold">
-                          {mir.mirNumber}
-                        </TableCell>
-                        <TableCell className="py-2.5 text-xs font-medium max-w-[200px] truncate">
-                          {mir.projectTitle}
-                        </TableCell>
-                        <TableCell className="py-2.5 text-xs">
-                          {mir.warehouseName}
-                        </TableCell>
-                        <TableCell className="py-2.5">
-                          <MirStatusBadge status={mir.status} />
-                        </TableCell>
-                        <TableCell className="py-2.5 text-xs text-muted-foreground">
-                          {mir.requestedByUserName}
-                        </TableCell>
-                        <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
-                          {new Date(mir.createdAt).toLocaleDateString("en-IN")}
-                        </TableCell>
-                        <TableCell className="py-2.5 text-right">
-                          {canDispatch &&
-                            (mir.status === "open" ||
-                              mir.status === "partially_dispatched") && (
-                              <Button
-                                size="sm"
-                                className="h-7 text-xs gap-1"
-                                onClick={() => {
-                                  setDispatchMirTarget(mir);
-                                  setIsDispatchSheetOpen(true);
-                                }}
-                              >
-                                <Truck className="size-3" />
-                                Dispatch
-                              </Button>
-                            )}
-                        </TableCell>
-                      </TableRow>
-                    ))
+                    filteredMirRequests.map((mir) => {
+                      const totalReq = mir.lines.reduce(
+                        (s, l) => s + Number(l.requestedQty),
+                        0,
+                      );
+                      const totalSent = mir.lines.reduce(
+                        (s, l) => s + Number(l.dispatchedQty),
+                        0,
+                      );
+                      const pct =
+                        totalReq > 0
+                          ? Math.min(
+                              100,
+                              Math.round((totalSent / totalReq) * 100),
+                            )
+                          : 0;
+                      const isExpanded = expandedMirId === mir.id;
+
+                      return (
+                        <Fragment key={mir.id}>
+                          <TableRow
+                            className="hover:bg-muted/30 cursor-pointer"
+                            onClick={() =>
+                              setExpandedMirId(isExpanded ? null : mir.id)
+                            }
+                          >
+                            <TableCell className="py-2.5 pl-3 pr-0">
+                              <ChevronRight
+                                className={cn(
+                                  "size-3.5 text-muted-foreground transition-transform",
+                                  isExpanded && "rotate-90 text-foreground",
+                                )}
+                              />
+                            </TableCell>
+                            <TableCell className="py-2.5">
+                              <span className="font-mono text-xs font-semibold block">
+                                {mir.mirNumber}
+                              </span>
+                              <span className="text-[10px] text-muted-foreground font-mono">
+                                {new Date(mir.createdAt).toLocaleDateString(
+                                  "en-IN",
+                                )}
+                              </span>
+                            </TableCell>
+                            <TableCell className="py-2.5 text-xs font-medium max-w-[200px] truncate">
+                              {mir.projectTitle}
+                            </TableCell>
+                            <TableCell className="py-2.5 text-xs">
+                              {mir.warehouseName}
+                            </TableCell>
+                            <TableCell className="py-2.5 min-w-[120px]">
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
+                                  <span>{mir.lines.length} items</span>
+                                  <span>{pct}%</span>
+                                </div>
+                                <div className="h-1.5 w-24 rounded-full bg-muted overflow-hidden">
+                                  <div
+                                    className={cn(
+                                      "h-full rounded-full",
+                                      pct >= 100
+                                        ? "bg-emerald-500"
+                                        : pct > 0
+                                          ? "bg-amber-500"
+                                          : "bg-blue-500/40",
+                                    )}
+                                    style={{ width: `${Math.max(4, pct)}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </TableCell>
+                            <TableCell className="py-2.5">
+                              <MirStatusBadge status={mir.status} />
+                            </TableCell>
+                            <TableCell className="py-2.5 text-xs text-muted-foreground">
+                              {mir.requestedByUserName}
+                            </TableCell>
+                            <TableCell
+                              className="py-2.5 text-right"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {canDispatch &&
+                                (mir.status === "open" ||
+                                  mir.status === "partially_dispatched") && (
+                                  <Button
+                                    size="sm"
+                                    className="h-7 text-xs gap-1"
+                                    onClick={() => {
+                                      setDispatchMirTarget(mir);
+                                      setIsDispatchSheetOpen(true);
+                                    }}
+                                  >
+                                    <Truck className="size-3" />
+                                    Dispatch
+                                  </Button>
+                                )}
+                            </TableCell>
+                          </TableRow>
+                          {isExpanded && (
+                            <TableRow
+                              key={`${mir.id}-lines`}
+                              className="bg-muted/20 hover:bg-muted/20"
+                            >
+                              <TableCell colSpan={8} className="px-6 py-3">
+                                <div className="space-y-1.5">
+                                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                                    Requested Line Items
+                                  </p>
+                                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                    {mir.lines.map((line) => (
+                                      <div
+                                        key={line.id}
+                                        className="rounded-md border bg-card px-3 py-2 text-xs flex items-center justify-between gap-2"
+                                      >
+                                        <div className="min-w-0">
+                                          <p className="font-mono font-semibold text-[11px]">
+                                            {line.itemCode}
+                                          </p>
+                                          <p className="truncate text-muted-foreground text-[11px]">
+                                            {line.itemName}
+                                          </p>
+                                        </div>
+                                        <div className="text-right font-mono text-[11px] shrink-0">
+                                          <span className="font-semibold text-foreground">
+                                            {Number(line.dispatchedQty).toFixed(
+                                              1,
+                                            )}
+                                          </span>
+                                          <span className="text-muted-foreground">
+                                            /
+                                            {Number(line.requestedQty).toFixed(
+                                              1,
+                                            )}{" "}
+                                            {line.unitSymbol}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          )}
+                        </Fragment>
+                      );
+                    })
                   )}
                 </TableBody>
               </Table>
@@ -1727,32 +3570,49 @@ export function InventoryStockPage() {
 
         {/* TAB 4: DELIVERY CHALLANS */}
         <TabsContent value="challans" className="mt-0 space-y-3">
-          <div className="flex items-center gap-3">
-            <Select
-              value={dcStatusFilter}
-              onValueChange={(v) => updateParams({ dcStatus: v })}
-            >
-              <SelectTrigger className="h-8 w-52 text-xs">
-                <SelectValue placeholder="All Statuses" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all" className="text-xs">
-                  All Statuses
-                </SelectItem>
-                <SelectItem value="dispatched" className="text-xs">
-                  Dispatched (In Transit)
-                </SelectItem>
-                <SelectItem value="verified" className="text-xs">
-                  Verified
-                </SelectItem>
-                <SelectItem value="discrepancy_pending" className="text-xs">
-                  Discrepancy Pending
-                </SelectItem>
-                <SelectItem value="resolved" className="text-xs">
-                  Resolved
-                </SelectItem>
-              </SelectContent>
-            </Select>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="w-56 min-w-0">
+              <Select
+                value={dcStatusFilter}
+                onValueChange={(v) => updateParams({ dcStatus: v })}
+              >
+                <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                  <SelectValue placeholder="All Statuses" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all" className="text-xs">
+                    All Statuses
+                  </SelectItem>
+                  <SelectItem value="dispatched" className="text-xs">
+                    Dispatched (In Transit)
+                  </SelectItem>
+                  <SelectItem value="verified" className="text-xs">
+                    Verified
+                  </SelectItem>
+                  <SelectItem value="discrepancy_pending" className="text-xs">
+                    Discrepancy Pending
+                  </SelectItem>
+                  <SelectItem value="resolved" className="text-xs">
+                    Resolved
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {pendingDiscrepanciesCount > 0 &&
+              dcStatusFilter !== "discrepancy_pending" && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs border-rose-500/30 text-rose-600 dark:text-rose-400"
+                  onClick={() =>
+                    updateParams({ dcStatus: "discrepancy_pending" })
+                  }
+                >
+                  <ShieldAlert className="size-3.5 mr-1.5" />
+                  {pendingDiscrepanciesCount} Pending Discrepanc
+                  {pendingDiscrepanciesCount === 1 ? "y" : "ies"}
+                </Button>
+              )}
           </div>
 
           <Card className="shadow-xs overflow-hidden">
@@ -1899,7 +3759,26 @@ export function InventoryStockPage() {
         </TabsContent>
 
         {/* TAB 5: SITE RETURNS */}
-        <TabsContent value="returns" className="mt-0">
+        <TabsContent value="returns" className="mt-0 space-y-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: "all", label: "All Returns" },
+              { id: "submitted", label: "Pending Acceptance" },
+              { id: "accepted", label: "Accepted" },
+            ].map((st) => (
+              <Button
+                key={st.id}
+                type="button"
+                size="sm"
+                variant={returnStatusFilter === st.id ? "secondary" : "ghost"}
+                className="h-7 px-2.5 text-[11px]"
+                onClick={() => setReturnStatusFilter(st.id)}
+              >
+                {st.label}
+              </Button>
+            ))}
+          </div>
+
           <Card className="shadow-xs overflow-hidden">
             <CardContent className="p-0 overflow-x-auto">
               <Table>
@@ -1925,7 +3804,7 @@ export function InventoryStockPage() {
                         Loading site returns…
                       </TableCell>
                     </TableRow>
-                  ) : siteReturns.length === 0 ? (
+                  ) : filteredSiteReturns.length === 0 ? (
                     <TableRow>
                       <TableCell
                         colSpan={7}
@@ -1935,8 +3814,8 @@ export function InventoryStockPage() {
                       </TableCell>
                     </TableRow>
                   ) : (
-                    siteReturns.map((sr) => (
-                      <TableRow key={sr.id}>
+                    filteredSiteReturns.map((sr) => (
+                      <TableRow key={sr.id} className="hover:bg-muted/30">
                         <TableCell className="py-2.5 font-mono text-xs font-semibold">
                           {sr.returnNumber}
                         </TableCell>
@@ -1946,7 +3825,7 @@ export function InventoryStockPage() {
                         <TableCell className="py-2.5 text-xs">
                           {sr.warehouseName}
                         </TableCell>
-                        <TableCell className="py-2.5 text-xs max-w-[260px]">
+                        <TableCell className="py-2.5 text-xs max-w-[280px]">
                           <p className="truncate font-medium">{sr.reason}</p>
                           <p className="text-[11px] font-mono text-muted-foreground truncate">
                             {sr.lines
@@ -1958,12 +3837,7 @@ export function InventoryStockPage() {
                           </p>
                         </TableCell>
                         <TableCell className="py-2.5">
-                          <Badge
-                            variant="outline"
-                            className="text-[10px] capitalize"
-                          >
-                            {sr.status}
-                          </Badge>
+                          <ReturnStatusBadge status={sr.status} />
                         </TableCell>
                         <TableCell className="py-2.5 text-xs text-muted-foreground">
                           {sr.submittedByUserName}
@@ -1990,8 +3864,86 @@ export function InventoryStockPage() {
           </Card>
         </TabsContent>
 
-        {/* TAB 6: STOCK LEDGER */}
-        <TabsContent value="ledger" className="mt-0">
+        {/* TAB 6: STOCK LEDGER (with Direction/Source Filters & Net Movement Strip) */}
+        <TabsContent value="ledger" className="mt-0 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 rounded-lg border bg-card p-0.5">
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "in", label: "IN Only" },
+                    { id: "out", label: "OUT Only" },
+                  ] as const
+                ).map((d) => (
+                  <Button
+                    key={d.id}
+                    type="button"
+                    size="sm"
+                    variant={ledgerDirection === d.id ? "secondary" : "ghost"}
+                    className="h-7 px-2.5 text-[11px]"
+                    onClick={() => setLedgerDirection(d.id)}
+                  >
+                    {d.label}
+                  </Button>
+                ))}
+              </div>
+              <div className="w-48 min-w-0">
+                <Select
+                  value={ledgerSourceFilter}
+                  onValueChange={setLedgerSourceFilter}
+                >
+                  <SelectTrigger className="w-full min-w-0 h-8 text-xs [&>span]:truncate">
+                    <SelectValue placeholder="All Source Types" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all" className="text-xs">
+                      All Source Types
+                    </SelectItem>
+                    {ledgerSourceTypes.map((st) => (
+                      <SelectItem
+                        key={st}
+                        value={st}
+                        className="text-xs capitalize"
+                      >
+                        {st.replace(/_/g, " ")}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
+              <span className="text-muted-foreground">
+                Entries:{" "}
+                <strong className="text-foreground">
+                  {filteredLedger.length}
+                </strong>
+              </span>
+              <span className="text-emerald-600 dark:text-emerald-400">
+                +
+                {ledgerSummary.totalIn.toLocaleString("en-IN", {
+                  maximumFractionDigits: 2,
+                })}{" "}
+                IN
+              </span>
+              <span className="text-amber-600 dark:text-amber-400">
+                -
+                {ledgerSummary.totalOut.toLocaleString("en-IN", {
+                  maximumFractionDigits: 2,
+                })}{" "}
+                OUT
+              </span>
+              <Badge variant="outline" className="font-mono text-[11px]">
+                Net: {ledgerSummary.net >= 0 ? "+" : ""}
+                {ledgerSummary.net.toLocaleString("en-IN", {
+                  maximumFractionDigits: 2,
+                })}
+              </Badge>
+            </div>
+          </div>
+
           <Card className="shadow-xs overflow-hidden">
             <CardContent className="p-0 overflow-x-auto">
               <Table>
@@ -2020,18 +3972,18 @@ export function InventoryStockPage() {
                         Loading stock ledger…
                       </TableCell>
                     </TableRow>
-                  ) : ledger.length === 0 ? (
+                  ) : filteredLedger.length === 0 ? (
                     <TableRow>
                       <TableCell
                         colSpan={8}
                         className="text-center py-8 text-xs text-muted-foreground"
                       >
-                        No ledger entries recorded yet.
+                        No ledger entries matching criteria.
                       </TableCell>
                     </TableRow>
                   ) : (
-                    ledger.map((entry) => (
-                      <TableRow key={entry.id}>
+                    filteredLedger.map((entry) => (
+                      <TableRow key={entry.id} className="hover:bg-muted/30">
                         <TableCell className="py-2.5 font-mono text-xs font-semibold">
                           {entry.entryNumber}
                         </TableCell>
@@ -2104,7 +4056,41 @@ export function InventoryStockPage() {
         </TabsContent>
 
         {/* TAB 7: TRANSFERS */}
-        <TabsContent value="transfers" className="mt-0">
+        <TabsContent value="transfers" className="mt-0 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: "all", label: "All Transfers" },
+                { id: "draft", label: "Draft" },
+                { id: "dispatched", label: "Dispatched" },
+                { id: "received", label: "Received" },
+              ].map((st) => (
+                <Button
+                  key={st.id}
+                  type="button"
+                  size="sm"
+                  variant={
+                    transferStatusFilter === st.id ? "secondary" : "ghost"
+                  }
+                  className="h-7 px-2.5 text-[11px]"
+                  onClick={() => setTransferStatusFilter(st.id)}
+                >
+                  {st.label}
+                </Button>
+              ))}
+            </div>
+            {canTransfer && (
+              <Button
+                size="sm"
+                className="h-8 text-xs"
+                onClick={() => setIsTransferDialogOpen(true)}
+              >
+                <ArrowRightLeft className="size-3.5 mr-1.5" />
+                New Transfer
+              </Button>
+            )}
+          </div>
+
           <Card className="shadow-xs overflow-hidden">
             <CardContent className="p-0 overflow-x-auto">
               <Table>
@@ -2132,7 +4118,7 @@ export function InventoryStockPage() {
                         Loading transfers…
                       </TableCell>
                     </TableRow>
-                  ) : transfers.length === 0 ? (
+                  ) : filteredTransfers.length === 0 ? (
                     <TableRow>
                       <TableCell
                         colSpan={7}
@@ -2142,18 +4128,19 @@ export function InventoryStockPage() {
                       </TableCell>
                     </TableRow>
                   ) : (
-                    transfers.map((trf) => (
-                      <TableRow key={trf.id}>
-                        <TableCell className="py-2.5 font-mono text-xs font-semibold">
-                          {trf.transferNumber}
+                    filteredTransfers.map((trf) => (
+                      <TableRow key={trf.id} className="hover:bg-muted/30">
+                        <TableCell className="py-2.5">
+                          <span className="font-mono text-xs font-semibold block">
+                            {trf.transferNumber}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground">
+                            {(trf.lines ?? []).length} line
+                            {(trf.lines ?? []).length === 1 ? "" : "s"}
+                          </span>
                         </TableCell>
                         <TableCell className="py-2.5">
-                          <Badge
-                            variant="outline"
-                            className="text-[10px] capitalize"
-                          >
-                            {trf.status}
-                          </Badge>
+                          <TransferStatusBadge status={trf.status} />
                         </TableCell>
                         <TableCell className="py-2.5 text-xs">
                           <span>
@@ -2258,18 +4245,20 @@ export function InventoryStockPage() {
                         Loading reservations…
                       </TableCell>
                     </TableRow>
-                  ) : reservations.length === 0 ? (
+                  ) : filteredReservations.length === 0 ? (
                     <TableRow>
                       <TableCell
                         colSpan={7}
                         className="text-center py-8 text-xs text-muted-foreground"
                       >
-                        No active stock reservations.
+                        {reservations.length === 0
+                          ? "No active stock reservations."
+                          : "No stock reservations match your current filter."}
                       </TableCell>
                     </TableRow>
                   ) : (
-                    reservations.map((res) => (
-                      <TableRow key={res.id}>
+                    filteredReservations.map((res) => (
+                      <TableRow key={res.id} className="hover:bg-muted/30">
                         <TableCell className="py-2.5 font-mono text-xs font-semibold">
                           {res.reservationNumber}
                         </TableCell>
@@ -2340,11 +4329,26 @@ export function InventoryStockPage() {
                     <TableHead className="text-xs">Location</TableHead>
                     <TableHead className="text-xs">In-Charge</TableHead>
                     <TableHead className="text-xs">Status</TableHead>
+                    <TableHead className="text-right text-xs">
+                      Quick Scope
+                    </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {warehouses.map((wh) => (
-                    <TableRow key={wh.id}>
+                  {filteredWarehouses.length === 0 ? (
+                    <TableRow>
+                      <TableCell
+                        colSpan={8}
+                        className="text-center py-10 text-xs text-muted-foreground"
+                      >
+                        {warehouses.length === 0
+                          ? "No warehouses configured yet."
+                          : "No warehouses match your current search."}
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    filteredWarehouses.map((wh) => (
+                    <TableRow key={wh.id} className="hover:bg-muted/30">
                       <TableCell className="py-2.5 font-mono text-xs font-semibold">
                         {wh.code}
                       </TableCell>
@@ -2385,14 +4389,440 @@ export function InventoryStockPage() {
                           </Badge>
                         )}
                       </TableCell>
+                      <TableCell className="py-2.5 text-right">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          onClick={() =>
+                            updateParams({
+                              tab: "balances",
+                              warehouseId: wh.id,
+                            })
+                          }
+                        >
+                          View Stock
+                        </Button>
+                      </TableCell>
                     </TableRow>
-                  ))}
+                    ))
+                  )}
                 </TableBody>
               </Table>
             </CardContent>
           </Card>
         </TabsContent>
       </Tabs>
+
+      {/* ── Stock Item Workspace Detail Sheet ── */}
+      <Sheet
+        open={Boolean(selectedBalance)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedBalanceId(null);
+        }}
+      >
+        <SheetContent
+          side="right"
+          className="w-full p-0 sm:max-w-xl flex flex-col gap-0"
+        >
+          {selectedBalance &&
+            (() => {
+              const onHand = Number(selectedBalance.quantityOnHand);
+              const reserved = Number(selectedBalance.quantityReserved);
+              const avail = Number(selectedBalance.quantityAvailable);
+              const inTransit = Number(selectedBalance.inTransitQty ?? 0);
+              const totalVis = Math.max(1, onHand + inTransit);
+              const availPct = Math.max(0, (avail / totalVis) * 100);
+              const resPct = Math.max(0, (reserved / totalVis) * 100);
+              const transitPct = Math.max(0, (inTransit / totalVis) * 100);
+              const isMain = selectedBalance.locationType === "main";
+              const isLow = Boolean(selectedBalance.lowStockAlertActive);
+              const uuidCopyKey = `sheet-uuid-${selectedBalance.id}`;
+
+              return (
+                <>
+                  <SheetHeader className="border-b bg-muted/20 px-6 py-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge
+                        variant="outline"
+                        className="font-mono text-[11px]"
+                      >
+                        {selectedBalance.itemCode}
+                      </Badge>
+                      <Badge variant="secondary" className="text-[10px]">
+                        {selectedBalance.brandName ?? "Generic"}
+                      </Badge>
+                      {isMain && isLow && (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] bg-rose-500/10 text-rose-600 border-rose-500/20 dark:text-rose-400"
+                        >
+                          Low Stock Alert
+                        </Badge>
+                      )}
+                    </div>
+                    <SheetTitle className="text-base mt-1 leading-snug">
+                      {selectedBalance.itemName}
+                    </SheetTitle>
+                    <SheetDescription className="text-xs flex flex-wrap items-center gap-2">
+                      <span>
+                        {selectedBalance.warehouseName} (
+                        {selectedBalance.warehouseCode} ·{" "}
+                        {selectedBalance.locationCode})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyText(
+                            uuidCopyKey,
+                            selectedBalance.itemId,
+                            "Item UUID",
+                          )
+                        }
+                        className="inline-flex items-center gap-1 font-mono text-[10px] text-primary hover:underline"
+                      >
+                        {copiedKey === uuidCopyKey ? (
+                          <Check className="size-3 text-emerald-500" />
+                        ) : (
+                          <Copy className="size-3" />
+                        )}
+                        Copy UUID
+                      </button>
+                    </SheetDescription>
+                  </SheetHeader>
+
+                  <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+                    {/* Stock Breakdown Grid */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div className="rounded-lg border bg-card p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                          On Hand
+                        </p>
+                        <p className="mt-1 font-mono text-base font-semibold">
+                          {onHand.toLocaleString("en-IN", {
+                            maximumFractionDigits: 2,
+                          })}
+                        </p>
+                        <p className="text-[10px] text-muted-foreground">
+                          {selectedBalance.unitSymbol}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border bg-card p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                          Available
+                        </p>
+                        <p className="mt-1 font-mono text-base font-semibold text-emerald-600 dark:text-emerald-400">
+                          {avail.toLocaleString("en-IN", {
+                            maximumFractionDigits: 2,
+                          })}
+                        </p>
+                        <p className="text-[10px] text-muted-foreground">
+                          Free to issue
+                        </p>
+                      </div>
+                      <div className="rounded-lg border bg-card p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                          Reserved
+                        </p>
+                        <p className="mt-1 font-mono text-base font-semibold text-amber-600 dark:text-amber-400">
+                          {reserved.toLocaleString("en-IN", {
+                            maximumFractionDigits: 2,
+                          })}
+                        </p>
+                        <p className="text-[10px] text-muted-foreground">
+                          BOQ locked
+                        </p>
+                      </div>
+                      <div className="rounded-lg border bg-card p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                          In Transit
+                        </p>
+                        <p className="mt-1 font-mono text-base font-semibold text-blue-600 dark:text-blue-400">
+                          {inTransit.toLocaleString("en-IN", {
+                            maximumFractionDigits: 2,
+                          })}
+                        </p>
+                        <p className="text-[10px] text-muted-foreground">
+                          Dispatched
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Visual Distribution Bar */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-medium text-foreground">
+                          Stock Distribution
+                        </span>
+                        <span className="font-mono text-muted-foreground">
+                          Min: {selectedBalance.minStock ?? "—"} · Max:{" "}
+                          {selectedBalance.maxStock ?? "—"}
+                        </span>
+                      </div>
+                      <div className="h-2.5 w-full rounded-full bg-muted overflow-hidden flex">
+                        {availPct > 0 && (
+                          <div
+                            className="h-full bg-emerald-500"
+                            style={{ width: `${availPct}%` }}
+                          />
+                        )}
+                        {resPct > 0 && (
+                          <div
+                            className="h-full bg-amber-500"
+                            style={{ width: `${resPct}%` }}
+                          />
+                        )}
+                        {transitPct > 0 && (
+                          <div
+                            className="h-full bg-blue-500"
+                            style={{ width: `${transitPct}%` }}
+                          />
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-[10px] text-muted-foreground">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="size-2 rounded-full bg-emerald-500" />
+                          Available
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="size-2 rounded-full bg-amber-500" />
+                          Reserved
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="size-2 rounded-full bg-blue-500" />
+                          In Transit
+                        </span>
+                      </div>
+                    </div>
+
+                    <Separator />
+
+                    {/* Quick Actions */}
+                    <div className="space-y-2.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        Quick Actions
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {canTransfer && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs justify-start"
+                            onClick={() => {
+                              setSelectedBalanceId(null);
+                              openPrefilledTransfer(
+                                selectedBalance.warehouseId,
+                                selectedBalance.itemId,
+                              );
+                            }}
+                          >
+                            <ArrowRightLeft className="size-3.5 mr-2 text-blue-600" />
+                            Transfer Stock
+                          </Button>
+                        )}
+                        {canAdjust && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs justify-start"
+                            onClick={() => {
+                              setSelectedBalanceId(null);
+                              openPrefilledMovement(
+                                selectedBalance.warehouseId,
+                                selectedBalance.itemId,
+                                "adjustment",
+                              );
+                            }}
+                          >
+                            <Plus className="size-3.5 mr-2 text-amber-600" />
+                            Post Movement
+                          </Button>
+                        )}
+                        {isMain && canManageThreshold && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs justify-start"
+                            onClick={() => {
+                              setThresholdTarget({
+                                warehouseId: selectedBalance.warehouseId,
+                                itemId: selectedBalance.itemId,
+                                itemCode: selectedBalance.itemCode,
+                                itemName: selectedBalance.itemName,
+                                brandOfferingId:
+                                  selectedBalance.brandOfferingId,
+                                brandName: selectedBalance.brandName,
+                                unitSymbol: selectedBalance.unitSymbol,
+                                minStock: selectedBalance.minStock ?? "0",
+                                maxStock: selectedBalance.maxStock ?? "0",
+                              });
+                              setIsThresholdDialogOpen(true);
+                            }}
+                          >
+                            <SlidersHorizontal className="size-3.5 mr-2" />
+                            Set Min/Max
+                          </Button>
+                        )}
+                        {isMain && canRequestReplenishment && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs justify-start"
+                            onClick={() => {
+                              const suggested = Math.max(
+                                1,
+                                Number(selectedBalance.maxStock ?? 0) - avail,
+                              );
+                              setReplenishTarget({
+                                warehouseId: selectedBalance.warehouseId,
+                                itemId: selectedBalance.itemId,
+                                itemCode: selectedBalance.itemCode,
+                                itemName: selectedBalance.itemName,
+                                brandOfferingId:
+                                  selectedBalance.brandOfferingId,
+                                brandName: selectedBalance.brandName,
+                                unitSymbol: selectedBalance.unitSymbol,
+                                minStock: selectedBalance.minStock ?? "0",
+                                maxStock: selectedBalance.maxStock ?? "0",
+                              });
+                              setReplenishQty(String(suggested));
+                              setIsReplenishDialogOpen(true);
+                            }}
+                          >
+                            <RefreshCw className="size-3.5 mr-2 text-amber-600" />
+                            Request Replenish
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    <Separator />
+
+                    {/* Cross-Warehouse Availability */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          Stock Across All Warehouses (
+                          {crossWarehouseBalances.length})
+                        </p>
+                      </div>
+                      <div className="space-y-2">
+                        {crossWarehouseBalances.map((other) => {
+                          const isCurrent = other.id === selectedBalance.id;
+                          const otherAvail = Number(other.quantityAvailable);
+                          return (
+                            <div
+                              key={other.id}
+                              className={cn(
+                                "rounded-lg border p-3 flex items-center justify-between gap-2 text-xs",
+                                isCurrent
+                                  ? "border-primary/40 bg-primary/5"
+                                  : "bg-card",
+                              )}
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-medium text-foreground truncate">
+                                    {other.warehouseName}
+                                  </span>
+                                  {isCurrent && (
+                                    <Badge
+                                      variant="secondary"
+                                      className="h-4 px-1 text-[9px]"
+                                    >
+                                      Current
+                                    </Badge>
+                                  )}
+                                </div>
+                                <p className="font-mono text-[11px] text-muted-foreground">
+                                  {other.warehouseCode} · {other.locationCode}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <div className="text-right font-mono">
+                                  <p className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                    {otherAvail.toLocaleString("en-IN", {
+                                      maximumFractionDigits: 2,
+                                    })}{" "}
+                                    {other.unitSymbol}
+                                  </p>
+                                  <p className="text-[10px] text-muted-foreground">
+                                    On hand:{" "}
+                                    {Number(other.quantityOnHand).toFixed(1)}
+                                  </p>
+                                </div>
+                                {!isCurrent &&
+                                  canTransfer &&
+                                  otherAvail > 0 && (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 px-2 text-[11px]"
+                                      onClick={() => {
+                                        setSelectedBalanceId(null);
+                                        setTransferForm({
+                                          sourceWarehouseId: other.warehouseId,
+                                          destinationWarehouseId:
+                                            selectedBalance.warehouseId,
+                                          challanNumber: "",
+                                          vehicleNumber: "",
+                                          transporterName: "",
+                                          notes: "",
+                                          lines: [
+                                            {
+                                              itemId: other.itemId,
+                                              dispatchedQuantity: "1",
+                                              notes: "",
+                                            },
+                                          ],
+                                        });
+                                        setIsTransferDialogOpen(true);
+                                      }}
+                                    >
+                                      Pull
+                                    </Button>
+                                  )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  <SheetFooter className="border-t bg-muted/20 px-6 py-3 shrink-0 flex-row items-center justify-between sm:justify-between">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-xs"
+                      onClick={() => {
+                        const whId = selectedBalance.warehouseId;
+                        const code = selectedBalance.itemCode;
+                        setSelectedBalanceId(null);
+                        updateParams({
+                          tab: "ledger",
+                          warehouseId: whId,
+                          search: code,
+                        });
+                      }}
+                    >
+                      <History className="size-3.5 mr-1.5" />
+                      Audit Ledger History
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-8 text-xs"
+                      onClick={() => setSelectedBalanceId(null)}
+                    >
+                      Close
+                    </Button>
+                  </SheetFooter>
+                </>
+              );
+            })()}
+        </SheetContent>
+      </Sheet>
 
       {/* ── Dialogs & Sheets ── */}
 
@@ -2408,20 +4838,22 @@ export function InventoryStockPage() {
         onOpenChange={setIsDispatchSheetOpen}
       />
 
-      {/* Release Reservation Confirmation Dialog (Replaces window.confirm) */}
+      {/* Release Reservation Confirmation Dialog */}
       <Dialog
         open={Boolean(releaseReservationId)}
         onOpenChange={(open) => !open && setReleaseReservationId(null)}
       >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Release Stock Reservation?</DialogTitle>
+        <DialogContent className="sm:max-w-md p-0 overflow-hidden gap-0">
+          <DialogHeader className="border-b bg-rose-500/5 px-6 py-4">
+            <DialogTitle className="text-base">
+              Release Stock Reservation?
+            </DialogTitle>
             <DialogDescription className="text-xs">
               This will return the reserved quantity back to free available
               warehouse stock.
             </DialogDescription>
           </DialogHeader>
-          <DialogFooter className="border-t pt-3">
+          <DialogFooter className="bg-muted/20 px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -2453,17 +4885,22 @@ export function InventoryStockPage() {
         open={isReplenishDialogOpen}
         onOpenChange={setIsReplenishDialogOpen}
       >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Request Replenishment</DialogTitle>
+        <DialogContent className="sm:max-w-md p-0 overflow-hidden gap-0">
+          <DialogHeader className="border-b bg-muted/20 px-6 py-4">
+            <DialogTitle className="text-base">
+              Request Replenishment
+            </DialogTitle>
             <DialogDescription className="text-xs">
-              {replenishTarget?.itemCode} · {replenishTarget?.itemName}
+              <span className="font-mono font-medium text-foreground">
+                {replenishTarget?.itemCode}
+              </span>{" "}
+              · {replenishTarget?.itemName}
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-2">
+          <div className="px-6 py-5 space-y-4">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">
-                Requested Quantity ({replenishTarget?.unitSymbol})
+                Requested Quantity ({replenishTarget?.unitSymbol}) *
               </Label>
               <Input
                 type="number"
@@ -2479,12 +4916,13 @@ export function InventoryStockPage() {
               <Textarea
                 rows={2}
                 className="text-sm"
+                placeholder="Urgency, preferred vendor, or project reference…"
                 value={replenishNotes}
                 onChange={(e) => setReplenishNotes(e.target.value)}
               />
             </div>
           </div>
-          <DialogFooter className="border-t pt-3">
+          <DialogFooter className="border-t bg-muted/20 px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -2494,7 +4932,11 @@ export function InventoryStockPage() {
             </Button>
             <Button
               size="sm"
-              disabled={!replenishQty || replenishmentMutation.isPending}
+              disabled={
+                !replenishQty ||
+                Number(replenishQty) <= 0 ||
+                replenishmentMutation.isPending
+              }
               onClick={() =>
                 replenishmentMutation.mutate({
                   warehouseId: replenishTarget!.warehouseId,
@@ -2519,16 +4961,16 @@ export function InventoryStockPage() {
         open={isWarehouseDialogOpen}
         onOpenChange={setIsWarehouseDialogOpen}
       >
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Add New Warehouse</DialogTitle>
+        <DialogContent className="sm:max-w-lg max-h-[90vh] flex flex-col p-0 overflow-hidden gap-0">
+          <DialogHeader className="border-b bg-muted/20 px-6 py-4 shrink-0">
+            <DialogTitle className="text-base">Add New Warehouse</DialogTitle>
             <DialogDescription className="text-xs">
-              Create a new storage location for inventory management.
+              Create a central warehouse, regional depot, or project site store.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3.5 py-2">
-            <div className="grid grid-cols-2 gap-3.5">
-              <div className="space-y-1.5">
+          <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label className="text-xs font-semibold">Code *</Label>
                 <Input
                   className="h-9 text-sm font-mono"
@@ -2536,10 +4978,10 @@ export function InventoryStockPage() {
                   onChange={(e) =>
                     setWarehouseForm((p) => ({ ...p, code: e.target.value }))
                   }
-                  placeholder="WH-01"
+                  placeholder="WH-VADODARA"
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label className="text-xs font-semibold">Name *</Label>
                 <Input
                   className="h-9 text-sm"
@@ -2551,8 +4993,8 @@ export function InventoryStockPage() {
                 />
               </div>
             </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Type *</Label>
+            <div className="min-w-0 space-y-1.5">
+              <Label className="text-xs font-semibold">Warehouse Type *</Label>
               <Select
                 value={warehouseForm.warehouseType}
                 onValueChange={(v) =>
@@ -2562,7 +5004,7 @@ export function InventoryStockPage() {
                   }))
                 }
               >
-                <SelectTrigger className="h-9 text-xs">
+                <SelectTrigger className={SELECT_TRIGGER_CLASS}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -2582,6 +5024,7 @@ export function InventoryStockPage() {
               <Label className="text-xs font-semibold">Address Line 1 *</Label>
               <Input
                 className="h-9 text-sm"
+                placeholder="Plot / GIDC / Industrial Estate"
                 value={warehouseForm.addressLine1}
                 onChange={(e) =>
                   setWarehouseForm((p) => ({
@@ -2591,8 +5034,8 @@ export function InventoryStockPage() {
                 }
               />
             </div>
-            <div className="grid grid-cols-2 gap-3.5">
-              <div className="space-y-1.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label className="text-xs font-semibold">City *</Label>
                 <Input
                   className="h-9 text-sm"
@@ -2602,7 +5045,7 @@ export function InventoryStockPage() {
                   }
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label className="text-xs font-semibold">State *</Label>
                 <Input
                   className="h-9 text-sm"
@@ -2612,9 +5055,23 @@ export function InventoryStockPage() {
                   }
                 />
               </div>
+              <div className="min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">Postal Code</Label>
+                <Input
+                  className="h-9 text-sm font-mono"
+                  placeholder="390001"
+                  value={warehouseForm.postalCode}
+                  onChange={(e) =>
+                    setWarehouseForm((p) => ({
+                      ...p,
+                      postalCode: e.target.value,
+                    }))
+                  }
+                />
+              </div>
             </div>
           </div>
-          <DialogFooter className="border-t pt-3">
+          <DialogFooter className="border-t bg-muted/20 px-6 py-3 shrink-0">
             <Button
               variant="outline"
               size="sm"
@@ -2625,9 +5082,7 @@ export function InventoryStockPage() {
             <Button
               size="sm"
               disabled={
-                createWarehouseMutation.isPending ||
-                !warehouseForm.code ||
-                !warehouseForm.name
+                createWarehouseMutation.isPending || !isWarehouseFormValid
               }
               onClick={() => createWarehouseMutation.mutate(warehouseForm)}
             >
@@ -2642,16 +5097,16 @@ export function InventoryStockPage() {
 
       {/* Post GRN Dialog */}
       <Dialog open={isPostGrnDialogOpen} onOpenChange={setIsPostGrnDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Post GRN to Stock</DialogTitle>
+        <DialogContent className="sm:max-w-md p-0 overflow-hidden gap-0">
+          <DialogHeader className="border-b bg-muted/20 px-6 py-4">
+            <DialogTitle className="text-base">Post GRN to Stock</DialogTitle>
             <DialogDescription className="text-xs">
               Post an inspected and accepted goods receipt line into warehouse
               stock.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3.5 py-2">
-            <div className="space-y-1.5">
+          <div className="px-6 py-5 space-y-4">
+            <div className="min-w-0 space-y-1.5">
               <Label className="text-xs font-semibold">Warehouse *</Label>
               <Select
                 value={grnForm.warehouseId}
@@ -2659,8 +5114,8 @@ export function InventoryStockPage() {
                   setGrnForm((p) => ({ ...p, warehouseId: v }))
                 }
               >
-                <SelectTrigger className="h-9 text-xs">
-                  <SelectValue placeholder="Select warehouse" />
+                <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                  <SelectValue placeholder="Select destination warehouse…" />
                 </SelectTrigger>
                 <SelectContent>
                   {warehouses.map((wh) => (
@@ -2671,7 +5126,7 @@ export function InventoryStockPage() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <Label className="text-xs font-semibold">
                 Goods Receipt Line ID *
               </Label>
@@ -2692,6 +5147,7 @@ export function InventoryStockPage() {
               <Textarea
                 rows={2}
                 className="text-sm"
+                placeholder="QC remarks or bin reference…"
                 value={grnForm.notes}
                 onChange={(e) =>
                   setGrnForm((p) => ({ ...p, notes: e.target.value }))
@@ -2699,7 +5155,7 @@ export function InventoryStockPage() {
               />
             </div>
           </div>
-          <DialogFooter className="border-t pt-3">
+          <DialogFooter className="border-t bg-muted/20 px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -2727,25 +5183,29 @@ export function InventoryStockPage() {
 
       {/* Receive Transfer Dialog */}
       <Dialog open={isReceiveDialogOpen} onOpenChange={setIsReceiveDialogOpen}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>
-              Receive Transfer — {selectedTransfer?.transferNumber}
+        <DialogContent className="sm:max-w-lg max-h-[90vh] flex flex-col p-0 overflow-hidden gap-0">
+          <DialogHeader className="border-b bg-muted/20 px-6 py-4 shrink-0">
+            <DialogTitle className="text-base">
+              Receive Transfer —{" "}
+              <span className="font-mono">
+                {selectedTransfer?.transferNumber}
+              </span>
             </DialogTitle>
             <DialogDescription className="text-xs">
-              Confirm quantities received at destination warehouse.
+              Confirm quantities received at{" "}
+              {selectedTransfer?.destinationWarehouseName}.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3 py-2">
+          <div className="flex-1 overflow-y-auto px-6 py-5 space-y-3.5">
             {receiveForm.lines.map((line, idx) => (
               <div
                 key={line.transferLineId}
-                className="flex items-center gap-3"
+                className="flex items-center gap-3 rounded-lg border bg-muted/20 p-3"
               >
-                <span className="text-xs font-mono text-muted-foreground w-6">
-                  {idx + 1}.
+                <span className="text-xs font-mono text-muted-foreground w-6 shrink-0">
+                  #{idx + 1}
                 </span>
-                <div className="flex-1 space-y-1.5">
+                <div className="flex-1 min-w-0 space-y-1">
                   <Label className="text-xs font-semibold">
                     Received Quantity
                   </Label>
@@ -2770,10 +5230,11 @@ export function InventoryStockPage() {
               </div>
             ))}
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Notes</Label>
+              <Label className="text-xs font-semibold">Receipt Notes</Label>
               <Textarea
                 rows={2}
                 className="text-sm"
+                placeholder="Condition upon arrival or short-receipt remarks…"
                 value={receiveForm.notes}
                 onChange={(e) =>
                   setReceiveForm((p) => ({ ...p, notes: e.target.value }))
@@ -2781,7 +5242,7 @@ export function InventoryStockPage() {
               />
             </div>
           </div>
-          <DialogFooter className="border-t pt-3">
+          <DialogFooter className="border-t bg-muted/20 px-6 py-3 shrink-0">
             <Button
               variant="outline"
               size="sm"
@@ -2791,7 +5252,9 @@ export function InventoryStockPage() {
             </Button>
             <Button
               size="sm"
-              disabled={receiveTransferMutation.isPending}
+              disabled={
+                receiveTransferMutation.isPending || !isReceiveFormValid
+              }
               onClick={() =>
                 receiveTransferMutation.mutate({
                   transferId: selectedTransfer!.id,
@@ -2808,187 +5271,340 @@ export function InventoryStockPage() {
         </DialogContent>
       </Dialog>
 
-      {/* New Transfer Challan Dialog */}
+      {/* New Transfer Challan Dialog (Fixed Overflow + Multi-Line + Item Picker) */}
       <Dialog
         open={isTransferDialogOpen}
         onOpenChange={setIsTransferDialogOpen}
       >
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>New Stock Transfer Challan</DialogTitle>
+        <DialogContent className="sm:max-w-2xl max-h-[90vh] flex flex-col p-0 overflow-hidden gap-0">
+          <DialogHeader className="border-b bg-muted/20 px-6 py-4 shrink-0">
+            <DialogTitle className="text-base">
+              New Stock Transfer Challan
+            </DialogTitle>
             <DialogDescription className="text-xs">
-              Transfer material from a source warehouse to a destination depot
-              or site store.
+              Transfer material between warehouses, depots, or project site
+              stores.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3.5 py-2">
-            <div className="grid grid-cols-2 gap-3.5">
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">
-                  Source Warehouse *
-                </Label>
-                <Select
-                  value={transferForm.sourceWarehouseId}
-                  onValueChange={(v) =>
-                    setTransferForm((p) => ({ ...p, sourceWarehouseId: v }))
-                  }
-                >
-                  <SelectTrigger className="h-9 text-xs">
-                    <SelectValue placeholder="Select source" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {warehouses.map((wh) => (
-                      <SelectItem key={wh.id} value={wh.id} className="text-xs">
-                        {wh.code} · {wh.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+
+          <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+            {/* Route Section */}
+            <div className="space-y-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Transfer Route
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="min-w-0 space-y-1.5">
+                  <Label className="text-xs font-semibold">
+                    Source Warehouse *
+                  </Label>
+                  <Select
+                    value={transferForm.sourceWarehouseId}
+                    onValueChange={(v) =>
+                      setTransferForm((p) => ({ ...p, sourceWarehouseId: v }))
+                    }
+                  >
+                    <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                      <SelectValue placeholder="Select source warehouse…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {warehouses.map((wh) => (
+                        <SelectItem
+                          key={wh.id}
+                          value={wh.id}
+                          className="text-xs"
+                        >
+                          {wh.code} · {wh.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="min-w-0 space-y-1.5">
+                  <Label className="text-xs font-semibold">
+                    Destination Warehouse *
+                  </Label>
+                  <Select
+                    value={transferForm.destinationWarehouseId}
+                    onValueChange={(v) =>
+                      setTransferForm((p) => ({
+                        ...p,
+                        destinationWarehouseId: v,
+                      }))
+                    }
+                  >
+                    <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                      <SelectValue placeholder="Select destination…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {warehouses.map((wh) => (
+                        <SelectItem
+                          key={wh.id}
+                          value={wh.id}
+                          className="text-xs"
+                        >
+                          {wh.code} · {wh.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">
-                  Destination Warehouse *
-                </Label>
-                <Select
-                  value={transferForm.destinationWarehouseId}
-                  onValueChange={(v) =>
-                    setTransferForm((p) => ({
-                      ...p,
-                      destinationWarehouseId: v,
-                    }))
-                  }
-                >
-                  <SelectTrigger className="h-9 text-xs">
-                    <SelectValue placeholder="Select destination" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {warehouses.map((wh) => (
-                      <SelectItem key={wh.id} value={wh.id} className="text-xs">
-                        {wh.code} · {wh.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+
+              {sameTransferWarehouse && (
+                <Alert variant="destructive" className="py-2">
+                  <AlertDescription className="text-xs">
+                    Source and destination warehouses must be different.
+                  </AlertDescription>
+                </Alert>
+              )}
             </div>
-            <div className="grid grid-cols-2 gap-3.5">
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Item ID *</Label>
-                <Input
-                  className="h-9 font-mono text-xs"
-                  placeholder="UUID of inventory item"
-                  value={transferForm.lines[0]?.itemId ?? ""}
-                  onChange={(e) =>
+
+            <Separator />
+
+            {/* Multi-line Item Builder */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Items to Transfer ({transferForm.lines.length})
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  onClick={() =>
                     setTransferForm((p) => ({
                       ...p,
                       lines: [
-                        {
-                          itemId: e.target.value,
-                          dispatchedQuantity:
-                            p.lines[0]?.dispatchedQuantity ?? "1",
-                          notes: p.lines[0]?.notes ?? "",
-                        },
+                        ...p.lines,
+                        { itemId: "", dispatchedQuantity: "1", notes: "" },
                       ],
                     }))
                   }
-                />
+                >
+                  <Plus className="size-3 mr-1" />
+                  Add Line
+                </Button>
               </div>
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Dispatch Qty *</Label>
-                <Input
-                  type="number"
-                  min="0.0001"
-                  step="0.0001"
-                  className="h-9 text-sm font-mono"
-                  value={transferForm.lines[0]?.dispatchedQuantity ?? "1"}
-                  onChange={(e) =>
-                    setTransferForm((p) => ({
-                      ...p,
-                      lines: [
-                        {
-                          itemId: p.lines[0]?.itemId ?? "",
-                          dispatchedQuantity: e.target.value,
-                          notes: p.lines[0]?.notes ?? "",
-                        },
-                      ],
-                    }))
-                  }
-                />
+
+              <div className="space-y-2.5">
+                {transferForm.lines.map((line, idx) => {
+                  const catalogMatch = catalogItems.find(
+                    (c) => c.itemId === line.itemId,
+                  );
+                  const sourceAvail =
+                    catalogMatch && transferForm.sourceWarehouseId
+                      ? (catalogMatch.availableByWarehouse[
+                          transferForm.sourceWarehouseId
+                        ] ?? 0)
+                      : null;
+                  const exceedsAvail =
+                    sourceAvail !== null &&
+                    Number(line.dispatchedQuantity) > sourceAvail;
+
+                  return (
+                    <div
+                      key={idx}
+                      className="rounded-lg border bg-muted/20 p-3 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-mono font-semibold text-muted-foreground">
+                          Line #{idx + 1}
+                        </span>
+                        {transferForm.lines.length > 1 && (
+                          <Button
+                            type="button"
+                            size="icon-sm"
+                            variant="ghost"
+                            className="size-6 text-muted-foreground hover:text-destructive"
+                            onClick={() =>
+                              setTransferForm((p) => ({
+                                ...p,
+                                lines: p.lines.filter((_, i) => i !== idx),
+                              }))
+                            }
+                          >
+                            <Trash2 className="size-3.5" />
+                          </Button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                        <div className="sm:col-span-8 min-w-0 space-y-1">
+                          <Label className="text-xs font-semibold">
+                            Inventory Item *
+                          </Label>
+                          <InventoryItemPicker
+                            value={line.itemId}
+                            warehouseId={
+                              transferForm.sourceWarehouseId || undefined
+                            }
+                            items={catalogItems}
+                            onChange={(nextItemId) =>
+                              setTransferForm((p) => ({
+                                ...p,
+                                lines: p.lines.map((l, i) =>
+                                  i === idx ? { ...l, itemId: nextItemId } : l,
+                                ),
+                              }))
+                            }
+                          />
+                        </div>
+                        <div className="sm:col-span-4 min-w-0 space-y-1">
+                          <Label className="text-xs font-semibold">
+                            Dispatch Qty *
+                          </Label>
+                          <Input
+                            type="number"
+                            min="0.0001"
+                            step="0.0001"
+                            className="h-9 text-sm font-mono"
+                            value={line.dispatchedQuantity}
+                            onChange={(e) =>
+                              setTransferForm((p) => ({
+                                ...p,
+                                lines: p.lines.map((l, i) =>
+                                  i === idx
+                                    ? {
+                                        ...l,
+                                        dispatchedQuantity: e.target.value,
+                                      }
+                                    : l,
+                                ),
+                              }))
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      {exceedsAvail && (
+                        <p className="text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                          <AlertTriangle className="size-3 shrink-0" />
+                          Exceeds visible available stock at source (
+                          {sourceAvail?.toFixed(2)}{" "}
+                          {catalogMatch?.unitSymbol ?? ""})
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3.5">
+
+            <Separator />
+
+            {/* Logistics */}
+            <div className="space-y-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Logistics & Remarks
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div className="min-w-0 space-y-1.5">
+                  <Label className="text-xs font-semibold">
+                    Challan Number
+                  </Label>
+                  <Input
+                    className="h-9 text-sm font-mono"
+                    placeholder="Optional"
+                    value={transferForm.challanNumber}
+                    onChange={(e) =>
+                      setTransferForm((p) => ({
+                        ...p,
+                        challanNumber: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
+                <div className="min-w-0 space-y-1.5">
+                  <Label className="text-xs font-semibold">
+                    Vehicle Number
+                  </Label>
+                  <Input
+                    className="h-9 text-sm font-mono"
+                    placeholder="GJ-06-XX-0000"
+                    value={transferForm.vehicleNumber}
+                    onChange={(e) =>
+                      setTransferForm((p) => ({
+                        ...p,
+                        vehicleNumber: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
+                <div className="min-w-0 space-y-1.5">
+                  <Label className="text-xs font-semibold">Transporter</Label>
+                  <Input
+                    className="h-9 text-sm"
+                    placeholder="Optional"
+                    value={transferForm.transporterName}
+                    onChange={(e) =>
+                      setTransferForm((p) => ({
+                        ...p,
+                        transporterName: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
+              </div>
               <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Vehicle Number</Label>
-                <Input
-                  className="h-9 text-sm font-mono"
-                  value={transferForm.vehicleNumber}
+                <Label className="text-xs font-semibold">Notes</Label>
+                <Textarea
+                  rows={2}
+                  className="text-sm resize-none"
+                  placeholder="Transfer purpose or special handling instructions…"
+                  value={transferForm.notes}
                   onChange={(e) =>
-                    setTransferForm((p) => ({
-                      ...p,
-                      vehicleNumber: e.target.value,
-                    }))
+                    setTransferForm((p) => ({ ...p, notes: e.target.value }))
                   }
                 />
               </div>
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Transporter</Label>
-                <Input
-                  className="h-9 text-sm"
-                  value={transferForm.transporterName}
-                  onChange={(e) =>
-                    setTransferForm((p) => ({
-                      ...p,
-                      transporterName: e.target.value,
-                    }))
-                  }
-                />
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Notes</Label>
-              <Textarea
-                rows={2}
-                className="text-sm"
-                value={transferForm.notes}
-                onChange={(e) =>
-                  setTransferForm((p) => ({ ...p, notes: e.target.value }))
-                }
-              />
             </div>
           </div>
-          <DialogFooter className="border-t pt-3">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setIsTransferDialogOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              disabled={
-                createTransferMutation.isPending ||
-                !transferForm.sourceWarehouseId ||
-                !transferForm.destinationWarehouseId ||
-                !transferForm.lines[0]?.itemId
-              }
-              onClick={() =>
-                createTransferMutation.mutate({
-                  sourceWarehouseId: transferForm.sourceWarehouseId,
-                  destinationWarehouseId: transferForm.destinationWarehouseId,
-                  challanNumber: transferForm.challanNumber || undefined,
-                  vehicleNumber: transferForm.vehicleNumber || undefined,
-                  transporterName: transferForm.transporterName || undefined,
-                  notes: transferForm.notes || undefined,
-                  lines: transferForm.lines,
-                })
-              }
-            >
-              {createTransferMutation.isPending && (
-                <Loader2 className="size-3.5 animate-spin mr-1.5" />
-              )}
-              Create Transfer
-            </Button>
+
+          <DialogFooter className="border-t bg-muted/20 px-6 py-3 shrink-0 flex-row items-center justify-between sm:justify-between">
+            <span className="text-xs font-mono text-muted-foreground">
+              {transferForm.lines.length} line
+              {transferForm.lines.length === 1 ? "" : "s"} · Qty:{" "}
+              {transferForm.lines
+                .reduce((s, l) => s + (Number(l.dispatchedQuantity) || 0), 0)
+                .toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsTransferDialogOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                disabled={
+                  createTransferMutation.isPending ||
+                  !transferForm.sourceWarehouseId ||
+                  !transferForm.destinationWarehouseId ||
+                  sameTransferWarehouse ||
+                  !transferValidLines
+                }
+                onClick={() =>
+                  createTransferMutation.mutate({
+                    sourceWarehouseId: transferForm.sourceWarehouseId,
+                    destinationWarehouseId: transferForm.destinationWarehouseId,
+                    challanNumber: transferForm.challanNumber || undefined,
+                    vehicleNumber: transferForm.vehicleNumber || undefined,
+                    transporterName: transferForm.transporterName || undefined,
+                    notes: transferForm.notes || undefined,
+                    lines: transferForm.lines,
+                  })
+                }
+              >
+                {createTransferMutation.isPending && (
+                  <Loader2 className="size-3.5 animate-spin mr-1.5" />
+                )}
+                Create Transfer
+              </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -2998,48 +5614,160 @@ export function InventoryStockPage() {
         open={isDocumentDialogOpen}
         onOpenChange={setIsDocumentDialogOpen}
       >
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Post Stock Movement Document</DialogTitle>
+        <DialogContent className="sm:max-w-2xl max-h-[90vh] flex flex-col p-0 overflow-hidden gap-0">
+          <DialogHeader className="border-b bg-muted/20 px-6 py-4 shrink-0">
+            <DialogTitle className="text-base">
+              Post Stock Movement Document
+            </DialogTitle>
             <DialogDescription className="text-xs">
-              Record an opening balance, site issue/return, or audited inventory
-              adjustment.
+              Record an opening balance, site return/issue, or audited positive
+              inventory adjustment.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3.5 py-2">
-            <div className="grid grid-cols-2 gap-3.5">
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Document Type *</Label>
-                <Select
-                  value={documentForm.documentType}
-                  onValueChange={(v) =>
-                    setDocumentForm((p) => ({
-                      ...p,
-                      documentType: v as typeof documentForm.documentType,
-                    }))
-                  }
-                >
-                  <SelectTrigger className="h-9 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="opening_balance" className="text-xs">
-                      Opening Balance
-                    </SelectItem>
-                    <SelectItem value="site_issue" className="text-xs">
-                      Site Issue
-                    </SelectItem>
-                    <SelectItem value="site_return" className="text-xs">
-                      Site Return
-                    </SelectItem>
-                    <SelectItem value="adjustment" className="text-xs">
-                      Adjustment
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
+
+          <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+            {/* Document Type Cards */}
+            <div className="space-y-2">
+              <Label className="text-xs font-semibold">Document Type *</Label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {allowedDocTypes.map((docType) => {
+                  const meta = DOC_TYPE_META[docType];
+                  const isSelected = documentForm.documentType === docType;
+                  return (
+                    <button
+                      key={docType}
+                      type="button"
+                      onClick={() =>
+                        setDocumentForm((p) => {
+                          const currentWh =
+                            p.documentType === "site_issue"
+                              ? p.sourceWarehouseId
+                              : p.destinationWarehouseId;
+                          return {
+                            ...p,
+                            documentType: docType,
+                            sourceWarehouseId:
+                              docType === "site_issue" ? currentWh : "",
+                            destinationWarehouseId:
+                              docType === "site_issue" ? "" : currentWh,
+                          };
+                        })
+                      }
+                      className={cn(
+                        "rounded-lg border p-2.5 text-left transition-all",
+                        isSelected
+                          ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                          : "border-border bg-card hover:bg-muted/40",
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-semibold text-foreground truncate">
+                          {meta.label}
+                        </span>
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "h-4 px-1 text-[9px] font-mono shrink-0",
+                            meta.direction === "in"
+                              ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20 dark:text-emerald-400"
+                              : "bg-amber-500/10 text-amber-600 border-amber-500/20 dark:text-amber-400",
+                          )}
+                        >
+                          {meta.direction.toUpperCase()}
+                        </Badge>
+                      </div>
+                      <p className="mt-1 text-[10px] text-muted-foreground truncate">
+                        {meta.shortDesc}
+                      </p>
+                    </button>
+                  );
+                })}
               </div>
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Document Date *</Label>
+              <div className="flex items-start gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-[11px] text-muted-foreground">
+                <Info className="size-3.5 text-primary shrink-0 mt-0.5" />
+                <span>{activeDocMeta.hint}</span>
+              </div>
+            </div>
+
+            {/* Warehouse, Date & Reference */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5">
+              <div className="sm:col-span-5 min-w-0 space-y-1.5">
+                {activeDocMeta.needsSource ? (
+                  <>
+                    <Label className="text-xs font-semibold">
+                      Source Warehouse <span className="text-destructive">*</span>
+                    </Label>
+                    <Select
+                      value={documentForm.sourceWarehouseId || "none"}
+                      onValueChange={(v) =>
+                        setDocumentForm((p) => ({
+                          ...p,
+                          sourceWarehouseId: v === "none" ? "" : v,
+                          destinationWarehouseId: "",
+                        }))
+                      }
+                    >
+                      <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                        <SelectValue placeholder="Select source warehouse…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none" className="text-xs">
+                          Select warehouse…
+                        </SelectItem>
+                        {warehouses.map((wh) => (
+                          <SelectItem
+                            key={wh.id}
+                            value={wh.id}
+                            className="text-xs"
+                          >
+                            {wh.code} · {wh.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </>
+                ) : (
+                  <>
+                    <Label className="text-xs font-semibold">
+                      Destination Warehouse{" "}
+                      <span className="text-destructive">*</span>
+                    </Label>
+                    <Select
+                      value={documentForm.destinationWarehouseId || "none"}
+                      onValueChange={(v) =>
+                        setDocumentForm((p) => ({
+                          ...p,
+                          sourceWarehouseId: "",
+                          destinationWarehouseId: v === "none" ? "" : v,
+                        }))
+                      }
+                    >
+                      <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                        <SelectValue placeholder="Select warehouse…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none" className="text-xs">
+                          Select warehouse…
+                        </SelectItem>
+                        {warehouses.map((wh) => (
+                          <SelectItem
+                            key={wh.id}
+                            value={wh.id}
+                            className="text-xs"
+                          >
+                            {wh.code} · {wh.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </>
+                )}
+              </div>
+
+              <div className="sm:col-span-3 min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Document Date *
+                </Label>
                 <Input
                   type="date"
                   className="h-9 text-xs"
@@ -3052,116 +5780,232 @@ export function InventoryStockPage() {
                   }
                 />
               </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3.5">
-              <div className="space-y-1.5">
+
+              <div className="sm:col-span-4 min-w-0 space-y-1.5">
                 <Label className="text-xs font-semibold">
-                  Source Warehouse
+                  Reference # (optional)
                 </Label>
-                <Select
-                  value={documentForm.sourceWarehouseId || "none"}
-                  onValueChange={(v) =>
-                    setDocumentForm((p) => ({
-                      ...p,
-                      sourceWarehouseId: v === "none" ? "" : v,
-                    }))
-                  }
-                >
-                  <SelectTrigger className="h-9 text-xs">
-                    <SelectValue placeholder="Optional" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none" className="text-xs">
-                      None
-                    </SelectItem>
-                    {warehouses.map((wh) => (
-                      <SelectItem key={wh.id} value={wh.id} className="text-xs">
-                        {wh.code} · {wh.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">
-                  Destination Warehouse
-                </Label>
-                <Select
-                  value={documentForm.destinationWarehouseId || "none"}
-                  onValueChange={(v) =>
-                    setDocumentForm((p) => ({
-                      ...p,
-                      destinationWarehouseId: v === "none" ? "" : v,
-                    }))
-                  }
-                >
-                  <SelectTrigger className="h-9 text-xs">
-                    <SelectValue placeholder="Optional" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none" className="text-xs">
-                      None
-                    </SelectItem>
-                    {warehouses.map((wh) => (
-                      <SelectItem key={wh.id} value={wh.id} className="text-xs">
-                        {wh.code} · {wh.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3.5">
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Item ID *</Label>
                 <Input
-                  className="h-9 font-mono text-xs"
-                  placeholder="UUID of inventory item"
-                  value={documentForm.lines[0]?.itemId ?? ""}
+                  className="h-9 text-xs font-mono"
+                  placeholder="e.g. OPN-2026-01"
+                  value={documentForm.referenceNumber}
                   onChange={(e) =>
                     setDocumentForm((p) => ({
                       ...p,
-                      lines: [
-                        {
-                          itemId: e.target.value,
-                          quantity: p.lines[0]?.quantity ?? "1",
-                          unitRate: p.lines[0]?.unitRate ?? "",
-                          notes: p.lines[0]?.notes ?? "",
-                        },
-                      ],
-                    }))
-                  }
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Quantity *</Label>
-                <Input
-                  type="number"
-                  min="0.0001"
-                  step="0.0001"
-                  className="h-9 text-sm font-mono"
-                  value={documentForm.lines[0]?.quantity ?? "1"}
-                  onChange={(e) =>
-                    setDocumentForm((p) => ({
-                      ...p,
-                      lines: [
-                        {
-                          itemId: p.lines[0]?.itemId ?? "",
-                          quantity: e.target.value,
-                          unitRate: p.lines[0]?.unitRate ?? "",
-                          notes: p.lines[0]?.notes ?? "",
-                        },
-                      ],
+                      referenceNumber: e.target.value,
                     }))
                   }
                 />
               </div>
             </div>
+
+            <Separator />
+
+            {/* Multi-line Items */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Movement Lines ({documentForm.lines.length})
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  onClick={() =>
+                    setDocumentForm((p) => ({
+                      ...p,
+                      lines: [
+                        ...p.lines,
+                        { itemId: "", quantity: "1", unitRate: "", notes: "" },
+                      ],
+                    }))
+                  }
+                >
+                  <Plus className="size-3 mr-1" />
+                  Add Line
+                </Button>
+              </div>
+
+              <div className="space-y-2.5">
+                {documentForm.lines.map((line, idx) => {
+                  const catalogMatch = catalogItems.find(
+                    (c) => c.itemId === line.itemId,
+                  );
+                  const whAvail =
+                    catalogMatch && documentTargetWarehouseId
+                      ? (catalogMatch.availableByWarehouse[
+                          documentTargetWarehouseId
+                        ] ?? 0)
+                      : null;
+                  const exceedsIssueAvail =
+                    documentForm.documentType === "site_issue" &&
+                    whAvail !== null &&
+                    Number(line.quantity) > whAvail;
+                  const lineAmount =
+                    line.unitRate && Number(line.quantity) > 0
+                      ? Number(line.quantity) * Number(line.unitRate)
+                      : null;
+
+                  return (
+                    <div
+                      key={idx}
+                      className="rounded-lg border bg-muted/20 p-3 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[11px] font-mono font-semibold text-muted-foreground">
+                            Line #{idx + 1}
+                          </span>
+                          {whAvail !== null && (
+                            <span className="text-[11px] font-mono text-muted-foreground">
+                              · Current Avail:{" "}
+                              <strong className="text-foreground">
+                                {whAvail.toLocaleString("en-IN", {
+                                  maximumFractionDigits: 2,
+                                })}{" "}
+                                {catalogMatch?.unitSymbol ?? ""}
+                              </strong>
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {lineAmount !== null && (
+                            <span className="text-[11px] font-mono font-medium text-foreground">
+                              ₹
+                              {lineAmount.toLocaleString("en-IN", {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </span>
+                          )}
+                          {documentForm.lines.length > 1 && (
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              className="size-6 text-muted-foreground hover:text-destructive"
+                              onClick={() =>
+                                setDocumentForm((p) => ({
+                                  ...p,
+                                  lines: p.lines.filter((_, i) => i !== idx),
+                                }))
+                              }
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                        <div className="sm:col-span-6 min-w-0 space-y-1">
+                          <Label className="text-xs font-semibold">
+                            Inventory Item *
+                          </Label>
+                          <InventoryItemPicker
+                            value={line.itemId}
+                            warehouseId={documentTargetWarehouseId || undefined}
+                            items={catalogItems}
+                            enableMasterSearch={hasMoreMasterItems}
+                            onChange={(nextItemId) =>
+                              setDocumentForm((p) => ({
+                                ...p,
+                                lines: p.lines.map((l, i) =>
+                                  i === idx ? { ...l, itemId: nextItemId } : l,
+                                ),
+                              }))
+                            }
+                          />
+                        </div>
+
+                        <div className="sm:col-span-3 min-w-0 space-y-1">
+                          <Label className="text-xs font-semibold">
+                            Quantity *
+                          </Label>
+                          <div className="relative">
+                            <Input
+                              type="number"
+                              min="0.0001"
+                              step="0.0001"
+                              className={cn(
+                                "h-9 text-sm font-mono",
+                                catalogMatch?.unitSymbol && "pr-11",
+                              )}
+                              value={line.quantity}
+                              onChange={(e) =>
+                                setDocumentForm((p) => ({
+                                  ...p,
+                                  lines: p.lines.map((l, i) =>
+                                    i === idx
+                                      ? { ...l, quantity: e.target.value }
+                                      : l,
+                                  ),
+                                }))
+                              }
+                            />
+                            {catalogMatch?.unitSymbol && (
+                              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-mono text-muted-foreground">
+                                {catalogMatch.unitSymbol}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="sm:col-span-3 min-w-0 space-y-1">
+                          <Label className="text-xs font-semibold">
+                            Unit Rate (₹)
+                          </Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="Optional"
+                            className="h-9 text-sm font-mono"
+                            value={line.unitRate}
+                            onChange={(e) =>
+                              setDocumentForm((p) => ({
+                                ...p,
+                                lines: p.lines.map((l, i) =>
+                                  i === idx
+                                    ? { ...l, unitRate: e.target.value }
+                                    : l,
+                                ),
+                              }))
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      {exceedsIssueAvail && (
+                        <p className="text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                          <AlertTriangle className="size-3 shrink-0" />
+                          Exceeds available stock at source ({whAvail?.toFixed(2)}{" "}
+                          {catalogMatch?.unitSymbol ?? ""})
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Notes / Reason *</Label>
+              <div className="flex items-center justify-between">
+                <Label className="text-xs font-semibold">
+                  Notes / Reason *
+                </Label>
+                {documentForm.notes.trim().length > 0 &&
+                  documentForm.notes.trim().length < 3 && (
+                    <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                      Enter at least 3 characters
+                    </span>
+                  )}
+              </div>
               <Textarea
                 rows={2}
-                className="text-sm"
+                className="text-sm resize-none"
+                placeholder="Explain the audit reason, opening stock count ref, or site ticket…"
                 value={documentForm.notes}
                 onChange={(e) =>
                   setDocumentForm((p) => ({ ...p, notes: e.target.value }))
@@ -3169,45 +6013,71 @@ export function InventoryStockPage() {
               />
             </div>
           </div>
-          <DialogFooter className="border-t pt-3">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setIsDocumentDialogOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              disabled={
-                createDocumentMutation.isPending ||
-                !documentForm.lines[0]?.itemId ||
-                !documentForm.notes.trim()
-              }
-              onClick={() =>
-                createDocumentMutation.mutate({
-                  documentType: documentForm.documentType,
-                  sourceWarehouseId:
-                    documentForm.sourceWarehouseId || undefined,
-                  destinationWarehouseId:
-                    documentForm.destinationWarehouseId || undefined,
-                  documentDate: documentForm.documentDate,
-                  referenceNumber: documentForm.referenceNumber || undefined,
-                  notes: documentForm.notes.trim(),
-                  lines: documentForm.lines.map((l) => ({
-                    itemId: l.itemId,
-                    quantity: l.quantity,
-                    unitRate: l.unitRate || undefined,
-                    notes: l.notes || undefined,
-                  })),
-                })
-              }
-            >
-              {createDocumentMutation.isPending && (
-                <Loader2 className="size-3.5 animate-spin mr-1.5" />
+
+          <DialogFooter className="border-t bg-muted/20 px-6 py-3 shrink-0 flex-row items-center justify-between sm:justify-between">
+            <div className="flex items-center gap-3 text-xs font-mono text-muted-foreground">
+              <span>
+                {documentForm.lines.length} line
+                {documentForm.lines.length === 1 ? "" : "s"} · Qty:{" "}
+                {documentForm.lines
+                  .reduce((s, l) => s + (Number(l.quantity) || 0), 0)
+                  .toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+              </span>
+              {documentTotalValue > 0 && (
+                <span className="text-foreground font-semibold">
+                  · ₹
+                  {documentTotalValue.toLocaleString("en-IN", {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
+                </span>
               )}
-              Post Document
-            </Button>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsDocumentDialogOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                disabled={
+                  createDocumentMutation.isPending ||
+                  !documentHasTargetWarehouse ||
+                  !documentValidLines ||
+                  documentForm.notes.trim().length < 3
+                }
+                onClick={() =>
+                  createDocumentMutation.mutate({
+                    documentType: documentForm.documentType,
+                    sourceWarehouseId:
+                      documentForm.documentType === "site_issue"
+                        ? documentForm.sourceWarehouseId || undefined
+                        : undefined,
+                    destinationWarehouseId:
+                      documentForm.documentType !== "site_issue"
+                        ? documentForm.destinationWarehouseId || undefined
+                        : undefined,
+                    documentDate: documentForm.documentDate,
+                    referenceNumber: documentForm.referenceNumber || undefined,
+                    notes: documentForm.notes.trim(),
+                    lines: documentForm.lines.map((l) => ({
+                      itemId: l.itemId,
+                      quantity: l.quantity.trim(),
+                      unitRate: l.unitRate.trim() || undefined,
+                      notes: l.notes || undefined,
+                    })),
+                  })
+                }
+              >
+                {createDocumentMutation.isPending && (
+                  <Loader2 className="size-3.5 animate-spin mr-1.5" />
+                )}
+                Post Document
+              </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -3219,18 +6089,19 @@ export function InventoryStockPage() {
           if (!open) setDiscrepancyDc(null);
         }}
       >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              Resolve Discrepancy — {discrepancyDc?.dcNumber}
+        <DialogContent className="sm:max-w-md p-0 overflow-hidden gap-0">
+          <DialogHeader className="border-b bg-rose-500/5 px-6 py-4">
+            <DialogTitle className="text-base">
+              Resolve Discrepancy —{" "}
+              <span className="font-mono">{discrepancyDc?.dcNumber}</span>
             </DialogTitle>
             <DialogDescription className="text-xs">
               Reconcile damaged or short-delivered in-transit quantities back to
               Store or audited transit write-off.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3.5 py-2">
-            <div className="space-y-1.5">
+          <div className="px-6 py-5 space-y-4">
+            <div className="min-w-0 space-y-1.5">
               <Label className="text-xs font-semibold">
                 Resolution Action *
               </Label>
@@ -3240,7 +6111,7 @@ export function InventoryStockPage() {
                   setDiscrepancyResolution(v as typeof discrepancyResolution)
                 }
               >
-                <SelectTrigger className="h-9 text-xs">
+                <SelectTrigger className={SELECT_TRIGGER_CLASS}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -3272,7 +6143,7 @@ export function InventoryStockPage() {
               />
             </div>
           </div>
-          <DialogFooter className="border-t pt-3">
+          <DialogFooter className="border-t bg-muted/20 px-6 py-3">
             <Button
               variant="outline"
               size="sm"

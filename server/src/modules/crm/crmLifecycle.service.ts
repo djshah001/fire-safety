@@ -10,6 +10,7 @@ import {
   customers,
   leadMembers,
   leadPurposes,
+  leadServiceCategories,
   leads,
   marketSectors,
   opportunities,
@@ -501,6 +502,7 @@ export class CrmLifecycleService {
       siteId?: string;
       primaryContactId?: string;
       serviceCategoryId?: string;
+      serviceCategoryIds?: string[];
       purposeId?: string;
       sectorId?: string;
       ownerUserId?: string;
@@ -600,10 +602,16 @@ export class CrmLifecycleService {
       }
 
       // Resolve master lookups (passed or first active default)
-      const [catRow, purposeRow, sectorRow] = await Promise.all([
-        input.serviceCategoryId
-          ? tx.select().from(serviceCategories).where(and(eq(serviceCategories.companyId, principal.companyId), eq(serviceCategories.id, input.serviceCategoryId))).limit(1).then((r) => r[0])
-          : tx.select().from(serviceCategories).where(and(eq(serviceCategories.companyId, principal.companyId), eq(serviceCategories.status, 'active'))).limit(1).then((r) => r[0]),
+      const requestedServiceIds =
+        input.serviceCategoryIds && input.serviceCategoryIds.length > 0
+          ? input.serviceCategoryIds
+          : input.serviceCategoryId
+            ? [input.serviceCategoryId]
+            : undefined;
+      const [catRows, purposeRow, sectorRow] = await Promise.all([
+        requestedServiceIds
+          ? tx.select().from(serviceCategories).where(and(eq(serviceCategories.companyId, principal.companyId), inArray(serviceCategories.id, requestedServiceIds)))
+          : tx.select().from(serviceCategories).where(and(eq(serviceCategories.companyId, principal.companyId), eq(serviceCategories.status, 'active'))).limit(1),
         input.purposeId
           ? tx.select().from(leadPurposes).where(and(eq(leadPurposes.companyId, principal.companyId), eq(leadPurposes.id, input.purposeId))).limit(1).then((r) => r[0])
           : tx.select().from(leadPurposes).where(and(eq(leadPurposes.companyId, principal.companyId), eq(leadPurposes.status, 'active'))).limit(1).then((r) => r[0]),
@@ -611,8 +619,16 @@ export class CrmLifecycleService {
           ? tx.select().from(marketSectors).where(and(eq(marketSectors.companyId, principal.companyId), eq(marketSectors.id, input.sectorId))).limit(1).then((r) => r[0])
           : tx.select().from(marketSectors).where(and(eq(marketSectors.companyId, principal.companyId), eq(marketSectors.status, 'active'))).limit(1).then((r) => r[0]),
       ]);
+      const catRow = requestedServiceIds
+        ? catRows.find((c) => c.id === requestedServiceIds[0])
+        : catRows[0];
+      const orderedCatIds = requestedServiceIds
+        ? requestedServiceIds.filter((id) => catRows.some((c) => c.id === id))
+        : catRow
+          ? [catRow.id]
+          : [];
 
-      if (!catRow || !purposeRow || !sectorRow) {
+      if (!catRow || orderedCatIds.length === 0 || !purposeRow || !sectorRow) {
         throw new AppError(
           'CONFIGURATION_REQUIRED',
           'Active Service Category, Lead Purpose, and Market Sector masters are required.',
@@ -652,6 +668,15 @@ export class CrmLifecycleService {
           updatedByUserId: principal.userId,
         })
         .returning();
+
+      await tx.insert(leadServiceCategories).values(
+        orderedCatIds.map((serviceCategoryId, index) => ({
+          companyId: principal.companyId,
+          leadId: createdLead!.id,
+          serviceCategoryId,
+          sortOrder: index,
+        })),
+      );
 
       const memberIds = [...new Set([principal.userId, ownerUserId])];
       await tx.insert(leadMembers).values(

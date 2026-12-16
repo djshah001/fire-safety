@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ilike, inArray, max, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, max, or, sql } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
   boqLines,
@@ -13,6 +13,7 @@ import {
   itemCategories,
   itemFamilies,
   items,
+  leadPurposes,
   leads,
   marketSectors,
   units,
@@ -21,31 +22,142 @@ import {
 
 export function createBoqRepository(executor: DatabaseExecutor) {
   return {
-    listTemplates(companyId: string) {
-      return executor.select({
-        id: boqTemplates.id,
-        sectorId: boqTemplates.sectorId,
-        sectorName: marketSectors.name,
-        name: boqTemplates.name,
-        costingUserId: boqTemplates.costingUserId,
-        costingUserName: sql<string | null>`(select ${users.name} from ${users} where ${users.id} = ${boqTemplates.costingUserId})`,
-        purchaseHeadUserId: boqTemplates.purchaseHeadUserId,
-        purchaseHeadUserName: sql<string | null>`(select ${users.name} from ${users} where ${users.id} = ${boqTemplates.purchaseHeadUserId})`,
-        adminApproverUserId: boqTemplates.adminApproverUserId,
-        adminApproverUserName: sql<string | null>`(select ${users.name} from ${users} where ${users.id} = ${boqTemplates.adminApproverUserId})`,
-        status: boqTemplates.status,
-        rowVersion: boqTemplates.rowVersion,
-        updatedAt: boqTemplates.updatedAt,
-      }).from(boqTemplates)
-        .innerJoin(marketSectors, eq(marketSectors.id, boqTemplates.sectorId))
-        .where(eq(boqTemplates.companyId, companyId))
-        .orderBy(asc(marketSectors.name));
+    async listTemplates(
+      companyId: string,
+      filters?: {
+        search?: string;
+        sectorId?: string;
+        purposeId?: string;
+        status?: 'draft' | 'active' | 'inactive';
+        limit?: number;
+        offset?: number;
+      },
+    ) {
+      const pattern = filters?.search ? `%${filters.search}%` : undefined;
+      const where = and(
+        eq(boqTemplates.companyId, companyId),
+        filters?.sectorId ? eq(boqTemplates.sectorId, filters.sectorId) : undefined,
+        filters?.purposeId ? eq(boqTemplates.purposeId, filters.purposeId) : undefined,
+        filters?.status ? eq(boqTemplates.status, filters.status) : undefined,
+        pattern
+          ? or(
+              ilike(boqTemplates.name, pattern),
+              ilike(boqTemplates.code, pattern),
+              ilike(boqTemplates.description, pattern),
+              ilike(marketSectors.name, pattern),
+              ilike(leadPurposes.name, pattern),
+            )
+          : undefined,
+      );
+      const [rows, totalRows] = await Promise.all([
+        executor
+          .select({
+            id: boqTemplates.id,
+            code: boqTemplates.code,
+            sectorId: boqTemplates.sectorId,
+            sectorName: marketSectors.name,
+            purposeId: boqTemplates.purposeId,
+            purposeName: leadPurposes.name,
+            name: boqTemplates.name,
+            description: boqTemplates.description,
+            costingUserId: boqTemplates.costingUserId,
+            costingUserName: sql<string | null>`(select ${users.name} from ${users} where ${users.id} = ${boqTemplates.costingUserId})`,
+            purchaseHeadUserId: boqTemplates.purchaseHeadUserId,
+            purchaseHeadUserName: sql<string | null>`(select ${users.name} from ${users} where ${users.id} = ${boqTemplates.purchaseHeadUserId})`,
+            adminApproverUserId: boqTemplates.adminApproverUserId,
+            adminApproverUserName: sql<string | null>`(select ${users.name} from ${users} where ${users.id} = ${boqTemplates.adminApproverUserId})`,
+            status: boqTemplates.status,
+            rowVersion: boqTemplates.rowVersion,
+            updatedAt: boqTemplates.updatedAt,
+          })
+          .from(boqTemplates)
+          .innerJoin(marketSectors, eq(marketSectors.id, boqTemplates.sectorId))
+          .leftJoin(leadPurposes, eq(leadPurposes.id, boqTemplates.purposeId))
+          .where(where)
+          .orderBy(asc(marketSectors.name), asc(boqTemplates.name))
+          .limit(filters?.limit ?? 100)
+          .offset(filters?.offset ?? 0),
+        executor
+          .select({ count: count() })
+          .from(boqTemplates)
+          .innerJoin(marketSectors, eq(marketSectors.id, boqTemplates.sectorId))
+          .leftJoin(leadPurposes, eq(leadPurposes.id, boqTemplates.purposeId))
+          .where(where),
+      ]);
+      const counts =
+        rows.length === 0
+          ? []
+          : await executor
+              .select({
+                templateId: boqTemplateItems.templateId,
+                itemCount: sql<number>`count(*)::int`,
+                sectionCount: sql<number>`count(distinct ${boqTemplateItems.section})::int`,
+              })
+              .from(boqTemplateItems)
+              .where(
+                and(
+                  eq(boqTemplateItems.companyId, companyId),
+                  inArray(
+                    boqTemplateItems.templateId,
+                    rows.map((r) => r.id),
+                  ),
+                ),
+              )
+              .groupBy(boqTemplateItems.templateId);
+      const countMap = new Map(counts.map((c) => [c.templateId, c]));
+      return {
+        items: rows.map((row) => ({
+          ...row,
+          purposeName: row.purposeName ?? null,
+          itemCount: Number(countMap.get(row.id)?.itemCount ?? 0),
+          sectionCount: Number(countMap.get(row.id)?.sectionCount ?? 0),
+        })),
+        total: Number(totalRows[0]?.count ?? 0),
+      };
     },
 
     async findTemplate(companyId: string, templateId: string) {
       const [row] = await executor.select().from(boqTemplates).where(and(
         eq(boqTemplates.companyId, companyId), eq(boqTemplates.id, templateId),
       )).limit(1);
+      return row;
+    },
+
+    async findTemplateDetail(companyId: string, templateId: string) {
+      const [row] = await executor
+        .select({
+          id: boqTemplates.id,
+          code: boqTemplates.code,
+          sectorId: boqTemplates.sectorId,
+          sectorName: marketSectors.name,
+          purposeId: boqTemplates.purposeId,
+          purposeName: leadPurposes.name,
+          name: boqTemplates.name,
+          description: boqTemplates.description,
+          costingUserId: boqTemplates.costingUserId,
+          costingUserName: sql<string | null>`(select ${users.name} from ${users} where ${users.id} = ${boqTemplates.costingUserId})`,
+          purchaseHeadUserId: boqTemplates.purchaseHeadUserId,
+          purchaseHeadUserName: sql<string | null>`(select ${users.name} from ${users} where ${users.id} = ${boqTemplates.purchaseHeadUserId})`,
+          adminApproverUserId: boqTemplates.adminApproverUserId,
+          adminApproverUserName: sql<string | null>`(select ${users.name} from ${users} where ${users.id} = ${boqTemplates.adminApproverUserId})`,
+          status: boqTemplates.status,
+          rowVersion: boqTemplates.rowVersion,
+          updatedAt: boqTemplates.updatedAt,
+        })
+        .from(boqTemplates)
+        .innerJoin(marketSectors, eq(marketSectors.id, boqTemplates.sectorId))
+        .leftJoin(leadPurposes, eq(leadPurposes.id, boqTemplates.purposeId))
+        .where(and(eq(boqTemplates.companyId, companyId), eq(boqTemplates.id, templateId)))
+        .limit(1);
+      return row ? { ...row, purposeName: row.purposeName ?? null } : undefined;
+    },
+
+    async findTemplateByCode(companyId: string, code: string) {
+      const [row] = await executor
+        .select()
+        .from(boqTemplates)
+        .where(and(eq(boqTemplates.companyId, companyId), eq(boqTemplates.code, code)))
+        .limit(1);
       return row;
     },
 
@@ -63,6 +175,10 @@ export function createBoqRepository(executor: DatabaseExecutor) {
         .innerJoin(marketSectors, eq(marketSectors.id, leads.sectorId))
         .innerJoin(boqTemplates, and(eq(boqTemplates.sectorId, leads.sectorId), eq(boqTemplates.status, 'active')))
         .where(and(eq(designJobs.companyId, companyId), eq(designJobs.id, jobId), eq(boqTemplates.companyId, companyId)))
+        .orderBy(
+          sql`case when ${boqTemplates.purposeId} = ${leads.purposeId} then 0 when ${boqTemplates.purposeId} is null then 1 else 2 end`,
+          desc(boqTemplates.updatedAt),
+        )
         .limit(1);
       return row;
     },
@@ -73,16 +189,24 @@ export function createBoqRepository(executor: DatabaseExecutor) {
         itemId: boqTemplateItems.itemId,
         section: boqTemplateItems.section,
         sortOrder: boqTemplateItems.sortOrder,
+        defaultQuantity: boqTemplateItems.defaultQuantity,
+        notes: boqTemplateItems.notes,
         itemCode: items.code,
         itemName: items.name,
         specification: items.specification,
         itemStatus: items.status,
+        categoryId: itemCategories.id,
+        categoryName: itemCategories.name,
+        familyId: itemFamilies.id,
+        familyName: itemFamilies.name,
         unitId: units.id,
         unitSymbol: units.symbol,
         unitStatus: units.status,
         allowFractional: units.allowFractional,
       }).from(boqTemplateItems)
         .innerJoin(items, eq(items.id, boqTemplateItems.itemId))
+        .innerJoin(itemCategories, eq(itemCategories.id, items.categoryId))
+        .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
         .innerJoin(units, eq(units.id, items.unitId))
         .where(and(eq(boqTemplateItems.companyId, companyId), eq(boqTemplateItems.templateId, templateId)))
         .orderBy(asc(boqTemplateItems.sortOrder));
@@ -101,12 +225,22 @@ export function createBoqRepository(executor: DatabaseExecutor) {
       return row;
     },
 
-    async replaceTemplateItems(companyId: string, templateId: string, values: Array<{ itemId: string; section: string }>) {
+    async replaceTemplateItems(
+      companyId: string,
+      templateId: string,
+      values: Array<{ itemId: string; section: string; defaultQuantity?: string; notes?: string | null }>,
+    ) {
       await executor.delete(boqTemplateItems).where(and(
         eq(boqTemplateItems.companyId, companyId), eq(boqTemplateItems.templateId, templateId),
       ));
       await executor.insert(boqTemplateItems).values(values.map((value, index) => ({
-        companyId, templateId, itemId: value.itemId, section: value.section, sortOrder: index + 1,
+        companyId,
+        templateId,
+        itemId: value.itemId,
+        section: value.section,
+        sortOrder: index + 1,
+        defaultQuantity: value.defaultQuantity ?? '1.0000',
+        notes: value.notes ?? null,
       })));
     },
     listEligibleDesignRevisions(companyId: string, jobId: string) {
@@ -141,6 +275,77 @@ export function createBoqRepository(executor: DatabaseExecutor) {
         .groupBy(boqTemplateItems.templateId);
       const countMap = new Map(counts.map((c) => [c.templateId, Number(c.count)]));
       return templates.map((t) => ({ ...t, itemCount: countMap.get(t.id) ?? 0 }));
+    },
+
+    async searchActiveItems(
+      companyId: string,
+      filters: { search?: string; categoryId?: string; familyId?: string; limit: number; offset: number },
+    ) {
+      const where = and(
+        eq(items.companyId, companyId),
+        eq(items.status, 'active'),
+        eq(units.status, 'active'),
+        filters.categoryId ? eq(items.categoryId, filters.categoryId) : undefined,
+        filters.familyId ? eq(items.familyId, filters.familyId) : undefined,
+        filters.search
+          ? or(
+              ilike(items.code, `%${filters.search}%`),
+              ilike(items.name, `%${filters.search}%`),
+              ilike(items.specification, `%${filters.search}%`),
+              ilike(itemCategories.name, `%${filters.search}%`),
+              ilike(itemFamilies.name, `%${filters.search}%`),
+            )
+          : undefined,
+      );
+      const [rows, totalRows] = await Promise.all([
+        executor
+          .select({
+            id: items.id,
+            code: items.code,
+            name: items.name,
+            specification: items.specification,
+            categoryId: itemCategories.id,
+            categoryName: itemCategories.name,
+            familyId: itemFamilies.id,
+            familyName: itemFamilies.name,
+            unitId: units.id,
+            unitName: units.name,
+            unitSymbol: units.symbol,
+            allowFractional: units.allowFractional,
+          })
+          .from(items)
+          .innerJoin(units, eq(units.id, items.unitId))
+          .innerJoin(itemCategories, eq(itemCategories.id, items.categoryId))
+          .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
+          .where(where)
+          .orderBy(asc(items.name), asc(items.id))
+          .limit(filters.limit)
+          .offset(filters.offset),
+        executor
+          .select({ count: count() })
+          .from(items)
+          .innerJoin(units, eq(units.id, items.unitId))
+          .innerJoin(itemCategories, eq(itemCategories.id, items.categoryId))
+          .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
+          .where(where),
+      ]);
+      return { items: rows, total: Number(totalRows[0]?.count ?? 0) };
+    },
+
+    async listActiveCategoriesAndFamilies(companyId: string) {
+      const [categories, families] = await Promise.all([
+        executor
+          .select({ id: itemCategories.id, code: itemCategories.code, name: itemCategories.name })
+          .from(itemCategories)
+          .where(and(eq(itemCategories.companyId, companyId), eq(itemCategories.status, 'active')))
+          .orderBy(asc(itemCategories.name)),
+        executor
+          .select({ id: itemFamilies.id, code: itemFamilies.code, name: itemFamilies.name, categoryId: itemFamilies.categoryId })
+          .from(itemFamilies)
+          .where(and(eq(itemFamilies.companyId, companyId), eq(itemFamilies.status, 'active')))
+          .orderBy(asc(itemFamilies.name)),
+      ]);
+      return { categories, families };
     },
 
     async listActiveItems(companyId: string, search?: string) {

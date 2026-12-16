@@ -109,6 +109,7 @@ const pageTitles: Record<string, string> = {
   "/engineering/design-jobs": "Design jobs",
   "/engineering/boqs": "Technical BOQs",
   "/engineering/quotations": "Quotations",
+  "/engineering/boq-templates": "BOQ templates",
   "/masters/boq-templates": "BOQ templates",
   "/masters/vendors": "Vendors",
   "/masters/items": "Items",

@@ -217,9 +217,20 @@ export function createMastersRepository(executor: DatabaseExecutor) {
     },
 
     async listItems(companyId: string, input: MasterListQuery) {
+      const limit = input.limit ?? input.pageSize;
+      const offset = (input.page - 1) * limit;
+      const effectiveStatus =
+        input.status ??
+        (input.isActive === true
+          ? "active"
+          : input.isActive === false
+            ? "inactive"
+            : undefined);
       const where = and(
         eq(items.companyId, companyId),
-        input.status ? eq(items.status, input.status) : undefined,
+        effectiveStatus ? eq(items.status, effectiveStatus) : undefined,
+        input.categoryId ? eq(items.categoryId, input.categoryId) : undefined,
+        input.familyId ? eq(items.familyId, input.familyId) : undefined,
         input.search
           ? or(
               ilike(items.code, `%${input.search}%`),
@@ -254,6 +265,7 @@ export function createMastersRepository(executor: DatabaseExecutor) {
             unitId: items.unitId,
             unitName: units.name,
             unitSymbol: units.symbol,
+            allowFractional: units.allowFractional,
             status: items.status,
             rowVersion: items.rowVersion,
             updatedAt: items.updatedAt,
@@ -265,8 +277,8 @@ export function createMastersRepository(executor: DatabaseExecutor) {
           .leftJoin(brands, eq(brands.id, items.costingBrandId))
           .where(where)
           .orderBy(direction(input)(sortColumn), asc(items.id))
-          .limit(input.pageSize)
-          .offset(pageOffset(input)),
+          .limit(limit)
+          .offset(offset),
         executor.select({ count: count() }).from(items).where(where),
       ]);
       const assignments =

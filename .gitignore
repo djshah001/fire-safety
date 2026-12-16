@@ -69,3 +69,13 @@ desktop.ini
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+server/src/scripts/seedProduction.catalogue.ts
+.gitignore
+server/src/scripts/seedProduction.ts
+server/src/scripts/seedProduction.hardware.ts
+server/src/scripts/seedProduction.roles.ts
+.gitignore
+.gitignore
+server/src/scripts/seedProduction.masters.ts
+server/src/scripts/seedProduction.types.ts
+server/src/scripts/seedProduction.vendors.ts

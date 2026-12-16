@@ -8,13 +8,19 @@ import { useUploadPolicy } from '@/hooks/useFileUpload';
 
 export type UploadDropzoneProps = Omit<
   FileDropzoneProps,
-  'allowedMimeTypes' | 'allowedExtensions' | 'accept' | 'maxFileBytes' | 'maxFiles'
+  | 'allowedMimeTypes'
+  | 'allowedExtensions'
+  | 'accept'
+  | 'maxFileBytes'
+  | 'maxFileBytesByExtension'
+  | 'maxFiles'
 > & {
   policyKey?: UploadPolicyKey;
   accept?: string;
   allowedMimeTypes?: ReadonlySet<string>;
   allowedExtensions?: ReadonlySet<string>;
   maxFileBytes?: number;
+  maxFileBytesByExtension?: Record<string, number>;
   maxFiles?: number;
   progress?: number;
   serverError?: string | null;
@@ -32,6 +38,7 @@ export function UploadDropzone({
   allowedMimeTypes,
   allowedExtensions,
   maxFileBytes,
+  maxFileBytesByExtension,
   maxFiles,
   progress,
   serverError,
@@ -57,6 +64,7 @@ export function UploadDropzone({
         allowedMimeTypes={allowedMimeTypes ?? policyMimeSet}
         allowedExtensions={allowedExtensions ?? policyExtSet}
         maxFileBytes={maxFileBytes ?? policy?.maxFileBytes}
+        maxFileBytesByExtension={maxFileBytesByExtension ?? policy?.maxFileBytesByExtension}
         maxFiles={maxFiles ?? policy?.maxFiles}
         uploading={uploading}
         {...rest}

@@ -248,7 +248,9 @@ export async function assertCadSignature(filePath: string, originalName: string)
       return;
     }
     if (ext === '.dxf') {
-      if (!text.includes('SECTION') && !/^\s*0\r?\n/.test(text)) {
+      const isBinaryDxf = text.startsWith('AutoCAD Binary DXF');
+      const isAsciiDxf = text.includes('SECTION') || /^\s*0\r?\n/.test(text);
+      if (!isBinaryDxf && !isAsciiDxf) {
         throw new AppError('UPLOAD_CONTENT_MISMATCH', 'Invalid DXF drawing structure.', 415);
       }
       return;

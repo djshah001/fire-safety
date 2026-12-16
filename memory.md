@@ -5,7 +5,8 @@
 ## 1. Current Status
 
 - **Implemented Modules:** P1–P10 core/extended ERP (`auth`, `admin`, `crm`, `masters`, `engineering`, `projects`, `procurement`, `inventory`, `execution`, `quality`, `finance`, `amc`, `platform`), **HR Phases 1–4 (`hr`)**, Excel Data Exchange (`items`, `clients`, `vendors`, `employees`, `opening-stock`, `active-amcs`, `hr-employees`, `hr-attendance-punches`, `hr-attendance-muster`, `hr-leave-balances`, `hr-leave-register`, `hr-salary-structures`, `hr-payroll-register`), Multi-Company Silos (`fire_relief`, `kanha_fire_safety`), Workstreams A/B/C Hardening, Admin Compensating Controls, Schema Guard, and Holiday Calendar.
-- **Latest Migration Head:** `0053_hr_phase4_hardening` (`docs/p0-permission-matrix.md` and `docs/p0-erd.md` auto-generated via `npm run docs:generate` / verified by `npm run docs:check`).
+- **Latest Migration Head:** `0054_crm_design_boq_enhancements` (`docs/p0-permission-matrix.md` and `docs/p0-erd.md` auto-generated via `npm run docs:generate` / verified by `npm run docs:check`).
+- **2026-12-16 CRM & Engineering Enhancements (`0054`):** Multi-service Leads (`lead_service_categories`, 1–25 ordered services, `PATCH /crm/leads/:id`), Opportunity `.dwg`/`.dxf` reference CAD uploads (`100 MiB` CAD vs `20 MiB` PDF/image cap, forced `attachment` download, raw Lead `409 LEAD_ATTACHMENTS_DISABLED` intact), Design Head self-assignment (`selfAssigned: true` audit, peer `engineering.design.review` routing preserving `B-09` anti-self-approval), and full-page BOQ Template Builder (`boq_templates` `code`/`lead_purpose_id`/`description`, `default_quantity`/`notes`, `/clone`, `/status`, zero pricing).
 
 ## 2. Active Confirmed Decisions
 

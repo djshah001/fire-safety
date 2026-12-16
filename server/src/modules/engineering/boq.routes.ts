@@ -16,8 +16,11 @@ import {
   boqReviewSchema,
   boqRevisionLineParamsSchema,
   boqRevisionParamsSchema,
+  boqTemplateCloneSchema,
   boqTemplateInputSchema,
+  boqTemplateListQuerySchema,
   boqTemplateParamsSchema,
+  boqTemplateStatusSchema,
   createBoqSchema,
   itemCatalogQuerySchema,
   versionInputSchema,
@@ -41,11 +44,22 @@ export function createBoqRouter() {
   });
 
   router.get('/boq-templates', requirePermission('engineering.boq.template.manage'), async (request, response) => {
-    sendData(request, response, { items: await boqService.listTemplates(getPrincipal(request)) });
+    const query = boqTemplateListQuerySchema.parse(request.query);
+    sendData(request, response, await boqService.listTemplates(getPrincipal(request), query));
   });
 
   router.get('/boq-templates/options', requirePermission('engineering.boq.template.manage'), async (request, response) => {
     sendData(request, response, await boqService.templateOptions(getPrincipal(request)));
+  });
+
+  router.get('/boq-templates/catalog', requirePermission('engineering.boq.template.manage'), async (request, response) => {
+    const query = itemCatalogQuerySchema.parse(request.query);
+    sendData(request, response, await boqService.listTemplateCatalog(getPrincipal(request), query));
+  });
+
+  router.get('/boq-templates/:templateId', requirePermission('engineering.boq.template.manage'), async (request, response) => {
+    const { templateId } = boqTemplateParamsSchema.parse(request.params);
+    sendData(request, response, { template: await boqService.getTemplate(getPrincipal(request), templateId) });
   });
 
   router.post('/boq-templates', requireCsrf, requirePermission('engineering.boq.template.manage'), async (request, response) => {
@@ -59,6 +73,22 @@ export function createBoqRouter() {
     const { templateId } = boqTemplateParamsSchema.parse(request.params);
     const template = await boqService.saveTemplate(
       getPrincipal(request), templateId, boqTemplateInputSchema.parse(request.body), getRequestId(request),
+    );
+    sendData(request, response, { template });
+  });
+
+  router.post('/boq-templates/:templateId/clone', requireCsrf, requirePermission('engineering.boq.template.manage'), async (request, response) => {
+    const { templateId } = boqTemplateParamsSchema.parse(request.params);
+    const template = await boqService.cloneTemplate(
+      getPrincipal(request), templateId, boqTemplateCloneSchema.parse(request.body), getRequestId(request),
+    );
+    sendData(request, response, { template }, 201);
+  });
+
+  router.patch('/boq-templates/:templateId/status', requireCsrf, requirePermission('engineering.boq.template.manage'), async (request, response) => {
+    const { templateId } = boqTemplateParamsSchema.parse(request.params);
+    const template = await boqService.updateTemplateStatus(
+      getPrincipal(request), templateId, boqTemplateStatusSchema.parse(request.body), getRequestId(request),
     );
     sendData(request, response, { template });
   });

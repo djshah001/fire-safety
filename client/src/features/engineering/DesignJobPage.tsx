@@ -279,7 +279,11 @@ export function DesignJobPage() {
   const isAdmin = user.permissions.includes("system.access.all");
   const designers = useQuery({
     ...eligibleDesignersQuery(jobId),
-    enabled: Boolean(jobId) && query.data?.job.status === "awaiting_designer",
+    enabled:
+      Boolean(jobId) &&
+      query.data?.job.status === "awaiting_designer" &&
+      (query.data.job.designHeadUserId === user.id || isAdmin) &&
+      user.permissions.includes("engineering.design.assign_engineer"),
   });
   const adminAssignees = useQuery({
     ...eligibleDesignAssigneesQuery(jobId),
@@ -310,6 +314,21 @@ export function DesignJobPage() {
       queryClient.invalidateQueries({ queryKey: ["notifications"] }),
     ]);
   };
+
+  const assignSelfMutation = useMutation({
+    mutationFn: async () => {
+      if (!jobId || !query.data) throw new Error("Design job is unavailable.");
+      return assignDesignEngineer(jobId, {
+        designerUserId: user.id,
+        expectedVersion: query.data.job.rowVersion,
+      });
+    },
+    onSuccess: async () => {
+      await invalidate();
+      toast.success("Design job assigned to you.");
+    },
+    onError: (error) => toast.error(getApiErrorMessage(error)),
+  });
 
   const mutation = useMutation({
     mutationFn: async (form: FormData) => {
@@ -565,6 +584,28 @@ export function DesignJobPage() {
       user.permissions.includes("system.access.all")) &&
     user.permissions.includes("engineering.design.assign_engineer") &&
     job.status === "awaiting_designer";
+  const isSelfAssignedJob = Boolean(
+    job.designerUserId && job.designerUserId === job.designHeadUserId,
+  );
+  const canAssignToMe =
+    canAssignDesigner &&
+    user.id === job.designHeadUserId &&
+    user.permissions.includes("engineering.design.write");
+  const canReviewRevision = (revision: DesignRevision) => {
+    if (isFrozen || !user.permissions.includes("engineering.design.review")) {
+      return false;
+    }
+    if (isAdmin) return true;
+    const selfPrepared =
+      revision.createdByUserId === user.id ||
+      revision.submittedByUserId === user.id;
+    if (selfPrepared) return false;
+    const selfSubmittedByHead =
+      isSelfAssignedJob ||
+      revision.createdByUserId === job.designHeadUserId ||
+      revision.submittedByUserId === job.designHeadUserId;
+    return user.id === job.designHeadUserId || selfSubmittedByHead;
+  };
   const isSales =
     !isFrozen &&
     user.permissions.includes("engineering.design.customer_decision");
@@ -676,14 +717,28 @@ export function DesignJobPage() {
             )}
 
             {canAssignDesigner && (
-              <Button
-                onClick={() => setAction("assign")}
-                size="sm"
-                className="h-8 text-xs"
-              >
-                <UserRoundCheck className="h-3.5 w-3.5 mr-1.5" />
-                Assign Design Engineer
-              </Button>
+              <>
+                {canAssignToMe && (
+                  <Button
+                    variant="outline"
+                    onClick={() => assignSelfMutation.mutate()}
+                    disabled={assignSelfMutation.isPending}
+                    size="sm"
+                    className="h-8 text-xs"
+                  >
+                    <UserRoundCheck className="h-3.5 w-3.5 mr-1.5" />
+                    {assignSelfMutation.isPending ? "Assigning…" : "Assign to Me"}
+                  </Button>
+                )}
+                <Button
+                  onClick={() => setAction("assign")}
+                  size="sm"
+                  className="h-8 text-xs"
+                >
+                  <UserRoundCheck className="h-3.5 w-3.5 mr-1.5" />
+                  Assign Design Engineer
+                </Button>
+              </>
             )}
             {!isFrozen && isAdmin && (
               <Button
@@ -735,6 +790,21 @@ export function DesignJobPage() {
               {job.status === "paused"
                 ? "This design job is paused because the linked lead/opportunity is on hold. Deadline alerts are suspended until resumed."
                 : `This design job is ${job.status}${job.closedReason ? `: ${job.closedReason}` : "."} No further revisions or approvals can be recorded.`}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {/* Self-Assigned Job Notice (B-09 anti-self-approval) */}
+        {isSelfAssignedJob && (
+          <Alert className="mt-4">
+            <ShieldCheck className="h-4 w-4 text-primary" />
+            <AlertTitle className="text-xs font-semibold">
+              Self-assigned Design Head job
+            </AlertTitle>
+            <AlertDescription className="text-xs mt-0.5">
+              Self-assigned job: you can prepare and submit CAD revisions and
+              Technical BOQs, while internal approval requires another
+              authorized reviewer (or audited administrator override).
             </AlertDescription>
           </Alert>
         )}
@@ -955,7 +1025,7 @@ export function DesignJobPage() {
                     revision.revisionNumber === latestRevisionNumber
                   }
                   isDesigner={isDesigner}
-                  isHead={isHead}
+                  canReview={canReviewRevision(revision)}
                   isSales={isSales}
                   busy={quickMutation.isPending || uploadMutation.isPending}
                   onQuick={(type) => quickMutation.mutate({ revision, type })}
@@ -1031,6 +1101,7 @@ export function DesignJobPage() {
           <TabsContent value="documents" className="mt-5">
             <OpportunityDocumentsCard
               opportunityId={job.opportunityId}
+              referenceNote="Opportunity CAD (.dwg / .dxf) and client documents are reference inputs only. Formal engineering deliverables must still be submitted and approved through Design Package Revisions."
               canUpload={
                 user.permissions.includes("crm.lead.write") ||
                 user.permissions.includes("crm.lead.qualify") ||
@@ -1105,6 +1176,11 @@ export function DesignJobPage() {
                         {designers.data?.map((designer) => (
                           <SelectItem key={designer.id} value={designer.id}>
                             {designer.name} ({designer.email})
+                            {designer.isAssignedDesignHead
+                              ? designer.id === user.id
+                                ? " · Design Head (Assign to myself)"
+                                : " · Design Head"
+                              : ""}
                             {designer.isOnLeave ? " · On Leave" : ""}
                           </SelectItem>
                         ))}
@@ -1749,7 +1825,7 @@ function RevisionCard({
   jobId,
   defaultExpanded,
   isDesigner,
-  isHead,
+  canReview,
   isSales,
   busy,
   onQuick,
@@ -1760,7 +1836,7 @@ function RevisionCard({
   jobId: string;
   defaultExpanded: boolean;
   isDesigner: boolean;
-  isHead: boolean;
+  canReview: boolean;
   isSales: boolean;
   busy: boolean;
   onQuick: (type: "submit" | "approve" | "send") => void;
@@ -1831,7 +1907,7 @@ function RevisionCard({
                   Submit for Internal Review
                 </Button>
               )}
-              {isHead && revision.status === "submitted" && (
+              {canReview && revision.status === "submitted" && (
                 <>
                   <Button
                     size="sm"

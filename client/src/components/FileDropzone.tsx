@@ -49,6 +49,7 @@ export type FileDropzoneProps = {
   allowedMimeTypes?: ReadonlySet<string>;
   allowedExtensions?: ReadonlySet<string>;
   maxFileBytes?: number;
+  maxFileBytesByExtension?: Record<string, number>;
   maxFiles?: number;
   multiple?: boolean;
   files?: File[];
@@ -73,6 +74,7 @@ export function FileDropzone({
   allowedMimeTypes,
   allowedExtensions,
   maxFileBytes = DEFAULT_MAX_FILE_BYTES,
+  maxFileBytesByExtension,
   maxFiles = 10,
   multiple = true,
   files,
@@ -105,8 +107,10 @@ export function FileDropzone({
       }
     }
 
-    if (file.size <= 0 || file.size > maxFileBytes) {
-      return `${file.name}: File size must be between 1 byte and ${formatFileSize(maxFileBytes)}.`;
+    const effectiveMaxBytes =
+      (ext ? maxFileBytesByExtension?.[ext] : undefined) ?? maxFileBytes;
+    if (file.size <= 0 || file.size > effectiveMaxBytes) {
+      return `${file.name}: File size must be between 1 byte and ${formatFileSize(effectiveMaxBytes)}.`;
     }
     return undefined;
   }

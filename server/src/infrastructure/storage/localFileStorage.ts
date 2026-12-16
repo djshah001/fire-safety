@@ -195,6 +195,7 @@ function withHardenedPipeline(
   handler: RequestHandler,
   options: {
     maxFileBytes: number;
+    maxFileBytesByExtension?: Readonly<Record<string, number>>;
     maxFiles: number;
     allowedExtensions?: readonly string[];
     preValidate?: (request: Request) => Promise<void> | void;
@@ -203,6 +204,9 @@ function withHardenedPipeline(
   const allowedExtSet = options.allowedExtensions
     ? new Set(options.allowedExtensions.map((e) => e.toLowerCase()))
     : undefined;
+  const effectiveMaxDiskBytes = options.maxFileBytesByExtension
+    ? Math.max(options.maxFileBytes, ...Object.values(options.maxFileBytesByExtension))
+    : options.maxFileBytes;
 
   return (request: Request, response: Response, next: NextFunction) => {
     const actorKey = getUploadActorKey(request);
@@ -246,7 +250,7 @@ function withHardenedPipeline(
       if (options.preValidate) {
         await options.preValidate(request);
       }
-      await assertSufficientDiskSpace(options.maxFileBytes);
+      await assertSufficientDiskSpace(effectiveMaxDiskBytes);
     })().then(
       () => {
         handler(request, response, (multerError?: unknown) => {
@@ -266,8 +270,8 @@ function withHardenedPipeline(
                   throw new AppError('VALIDATION_ERROR', 'Invalid null byte in file name.', 400);
                 }
                 file.originalname = normalizeDisplayFilename(file.originalname);
+                const ext = path.extname(file.originalname).toLowerCase();
                 if (allowedExtSet) {
-                  const ext = path.extname(file.originalname).toLowerCase();
                   const canonical = canonicalExtension(file.mimetype, file.originalname);
                   if (!allowedExtSet.has(ext) && (!canonical || !allowedExtSet.has(canonical))) {
                     throw new AppError(
@@ -276,6 +280,15 @@ function withHardenedPipeline(
                       415,
                     );
                   }
+                }
+                const perExtLimit = options.maxFileBytesByExtension?.[ext] ?? options.maxFileBytes;
+                if ((file.size ?? 0) > perExtLimit) {
+                  const limitMiB = Math.round(perExtLimit / (1024 * 1024));
+                  throw new AppError(
+                    'UPLOAD_TOO_LARGE',
+                    `The uploaded file exceeds the maximum allowed size (${limitMiB} MiB for ${ext || 'this file type'}).`,
+                    413,
+                  );
                 }
                 await assertUploadContentSafe(file.path, file.mimetype, file.originalname);
               }
@@ -303,6 +316,7 @@ export function createPrivateUpload(options: {
   allowedMimeTypes?: ReadonlySet<string>;
   allowedExtensions?: readonly string[];
   maxFileBytes?: number;
+  maxFileBytesByExtension?: Readonly<Record<string, number>>;
   maxFiles?: number;
   preValidate?: (request: Request) => Promise<void> | void;
 }) {
@@ -310,7 +324,11 @@ export function createPrivateUpload(options: {
   const allowedMimeTypes = options.allowedMimeTypes ?? policySpec?.allowedMimeTypes;
   const allowedExtensions = options.allowedExtensions ?? policySpec?.allowedExtensions;
   const maxFileBytes = options.maxFileBytes ?? policySpec?.maxFileBytes ?? 20 * 1024 * 1024;
+  const maxFileBytesByExtension = options.maxFileBytesByExtension ?? policySpec?.maxFileBytesByExtension;
   const maxFiles = options.maxFiles ?? policySpec?.maxFiles ?? 1;
+  const multerFileSizeLimit = maxFileBytesByExtension
+    ? Math.max(maxFileBytes, ...Object.values(maxFileBytesByExtension))
+    : maxFileBytes;
 
   if (!allowedMimeTypes) {
     throw new Error('createPrivateUpload requires either `policy` or `allowedMimeTypes`.');
@@ -319,7 +337,7 @@ export function createPrivateUpload(options: {
   const instance = multer({
     storage: stagingDiskStorage,
     limits: {
-      fileSize: maxFileBytes,
+      fileSize: multerFileSizeLimit,
       files: maxFiles,
     },
     fileFilter: (_request, file, callback) => {
@@ -337,8 +355,21 @@ export function createPrivateUpload(options: {
         );
         return;
       }
+      const ext = path.extname(file.originalname).toLowerCase();
+      if (
+        file.mimetype.toLowerCase() === 'application/octet-stream' &&
+        ['.pdf', '.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)
+      ) {
+        callback(
+          new AppError(
+            'UPLOAD_TYPE_NOT_ALLOWED',
+            'This file extension requires its standard media type.',
+            415,
+          ),
+        );
+        return;
+      }
       if (allowedExtensions && allowedExtensions.length > 0) {
-        const ext = path.extname(file.originalname).toLowerCase();
         const canonical = canonicalExtension(file.mimetype, file.originalname);
         const allowedSet = new Set(allowedExtensions.map((e) => e.toLowerCase()));
         if (!allowedSet.has(ext) && (!canonical || !allowedSet.has(canonical))) {
@@ -358,6 +389,7 @@ export function createPrivateUpload(options: {
 
   const pipelineCfg = {
     maxFileBytes,
+    maxFileBytesByExtension,
     maxFiles,
     allowedExtensions,
     preValidate: options.preValidate,

@@ -37,8 +37,9 @@ export function validateFilesAgainstPolicy(files: File[], policy?: UploadPolicyE
     if (!mimeOk && !extOk) {
       return `${file.name}: Unsupported file type. Allowed: ${policy.allowedExtensions.join(', ')}.`;
     }
-    if (file.size <= 0 || file.size > policy.maxFileBytes) {
-      const mib = (policy.maxFileBytes / (1024 * 1024)).toFixed(1);
+    const maxBytes = (ext ? policy.maxFileBytesByExtension?.[ext] : undefined) ?? policy.maxFileBytes;
+    if (file.size <= 0 || file.size > maxBytes) {
+      const mib = (maxBytes / (1024 * 1024)).toFixed(1);
       return `${file.name}: File size must be between 1 byte and ${mib} MiB.`;
     }
   }

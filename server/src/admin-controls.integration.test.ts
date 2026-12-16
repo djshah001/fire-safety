@@ -203,13 +203,13 @@ describe('Workstreams 1 & 2 — Admin Compensating Controls & Schema Guard Integ
   it('passes startup schema guard and exposes synced schemaVersion on GET /api/v1/health', async () => {
     const status = await assertSchemaUpToDate({ pool });
     expect(status.upToDate).toBe(true);
-    expect(status.schemaVersion).toBe('0053_hr_phase4_hardening');
+    expect(status.schemaVersion).toBe('0054_crm_design_boq_enhancements');
 
     const healthRes = await request(app).get('/api/v1/health');
     expect(healthRes.status).toBe(200);
     expect(healthRes.body.data).toMatchObject({
       status: 'ok',
-      schemaVersion: '0053_hr_phase4_hardening',
+      schemaVersion: '0054_crm_design_boq_enhancements',
       pendingMigrationCount: 0,
     });
   });

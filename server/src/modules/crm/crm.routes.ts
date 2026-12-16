@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { AppError } from '../../core/errors/appError.js';
 import { getRequestId } from '../../core/http/requestContext.js';
@@ -28,6 +29,7 @@ import {
   leadChildParamsSchema,
   leadListQuerySchema,
   leadStageInputSchema,
+  leadUpdateSchema,
   mergeCustomerInputSchema,
   mergeCustomerPreviewInputSchema,
   opportunityAttachmentParamsSchema,
@@ -134,6 +136,8 @@ function leadDto(lead: {
   opportunityId?: string | null; designJobId?: string | null; designStatus?: string | null;
   purposeId?: string; purposeName?: string; sectorId?: string; sectorName?: string;
   rowVersion: number; updatedAt: Date; serviceCategoryName?: string;
+  serviceCategoryIds?: string[];
+  serviceCategories?: Array<{ id: string; code: string; name: string; isActive: boolean }>;
   address?: string | null; serviceCategoryId?: string; customerId?: string | null;
   primaryContactId?: string | null; siteId?: string | null; lostReason?: string | null;
   qualificationNotes?: string | null; createdAt?: Date;
@@ -165,7 +169,10 @@ function leadDto(lead: {
     rowVersion: lead.rowVersion,
     createdAt: lead.createdAt,
     updatedAt: lead.updatedAt,
+    ...(lead.serviceCategoryIds ? { serviceCategoryIds: lead.serviceCategoryIds } : {}),
+    ...(lead.serviceCategories ? { serviceCategories: lead.serviceCategories } : {}),
     ...('serviceCategoryName' in lead ? { serviceCategoryName: lead.serviceCategoryName } : {}),
+    ...('serviceCategoryId' in lead && lead.serviceCategoryId !== undefined ? { serviceCategoryId: lead.serviceCategoryId } : {}),
     ...('address' in lead ? {
       address: lead.address,
       serviceCategoryId: lead.serviceCategoryId,
@@ -183,7 +190,10 @@ function opportunityDto(opportunity: {
   commercialState: 'unawarded' | 'quoted' | 'awarded' | 'lost' | 'on_hold'; rowVersion: number;
   leadNumber?: string; leadStage?: string; customerName?: string; siteName?: string | null;
   ownerName?: string; designJobId?: string | null; designStatus?: string | null;
-  attachmentCount?: number; createdAt?: Date; updatedAt: Date;
+  attachmentCount?: number;
+  serviceCategoryIds?: string[];
+  serviceCategories?: Array<{ id: string; code: string; name: string; isActive: boolean }>;
+  createdAt?: Date; updatedAt: Date;
 }) {
   return {
     id: opportunity.id,
@@ -199,6 +209,8 @@ function opportunityDto(opportunity: {
     designJobId: opportunity.designJobId ?? null,
     designStatus: opportunity.designStatus ?? null,
     attachmentCount: opportunity.attachmentCount,
+    ...(opportunity.serviceCategoryIds ? { serviceCategoryIds: opportunity.serviceCategoryIds } : {}),
+    ...(opportunity.serviceCategories ? { serviceCategories: opportunity.serviceCategories } : {}),
     commercialState: opportunity.commercialState,
     rowVersion: opportunity.rowVersion,
     createdAt: opportunity.createdAt,
@@ -510,6 +522,16 @@ export function createCrmRouter() {
     const { id } = idParamsSchema.parse(request.params);
     sendData(request, response, { lead: leadDto(await crmService.getLead(getPrincipal(request), id)) });
   });
+  router.patch('/leads/:id', requireCsrf, requirePermission('crm.lead.write'), async (request, response) => {
+    const { id } = idParamsSchema.parse(request.params);
+    const lead = await crmService.updateLead(
+      getPrincipal(request),
+      id,
+      leadUpdateSchema.parse(request.body),
+      getRequestId(request),
+    );
+    sendData(request, response, { lead: leadDto(lead) });
+  });
   router.get('/leads/:leadId/activities', requirePermission('crm.lead.read'), async (request, response) => {
     const { leadId } = leadChildParamsSchema.parse(request.params);
     sendData(request, response, { items: await crmService.listActivities(getPrincipal(request), leadId) });
@@ -665,11 +687,13 @@ export function createCrmRouter() {
   router.get('/opportunities/:opportunityId/attachments/:attachmentId/download', async (request, response) => {
     const { opportunityId, attachmentId } = opportunityAttachmentParamsSchema.parse(request.params);
     const attachment = await crmService.getOpportunityAttachment(getPrincipal(request), opportunityId, attachmentId);
+    const ext = path.extname(attachment.originalName).toLowerCase();
+    const isCad = ext === '.dwg' || ext === '.dxf';
     await sendPrivateFile(request, response, {
       storageName: attachment.storageName,
       mimeType: attachment.mimeType,
       originalName: attachment.originalName,
-      inline: request.query.inline === '1',
+      inline: isCad ? false : request.query.inline === '1',
     });
   });
 

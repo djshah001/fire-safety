@@ -33,6 +33,13 @@ export type CustomerDetail = CustomerSummary & {
   }>;
   sites: CustomerSite[];
 };
+export type LeadServiceCategoryItem = {
+  id: string;
+  code: string;
+  name: string;
+  isActive: boolean;
+};
+
 export type Lead = {
   id: string; leadNumber: string; inquiryName: string; companyName: string | null;
   contactName: string; phone: string | null; email: string | null; source: string;
@@ -42,6 +49,7 @@ export type Lead = {
   opportunityId?: string | null; designJobId?: string | null; designStatus?: string | null;
   rowVersion: number; updatedAt: string;
   serviceCategoryName?: string; address?: string | null; serviceCategoryId?: string;
+  serviceCategoryIds?: string[]; serviceCategories?: LeadServiceCategoryItem[];
   purposeId: string; purposeName: string; sectorId: string; sectorName: string;
   customerId?: string | null; primaryContactId?: string | null; siteId?: string | null;
   lostReason?: string | null; qualificationNotes?: string | null; createdAt?: string;
@@ -50,6 +58,7 @@ export type Opportunity = {
   id: string; leadId: string; leadNumber?: string; leadStage?: string; title: string; customerId: string;
   customerName?: string; siteId: string | null; siteName?: string | null; ownerName?: string;
   designJobId?: string | null; designStatus?: string | null; attachmentCount?: number;
+  serviceCategoryIds?: string[]; serviceCategories?: LeadServiceCategoryItem[];
   commercialState: CommercialState; rowVersion: number; createdAt?: string; updatedAt: string;
 };
 export type OpportunityDetail = Opportunity & {
@@ -324,10 +333,32 @@ export async function addCustomerSite(customerId: string, input: {
 
 export async function createLead(input: {
   inquiryName: string; companyName?: string; contactName: string; phone?: string; email?: string;
-  address?: string; source: string; serviceCategoryId: string; purposeId: string; sectorId: string; ownerUserId?: string;
+  address?: string; source: string; serviceCategoryId?: string; serviceCategoryIds?: string[];
+  purposeId: string; sectorId: string; ownerUserId?: string;
 }) {
   const response = await apiClient.post<ApiEnvelope<{ lead: Lead; duplicateHints: DuplicateHint[] }>>('/crm/leads', input);
   return response.data.data;
+}
+
+export async function updateLead(
+  leadId: string,
+  input: {
+    expectedVersion: number;
+    inquiryName?: string;
+    companyName?: string | null;
+    contactName?: string;
+    phone?: string | null;
+    email?: string | null;
+    address?: string | null;
+    source?: string;
+    serviceCategoryIds?: string[];
+    purposeId?: string;
+    sectorId?: string;
+    ownerUserId?: string;
+  },
+) {
+  const response = await apiClient.patch<ApiEnvelope<{ lead: Lead }>>(`/crm/leads/${leadId}`, input);
+  return response.data.data.lead;
 }
 
 export async function bulkAssignLeads(input: {

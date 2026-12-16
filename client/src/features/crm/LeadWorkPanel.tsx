@@ -23,6 +23,7 @@ import {
   MoreHorizontal,
   Paperclip,
   PauseCircle,
+  Pencil,
   Phone,
   PhoneCall,
   PlayCircle,
@@ -88,6 +89,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { OpportunityDocumentsCard } from "@/features/crm/OpportunityDocumentsCard";
+import { ServiceCategoryBadges } from "@/features/crm/ServiceCategoryMultiSelect";
 import { cn } from "@/lib/utils";
 
 type Assignee = { id: string; name: string };
@@ -190,24 +192,28 @@ function StageStepper({ stage }: { stage: LeadStage }) {
 
 export function LeadWorkPanel({
   lead,
+  canWrite = false,
   canAssign,
   canUploadOpportunityDocs = false,
   canAuthorizeDesign,
   assignees,
   stageChangePending,
   stageChangeError,
+  onEdit,
   onStageChange,
   onMarkLost,
   onConvert,
   onAuthorizeDesign,
 }: {
   lead: Lead;
+  canWrite?: boolean;
   canAssign: boolean;
   canUploadOpportunityDocs?: boolean;
   canAuthorizeDesign: boolean;
   assignees: Assignee[];
   stageChangePending: boolean;
   stageChangeError: unknown;
+  onEdit?: (lead: Lead) => void;
   onStageChange: (input: {
     lead: Lead;
     stage: "contacted" | "on_hold" | "resume";
@@ -328,59 +334,73 @@ export function LeadWorkPanel({
               </p>
             </div>
 
-            {canModifyStage && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="outline"
-                    size="icon-sm"
-                    className="size-8 shrink-0"
-                    aria-label="More lead actions"
-                  >
-                    <MoreHorizontal className="size-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-44">
-                  {lead.stage === "new" && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {canWrite && onEdit && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 text-xs"
+                  onClick={() => onEdit(lead)}
+                >
+                  <Pencil className="size-3.5 mr-1" />
+                  Edit
+                </Button>
+              )}
+              {canModifyStage && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="outline"
+                      size="icon-sm"
+                      className="size-8 shrink-0"
+                      aria-label="More lead actions"
+                    >
+                      <MoreHorizontal className="size-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-44">
+                    {lead.stage === "new" && (
+                      <DropdownMenuItem
+                        disabled={stageChangePending}
+                        onClick={() =>
+                          onStageChange({ lead, stage: "contacted" })
+                        }
+                      >
+                        <Check className="size-3.5 mr-2" />
+                        Mark contacted
+                      </DropdownMenuItem>
+                    )}
+                    {lead.stage === "on_hold" ? (
+                      <DropdownMenuItem
+                        disabled={stageChangePending}
+                        onClick={() => onStageChange({ lead, stage: "resume" })}
+                      >
+                        <PlayCircle className="size-3.5 mr-2" />
+                        Resume lead
+                      </DropdownMenuItem>
+                    ) : (
+                      <DropdownMenuItem
+                        disabled={stageChangePending}
+                        onClick={() => onStageChange({ lead, stage: "on_hold" })}
+                      >
+                        <PauseCircle className="size-3.5 mr-2" />
+                        Put on hold
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuSeparator />
                     <DropdownMenuItem
                       disabled={stageChangePending}
-                      onClick={() =>
-                        onStageChange({ lead, stage: "contacted" })
-                      }
+                      onClick={() => onMarkLost(lead)}
+                      className="text-destructive focus:text-destructive"
                     >
-                      <Check className="size-3.5 mr-2" />
-                      Mark contacted
+                      <XCircle className="size-3.5 mr-2" />
+                      Mark as lost
                     </DropdownMenuItem>
-                  )}
-                  {lead.stage === "on_hold" ? (
-                    <DropdownMenuItem
-                      disabled={stageChangePending}
-                      onClick={() => onStageChange({ lead, stage: "resume" })}
-                    >
-                      <PlayCircle className="size-3.5 mr-2" />
-                      Resume lead
-                    </DropdownMenuItem>
-                  ) : (
-                    <DropdownMenuItem
-                      disabled={stageChangePending}
-                      onClick={() => onStageChange({ lead, stage: "on_hold" })}
-                    >
-                      <PauseCircle className="size-3.5 mr-2" />
-                      Put on hold
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    disabled={stageChangePending}
-                    onClick={() => onMarkLost(lead)}
-                    className="text-destructive focus:text-destructive"
-                  >
-                    <XCircle className="size-3.5 mr-2" />
-                    Mark as lost
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </div>
           </div>
 
           <StageStepper stage={lead.stage} />
@@ -570,13 +590,15 @@ export function LeadWorkPanel({
 
             {/* Classification Grid */}
             <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div className="rounded-lg border p-3 bg-card">
-                <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">
-                  Service Category
+              <div className="rounded-lg border p-3 bg-card col-span-2">
+                <span className="text-[10px] uppercase tracking-wider text-muted-foreground block mb-1.5">
+                  Service Categories
                 </span>
-                <span className="mt-0.5 font-medium text-foreground block">
-                  {lead.serviceCategoryName ?? "—"}
-                </span>
+                <ServiceCategoryBadges
+                  services={lead.serviceCategories}
+                  fallbackName={lead.serviceCategoryName}
+                  maxVisible={10}
+                />
               </div>
               <div className="rounded-lg border p-3 bg-card">
                 <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">

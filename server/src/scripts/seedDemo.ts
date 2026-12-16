@@ -817,14 +817,14 @@ async function seedBoqTemplates(
       client,
       `
       insert into boq_templates (
-        company_id, sector_id, name, costing_user_id, purchase_head_user_id,
+        company_id, sector_id, code, name, costing_user_id, purchase_head_user_id,
         admin_approver_user_id, created_by_user_id
       )
-      select $1, sector.id, $3, $4, $5, $6, $7
+      select $1, sector.id, 'TPL-' || $2, $3, $4, $5, $6, $7
       from market_sectors sector
       where sector.company_id = $1 and sector.code = $2
-      on conflict (company_id, sector_id) do update
-        set name = excluded.name, costing_user_id = excluded.costing_user_id,
+      on conflict (company_id, code) do update
+        set sector_id = excluded.sector_id, name = excluded.name, costing_user_id = excluded.costing_user_id,
             purchase_head_user_id = excluded.purchase_head_user_id,
             admin_approver_user_id = excluded.admin_approver_user_id,
             status = 'active', row_version = boq_templates.row_version + 1, updated_at = now()

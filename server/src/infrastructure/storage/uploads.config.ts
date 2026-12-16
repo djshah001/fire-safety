@@ -24,6 +24,7 @@ export type UploadPolicySpec = {
   allowedMimeTypes: ReadonlySet<string>;
   allowedExtensions: readonly string[];
   maxFileBytes: number;
+  maxFileBytesByExtension?: Readonly<Record<string, number>>;
   maxFiles: number;
 };
 
@@ -42,9 +43,29 @@ export const UPLOAD_POLICIES: Readonly<Record<UploadPolicyKey, UploadPolicySpec>
   crmAttachment: {
     key: 'crmAttachment',
     label: 'Opportunity Attachment',
-    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png']),
-    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png'],
+    allowedMimeTypes: new Set([
+      'application/pdf',
+      'image/jpeg',
+      'image/png',
+      'application/acad',
+      'application/x-acad',
+      'application/autocad_dwg',
+      'application/dwg',
+      'application/dxf',
+      'image/vnd.dwg',
+      'image/vnd.dxf',
+      'application/octet-stream',
+    ]),
+    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png', '.dwg', '.dxf'],
     maxFileBytes: 20 * MIB,
+    maxFileBytesByExtension: {
+      '.pdf': 20 * MIB,
+      '.jpg': 20 * MIB,
+      '.jpeg': 20 * MIB,
+      '.png': 20 * MIB,
+      '.dwg': 100 * MIB,
+      '.dxf': 100 * MIB,
+    },
     maxFiles: 10,
   },
   crmImport: {
@@ -188,6 +209,7 @@ export type PublicUploadPolicyPayload = {
       allowedExtensions: string[];
       accept: string;
       maxFileBytes: number;
+      maxFileBytesByExtension?: Record<string, number>;
       maxFiles: number;
     }
   >;
@@ -209,6 +231,9 @@ export function getPublicUploadPolicy(): PublicUploadPolicyPayload {
       allowedExtensions: [...policy.allowedExtensions],
       accept: policy.allowedExtensions.join(','),
       maxFileBytes: policy.maxFileBytes,
+      ...(policy.maxFileBytesByExtension
+        ? { maxFileBytesByExtension: { ...policy.maxFileBytesByExtension } }
+        : {}),
       maxFiles: policy.maxFiles,
     },
   ]);

@@ -1,17 +1,30 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import {
   BellPlus,
+  Briefcase,
+  Building2,
+  Check,
   ChevronDown,
   CircleDot,
+  Compass,
+  Copy,
   FileUp,
+  FolderKanban,
+  Layers,
   Loader2,
+  Mail,
+  MapPin,
+  Phone,
   Plus,
+  RefreshCw,
   Settings2,
+  Sparkles,
   UserRoundCheck,
+  Users,
   X,
 } from "lucide-react";
 
@@ -29,6 +42,7 @@ import {
   leadQuery,
   leadsQuery,
   serviceCategoriesQuery,
+  updateLead,
   type DuplicateHint,
   type Lead,
   type LeadSortField,
@@ -85,6 +99,11 @@ import { AuthorizeDesignDialog } from "@/features/crm/AuthorizeDesignDialog";
 import { ConvertLeadDialog } from "@/features/crm/ConvertLeadDialog";
 import { CrmImportDialog } from "@/features/crm/CrmImportDialog";
 import { LeadWorkPanel } from "@/features/crm/LeadWorkPanel";
+import {
+  mergeServiceOptions,
+  ServiceCategoryBadges,
+  ServiceCategoryMultiSelect,
+} from "@/features/crm/ServiceCategoryMultiSelect";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { cn } from "@/lib/utils";
 
@@ -100,11 +119,46 @@ const TERMINAL_STAGES: LeadStage[] = ["won", "lost", "on_hold"];
 
 const ALL_STAGES: LeadStage[] = [...ACTIVE_STAGES, ...TERMINAL_STAGES];
 
+const STAGE_DOT_COLORS: Record<LeadStage, string> = {
+  new: "bg-sky-500",
+  contacted: "bg-indigo-500",
+  qualified: "bg-violet-500",
+  design_authorized: "bg-amber-500",
+  commercial_negotiation: "bg-orange-500",
+  won: "bg-emerald-500",
+  lost: "bg-rose-500",
+  on_hold: "bg-zinc-400",
+};
+
+const BULK_BAR_MOTION = {
+  initial: { opacity: 0, y: 20, scale: 0.98 },
+  animate: { opacity: 1, y: 0, scale: 1 },
+  exit: { opacity: 0, y: 20, scale: 0.98 },
+  transition: { duration: 0.18, ease: "easeOut" as const },
+};
+
+const SELECT_TRIGGER_CLASS = "w-full min-w-0 h-9 text-xs [&>span]:truncate";
+
 const formatStage = (stage: string) =>
   stage.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
 
+function getInitials(name?: string | null) {
+  const trimmed = name?.trim();
+  if (!trimmed) return "?";
+  const parts = trimmed.split(/\s+/);
+  const first = parts[0] ?? "";
+  if (parts.length === 1) return first.slice(0, 2).toUpperCase();
+  const last = parts[parts.length - 1] ?? "";
+  return `${first[0] ?? ""}${last[0] ?? ""}`.toUpperCase();
+}
+
 export function LeadsPage() {
   const { user } = useOutletContext<{ user: CurrentUser }>();
+  const currentUserId =
+    "id" in user && typeof (user as { id?: unknown }).id === "string"
+      ? (user as { id: string }).id
+      : undefined;
+
   const canWrite = user.permissions.includes("crm.lead.write");
   const canQualify = user.permissions.includes("crm.lead.qualify");
   const canAssign = user.permissions.includes("crm.lead.assign");
@@ -122,6 +176,15 @@ export function LeadsPage() {
   const [modal, setModal] = useState<
     "create" | "category" | "purpose" | "sector"
   >();
+  const [createServiceCategoryIds, setCreateServiceCategoryIds] = useState<
+    string[]
+  >([]);
+  const [editingLead, setEditingLead] = useState<Lead>();
+  const [editServiceCategoryIds, setEditServiceCategoryIds] = useState<
+    string[]
+  >([]);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
   const selectedId = params.get("selectedId") || undefined;
   const setSelectedId = (id?: string) => {
     const next = new URLSearchParams(params);
@@ -227,7 +290,7 @@ export function LeadsPage() {
         email: String(form.get("email")) || undefined,
         address: String(form.get("address")) || undefined,
         source: String(form.get("source")),
-        serviceCategoryId: String(form.get("serviceCategoryId")),
+        serviceCategoryIds: createServiceCategoryIds,
         purposeId: String(form.get("purposeId")),
         sectorId: String(form.get("sectorId")),
         ownerUserId: String(form.get("ownerUserId")) || undefined,
@@ -236,8 +299,44 @@ export function LeadsPage() {
       setDuplicates(result.duplicateHints);
       await queryClient.invalidateQueries({ queryKey: ["crm", "leads"] });
       setSelectedId(result.lead.id);
-      if (result.duplicateHints.length === 0) setModal(undefined);
+      if (result.duplicateHints.length === 0) {
+        setCreateServiceCategoryIds([]);
+        setModal(undefined);
+      }
       toast.success("Lead created.");
+    },
+  });
+
+  const leadUpdate = useMutation({
+    mutationFn: (form: FormData) => {
+      if (!editingLead) throw new Error("Lead is unavailable.");
+      const ownerValue = form.get("ownerUserId");
+      return updateLead(editingLead.id, {
+        expectedVersion: editingLead.rowVersion,
+        inquiryName: String(form.get("inquiryName")),
+        companyName: String(form.get("companyName")) || null,
+        contactName: String(form.get("contactName")),
+        phone: String(form.get("phone")) || null,
+        email: String(form.get("email")) || null,
+        address: String(form.get("address")) || null,
+        source: String(form.get("source")),
+        serviceCategoryIds: editServiceCategoryIds,
+        purposeId: String(form.get("purposeId")),
+        sectorId: String(form.get("sectorId")),
+        ...(canAssign && ownerValue ? { ownerUserId: String(ownerValue) } : {}),
+      });
+    },
+    async onSuccess(updated) {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["crm", "leads"] }),
+        queryClient.invalidateQueries({ queryKey: ["crm", "opportunities"] }),
+        queryClient.invalidateQueries({
+          queryKey: ["engineering", "design-jobs"],
+        }),
+      ]);
+      queryClient.setQueryData(["crm", "lead", updated.id], updated);
+      setEditingLead(undefined);
+      toast.success("Lead updated.");
     },
   });
 
@@ -358,6 +457,7 @@ export function LeadsPage() {
     if (actionParam === "create") {
       if (canWrite) {
         setDuplicates([]);
+        setCreateServiceCategoryIds([]);
         setModal("create");
       }
       const next = new URLSearchParams(params);
@@ -370,6 +470,7 @@ export function LeadsPage() {
     c: () => {
       if (canWrite && !modal) {
         setDuplicates([]);
+        setCreateServiceCategoryIds([]);
         creation.reset();
         setModal("create");
       }
@@ -399,6 +500,7 @@ export function LeadsPage() {
     setSelectedLeads(new Map());
     const next = new URLSearchParams(params);
     [
+      "search",
       "stage",
       "serviceCategoryId",
       "purposeId",
@@ -425,18 +527,47 @@ export function LeadsPage() {
     setParams(next, { replace: true });
   }
 
-  const userNameMap = new Map(
-    (filterOptions.data?.users ?? []).map((u) => [u.id, u.name]),
+  async function copyValue(key: string, value: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      toast.success(`${label} copied`);
+      window.setTimeout(() => {
+        setCopiedKey((current) => (current === key ? null : current));
+      }, 1400);
+    } catch {
+      toast.error("Unable to copy to clipboard");
+    }
+  }
+
+  const userNameMap = useMemo(
+    () => new Map((filterOptions.data?.users ?? []).map((u) => [u.id, u.name])),
+    [filterOptions.data?.users],
   );
-  const categoryNameMap = new Map(
-    (categories.data ?? []).map((c) => [c.id, c.name]),
+  const categoryNameMap = useMemo(
+    () => new Map((categories.data ?? []).map((c) => [c.id, c.name])),
+    [categories.data],
   );
-  const purposeNameMap = new Map(
-    (purposes.data ?? []).map((p) => [p.id, p.name]),
+  const purposeNameMap = useMemo(
+    () => new Map((purposes.data ?? []).map((p) => [p.id, p.name])),
+    [purposes.data],
   );
-  const sectorNameMap = new Map(
-    (sectors.data ?? []).map((s) => [s.id, s.name]),
+  const sectorNameMap = useMemo(
+    () => new Map((sectors.data ?? []).map((s) => [s.id, s.name])),
+    [sectors.data],
   );
+
+  // Page-level pipeline summary metrics
+  const pageMetrics = useMemo(() => {
+    const items = leads.data?.items ?? [];
+    const activeCount = items.filter((l) =>
+      ACTIVE_STAGES.includes(l.stage),
+    ).length;
+    const convertedCount = items.filter((l) => Boolean(l.opportunityId)).length;
+    const designCount = items.filter((l) => Boolean(l.designJobId)).length;
+    const onLeaveCount = items.filter((l) => Boolean(l.ownerIsOnLeave)).length;
+    return { activeCount, convertedCount, designCount, onLeaveCount };
+  }, [leads.data?.items]);
 
   const activeChips: ActiveFilterChip[] = [
     stage
@@ -535,44 +666,63 @@ export function LeadsPage() {
       key: "lead",
       label: "Lead / Inquiry",
       sort: "inquiryName",
-      className: "min-w-[230px]",
-      cell: (lead) => (
-        <div className="space-y-1">
-          <p className="font-semibold text-xs text-foreground leading-snug">
-            {lead.inquiryName}
-          </p>
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-            <span className="font-mono font-medium text-foreground/80">
-              {lead.leadNumber}
-            </span>
-            {lead.companyName && (
-              <>
-                <span>•</span>
-                <span className="truncate max-w-[140px]">
-                  {lead.companyName}
-                </span>
-              </>
-            )}
-            <Badge
-              variant="outline"
-              className="text-[10px] px-1.5 py-0 h-4 font-normal"
-            >
-              {lead.source}
-            </Badge>
+      className: "min-w-[245px]",
+      cell: (lead) => {
+        const numKey = `num-${lead.id}`;
+        return (
+          <div className="space-y-1">
+            <p className="font-semibold text-xs text-foreground leading-snug line-clamp-1">
+              {lead.inquiryName}
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+              <button
+                type="button"
+                title="Copy lead number"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void copyValue(numKey, lead.leadNumber, "Lead number");
+                }}
+                className="inline-flex items-center gap-1 font-mono font-medium text-foreground/85 hover:text-primary transition-colors"
+              >
+                <span>{lead.leadNumber}</span>
+                {copiedKey === numKey ? (
+                  <Check className="size-2.5 text-emerald-500" />
+                ) : (
+                  <Copy className="size-2.5 opacity-40 hover:opacity-100" />
+                )}
+              </button>
+              {lead.companyName && (
+                <>
+                  <span className="opacity-40">•</span>
+                  <span className="inline-flex items-center gap-1 truncate max-w-[140px]">
+                    <Building2 className="size-2.5 shrink-0 opacity-60" />
+                    <span className="truncate">{lead.companyName}</span>
+                  </span>
+                </>
+              )}
+              <Badge
+                variant="outline"
+                className="text-[10px] px-1.5 py-0 h-4 font-normal bg-muted/40"
+              >
+                {lead.source}
+              </Badge>
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       key: "classification",
       label: "Service & Sector",
-      className: "min-w-[175px]",
+      className: "min-w-[205px]",
       cell: (lead) => (
-        <div className="space-y-0.5">
-          <p className="text-xs font-medium text-foreground truncate max-w-[180px]">
-            {lead.serviceCategoryName ?? "—"}
-          </p>
-          <p className="text-[11px] text-muted-foreground truncate max-w-[180px]">
+        <div className="space-y-1">
+          <ServiceCategoryBadges
+            services={lead.serviceCategories}
+            fallbackName={lead.serviceCategoryName}
+            maxVisible={2}
+          />
+          <p className="text-[11px] text-muted-foreground truncate max-w-[215px]">
             {lead.purposeName} · {lead.sectorName}
           </p>
         </div>
@@ -581,36 +731,69 @@ export function LeadsPage() {
     {
       key: "contact",
       label: "Contact Person",
-      className: "min-w-[175px]",
-      cell: (lead) => (
-        <div className="space-y-0.5">
-          <p className="text-xs font-medium text-foreground">
-            {lead.contactName}
-          </p>
-          <p className="text-[11px] text-muted-foreground font-mono truncate max-w-[170px]">
-            {lead.phone || lead.email || "—"}
-          </p>
-        </div>
-      ),
+      className: "min-w-[185px]",
+      cell: (lead) => {
+        const primaryContact = lead.phone || lead.email;
+        const contactKey = `contact-${lead.id}`;
+        return (
+          <div className="space-y-0.5">
+            <p className="text-xs font-medium text-foreground truncate max-w-[180px]">
+              {lead.contactName}
+            </p>
+            {primaryContact ? (
+              <button
+                type="button"
+                title={`Copy ${lead.phone ? "phone" : "email"}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void copyValue(
+                    contactKey,
+                    primaryContact,
+                    lead.phone ? "Phone" : "Email",
+                  );
+                }}
+                className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground font-mono max-w-[180px] transition-colors"
+              >
+                {lead.phone ? (
+                  <Phone className="size-2.5 shrink-0 opacity-60" />
+                ) : (
+                  <Mail className="size-2.5 shrink-0 opacity-60" />
+                )}
+                <span className="truncate">{primaryContact}</span>
+                {copiedKey === contactKey && (
+                  <Check className="size-2.5 shrink-0 text-emerald-500" />
+                )}
+              </button>
+            ) : (
+              <p className="text-[11px] text-muted-foreground">—</p>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: "owner",
       label: "Owner",
       sort: "ownerName",
-      className: "min-w-[140px]",
+      className: "min-w-[155px]",
       cell: (lead) => (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs font-medium text-foreground">
-            {lead.ownerName ?? "—"}
+        <div className="flex items-center gap-2">
+          <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
+            {getInitials(lead.ownerName)}
           </span>
-          {lead.ownerIsOnLeave && (
-            <Badge
-              variant="outline"
-              className="text-[10px] text-amber-600 border-amber-500/40 px-1 py-0 h-4"
-            >
-              On Leave
-            </Badge>
-          )}
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-foreground truncate max-w-[120px]">
+              {lead.ownerName ?? "Unassigned"}
+            </p>
+            {lead.ownerIsOnLeave && (
+              <Badge
+                variant="outline"
+                className="mt-0.5 text-[9px] text-amber-600 dark:text-amber-400 border-amber-500/40 bg-amber-500/10 px-1 py-0 h-3.5"
+              >
+                On Leave
+              </Badge>
+            )}
+          </div>
         </div>
       ),
     },
@@ -618,22 +801,26 @@ export function LeadsPage() {
       key: "stage",
       label: "Stage",
       sort: "stage",
-      className: "min-w-[145px]",
+      className: "min-w-[155px]",
       cell: (lead) => (
         <div className="flex flex-col items-start gap-1">
           <StatusBadge status={lead.stage} />
-          <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
-            {lead.opportunityId && (
-              <span className="rounded bg-muted px-1.5 py-0.5">
-                Opportunity
-              </span>
-            )}
-            {lead.designJobId && (
-              <span className="rounded bg-primary/10 text-primary px-1.5 py-0.5">
-                Design
-              </span>
-            )}
-          </div>
+          {(lead.opportunityId || lead.designJobId) && (
+            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+              {lead.opportunityId && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/20 bg-emerald-500/10 px-1.5 py-0.5 font-medium text-emerald-600 dark:text-emerald-400">
+                  <Briefcase className="size-2.5" />
+                  Opportunity
+                </span>
+              )}
+              {lead.designJobId && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 font-medium text-primary">
+                  <Compass className="size-2.5" />
+                  Design
+                </span>
+              )}
+            </div>
+          )}
         </div>
       ),
     },
@@ -645,7 +832,12 @@ export function LeadsPage() {
       cell: (lead) => (
         <div className="space-y-0.5">
           <p className="font-mono text-[11px] text-foreground">
-            {new Date(lead.updatedAt).toLocaleDateString()} ·{" "}
+            {new Date(lead.updatedAt).toLocaleDateString("en-IN", {
+              day: "2-digit",
+              month: "short",
+              year: "2-digit",
+            })}{" "}
+            ·{" "}
             {new Date(lead.updatedAt).toLocaleTimeString([], {
               hour: "2-digit",
               minute: "2-digit",
@@ -660,25 +852,54 @@ export function LeadsPage() {
   ];
 
   const isTerminalSelected = Boolean(stage && TERMINAL_STAGES.includes(stage));
+  const isMyLeadsActive = Boolean(
+    currentUserId && ownerUserId === currentUserId,
+  );
+  const totalPages = Math.max(
+    1,
+    Math.ceil((leads.data?.total ?? 0) / pageSize),
+  );
 
   return (
-    <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8">
+    <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6 lg:p-8">
       {/* Page Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-primary">
-            CRM & Pipeline
-          </p>
-          <h1 className="mt-1 text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+              CRM & Pipeline
+            </p>
+            <span className="hidden sm:inline-flex items-center gap-1 rounded-md border bg-muted/40 px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">
+              C: New · F: Search · Esc: Close
+            </span>
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
             Leads Register
           </h1>
-          <p className="mt-1.5 max-w-2xl text-sm text-muted-foreground leading-relaxed">
-            Click any lead to open its workspace drawer for activity logs,
-            follow-ups, documents, and stage progression.
+          <p className="max-w-2xl text-sm text-muted-foreground leading-relaxed">
+            Track inbound inquiries, qualify opportunities, authorize design
+            jobs, and manage sales follow-ups from one register.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 text-xs"
+            disabled={leads.isFetching}
+            onClick={() =>
+              queryClient.invalidateQueries({ queryKey: ["crm", "leads"] })
+            }
+          >
+            <RefreshCw
+              className={cn(
+                "size-3.5 mr-1.5",
+                leads.isFetching && "animate-spin",
+              )}
+            />
+            Refresh
+          </Button>
           {canManageCategories && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -688,7 +909,7 @@ export function LeadsPage() {
                   <ChevronDown className="size-3 ml-1 opacity-60" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-44">
+              <DropdownMenuContent align="end" className="w-48">
                 <DropdownMenuItem onClick={() => setModal("category")}>
                   <Plus className="size-3.5 mr-2" />
                   Service Category
@@ -719,11 +940,12 @@ export function LeadsPage() {
             <Button
               onClick={() => {
                 setDuplicates([]);
+                setCreateServiceCategoryIds([]);
                 creation.reset();
                 setModal("create");
               }}
               size="sm"
-              className="h-8 text-xs"
+              className="h-8 text-xs shadow-xs"
             >
               <Plus className="size-3.5 mr-1.5" />
               Add Lead
@@ -732,356 +954,551 @@ export function LeadsPage() {
         </div>
       </div>
 
+      {/* Pipeline KPI Strip */}
+      <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <Card className="shadow-2xs border-border/70 bg-card/80 transition-colors hover:border-border">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 p-4 pb-1.5">
+            <CardDescription className="text-[11px] uppercase font-semibold tracking-wider">
+              Matching Leads
+            </CardDescription>
+            <div className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <Users className="size-3.5" />
+            </div>
+          </CardHeader>
+          <CardContent className="px-4 pb-3.5">
+            <div className="text-2xl font-semibold tabular-nums">
+              {leads.data ? leads.data.total.toLocaleString("en-IN") : "—"}
+            </div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {activeChips.length > 0
+                ? `${activeChips.length} active filter${activeChips.length === 1 ? "" : "s"} applied`
+                : "Across entire visible register"}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() => updateFilter("stage")}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") updateFilter("stage");
+          }}
+          className={cn(
+            "shadow-2xs border-border/70 bg-card/80 cursor-pointer transition-all hover:border-primary/40",
+            !stage && "ring-1 ring-primary/20",
+          )}
+        >
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 p-4 pb-1.5">
+            <CardDescription className="text-[11px] uppercase font-semibold tracking-wider">
+              Active on Page
+            </CardDescription>
+            <div className="flex size-7 items-center justify-center rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400">
+              <Sparkles className="size-3.5" />
+            </div>
+          </CardHeader>
+          <CardContent className="px-4 pb-3.5">
+            <div className="text-2xl font-semibold tabular-nums text-sky-600 dark:text-sky-400">
+              {pageMetrics.activeCount}
+            </div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {pageMetrics.onLeaveCount > 0
+                ? `${pageMetrics.onLeaveCount} owned by staff on leave`
+                : "In open qualification stages"}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() =>
+            updateFilter("converted", converted === "yes" ? undefined : "yes")
+          }
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ")
+              updateFilter(
+                "converted",
+                converted === "yes" ? undefined : "yes",
+              );
+          }}
+          className={cn(
+            "shadow-2xs border-border/70 bg-card/80 cursor-pointer transition-all hover:border-emerald-500/40",
+            converted === "yes" && "border-emerald-500/50 bg-emerald-500/5",
+          )}
+        >
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 p-4 pb-1.5">
+            <CardDescription className="text-[11px] uppercase font-semibold tracking-wider">
+              Converted (Page)
+            </CardDescription>
+            <div className="flex size-7 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+              <Briefcase className="size-3.5" />
+            </div>
+          </CardHeader>
+          <CardContent className="px-4 pb-3.5">
+            <div className="text-2xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+              {pageMetrics.convertedCount}
+            </div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {converted === "yes"
+                ? "Filtering converted leads (click to clear)"
+                : "Click to filter converted leads"}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card
+          role="button"
+          tabIndex={0}
+          onClick={() =>
+            updateFilter(
+              "hasDesignJob",
+              hasDesignJob === "yes" ? undefined : "yes",
+            )
+          }
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ")
+              updateFilter(
+                "hasDesignJob",
+                hasDesignJob === "yes" ? undefined : "yes",
+              );
+          }}
+          className={cn(
+            "shadow-2xs border-border/70 bg-card/80 cursor-pointer transition-all hover:border-amber-500/40",
+            hasDesignJob === "yes" && "border-amber-500/50 bg-amber-500/5",
+          )}
+        >
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 p-4 pb-1.5">
+            <CardDescription className="text-[11px] uppercase font-semibold tracking-wider">
+              Design Jobs (Page)
+            </CardDescription>
+            <div className="flex size-7 items-center justify-center rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400">
+              <FolderKanban className="size-3.5" />
+            </div>
+          </CardHeader>
+          <CardContent className="px-4 pb-3.5">
+            <div className="text-2xl font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+              {pageMetrics.designCount}
+            </div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {hasDesignJob === "yes"
+                ? "Filtering design jobs (click to clear)"
+                : "Click to filter design authorized"}
+            </p>
+          </CardContent>
+        </Card>
+      </div>
+
       {/* Filter Toolbar */}
-      <div className="mt-6">
-        <ListToolbar
-          search={search}
-          searchInputRef={searchInputRef}
-          searchPlaceholder="Search by lead #, inquiry, company, contact, phone, email, or source…"
-          onSearch={(value) => updateFilter("search", value)}
-          activeFilters={activeChips.length}
-          activeChips={activeChips}
-          onClear={clearAllFilters}
-          quickFilters={
-            <div className="flex flex-wrap items-center gap-1.5">
+      <ListToolbar
+        search={search}
+        searchInputRef={searchInputRef}
+        searchPlaceholder="Search by lead #, inquiry, company, contact, phone, email, or source…"
+        onSearch={(value) => updateFilter("search", value)}
+        activeFilters={activeChips.length}
+        activeChips={activeChips}
+        onClear={clearAllFilters}
+        quickFilters={
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant={!stage ? "secondary" : "ghost"}
+              className="h-7 px-2.5 text-[11px]"
+              onClick={() => updateFilter("stage")}
+            >
+              All Stages
+            </Button>
+            {ACTIVE_STAGES.map((item) => (
               <Button
+                key={item}
                 type="button"
                 size="sm"
-                variant={!stage ? "secondary" : "ghost"}
-                className="h-7 px-2.5 text-[11px]"
-                onClick={() => updateFilter("stage")}
+                variant={stage === item ? "secondary" : "ghost"}
+                className="h-7 px-2.5 text-[11px] gap-1.5"
+                onClick={() =>
+                  updateFilter("stage", stage === item ? undefined : item)
+                }
               >
-                All
+                <span
+                  className={cn(
+                    "size-1.5 rounded-full shrink-0",
+                    STAGE_DOT_COLORS[item],
+                  )}
+                />
+                {formatStage(item)}
               </Button>
-              {ACTIVE_STAGES.map((item) => (
+            ))}
+
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
                 <Button
-                  key={item}
                   type="button"
                   size="sm"
-                  variant={stage === item ? "secondary" : "ghost"}
+                  variant={isTerminalSelected ? "secondary" : "ghost"}
+                  className="h-7 px-2.5 text-[11px] gap-1.5"
+                >
+                  {isTerminalSelected && stage && (
+                    <span
+                      className={cn(
+                        "size-1.5 rounded-full shrink-0",
+                        STAGE_DOT_COLORS[stage],
+                      )}
+                    />
+                  )}
+                  {isTerminalSelected ? formatStage(stage!) : "Closed / Hold"}
+                  <ChevronDown className="size-3 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-40">
+                {TERMINAL_STAGES.map((item) => (
+                  <DropdownMenuItem
+                    key={item}
+                    className="gap-2 text-xs"
+                    onClick={() =>
+                      updateFilter("stage", stage === item ? undefined : item)
+                    }
+                  >
+                    <span
+                      className={cn(
+                        "size-2 rounded-full shrink-0",
+                        STAGE_DOT_COLORS[item],
+                      )}
+                    />
+                    {formatStage(item)}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {currentUserId && (
+              <>
+                <Separator orientation="vertical" className="mx-1 h-4" />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={isMyLeadsActive ? "default" : "outline"}
                   className="h-7 px-2.5 text-[11px]"
                   onClick={() =>
-                    updateFilter("stage", stage === item ? undefined : item)
+                    updateFilter(
+                      "ownerUserId",
+                      isMyLeadsActive ? undefined : currentUserId,
+                    )
                   }
                 >
-                  {formatStage(item)}
+                  My Leads
                 </Button>
-              ))}
-
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={isTerminalSelected ? "secondary" : "ghost"}
-                    className="h-7 px-2.5 text-[11px]"
-                  >
-                    {isTerminalSelected ? formatStage(stage!) : "Closed / Hold"}
-                    <ChevronDown className="size-3 ml-1 opacity-60" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-36">
-                  {TERMINAL_STAGES.map((item) => (
-                    <DropdownMenuItem
-                      key={item}
-                      onClick={() =>
-                        updateFilter("stage", stage === item ? undefined : item)
-                      }
-                    >
-                      {formatStage(item)}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          }
-        >
-          {/* Grouped Filter Popover (Duplicate Pipeline Stage removed) */}
-          <div className="space-y-4">
-            {/* Section 1: Classification */}
-            <div className="space-y-2.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Classification
-              </p>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">
-                    Service Category
-                  </Label>
-                  <Select
-                    onValueChange={(value) =>
-                      updateFilter("serviceCategoryId", value)
-                    }
-                    value={serviceCategoryId ?? "all"}
-                  >
-                    <SelectTrigger className="w-full h-9 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All services</SelectItem>
-                      {categories.data?.map((item) => (
-                        <SelectItem
-                          key={item.id}
-                          value={item.id}
-                          className="text-xs"
-                        >
-                          {item.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">Lead Purpose</Label>
-                  <Select
-                    onValueChange={(value) => updateFilter("purposeId", value)}
-                    value={purposeId ?? "all"}
-                  >
-                    <SelectTrigger className="w-full h-9 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All purposes</SelectItem>
-                      {purposes.data?.map((item) => (
-                        <SelectItem
-                          key={item.id}
-                          value={item.id}
-                          className="text-xs"
-                        >
-                          {item.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">Market Sector</Label>
-                  <Select
-                    onValueChange={(value) => updateFilter("sectorId", value)}
-                    value={sectorId ?? "all"}
-                  >
-                    <SelectTrigger className="w-full h-9 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All sectors</SelectItem>
-                      {sectors.data?.map((item) => (
-                        <SelectItem
-                          key={item.id}
-                          value={item.id}
-                          className="text-xs"
-                        >
-                          {item.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">Lead Source</Label>
-                  <Select
-                    onValueChange={(value) => updateFilter("source", value)}
-                    value={source ?? "all"}
-                  >
-                    <SelectTrigger className="w-full h-9 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All sources</SelectItem>
-                      {filterOptions.data?.sources.map((item) => (
-                        <SelectItem key={item} value={item} className="text-xs">
-                          {item}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            </div>
-
-            <Separator />
-
-            {/* Section 2: Ownership & Conversion */}
-            <div className="space-y-2.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Ownership & Conversion
-              </p>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">
-                    Assigned Owner
-                  </Label>
-                  <Select
-                    onValueChange={(value) =>
-                      updateFilter("ownerUserId", value)
-                    }
-                    value={ownerUserId ?? "all"}
-                  >
-                    <SelectTrigger className="w-full h-9 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All owners</SelectItem>
-                      {filterOptions.data?.users.map((item) => (
-                        <SelectItem
-                          key={item.id}
-                          value={item.id}
-                          className="text-xs"
-                        >
-                          {item.name}
-                          {item.isOnLeave ? " (On Leave)" : ""}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">
-                    Last Modified By
-                  </Label>
-                  <Select
-                    onValueChange={(value) =>
-                      updateFilter("updatedByUserId", value)
-                    }
-                    value={updatedByUserId ?? "all"}
-                  >
-                    <SelectTrigger className="w-full h-9 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">Anyone</SelectItem>
-                      {filterOptions.data?.users.map((item) => (
-                        <SelectItem
-                          key={item.id}
-                          value={item.id}
-                          className="text-xs"
-                        >
-                          {item.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">
-                    Opportunity Conversion
-                  </Label>
-                  <Select
-                    onValueChange={(value) => updateFilter("converted", value)}
-                    value={converted ?? "all"}
-                  >
-                    <SelectTrigger className="w-full h-9 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All leads</SelectItem>
-                      <SelectItem value="yes">
-                        Converted to Opportunity
+              </>
+            )}
+          </div>
+        }
+      >
+        {/* Grouped Filter Popover */}
+        <div className="space-y-4">
+          <div className="space-y-2.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Classification
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Service Category
+                </Label>
+                <Select
+                  onValueChange={(value) =>
+                    updateFilter("serviceCategoryId", value)
+                  }
+                  value={serviceCategoryId ?? "all"}
+                >
+                  <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all" className="text-xs">
+                      All services
+                    </SelectItem>
+                    {categories.data?.map((item) => (
+                      <SelectItem
+                        key={item.id}
+                        value={item.id}
+                        className="text-xs"
+                      >
+                        {item.name}
                       </SelectItem>
-                      <SelectItem value="no">Not yet converted</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">
-                    Design Authorization
-                  </Label>
-                  <Select
-                    onValueChange={(value) =>
-                      updateFilter("hasDesignJob", value)
-                    }
-                    value={hasDesignJob ?? "all"}
-                  >
-                    <SelectTrigger className="w-full h-9 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All</SelectItem>
-                      <SelectItem value="yes">Has Design Job</SelectItem>
-                      <SelectItem value="no">No Design Job</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
-            </div>
 
-            <Separator />
+              <div className="min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">Lead Purpose</Label>
+                <Select
+                  onValueChange={(value) => updateFilter("purposeId", value)}
+                  value={purposeId ?? "all"}
+                >
+                  <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all" className="text-xs">
+                      All purposes
+                    </SelectItem>
+                    {purposes.data?.map((item) => (
+                      <SelectItem
+                        key={item.id}
+                        value={item.id}
+                        className="text-xs"
+                      >
+                        {item.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
 
-            {/* Section 3: Date Ranges */}
-            <div className="space-y-2.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Date Ranges
-              </p>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">Created From</Label>
-                  <Input
-                    type="date"
-                    className="h-9 text-xs"
-                    value={createdFrom ?? ""}
-                    onChange={(e) => updateFilter("createdFrom", e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">Created To</Label>
-                  <Input
-                    type="date"
-                    className="h-9 text-xs"
-                    value={createdTo ?? ""}
-                    onChange={(e) => updateFilter("createdTo", e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">
-                    Last Updated From
-                  </Label>
-                  <Input
-                    type="date"
-                    className="h-9 text-xs"
-                    value={updatedFrom ?? ""}
-                    onChange={(e) => updateFilter("updatedFrom", e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">
-                    Last Updated To
-                  </Label>
-                  <Input
-                    type="date"
-                    className="h-9 text-xs"
-                    value={updatedTo ?? ""}
-                    onChange={(e) => updateFilter("updatedTo", e.target.value)}
-                  />
-                </div>
+              <div className="min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">Market Sector</Label>
+                <Select
+                  onValueChange={(value) => updateFilter("sectorId", value)}
+                  value={sectorId ?? "all"}
+                >
+                  <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all" className="text-xs">
+                      All sectors
+                    </SelectItem>
+                    {sectors.data?.map((item) => (
+                      <SelectItem
+                        key={item.id}
+                        value={item.id}
+                        className="text-xs"
+                      >
+                        {item.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">Lead Source</Label>
+                <Select
+                  onValueChange={(value) => updateFilter("source", value)}
+                  value={source ?? "all"}
+                >
+                  <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all" className="text-xs">
+                      All sources
+                    </SelectItem>
+                    {filterOptions.data?.sources.map((item) => (
+                      <SelectItem key={item} value={item} className="text-xs">
+                        {item}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
           </div>
-        </ListToolbar>
-      </div>
 
-      {/* Full-Width Leads Table (Zero Layout Shift) */}
-      <Card className="mt-6 shadow-xs overflow-hidden">
-        <CardHeader className="border-b bg-card/60 p-4 pb-3">
-          <div className="flex items-center justify-between">
+          <Separator />
+
+          <div className="space-y-2.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Ownership & Conversion
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">Assigned Owner</Label>
+                <Select
+                  onValueChange={(value) => updateFilter("ownerUserId", value)}
+                  value={ownerUserId ?? "all"}
+                >
+                  <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all" className="text-xs">
+                      All owners
+                    </SelectItem>
+                    {filterOptions.data?.users.map((item) => (
+                      <SelectItem
+                        key={item.id}
+                        value={item.id}
+                        className="text-xs"
+                      >
+                        {item.name}
+                        {item.isOnLeave ? " (On Leave)" : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Last Modified By
+                </Label>
+                <Select
+                  onValueChange={(value) =>
+                    updateFilter("updatedByUserId", value)
+                  }
+                  value={updatedByUserId ?? "all"}
+                >
+                  <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all" className="text-xs">
+                      Anyone
+                    </SelectItem>
+                    {filterOptions.data?.users.map((item) => (
+                      <SelectItem
+                        key={item.id}
+                        value={item.id}
+                        className="text-xs"
+                      >
+                        {item.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Opportunity Conversion
+                </Label>
+                <Select
+                  onValueChange={(value) => updateFilter("converted", value)}
+                  value={converted ?? "all"}
+                >
+                  <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all" className="text-xs">
+                      All leads
+                    </SelectItem>
+                    <SelectItem value="yes" className="text-xs">
+                      Converted to Opportunity
+                    </SelectItem>
+                    <SelectItem value="no" className="text-xs">
+                      Not yet converted
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Design Authorization
+                </Label>
+                <Select
+                  onValueChange={(value) => updateFilter("hasDesignJob", value)}
+                  value={hasDesignJob ?? "all"}
+                >
+                  <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all" className="text-xs">
+                      All
+                    </SelectItem>
+                    <SelectItem value="yes" className="text-xs">
+                      Has Design Job
+                    </SelectItem>
+                    <SelectItem value="no" className="text-xs">
+                      No Design Job
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+          </div>
+
+          <Separator />
+
+          <div className="space-y-2.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Date Ranges
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">Created From</Label>
+                <Input
+                  type="date"
+                  className="h-9 text-xs"
+                  value={createdFrom ?? ""}
+                  onChange={(e) => updateFilter("createdFrom", e.target.value)}
+                />
+              </div>
+              <div className="min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">Created To</Label>
+                <Input
+                  type="date"
+                  className="h-9 text-xs"
+                  value={createdTo ?? ""}
+                  onChange={(e) => updateFilter("createdTo", e.target.value)}
+                />
+              </div>
+              <div className="min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Last Updated From
+                </Label>
+                <Input
+                  type="date"
+                  className="h-9 text-xs"
+                  value={updatedFrom ?? ""}
+                  onChange={(e) => updateFilter("updatedFrom", e.target.value)}
+                />
+              </div>
+              <div className="min-w-0 space-y-1.5">
+                <Label className="text-xs font-semibold">Last Updated To</Label>
+                <Input
+                  type="date"
+                  className="h-9 text-xs"
+                  value={updatedTo ?? ""}
+                  onChange={(e) => updateFilter("updatedTo", e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </ListToolbar>
+
+      {/* Full-Width Leads Table */}
+      <Card className="shadow-xs overflow-hidden border-border/80">
+        <CardHeader className="border-b bg-card/60 px-4 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <CardTitle className="text-sm font-semibold">
                 Assigned Leads
               </CardTitle>
               <CardDescription className="text-xs">
                 {leads.data
-                  ? `${leads.data.total} visible record${leads.data.total === 1 ? "" : "s"}`
+                  ? `${leads.data.total.toLocaleString("en-IN")} visible record${leads.data.total === 1 ? "" : "s"} · Click any row to open workspace`
                   : "Loading records…"}
               </CardDescription>
             </div>
-            <Badge variant="outline" className="text-[11px] font-mono">
-              Page {page}
-            </Badge>
+            <div className="flex items-center gap-2">
+              {selectedLeads.size > 0 && (
+                <Badge
+                  variant="secondary"
+                  className="text-[11px] font-medium bg-primary/10 text-primary"
+                >
+                  {selectedLeads.size} selected
+                </Badge>
+              )}
+              <Badge variant="outline" className="text-[11px] font-mono">
+                Page {page} / {totalPages}
+              </Badge>
+            </div>
           </div>
         </CardHeader>
 
@@ -1098,7 +1515,19 @@ export function LeadsPage() {
               rows={leads.data?.items ?? []}
               rowKey={(lead) => lead.id}
               loading={leads.isPending}
-              empty={<EmptyLeads />}
+              empty={
+                <EmptyLeads
+                  hasFilters={activeChips.length > 0 || Boolean(search)}
+                  canWrite={canWrite}
+                  onClear={clearAllFilters}
+                  onCreate={() => {
+                    setDuplicates([]);
+                    setCreateServiceCategoryIds([]);
+                    creation.reset();
+                    setModal("create");
+                  }}
+                />
+              }
               sort={sort}
               direction={direction}
               onSort={(nextSort, nextDirection) =>
@@ -1174,12 +1603,23 @@ export function LeadsPage() {
           ) : selectedLead.data ? (
             <LeadWorkPanel
               lead={selectedLead.data}
+              canWrite={canWrite}
               canAssign={canAssign}
               canUploadOpportunityDocs={canUploadOpportunityDocs}
               canAuthorizeDesign={canAuthorizeDesign}
               assignees={assignees.data ?? []}
               stageChangePending={stageChange.isPending}
               stageChangeError={stageChange.isError ? stageChange.error : null}
+              onEdit={(leadToEdit) => {
+                leadUpdate.reset();
+                setEditServiceCategoryIds(
+                  leadToEdit.serviceCategoryIds ??
+                    (leadToEdit.serviceCategoryId
+                      ? [leadToEdit.serviceCategoryId]
+                      : []),
+                );
+                setEditingLead(leadToEdit);
+              }}
               onStageChange={(input) => stageChange.mutate(input)}
               onMarkLost={(lead) => {
                 setLostReason("");
@@ -1196,18 +1636,15 @@ export function LeadsPage() {
       <AnimatePresence>
         {selectedLeads.size > 0 && (
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            transition={{ duration: 0.2, ease: "easeOut" }}
-            className="fixed bottom-4 left-1/2 z-30 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 items-center justify-between gap-2 rounded-2xl border border-border/80 bg-background/95 px-3.5 py-2 shadow-2xl backdrop-blur-md"
+            {...BULK_BAR_MOTION}
+            className="fixed bottom-4 left-1/2 z-30 flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 items-center justify-between gap-2 rounded-2xl border border-border/80 bg-background/95 px-4 py-2.5 shadow-2xl backdrop-blur-md"
           >
-            <div className="flex items-center gap-2">
-              <span className="flex size-5 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground">
+            <div className="flex items-center gap-2.5">
+              <span className="flex size-6 items-center justify-center rounded-full bg-primary text-[11px] font-bold text-primary-foreground">
                 {selectedLeads.size}
               </span>
               <span className="text-xs font-medium text-foreground">
-                Selected
+                lead{selectedLeads.size === 1 ? "" : "s"} selected
               </span>
             </div>
 
@@ -1223,7 +1660,7 @@ export function LeadsPage() {
                   variant="outline"
                   className="h-8 text-xs"
                 >
-                  <UserRoundCheck className="size-3.5 mr-1" />
+                  <UserRoundCheck className="size-3.5 mr-1.5" />
                   Assign
                 </Button>
               )}
@@ -1236,7 +1673,7 @@ export function LeadsPage() {
                   size="sm"
                   className="h-8 text-xs"
                 >
-                  <BellPlus className="size-3.5 mr-1" />
+                  <BellPlus className="size-3.5 mr-1.5" />
                   Reminder
                 </Button>
               )}
@@ -1261,41 +1698,47 @@ export function LeadsPage() {
         }}
         open={bulkAction === "assign"}
       >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Assign Selected Leads</DialogTitle>
+        <DialogContent className="sm:max-w-md p-0 overflow-hidden gap-0">
+          <DialogHeader className="border-b bg-muted/20 px-6 py-4">
+            <DialogTitle className="text-base">
+              Assign Selected Leads
+            </DialogTitle>
             <DialogDescription className="text-xs">
               Replace the owner for {selectedLeads.size} selected lead
               {selectedLeads.size === 1 ? "" : "s"}.
             </DialogDescription>
           </DialogHeader>
 
-          <div className="mt-4 space-y-1.5">
-            <Label className="text-xs font-semibold">New Assigned Owner</Label>
-            <Select onValueChange={setBulkAssigneeId} value={bulkAssigneeId}>
-              <SelectTrigger className="w-full h-9 text-xs">
-                <SelectValue placeholder="Choose active CRM employee…" />
-              </SelectTrigger>
-              <SelectContent>
-                {assignees.data?.map((assignee) => (
-                  <SelectItem
-                    key={assignee.id}
-                    value={assignee.id}
-                    className="text-xs"
-                  >
-                    {assignee.name} ({assignee.email})
-                    {assignee.isOnLeave ? " · On Leave" : ""}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <div className="px-6 py-5 space-y-3">
+            <div className="min-w-0 space-y-1.5">
+              <Label className="text-xs font-semibold">
+                New Assigned Owner
+              </Label>
+              <Select onValueChange={setBulkAssigneeId} value={bulkAssigneeId}>
+                <SelectTrigger className={SELECT_TRIGGER_CLASS}>
+                  <SelectValue placeholder="Choose active CRM employee…" />
+                </SelectTrigger>
+                <SelectContent>
+                  {assignees.data?.map((assignee) => (
+                    <SelectItem
+                      key={assignee.id}
+                      value={assignee.id}
+                      className="text-xs"
+                    >
+                      {assignee.name} ({assignee.email})
+                      {assignee.isOnLeave ? " · On Leave" : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            {bulkAssignment.isError && (
+              <ErrorMessage error={bulkAssignment.error} />
+            )}
           </div>
 
-          {bulkAssignment.isError && (
-            <ErrorMessage error={bulkAssignment.error} />
-          )}
-
-          <DialogFooter className="mt-6 border-t pt-3">
+          <DialogFooter className="border-t bg-muted/20 px-6 py-3">
             <Button
               onClick={() => setBulkAction(undefined)}
               type="button"
@@ -1327,93 +1770,98 @@ export function LeadsPage() {
         }}
         open={bulkAction === "reminder"}
       >
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+        <DialogContent className="max-h-[90vh] flex flex-col p-0 overflow-hidden gap-0 sm:max-w-lg">
           <form
+            className="flex flex-col min-h-0 flex-1"
             onSubmit={(event) => {
               event.preventDefault();
               bulkReminder.mutate(new FormData(event.currentTarget));
             }}
           >
-            <DialogHeader>
-              <DialogTitle>Schedule Batch Reminders</DialogTitle>
+            <DialogHeader className="border-b bg-muted/20 px-6 py-4 shrink-0">
+              <DialogTitle className="text-base">
+                Schedule Batch Reminders
+              </DialogTitle>
               <DialogDescription className="text-xs">
                 Create a linked follow-up for each of the {selectedLeads.size}{" "}
                 selected leads.
               </DialogDescription>
             </DialogHeader>
 
-            <div className="mt-4 grid gap-3.5 sm:grid-cols-2">
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label
-                  htmlFor="bulk-reminder-title"
-                  className="text-xs font-semibold"
-                >
-                  Reminder Title
-                </Label>
-                <Input
-                  id="bulk-reminder-title"
-                  minLength={3}
-                  name="title"
-                  placeholder="e.g. Follow up on proposal"
-                  className="h-9 text-sm"
-                  required
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label
-                  htmlFor="bulk-reminder-due"
-                  className="text-xs font-semibold"
-                >
-                  Due At
-                </Label>
-                <Input
-                  id="bulk-reminder-due"
-                  name="dueAt"
-                  type="datetime-local"
-                  className="h-9 text-sm"
-                  required
-                />
-              </div>
-
-              <SelectField
-                items={[
-                  { label: "One time", value: "none" },
-                  { label: "Daily", value: "daily" },
-                  { label: "Weekly", value: "weekly" },
-                  { label: "Monthly", value: "monthly" },
-                ]}
-                label="Recurrence"
-                name="recurrence"
-                placeholder="Choose recurrence"
-                required
-                defaultValue="none"
-              />
-
-              {canAssign && (
-                <div className="sm:col-span-2">
-                  <SelectField
-                    items={[
-                      { label: "Assign to me", value: "self" },
-                      ...(assignees.data?.map((assignee) => ({
-                        label: `${assignee.name}${assignee.isOnLeave ? " (On Leave)" : ""}`,
-                        value: assignee.id,
-                      })) ?? []),
-                    ]}
-                    label="Assignee"
-                    name="assigneeUserId"
-                    placeholder="Assign to me"
-                    defaultValue="self"
+            <div className="flex-1 overflow-y-auto px-6 py-5">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="min-w-0 space-y-1.5 sm:col-span-2">
+                  <Label
+                    htmlFor="bulk-reminder-title"
+                    className="text-xs font-semibold"
+                  >
+                    Reminder Title <span className="text-destructive">*</span>
+                  </Label>
+                  <Input
+                    id="bulk-reminder-title"
+                    minLength={3}
+                    name="title"
+                    placeholder="e.g. Follow up on proposal"
+                    className="h-9 text-sm"
+                    required
                   />
                 </div>
+
+                <div className="min-w-0 space-y-1.5">
+                  <Label
+                    htmlFor="bulk-reminder-due"
+                    className="text-xs font-semibold"
+                  >
+                    Due At <span className="text-destructive">*</span>
+                  </Label>
+                  <Input
+                    id="bulk-reminder-due"
+                    name="dueAt"
+                    type="datetime-local"
+                    className="h-9 text-sm"
+                    required
+                  />
+                </div>
+
+                <SelectField
+                  items={[
+                    { label: "One time", value: "none" },
+                    { label: "Daily", value: "daily" },
+                    { label: "Weekly", value: "weekly" },
+                    { label: "Monthly", value: "monthly" },
+                  ]}
+                  label="Recurrence"
+                  name="recurrence"
+                  placeholder="Choose recurrence"
+                  required
+                  defaultValue="none"
+                />
+
+                {canAssign && (
+                  <div className="min-w-0 sm:col-span-2">
+                    <SelectField
+                      items={[
+                        { label: "Assign to me", value: "self" },
+                        ...(assignees.data?.map((assignee) => ({
+                          label: `${assignee.name}${assignee.isOnLeave ? " (On Leave)" : ""}`,
+                          value: assignee.id,
+                        })) ?? []),
+                      ]}
+                      label="Assignee"
+                      name="assigneeUserId"
+                      placeholder="Assign to me"
+                      defaultValue="self"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {bulkReminder.isError && (
+                <ErrorMessage error={bulkReminder.error} />
               )}
             </div>
 
-            {bulkReminder.isError && (
-              <ErrorMessage error={bulkReminder.error} />
-            )}
-
-            <DialogFooter className="mt-6 border-t pt-3">
+            <DialogFooter className="border-t bg-muted/20 px-6 py-3 shrink-0">
               <Button
                 onClick={() => setBulkAction(undefined)}
                 type="button"
@@ -1448,106 +1896,330 @@ export function LeadsPage() {
         open={showAuthorizeDesign}
       />
 
-      {/* New Lead Modal */}
+      {/* New Lead Modal (Pinned Header/Footer + Sectioned Form Layout) */}
       {modal === "create" && (
         <Modal
-          description="Record inquiry details, market sector classification, service line, and owner."
+          description="Record inquiry details, service lines, market classification, and sales ownership."
           title="New Lead Entry"
+          maxWidthClass="sm:max-w-2xl"
           onClose={() => setModal(undefined)}
         >
           <form
+            className="flex flex-col min-h-0 flex-1"
             onSubmit={(event) => {
               event.preventDefault();
               creation.mutate(new FormData(event.currentTarget));
             }}
           >
-            <div className="grid gap-3.5 sm:grid-cols-2">
-              <Field label="Inquiry / Lead Name" name="inquiryName" required />
-              <Field label="Company Name (optional)" name="companyName" />
-              <Field label="Contact Person" name="contactName" required />
-              <Field
-                label="Source"
-                name="source"
-                placeholder="Referral, website, walk-in…"
-                required
-              />
-              <Field label="Phone" name="phone" />
-              <Field label="Email" name="email" type="email" />
-              <SelectField
-                items={
-                  categories.data?.map((item) => ({
-                    label: item.name,
-                    value: item.id,
-                  })) ?? []
-                }
-                label="Service Category"
-                name="serviceCategoryId"
-                placeholder="Choose service…"
-                required
-              />
-              <SelectField
-                items={
-                  purposes.data?.map((item) => ({
-                    label: item.name,
-                    value: item.id,
-                  })) ?? []
-                }
-                label="Lead Purpose"
-                name="purposeId"
-                placeholder="Choose purpose…"
-                required
-              />
-              <SelectField
-                items={
-                  sectors.data?.map((item) => ({
-                    label: item.name,
-                    value: item.id,
-                  })) ?? []
-                }
-                label="Market Sector"
-                name="sectorId"
-                placeholder="Choose sector…"
-                required
-              />
-              {canAssign && (
-                <SelectField
-                  items={
-                    assignees.data?.map((item) => ({
-                      label: `${item.name}${item.isOnLeave ? " (On Leave)" : ""}`,
-                      value: item.id,
-                    })) ?? []
-                  }
-                  label="Assigned Owner"
-                  name="ownerUserId"
-                  placeholder="Assign to me"
-                />
-              )}
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor="lead-address" className="text-xs font-semibold">
-                  Site / Customer Address (optional)
-                </Label>
-                <Textarea
-                  id="lead-address"
-                  name="address"
-                  rows={2}
-                  className="text-sm"
-                  placeholder="Street, area, city, pincode…"
-                />
-              </div>
+            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+              {/* Section 1: Inquiry & Contact */}
+              <FormSection
+                icon={<Building2 className="size-3.5" />}
+                title="Inquiry & Contact Details"
+              >
+                <div className="grid gap-3.5 sm:grid-cols-2">
+                  <Field
+                    label="Inquiry / Lead Name"
+                    name="inquiryName"
+                    placeholder="e.g. Plant Fire Hydrant Expansion"
+                    required
+                  />
+                  <Field
+                    label="Company Name (optional)"
+                    name="companyName"
+                    placeholder="Organization or client name"
+                  />
+                  <Field
+                    label="Contact Person"
+                    name="contactName"
+                    placeholder="Primary decision maker"
+                    required
+                  />
+                  <Field
+                    label="Lead Source"
+                    name="source"
+                    placeholder="Referral, website, walk-in…"
+                    required
+                  />
+                  <Field
+                    label="Phone"
+                    name="phone"
+                    placeholder="+91 98765 43210"
+                  />
+                  <Field
+                    label="Email"
+                    name="email"
+                    type="email"
+                    placeholder="contact@company.com"
+                  />
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Provide at least a phone number or an email address along with
+                  the contact person.
+                </p>
+              </FormSection>
+
+              <Separator />
+
+              {/* Section 2: Service Scope & Classification */}
+              <FormSection
+                icon={<Layers className="size-3.5" />}
+                title="Service Scope & Classification"
+              >
+                <div className="grid gap-3.5 sm:grid-cols-2">
+                  <div className="min-w-0 sm:col-span-2">
+                    <ServiceCategoryMultiSelect
+                      id="create-lead-services"
+                      options={mergeServiceOptions(categories.data, undefined)}
+                      value={createServiceCategoryIds}
+                      onChange={setCreateServiceCategoryIds}
+                      required
+                    />
+                  </div>
+                  <SelectField
+                    items={
+                      purposes.data?.map((item) => ({
+                        label: item.name,
+                        value: item.id,
+                      })) ?? []
+                    }
+                    label="Lead Purpose"
+                    name="purposeId"
+                    placeholder="Choose purpose…"
+                    required
+                  />
+                  <SelectField
+                    items={
+                      sectors.data?.map((item) => ({
+                        label: item.name,
+                        value: item.id,
+                      })) ?? []
+                    }
+                    label="Market Sector"
+                    name="sectorId"
+                    placeholder="Choose sector…"
+                    required
+                  />
+                  {canAssign && (
+                    <div className="min-w-0 sm:col-span-2">
+                      <SelectField
+                        items={
+                          assignees.data?.map((item) => ({
+                            label: `${item.name}${item.isOnLeave ? " (On Leave)" : ""}`,
+                            value: item.id,
+                          })) ?? []
+                        }
+                        label="Assigned Owner"
+                        name="ownerUserId"
+                        placeholder="Assign to me (default)"
+                      />
+                    </div>
+                  )}
+                </div>
+              </FormSection>
+
+              <Separator />
+
+              {/* Section 3: Site Address */}
+              <FormSection
+                icon={<MapPin className="size-3.5" />}
+                title="Site / Customer Location"
+              >
+                <div className="space-y-1.5">
+                  <Label
+                    htmlFor="lead-address"
+                    className="text-xs font-semibold"
+                  >
+                    Address (optional)
+                  </Label>
+                  <Textarea
+                    id="lead-address"
+                    name="address"
+                    rows={2}
+                    className="text-sm resize-none"
+                    placeholder="Street, industrial estate, area, city, pincode…"
+                  />
+                </div>
+              </FormSection>
+
+              {duplicates.length > 0 && <DuplicateNotice items={duplicates} />}
+              {creation.isError && <ErrorMessage error={creation.error} />}
             </div>
-
-            <p className="mt-3 text-[11px] text-muted-foreground">
-              A contact name and either phone or email are required to create a
-              lead.
-            </p>
-
-            {duplicates.length > 0 && <DuplicateNotice items={duplicates} />}
-            {creation.isError && <ErrorMessage error={creation.error} />}
 
             <ModalActions
               pending={creation.isPending}
+              disabled={createServiceCategoryIds.length === 0}
+              helperText={
+                createServiceCategoryIds.length === 0
+                  ? "Select at least 1 service category"
+                  : `${createServiceCategoryIds.length} service${createServiceCategoryIds.length === 1 ? "" : "s"} selected`
+              }
               submit="Create Lead"
               onCancel={() => setModal(undefined)}
+            />
+          </form>
+        </Modal>
+      )}
+
+      {/* Edit Lead Modal */}
+      {editingLead && (
+        <Modal
+          description={`Update inquiry details, service lines, and ownership for ${editingLead.leadNumber}.`}
+          title="Edit Lead"
+          maxWidthClass="sm:max-w-2xl"
+          onClose={() => setEditingLead(undefined)}
+        >
+          <form
+            className="flex flex-col min-h-0 flex-1"
+            onSubmit={(event) => {
+              event.preventDefault();
+              leadUpdate.mutate(new FormData(event.currentTarget));
+            }}
+          >
+            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+              <FormSection
+                icon={<Building2 className="size-3.5" />}
+                title="Inquiry & Contact Details"
+              >
+                <div className="grid gap-3.5 sm:grid-cols-2">
+                  <Field
+                    label="Inquiry / Lead Name"
+                    name="inquiryName"
+                    defaultValue={editingLead.inquiryName}
+                    required
+                  />
+                  <Field
+                    label="Company Name (optional)"
+                    name="companyName"
+                    defaultValue={editingLead.companyName ?? ""}
+                  />
+                  <Field
+                    label="Contact Person"
+                    name="contactName"
+                    defaultValue={editingLead.contactName}
+                    required
+                  />
+                  <Field
+                    label="Lead Source"
+                    name="source"
+                    defaultValue={editingLead.source}
+                    required
+                  />
+                  <Field
+                    label="Phone"
+                    name="phone"
+                    defaultValue={editingLead.phone ?? ""}
+                  />
+                  <Field
+                    label="Email"
+                    name="email"
+                    type="email"
+                    defaultValue={editingLead.email ?? ""}
+                  />
+                </div>
+              </FormSection>
+
+              <Separator />
+
+              <FormSection
+                icon={<Layers className="size-3.5" />}
+                title="Service Scope & Classification"
+              >
+                <div className="grid gap-3.5 sm:grid-cols-2">
+                  <div className="min-w-0 sm:col-span-2">
+                    <ServiceCategoryMultiSelect
+                      id="edit-lead-services"
+                      options={mergeServiceOptions(
+                        categories.data,
+                        editingLead.serviceCategories,
+                      )}
+                      value={editServiceCategoryIds}
+                      onChange={setEditServiceCategoryIds}
+                      required
+                    />
+                  </div>
+                  <SelectField
+                    items={
+                      purposes.data?.map((item) => ({
+                        label: item.name,
+                        value: item.id,
+                      })) ?? []
+                    }
+                    label="Lead Purpose"
+                    name="purposeId"
+                    placeholder="Choose purpose…"
+                    defaultValue={editingLead.purposeId}
+                    required
+                  />
+                  <SelectField
+                    items={
+                      sectors.data?.map((item) => ({
+                        label: item.name,
+                        value: item.id,
+                      })) ?? []
+                    }
+                    label="Market Sector"
+                    name="sectorId"
+                    placeholder="Choose sector…"
+                    defaultValue={editingLead.sectorId}
+                    required
+                  />
+                  {canAssign && (
+                    <div className="min-w-0 sm:col-span-2">
+                      <SelectField
+                        items={
+                          assignees.data?.map((item) => ({
+                            label: `${item.name}${item.isOnLeave ? " (On Leave)" : ""}`,
+                            value: item.id,
+                          })) ?? []
+                        }
+                        label="Assigned Owner"
+                        name="ownerUserId"
+                        placeholder="Keep current owner"
+                        defaultValue={editingLead.ownerUserId}
+                      />
+                    </div>
+                  )}
+                </div>
+              </FormSection>
+
+              <Separator />
+
+              <FormSection
+                icon={<MapPin className="size-3.5" />}
+                title="Site / Customer Location"
+              >
+                <div className="space-y-1.5">
+                  <Label
+                    htmlFor="edit-lead-address"
+                    className="text-xs font-semibold"
+                  >
+                    Address (optional)
+                  </Label>
+                  <Textarea
+                    id="edit-lead-address"
+                    name="address"
+                    rows={2}
+                    className="text-sm resize-none"
+                    defaultValue={editingLead.address ?? ""}
+                    placeholder="Street, industrial estate, area, city, pincode…"
+                  />
+                </div>
+              </FormSection>
+
+              {leadUpdate.isError && <ErrorMessage error={leadUpdate.error} />}
+            </div>
+
+            <ModalActions
+              pending={leadUpdate.isPending}
+              disabled={editServiceCategoryIds.length === 0}
+              helperText={
+                editServiceCategoryIds.length === 0
+                  ? "Select at least 1 service category"
+                  : undefined
+              }
+              submit="Save Changes"
+              onCancel={() => setEditingLead(undefined)}
             />
           </form>
         </Modal>
@@ -1558,19 +2230,22 @@ export function LeadsPage() {
         <Modal
           description="Add an active service category for ERP quotation and lead capture."
           title="New Service Category"
+          maxWidthClass="sm:max-w-md"
           onClose={() => setModal(undefined)}
         >
           <form
+            className="flex flex-col min-h-0 flex-1"
             onSubmit={(event) => {
               event.preventDefault();
               categoryCreation.mutate(new FormData(event.currentTarget));
             }}
           >
-            <div className="space-y-3.5">
+            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-3.5">
               <Field
                 label="Code"
                 name="code"
                 placeholder="FIRE_ALARM"
+                className="font-mono"
                 required
               />
               <Field
@@ -1579,11 +2254,10 @@ export function LeadsPage() {
                 placeholder="Fire Alarm Systems"
                 required
               />
+              {categoryCreation.isError && (
+                <ErrorMessage error={categoryCreation.error} />
+              )}
             </div>
-
-            {categoryCreation.isError && (
-              <ErrorMessage error={categoryCreation.error} />
-            )}
 
             <ModalActions
               pending={categoryCreation.isPending}
@@ -1603,18 +2277,21 @@ export function LeadsPage() {
               : "Add a market sector linked to sector-based BOQ templates."
           }
           title={modal === "purpose" ? "New Lead Purpose" : "New Market Sector"}
+          maxWidthClass="sm:max-w-md"
           onClose={() => setModal(undefined)}
         >
           <form
+            className="flex flex-col min-h-0 flex-1"
             onSubmit={(event) => {
               event.preventDefault();
               classificationCreation.mutate(new FormData(event.currentTarget));
             }}
           >
-            <div className="space-y-3.5">
+            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-3.5">
               <Field
                 label="Classification Code"
                 name="code"
+                className="font-mono"
                 placeholder={
                   modal === "purpose" ? "ANNUAL_RENEWAL" : "EDUCATION"
                 }
@@ -1630,11 +2307,10 @@ export function LeadsPage() {
                 }
                 required
               />
+              {classificationCreation.isError && (
+                <ErrorMessage error={classificationCreation.error} />
+              )}
             </div>
-
-            {classificationCreation.isError && (
-              <ErrorMessage error={classificationCreation.error} />
-            )}
 
             <ModalActions
               pending={classificationCreation.isPending}
@@ -1658,7 +2334,7 @@ export function LeadsPage() {
         }}
         open={Boolean(lostLead)}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md p-0 overflow-hidden gap-0">
           {lostLead && (
             <form
               onSubmit={(event) => {
@@ -1670,15 +2346,20 @@ export function LeadsPage() {
                 });
               }}
             >
-              <DialogHeader>
-                <DialogTitle>Mark Lead as Lost</DialogTitle>
+              <DialogHeader className="border-b bg-rose-500/5 px-6 py-4">
+                <DialogTitle className="text-base">
+                  Mark Lead as Lost
+                </DialogTitle>
                 <DialogDescription className="text-xs">
-                  Record why this inquiry will not progress. The record and
-                  reason remain permanently audited.
+                  Record why{" "}
+                  <span className="font-mono font-medium text-foreground">
+                    {lostLead.leadNumber}
+                  </span>{" "}
+                  will not progress. The reason remains permanently audited.
                 </DialogDescription>
               </DialogHeader>
 
-              <div className="mt-4 space-y-1.5">
+              <div className="px-6 py-5 space-y-2">
                 <div className="flex items-center justify-between">
                   <Label
                     htmlFor="lost-reason"
@@ -1708,13 +2389,13 @@ export function LeadsPage() {
                   value={lostReason}
                   required
                 />
+
+                {stageChange.isError && (
+                  <ErrorMessage error={stageChange.error} />
+                )}
               </div>
 
-              {stageChange.isError && (
-                <ErrorMessage error={stageChange.error} />
-              )}
-
-              <DialogFooter className="mt-5 border-t pt-3">
+              <DialogFooter className="border-t bg-muted/20 px-6 py-3">
                 <Button
                   onClick={() => setLostLead(undefined)}
                   type="button"
@@ -1749,17 +2430,77 @@ export function LeadsPage() {
   );
 }
 
-function EmptyLeads() {
+function FormSection({
+  icon,
+  title,
+  children,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  children: React.ReactNode;
+}) {
   return (
-    <div className="grid min-h-48 place-items-center p-6 text-center">
-      <div>
-        <CircleDot className="mx-auto size-6 text-muted-foreground/40" />
-        <p className="mt-2 text-xs font-semibold text-foreground">
-          No leads in this view
-        </p>
-        <p className="mt-0.5 text-[11px] text-muted-foreground">
-          Create a new lead or adjust your filter parameters.
-        </p>
+    <div className="space-y-3">
+      <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+        <span className="text-primary">{icon}</span>
+        <span>{title}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function EmptyLeads({
+  hasFilters,
+  canWrite,
+  onClear,
+  onCreate,
+}: {
+  hasFilters: boolean;
+  canWrite: boolean;
+  onClear: () => void;
+  onCreate: () => void;
+}) {
+  return (
+    <div className="grid min-h-56 place-items-center p-8 text-center">
+      <div className="max-w-xs space-y-2.5">
+        <div className="mx-auto flex size-10 items-center justify-center rounded-full bg-muted/60">
+          <CircleDot className="size-5 text-muted-foreground/70" />
+        </div>
+        <div>
+          <p className="text-sm font-semibold text-foreground">
+            {hasFilters ? "No matching leads found" : "No leads registered yet"}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {hasFilters
+              ? "Try relaxing your stage, owner, or date filters to broaden results."
+              : "Create your first inquiry to start tracking pipeline progression."}
+          </p>
+        </div>
+        <div className="flex items-center justify-center gap-2 pt-1">
+          {hasFilters && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              onClick={onClear}
+            >
+              Clear Filters
+            </Button>
+          )}
+          {canWrite && (
+            <Button
+              type="button"
+              size="sm"
+              className="h-8 text-xs"
+              onClick={onCreate}
+            >
+              <Plus className="size-3.5 mr-1.5" />
+              Add Lead
+            </Button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -1768,17 +2509,21 @@ function EmptyLeads() {
 function Field({
   label,
   name,
+  className,
+  required,
   ...input
 }: { label: string; name: string } & React.ComponentProps<typeof Input>) {
   return (
-    <div className="space-y-1.5">
+    <div className="min-w-0 space-y-1.5">
       <Label htmlFor={`lead-${name}`} className="text-xs font-semibold">
         {label}
+        {required && <span className="text-destructive ml-0.5">*</span>}
       </Label>
       <Input
         id={`lead-${name}`}
         name={name}
-        className="h-9 text-sm"
+        required={required}
+        className={cn("h-9 text-sm", className)}
         {...input}
       />
     </div>
@@ -1790,6 +2535,7 @@ function SelectField({
   name,
   items,
   placeholder,
+  required,
   ...props
 }: {
   label: string;
@@ -1799,12 +2545,13 @@ function SelectField({
 } & React.ComponentProps<typeof Select>) {
   const id = `lead-${name}`;
   return (
-    <div className="space-y-1.5">
+    <div className="min-w-0 space-y-1.5">
       <Label htmlFor={id} className="text-xs font-semibold">
         {label}
+        {required && <span className="text-destructive ml-0.5">*</span>}
       </Label>
-      <Select name={name} {...props}>
-        <SelectTrigger className="w-full h-9 text-xs" id={id}>
+      <Select name={name} required={required} {...props}>
+        <SelectTrigger className={SELECT_TRIGGER_CLASS} id={id}>
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>
@@ -1822,11 +2569,13 @@ function SelectField({
 function Modal({
   title,
   description,
+  maxWidthClass = "sm:max-w-xl",
   onClose,
   children,
 }: {
   title: string;
   description: string;
+  maxWidthClass?: string;
   onClose: () => void;
   children: React.ReactNode;
 }) {
@@ -1837,14 +2586,19 @@ function Modal({
       }}
       open
     >
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+      <DialogContent
+        className={cn(
+          "max-h-[90vh] flex flex-col p-0 overflow-hidden gap-0",
+          maxWidthClass,
+        )}
+      >
+        <DialogHeader className="border-b bg-muted/20 px-6 py-4 shrink-0">
+          <DialogTitle className="text-base">{title}</DialogTitle>
           <DialogDescription className="text-xs">
             {description}
           </DialogDescription>
         </DialogHeader>
-        <div className="mt-2">{children}</div>
+        <div className="flex flex-col min-h-0 flex-1">{children}</div>
       </DialogContent>
     </Dialog>
   );
@@ -1852,27 +2606,36 @@ function Modal({
 
 function ModalActions({
   pending,
+  disabled,
+  helperText,
   submit,
   onCancel,
 }: {
   pending: boolean;
+  disabled?: boolean;
+  helperText?: string;
   submit: string;
   onCancel: () => void;
 }) {
   return (
-    <DialogFooter className="mt-6 border-t pt-3">
-      <Button onClick={onCancel} type="button" variant="outline" size="sm">
-        Cancel
-      </Button>
-      <Button disabled={pending} type="submit" size="sm">
-        {pending ? (
-          <>
-            <Loader2 className="size-3.5 mr-1.5 animate-spin" /> Saving…
-          </>
-        ) : (
-          submit
-        )}
-      </Button>
+    <DialogFooter className="border-t bg-muted/20 px-6 py-3 shrink-0 flex-row items-center justify-between sm:justify-between gap-2">
+      <span className="text-[11px] text-muted-foreground truncate">
+        {helperText ?? ""}
+      </span>
+      <div className="flex items-center gap-2 shrink-0">
+        <Button onClick={onCancel} type="button" variant="outline" size="sm">
+          Cancel
+        </Button>
+        <Button disabled={pending || disabled} type="submit" size="sm">
+          {pending ? (
+            <>
+              <Loader2 className="size-3.5 mr-1.5 animate-spin" /> Saving…
+            </>
+          ) : (
+            submit
+          )}
+        </Button>
+      </div>
     </DialogFooter>
   );
 }
@@ -1889,7 +2652,7 @@ function ErrorMessage({ error }: { error: unknown }) {
 
 function DuplicateNotice({ items }: { items: DuplicateHint[] }) {
   return (
-    <Alert className="mt-4 bg-amber-500/10 border-amber-500/20">
+    <Alert className="mt-4 bg-amber-500/10 border-amber-500/25">
       <AlertTitle className="text-xs font-semibold text-amber-700 dark:text-amber-400">
         Possible duplicates detected (records were not merged)
       </AlertTitle>

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isAdministrator } from '../../core/security/administrator.js';
 import { Decimal } from 'decimal.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
@@ -16,12 +17,28 @@ import { quotationDefaults } from './quotation.defaults.js';
 
 type TemplateInput = {
   sectorId: string;
+  purposeId?: string | null;
+  code?: string;
   name: string;
+  description?: string | null;
+  status?: 'draft' | 'active' | 'inactive';
   costingUserId?: string;
   purchaseHeadUserId?: string;
   adminApproverUserId?: string;
   expectedVersion?: number;
-  items: Array<{ itemId: string; section: string }>;
+  items: Array<{ itemId: string; section: string; defaultQuantity: string; notes: string | null }>;
+};
+
+type TemplateListQuery = {
+  search?: string;
+  sectorId?: string;
+  marketSector?: string;
+  purposeId?: string;
+  leadPurpose?: string;
+  status?: 'draft' | 'active' | 'inactive';
+  isActive?: boolean;
+  page: number;
+  pageSize: number;
 };
 
 function validationError(message: string) {
@@ -148,10 +165,20 @@ export class BoqService {
         revision.status === 'design_head_review' ||
         (revision.status === 'submitted' && !revision.templateId);
       const canEditQuantity = revision.status === 'draft' && (job.designerUserId === principal.userId || isAdmin);
+      const isSelfSubmittedByHead =
+        job.designerUserId === job.designHeadUserId ||
+        revision.createdByUserId === job.designHeadUserId ||
+        revision.submittedByUserId === job.designHeadUserId;
+      const isSelfPrepared =
+        revision.createdByUserId === principal.userId ||
+        revision.submittedByUserId === principal.userId ||
+        (awaitHeadReview && !isAdmin
+          ? await repository.hasContributor(principal.companyId, revision.id, principal.userId)
+          : false);
       const canDesignHeadReview =
         awaitHeadReview &&
-        (job.designHeadUserId === principal.userId || isAdmin) &&
-        hasPermission(principal, 'engineering.design.review');
+        hasPermission(principal, 'engineering.design.review') &&
+        (isAdmin || ((job.designHeadUserId === principal.userId || isSelfSubmittedByHead) && !isSelfPrepared));
       return {
         ...revision,
         technicalLines,
@@ -169,17 +196,16 @@ export class BoqService {
       };
     }));
     const hasDraftBoq = revisions.some((item) => item.status === 'draft');
+    const hasApprovedBoq = revisions.some((item) => item.status === 'approved');
     const latestBoq = revisions[0];
     const latestDesignId = eligibleDesignRevisions[0]?.id;
     const canCreateBoq =
       Boolean(latestDesignId) &&
       !hasDraftBoq &&
+      !hasApprovedBoq &&
       hasPermission(principal, 'engineering.design.write') &&
-      (isAdmin ||
-        (job.designerUserId === principal.userId &&
-          (revisions.length === 0 ||
-            latestBoq!.status === 'returned' ||
-            (latestBoq!.status === 'approved' && latestBoq!.designRevisionId !== latestDesignId))));
+      (isAdmin || job.designerUserId === principal.userId) &&
+      (revisions.length === 0 || latestBoq!.status === 'returned');
     return {
       job,
       eligibleDesignRevisions,
@@ -200,25 +226,71 @@ export class BoqService {
     return createBoqRepository(this.database).listActiveItems(principal.companyId, search);
   }
 
-  async listTemplates(principal: AuthenticatedPrincipal) {
+  async listTemplates(principal: AuthenticatedPrincipal, query: TemplateListQuery) {
     if (!hasPermission(principal, 'engineering.boq.template.manage')) throw new ForbiddenError();
     const repository = createBoqRepository(this.database);
-    const templates = await repository.listTemplates(principal.companyId);
-    return Promise.all(templates.map(async (template) => ({
-      ...template,
-      items: await repository.listTemplateItems(principal.companyId, template.id),
-    })));
+    const statusFilter =
+      query.status ?? (query.isActive === true ? 'active' : query.isActive === false ? 'inactive' : undefined);
+    const result = await repository.listTemplates(principal.companyId, {
+      search: query.search,
+      sectorId: query.sectorId ?? query.marketSector,
+      purposeId: query.purposeId ?? query.leadPurpose,
+      status: statusFilter,
+      limit: query.pageSize,
+      offset: (query.page - 1) * query.pageSize,
+    });
+    return {
+      ...result,
+      page: query.page,
+      pageSize: query.pageSize,
+    };
+  }
+
+  async getTemplate(principal: AuthenticatedPrincipal, templateId: string) {
+    if (!hasPermission(principal, 'engineering.boq.template.manage')) throw new ForbiddenError();
+    const repository = createBoqRepository(this.database);
+    const template = await repository.findTemplateDetail(principal.companyId, templateId);
+    if (!template) throw new NotFoundError('BOQ template not found.');
+    const items = await repository.listTemplateItems(principal.companyId, templateId);
+    return { ...template, items };
+  }
+
+  async listTemplateCatalog(
+    principal: AuthenticatedPrincipal,
+    query: { search?: string; categoryId?: string; familyId?: string; page: number; limit: number },
+  ) {
+    if (!hasPermission(principal, 'engineering.boq.template.manage')) throw new ForbiddenError();
+    const repository = createBoqRepository(this.database);
+    const result = await repository.searchActiveItems(principal.companyId, {
+      search: query.search,
+      categoryId: query.categoryId,
+      familyId: query.familyId,
+      limit: query.limit,
+      offset: (query.page - 1) * query.limit,
+    });
+    return { ...result, page: query.page, limit: query.limit };
   }
 
   async templateOptions(principal: AuthenticatedPrincipal) {
     if (!hasPermission(principal, 'engineering.boq.template.manage')) throw new ForbiddenError();
     const crm = createCrmRepository(this.database);
     const boq = createBoqRepository(this.database);
-    const [sectors, items] = await Promise.all([
+    const [sectors, purposes, meta, items] = await Promise.all([
       crm.listMarketSectors(principal.companyId),
+      crm.listLeadPurposes(principal.companyId),
+      boq.listActiveCategoriesAndFamilies(principal.companyId),
       boq.listActiveItems(principal.companyId),
     ]);
-    return { sectors, items, costingUsers: [], purchaseHeads: [], adminApprovers: [] };
+    return {
+      sectors,
+      purposes,
+      categories: meta.categories,
+      families: meta.families,
+      items,
+      costingUsers: [],
+      purchaseHeads: [],
+      adminApprovers: [],
+    };
   }
 
   async saveTemplate(
@@ -228,36 +300,63 @@ export class BoqService {
     requestId: string,
   ) {
     if (!hasPermission(principal, 'engineering.boq.template.manage')) throw new ForbiddenError();
+    if (templateId && !input.expectedVersion) {
+      throw validationError('expectedVersion is required when updating a BOQ template.');
+    }
     const repository = createBoqRepository(this.database);
     const crm = createCrmRepository(this.database);
-    const [sector, catalogItems] = await Promise.all([
+    const [sector, purpose, existingTemplate, catalogItems] = await Promise.all([
       crm.findMarketSector(principal.companyId, input.sectorId),
+      input.purposeId ? crm.findLeadPurpose(principal.companyId, input.purposeId) : Promise.resolve(undefined),
+      templateId ? repository.findTemplate(principal.companyId, templateId) : Promise.resolve(undefined),
       Promise.all(input.items.map((item) => repository.findActiveItem(principal.companyId, item.itemId))),
     ]);
+    if (templateId && !existingTemplate) throw new NotFoundError('BOQ template not found.');
     if (!sector || sector.status !== 'active') throw validationError('Choose an active market sector.');
-    if (catalogItems.some((item) => !item)) throw validationError('Every template item must be active and use an active unit.');
-    const duplicate = await repository.findTemplateBySector(principal.companyId, input.sectorId);
-    if (!templateId && duplicate) throw new ConflictError('This market sector already has a BOQ template. Edit it instead.');
+    if (input.purposeId && (!purpose || purpose.status !== 'active')) {
+      throw validationError('Choose an active lead purpose.');
+    }
+    for (let index = 0; index < input.items.length; index += 1) {
+      const catalogItem = catalogItems[index];
+      const entry = input.items[index]!;
+      if (!catalogItem) throw validationError('Every template item must be active and use an active unit.');
+      if (!catalogItem.allowFractional && !new Decimal(entry.defaultQuantity).isInteger()) {
+        throw validationError(`${catalogItem.name}: ${catalogItem.unitName} quantities must be whole numbers.`);
+      }
+    }
+    const resolvedCode =
+      input.code ?? existingTemplate?.code ?? `TPL-${randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+    const existingWithCode = await repository.findTemplateByCode(principal.companyId, resolvedCode);
+    if (existingWithCode && existingWithCode.id !== templateId) {
+      throw new ConflictError(`BOQ template code ${resolvedCode} is already in use.`);
+    }
 
     return this.database.transaction(async (transaction) => {
       const tx = createBoqRepository(transaction);
       const values = {
         sectorId: input.sectorId,
+        purposeId: input.purposeId ?? null,
+        code: resolvedCode,
         name: input.name,
+        description: input.description ?? null,
         costingUserId: input.costingUserId ?? null,
         purchaseHeadUserId: input.purchaseHeadUserId ?? null,
         adminApproverUserId: input.adminApproverUserId ?? null,
-        status: 'active',
-      } as const;
+        status: input.status ?? existingTemplate?.status ?? 'active',
+      };
       const template = templateId
         ? await tx.updateTemplate(principal.companyId, templateId, input.expectedVersion!, values)
         : await tx.createTemplate({
-          companyId: principal.companyId,
-          ...values,
-          createdByUserId: principal.userId,
-        });
+            companyId: principal.companyId,
+            ...values,
+            createdByUserId: principal.userId,
+          });
       if (!template) throw new ConflictError('The BOQ template changed. Refresh and try again.');
       await tx.replaceTemplateItems(principal.companyId, template.id, input.items);
+      const [detail, templateItems] = await Promise.all([
+        tx.findTemplateDetail(principal.companyId, template.id),
+        tx.listTemplateItems(principal.companyId, template.id),
+      ]);
       await createAuthRepository(transaction).appendAuditEvent({
         companyId: principal.companyId,
         actorUserId: principal.userId,
@@ -265,9 +364,100 @@ export class BoqService {
         targetType: 'boq_template',
         targetId: template.id,
         requestId,
-        metadata: { sectorId: input.sectorId, itemCount: input.items.length },
+        metadata: { sectorId: input.sectorId, purposeId: input.purposeId ?? null, code: resolvedCode, itemCount: input.items.length },
       });
-      return template;
+      return { ...(detail ?? template), items: templateItems };
+    });
+  }
+
+  async cloneTemplate(
+    principal: AuthenticatedPrincipal,
+    templateId: string,
+    input: { name?: string; code?: string },
+    requestId: string,
+  ) {
+    if (!hasPermission(principal, 'engineering.boq.template.manage')) throw new ForbiddenError();
+    const repository = createBoqRepository(this.database);
+    const source = await repository.findTemplate(principal.companyId, templateId);
+    if (!source) throw new NotFoundError('BOQ template not found.');
+    const sourceItems = await repository.listTemplateItems(principal.companyId, templateId);
+    const cloneCode = input.code ?? `TPL-${randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+    if (await repository.findTemplateByCode(principal.companyId, cloneCode)) {
+      throw new ConflictError(`BOQ template code ${cloneCode} is already in use.`);
+    }
+    const baseName = source.name.slice(0, 152).trim();
+    const cloneName = input.name ?? `${baseName} (Copy)`;
+
+    return this.database.transaction(async (transaction) => {
+      const tx = createBoqRepository(transaction);
+      const cloned = await tx.createTemplate({
+        companyId: principal.companyId,
+        sectorId: source.sectorId,
+        purposeId: source.purposeId,
+        code: cloneCode,
+        name: cloneName,
+        description: source.description,
+        costingUserId: source.costingUserId,
+        purchaseHeadUserId: source.purchaseHeadUserId,
+        adminApproverUserId: source.adminApproverUserId,
+        status: 'draft',
+        createdByUserId: principal.userId,
+      });
+      if (sourceItems.length > 0) {
+        await tx.replaceTemplateItems(
+          principal.companyId,
+          cloned.id,
+          sourceItems.map((entry) => ({
+            itemId: entry.itemId,
+            section: entry.section,
+            defaultQuantity: entry.defaultQuantity,
+            notes: entry.notes,
+          })),
+        );
+      }
+      const [detail, clonedItems] = await Promise.all([
+        tx.findTemplateDetail(principal.companyId, cloned.id),
+        tx.listTemplateItems(principal.companyId, cloned.id),
+      ]);
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'engineering.boq_template_cloned',
+        targetType: 'boq_template',
+        targetId: cloned.id,
+        requestId,
+        metadata: { sourceTemplateId: source.id, code: cloneCode, itemCount: clonedItems.length },
+      });
+      return { ...(detail ?? cloned), items: clonedItems };
+    });
+  }
+
+  async updateTemplateStatus(
+    principal: AuthenticatedPrincipal,
+    templateId: string,
+    input: { status: 'draft' | 'active' | 'inactive'; expectedVersion: number },
+    requestId: string,
+  ) {
+    if (!hasPermission(principal, 'engineering.boq.template.manage')) throw new ForbiddenError();
+    return this.database.transaction(async (transaction) => {
+      const tx = createBoqRepository(transaction);
+      const existing = await tx.findTemplate(principal.companyId, templateId);
+      if (!existing) throw new NotFoundError('BOQ template not found.');
+      const updated = await tx.updateTemplate(principal.companyId, templateId, input.expectedVersion, {
+        status: input.status,
+      });
+      if (!updated) throw new ConflictError('The BOQ template changed. Refresh and try again.');
+      const detail = await tx.findTemplateDetail(principal.companyId, templateId);
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'engineering.boq_template_status_updated',
+        targetType: 'boq_template',
+        targetId: templateId,
+        requestId,
+        metadata: { previousStatus: existing.status, status: input.status },
+      });
+      return detail ?? updated;
     });
   }
 
@@ -296,15 +486,17 @@ export class BoqService {
     if (existing.some((revision) => revision.status === 'draft')) {
       throw new ConflictError('This design job already has a draft BOQ.');
     }
-    if (!isAdministrator(principal) && existing.length > 0 && existing[0]!.status !== 'returned' &&
-      !(existing[0]!.status === 'approved' && existing[0]!.designRevisionId !== input.designRevisionId)) {
-      throw new ConflictError('Create the next BOQ only after a return or for a newer customer-approved design revision.');
+    if (existing.some((revision) => revision.status === 'approved')) {
+      throw new ConflictError('An approved BOQ already exists for this design job. Proceed to Quotation for commercial pricing.');
+    }
+    if (existing.length > 0 && existing[0]!.status !== 'returned') {
+      throw new ConflictError('Create a new BOQ revision only after the current submission is returned.');
     }
     const source = input.sourceBoqRevisionId
       ? await repository.findRevision(principal.companyId, jobId, input.sourceBoqRevisionId)
       : undefined;
-    if (input.sourceBoqRevisionId && (!source || !['returned', 'approved'].includes(source.status))) {
-      throw validationError('Only a returned or approved BOQ revision can supply previous quantities.');
+    if (input.sourceBoqRevisionId && (!source || source.status !== 'returned')) {
+      throw validationError('Only a returned BOQ revision can supply previous quantities.');
     }
 
     return this.database.transaction(async (transaction) => {
@@ -343,8 +535,8 @@ export class BoqService {
           specificationSnapshot: templateItem.specification ?? 'As per approved design and active item master.',
           unitId: templateItem.unitId,
           unitSymbolSnapshot: templateItem.unitSymbol,
-          quantity: previousQuantities.get(templateItem.itemId) ?? '0.0000',
-          notes: 'Selected automatically from the sector BOQ template.',
+          quantity: previousQuantities.get(templateItem.itemId) ?? templateItem.defaultQuantity ?? '0.0000',
+          notes: templateItem.notes ?? 'Selected automatically from the sector BOQ template.',
         });
       }
       await tx.addContributor(principal.companyId, created.id, principal.userId, 'quantity');
@@ -547,8 +739,8 @@ export class BoqService {
             specificationSnapshot: item.specification ?? 'As per approved design and active item master.',
             unitId: item.unitId,
             unitSymbolSnapshot: item.unitSymbol,
-            quantity: '0.0000',
-            notes: 'Applied from BOQ template.',
+            quantity: item.defaultQuantity ?? '0.0000',
+            notes: item.notes ?? 'Applied from BOQ template.',
           });
         }
       } else {
@@ -568,8 +760,8 @@ export class BoqService {
             specificationSnapshot: item.specification ?? 'As per approved design and active item master.',
             unitId: item.unitId,
             unitSymbolSnapshot: item.unitSymbol,
-            quantity: '0.0000',
-            notes: 'Appended from BOQ template.',
+            quantity: item.defaultQuantity ?? '0.0000',
+            notes: item.notes ?? 'Appended from BOQ template.',
           });
           nextOrder++;
         }
@@ -831,6 +1023,26 @@ export class BoqService {
           targetId: boqId,
           dedupKey: `boq-design-head-review:${boqId}`,
         });
+      } else {
+        const peerReviewers = await createCrmRepository(transaction).listEligibleUsers(
+          principal.companyId,
+          'engineering.design.review',
+        );
+        for (const reviewer of peerReviewers) {
+          if (reviewer.id === principal.userId || reviewer.isOnLeave) continue;
+          await createNotificationRepository(transaction).create({
+            companyId: principal.companyId,
+            recipientUserId: reviewer.id,
+            type: 'engineering.boq_ready_for_design_head_review',
+            severity: 'info',
+            title: 'BOQ ready for Design Head review',
+            message: `${revision.title} quantities were self-submitted by ${principal.name} and require peer review.`,
+            link: `/engineering/design-jobs/${jobId}/boq`,
+            targetType: 'boq_revision',
+            targetId: boqId,
+            dedupKey: `boq-design-head-review:${boqId}:${reviewer.id}`,
+          });
+        }
       }
       await createAuthRepository(transaction).appendAuditEvent({
         companyId: principal.companyId,
@@ -854,11 +1066,15 @@ export class BoqService {
   ) {
     if (!hasPermission(principal, 'engineering.design.review')) throw new ForbiddenError();
     const job = await this.job(principal, jobId);
-    if (!isAdministrator(principal) && job.designHeadUserId !== principal.userId) {
-      throw new ForbiddenError('Only the assigned Design Head can review this BOQ.');
-    }
     const repository = createBoqRepository(this.database);
     const revision = await this.revision(principal, jobId, boqId);
+    const isSelfSubmittedByHead =
+      job.designerUserId === job.designHeadUserId ||
+      revision.createdByUserId === job.designHeadUserId ||
+      revision.submittedByUserId === job.designHeadUserId;
+    if (!isAdministrator(principal) && job.designHeadUserId !== principal.userId && !isSelfSubmittedByHead) {
+      throw new ForbiddenError('Only the assigned Design Head can review this BOQ.');
+    }
     const isLegacySubmitted = revision.status === 'submitted' && !revision.templateId;
     if (revision.status !== 'design_head_review' && !isLegacySubmitted) {
       throw new ConflictError('This BOQ is not awaiting Design Head review.');

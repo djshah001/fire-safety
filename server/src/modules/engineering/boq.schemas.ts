@@ -146,23 +146,74 @@ export const boqReviewSchema = z.object({
   if (value.decision === 'returned' && !value.reason) context.addIssue({ code: 'custom', path: ['reason'], message: 'A return reason is required.' });
 });
 
+const templateCode = z
+  .string()
+  .trim()
+  .min(2)
+  .max(60)
+  .regex(/^[A-Za-z0-9_-]+$/, 'Use letters, numbers, hyphens, or underscores only.')
+  .transform((value) => value.toUpperCase());
+
+const booleanQuery = z.preprocess(
+  (val) => (val === 'true' ? true : val === 'false' ? false : val),
+  z.boolean().optional(),
+);
+
 export const boqTemplateParamsSchema = z.object({ templateId: uuid });
+
+export const boqTemplateListQuerySchema = z.object({
+  search: z.string().trim().max(120).optional().transform((v) => v || undefined),
+  sectorId: uuid.optional(),
+  marketSector: uuid.optional(),
+  purposeId: uuid.optional(),
+  leadPurpose: uuid.optional(),
+  status: z.enum(['draft', 'active', 'inactive']).optional(),
+  isActive: booleanQuery,
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+
 export const boqTemplateInputSchema = z.object({
   sectorId: uuid,
+  purposeId: uuid.nullable().optional(),
+  code: templateCode.optional(),
   name: z.string().trim().min(2).max(160),
+  description: z.string().trim().max(2_000).nullable().optional(),
+  status: z.enum(['draft', 'active', 'inactive']).optional(),
   costingUserId: uuid.optional(),
   purchaseHeadUserId: uuid.optional(),
   adminApproverUserId: uuid.optional(),
   expectedVersion: version.optional(),
-  items: z.array(z.object({
-    itemId: uuid,
-    section: z.string().trim().min(1).max(120),
-  })).min(1).max(200),
-}).superRefine((value, context) => {
-  const itemIds = value.items.map((item) => item.itemId);
-  if (new Set(itemIds).size !== itemIds.length) {
-    context.addIssue({ code: 'custom', path: ['items'], message: 'Each inventory item may appear once in a sector template.' });
-  }
+  items: z.array(
+    z.object({
+      itemId: uuid,
+      section: z.string().trim().min(1).max(120).optional(),
+      sectionName: z.string().trim().min(1).max(120).optional(),
+      defaultQuantity: z.preprocess((v) => (typeof v === 'number' ? String(v) : v), decimal).optional(),
+      notes: z.string().trim().max(500).nullable().optional(),
+    }).transform((entry) => ({
+      itemId: entry.itemId,
+      section: (entry.section ?? entry.sectionName ?? 'General').trim() || 'General',
+      defaultQuantity: entry.defaultQuantity ?? '1.0000',
+      notes: entry.notes ? entry.notes.trim() : null,
+    })),
+  ).min(1).max(400),
 });
 
-export const itemCatalogQuerySchema = z.object({ search: z.string().trim().max(120).optional() });
+export const boqTemplateStatusSchema = z.object({
+  status: z.enum(['draft', 'active', 'inactive']),
+  expectedVersion: version,
+});
+
+export const boqTemplateCloneSchema = z.object({
+  name: z.string().trim().min(2).max(160).optional(),
+  code: templateCode.optional(),
+}).default({});
+
+export const itemCatalogQuerySchema = z.object({
+  search: z.string().trim().max(120).optional().transform((v) => v || undefined),
+  categoryId: uuid.optional(),
+  familyId: uuid.optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(200).default(30),
+});

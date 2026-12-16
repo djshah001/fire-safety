@@ -52,9 +52,27 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
-const ALLOWED_MIME_TYPES = new Set(["application/pdf", "image/jpeg", "image/png"]);
-const ALLOWED_EXTENSIONS = new Set([".pdf", ".jpg", ".jpeg", ".png"]);
+const MAX_FILE_BYTES = 100 * 1024 * 1024;
+const MAX_FILE_BYTES_BY_EXT: Record<string, number> = {
+  ".pdf": 20 * 1024 * 1024,
+  ".jpg": 20 * 1024 * 1024,
+  ".jpeg": 20 * 1024 * 1024,
+  ".png": 20 * 1024 * 1024,
+  ".dwg": 100 * 1024 * 1024,
+  ".dxf": 100 * 1024 * 1024,
+};
+const ALLOWED_MIME_TYPES = new Set([
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "application/acad",
+  "application/x-autocad",
+  "application/dwg",
+  "image/vnd.dwg",
+  "application/dxf",
+  "image/vnd.dxf",
+]);
+const ALLOWED_EXTENSIONS = new Set([".pdf", ".jpg", ".jpeg", ".png", ".dwg", ".dxf"]);
 
 const conversionFormSchema = z
   .object({
@@ -923,12 +941,13 @@ export function ConvertLeadDialog({
 
                     <FileDropzone
                       id="convert-lead-files"
-                      label="Drag & drop drawings, RFPs, or site photos here"
-                      hint="PDF, JPEG, or PNG up to 20 MiB each (max 10 files)"
-                      accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png"
+                      label="Drag & drop drawings, CAD files (.dwg/.dxf), RFPs, or site photos here"
+                      hint="PDF, JPEG, or PNG up to 20 MiB; AutoCAD .dwg / .dxf up to 100 MiB (max 10 files)"
+                      accept=".pdf,.jpg,.jpeg,.png,.dwg,.dxf,application/pdf,image/jpeg,image/png"
                       allowedMimeTypes={ALLOWED_MIME_TYPES}
                       allowedExtensions={ALLOWED_EXTENSIONS}
                       maxFileBytes={MAX_FILE_BYTES}
+                      maxFileBytesByExtension={MAX_FILE_BYTES_BY_EXT}
                       maxFiles={10}
                       files={files}
                       onFilesChange={setFiles}

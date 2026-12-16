@@ -130,6 +130,23 @@ export const versionedReasonSchema = z.object({
   reason: z.string().trim().min(3).max(500),
 });
 
+const dedupOrderedIds = (ids: string[]) => {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const id of ids) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  return result;
+};
+
+const serviceCategoryIdsSchema = z
+  .array(z.uuid())
+  .max(25, "Select at most 25 service categories.")
+  .transform(dedupOrderedIds);
+
 export const leadInputSchema = z
   .object({
     inquiryName: z.string().trim().min(2).max(160),
@@ -138,13 +155,29 @@ export const leadInputSchema = z
     ...contactMethodFields,
     address: optionalText(500),
     source: z.string().trim().min(2).max(100),
-    serviceCategoryId: z.uuid(),
+    serviceCategoryId: z.uuid().nullable().optional(),
+    serviceCategoryIds: serviceCategoryIdsSchema.optional(),
     purposeId: z.uuid(),
     sectorId: z.uuid(),
     ownerUserId: z.uuid().optional(),
     customerId: z.uuid().optional(),
     primaryContactId: z.uuid().optional(),
     siteId: z.uuid().optional(),
+  })
+  .superRefine((value, context) => {
+    const resolved =
+      value.serviceCategoryIds !== undefined
+        ? value.serviceCategoryIds
+        : value.serviceCategoryId
+          ? [value.serviceCategoryId]
+          : [];
+    if (resolved.length === 0) {
+      context.addIssue({
+        code: "custom",
+        message: "Select at least one service category.",
+        path: ["serviceCategoryIds"],
+      });
+    }
   })
   .refine((value) => value.phone || value.email, {
     message: "Provide a phone number or email address.",
@@ -157,6 +190,43 @@ export const leadInputSchema = z
   .refine((value) => !value.siteId || value.customerId, {
     message: "A customer is required when linking a site.",
     path: ["customerId"],
+  });
+
+export const leadUpdateSchema = z
+  .object({
+    expectedVersion: z.number().int().positive(),
+    inquiryName: z.string().trim().min(2).max(160).optional(),
+    companyName: optionalText(200).nullable(),
+    contactName: z.string().trim().min(2).max(120).optional(),
+    phone: optionalText(30).nullable(),
+    email: z
+      .union([z.email().max(254), z.literal("")])
+      .nullable()
+      .optional()
+      .transform((value) => (value === "" ? null : value)),
+    address: optionalText(500).nullable(),
+    source: z.string().trim().min(2).max(100).optional(),
+    serviceCategoryId: z.uuid().nullable().optional(),
+    serviceCategoryIds: serviceCategoryIdsSchema.optional(),
+    purposeId: z.uuid().optional(),
+    sectorId: z.uuid().optional(),
+    ownerUserId: z.uuid().optional(),
+  })
+  .superRefine((value, context) => {
+    if (value.serviceCategoryIds !== undefined && value.serviceCategoryIds.length === 0) {
+      context.addIssue({
+        code: "custom",
+        message: "Select at least one service category.",
+        path: ["serviceCategoryIds"],
+      });
+    }
+    if (value.serviceCategoryIds === undefined && value.serviceCategoryId === null) {
+      context.addIssue({
+        code: "custom",
+        message: "Select at least one service category.",
+        path: ["serviceCategoryIds"],
+      });
+    }
   });
 
 export const leadListQuerySchema = z.object({
@@ -422,6 +492,7 @@ export const createCustomerOpportunityInputSchema = z.object({
   siteId: z.uuid().optional(),
   primaryContactId: z.uuid().optional(),
   serviceCategoryId: z.uuid().optional(),
+  serviceCategoryIds: serviceCategoryIdsSchema.optional(),
   purposeId: z.uuid().optional(),
   sectorId: z.uuid().optional(),
   ownerUserId: z.uuid().optional(),
