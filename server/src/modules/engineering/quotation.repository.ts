@@ -3,6 +3,11 @@ import { and, asc, count, desc, eq, exists, gt, ilike, inArray, isNull, lte, max
 import { alias } from 'drizzle-orm/pg-core';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
+  isCustomSpecificationOverride,
+  loadFamilySpecsMetaMap,
+  resolveFamilyScopeDescription,
+} from './documentGroupingMeta.js';
+import {
   formatCompanyPrefixedCode,
   resolveCompanyDocumentPrefix,
 } from '../../infrastructure/documents/documentNumberPrefix.js';
@@ -505,11 +510,17 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
       const rows = await executor
         .select({
           quotationLineId: quotationLines.id,
+          lineSpecification: quotationLines.specificationSnapshot,
+          itemSpecification: items.specification,
+          specificationValues: items.specificationValues,
           categoryId: itemCategories.id,
           categoryName: itemCategories.name,
           categoryDisplayOrder: itemCategories.displayOrder,
           familyId: itemFamilies.id,
+          familyCode: itemFamilies.code,
           familyName: itemFamilies.name,
+          familyScopeDescription: itemFamilies.scopeDescription,
+          groupVariantsInDocuments: itemFamilies.groupVariantsInDocuments,
           groupVariantsInPdf: itemFamilies.groupVariantsInPdf,
           sharedBoqDescription: itemFamilies.sharedBoqDescription,
           variantLabel: items.variantLabel,
@@ -520,7 +531,30 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
         .innerJoin(itemCategories, eq(itemCategories.id, items.categoryId))
         .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
         .where(and(eq(quotationLines.companyId, companyId), eq(quotationLines.quotationRevisionId, revisionId)));
-      return rows.map((row) => ({ ...row, groupVariantsInPdf: Boolean(row.groupVariantsInPdf) }));
+
+      const familySpecsMap = await loadFamilySpecsMetaMap(
+        executor,
+        companyId,
+        rows.map((row) => row.familyId),
+      );
+
+      return rows.map((row) => ({
+        ...row,
+        familyScopeDescription: resolveFamilyScopeDescription(
+          row.sharedBoqDescription,
+          row.familyScopeDescription,
+        ),
+        groupVariantsInDocuments: row.familyId
+          ? (row.groupVariantsInDocuments ?? true)
+          : false,
+        groupVariantsInPdf: Boolean(row.groupVariantsInPdf),
+        specificationValues: (row.specificationValues as Record<string, string> | null) ?? null,
+        familySpecsMeta: row.familyId ? (familySpecsMap.get(row.familyId) ?? []) : [],
+        hasCustomSpecificationOverride: isCustomSpecificationOverride(
+          row.lineSpecification,
+          row.itemSpecification,
+        ),
+      }));
     },
 
     async listCategoryDisplayOrders(companyId: string) {

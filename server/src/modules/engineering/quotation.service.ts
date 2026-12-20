@@ -1,4 +1,9 @@
 import { activeCompanyProfile } from '../../config/profiles/index.js';
+import {
+  resolveVariantLabel,
+  type FamilySpecMetaItem,
+  type QuotationLineGroupingSnapshot,
+} from '@fire-safety/shared/pdf-templates';
 import { isAdministrator } from '../../core/security/administrator.js';
 import type { CommercialDocumentDetails } from '../../core/documents/commercialDocument.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -400,11 +405,55 @@ type LinePresentationMeta = {
   categoryName: string;
   categoryDisplayOrder: number;
   familyId: string | null;
+  familyCode?: string | null;
   familyName: string | null;
+  familyScopeDescription?: string | null;
+  groupVariantsInDocuments?: boolean;
   groupVariantsInPdf: boolean;
   sharedBoqDescription: string | null;
   variantLabel: string | null;
+  specificationValues?: Record<string, string> | null;
+  familySpecsMeta?: FamilySpecMetaItem[];
+  hasCustomSpecificationOverride?: boolean;
 };
+
+function resolveEffectiveLineGrouping(
+  lineId: string,
+  meta: LinePresentationMeta | undefined,
+  frozen: QuotationLineGroupingSnapshot | undefined,
+) {
+  if (frozen) {
+    return {
+      familyId: frozen.familyId,
+      familyCode: frozen.familyCode,
+      familyName: frozen.familyName,
+      familyScopeDescription: frozen.familyScopeDescription,
+      groupVariantsInDocuments: frozen.groupVariantsInDocuments,
+      groupVariantsInPdf: frozen.groupVariantsInDocuments,
+      sharedBoqDescription: frozen.familyScopeDescription,
+      variantLabel: frozen.variantLabel,
+      specificationValues: null as Record<string, string> | null,
+      familySpecsMeta: [] as FamilySpecMetaItem[],
+      hasCustomSpecificationOverride: Boolean(frozen.hasCustomSpecificationOverride),
+    };
+  }
+  return {
+    familyId: meta?.familyId ?? null,
+    familyCode: meta?.familyCode ?? null,
+    familyName: meta?.familyName ?? null,
+    familyScopeDescription: meta?.familyScopeDescription ?? meta?.sharedBoqDescription ?? null,
+    groupVariantsInDocuments:
+      meta?.groupVariantsInDocuments !== undefined
+        ? meta.groupVariantsInDocuments
+        : (meta?.groupVariantsInPdf ?? false),
+    groupVariantsInPdf: meta?.groupVariantsInPdf ?? false,
+    sharedBoqDescription: meta?.sharedBoqDescription ?? null,
+    variantLabel: meta?.variantLabel ?? null,
+    specificationValues: meta?.specificationValues ?? null,
+    familySpecsMeta: meta?.familySpecsMeta ?? [],
+    hasCustomSpecificationOverride: meta?.hasCustomSpecificationOverride ?? false,
+  };
+}
 
 function revisionDto(revision: RevisionRow, options: {
   lines: QuotationLineRow[];
@@ -435,18 +484,30 @@ function revisionDto(revision: RevisionRow, options: {
     submittedAt: revision.submittedAt, approvedByUserId: revision.approvedByUserId, approvedAt: revision.approvedAt,
     issuedByUserId: revision.issuedByUserId, issuedAt: revision.issuedAt, rowVersion: revision.rowVersion,
     createdAt: revision.createdAt, updatedAt: revision.updatedAt,
-    lines: options.lines.map((line) => ({
+    lines: options.lines.map((line) => {
+      const grouping = resolveEffectiveLineGrouping(
+        line.id,
+        metaMap.get(line.id),
+        revision.pdfRenderSnapshotJsonb?.lineGroupingSnapshots?.[line.id],
+      );
+      return {
       id: line.id,
       parentLineId: line.parentLineId ?? null,
       lineVisibility: (line.lineVisibility as 'customer' | 'internal_bundled') ?? 'customer',
       bundlePricingMode: (line.bundlePricingMode as 'rollup_children' | 'lump_sum_parent') ?? 'rollup_children',
       boqLineId: line.boqLineId, lineNumber: line.lineNumber, sortOrder: line.sortOrder, section: line.sectionSnapshot,
       categoryDisplayOrder: metaMap.get(line.id)?.categoryDisplayOrder ?? 0,
-      familyId: metaMap.get(line.id)?.familyId ?? null,
-      familyName: metaMap.get(line.id)?.familyName ?? null,
-      familyGroupVariantsInPdf: metaMap.get(line.id)?.groupVariantsInPdf ?? false,
-      sharedBoqDescription: metaMap.get(line.id)?.sharedBoqDescription ?? null,
-      variantLabel: metaMap.get(line.id)?.variantLabel ?? null,
+      familyId: grouping.familyId,
+      familyCode: grouping.familyCode,
+      familyName: grouping.familyName,
+      familyScopeDescription: grouping.familyScopeDescription,
+      familyGroupVariantsInDocuments: grouping.groupVariantsInDocuments,
+      familyGroupVariantsInPdf: grouping.groupVariantsInPdf,
+      sharedBoqDescription: grouping.sharedBoqDescription,
+      variantLabel: grouping.variantLabel,
+      specificationValues: grouping.specificationValues,
+      familySpecsMeta: grouping.familySpecsMeta,
+      hasCustomSpecificationOverride: grouping.hasCustomSpecificationOverride,
       itemCode: line.itemCodeSnapshot, itemName: line.itemNameSnapshot, specification: line.specificationSnapshot,
       offeringId: line.offeringId, boqCostOptionId: line.boqCostOptionId,
       brandId: line.brandId, brandName: line.brandNameSnapshot,
@@ -476,7 +537,8 @@ function revisionDto(revision: RevisionRow, options: {
       quotedUnitRate: line.quotedUnitRate,
       discountAmount: line.discountAmount, lineSubtotal: line.lineSubtotal, lineTotal: line.lineTotal,
       notes: line.notes, rowVersion: line.rowVersion,
-    })),
+    };
+    }),
     overriddenLineCount: options.lines.filter((l) => l.isRateOverridden).length,
     nextStepReadiness: options.nextStepReadiness,
     review: options.review ? { decision: options.review.decision, reason: options.review.reason, actorUserId: options.review.actorUserId, actedAt: options.review.actedAt } : null,
@@ -1723,18 +1785,26 @@ export class QuotationService {
       }
     }
 
+    const snapshotLineGrouping = revision.pdfRenderSnapshotJsonb?.lineGroupingSnapshots;
     const mappedLines = options.includeBundledChildren
       ? lines.map((line) => {
           const meta = metaMap.get(line.id);
+          const grouping = resolveEffectiveLineGrouping(line.id, meta, snapshotLineGrouping?.[line.id]);
           return {
             section: line.sectionSnapshot,
             categoryName: meta?.categoryName ?? null,
             categoryDisplayOrder: meta?.categoryDisplayOrder ?? null,
-            familyId: meta?.familyId ?? null,
-            familyName: meta?.familyName ?? null,
-            groupVariantsInPdf: meta?.groupVariantsInPdf ?? false,
-            sharedBoqDescription: meta?.sharedBoqDescription ?? null,
-            variantLabel: meta?.variantLabel ?? null,
+            familyId: grouping.familyId,
+            familyCode: grouping.familyCode,
+            familyName: grouping.familyName,
+            familyScopeDescription: grouping.familyScopeDescription,
+            groupVariantsInDocuments: grouping.groupVariantsInDocuments,
+            groupVariantsInPdf: grouping.groupVariantsInPdf,
+            sharedBoqDescription: grouping.sharedBoqDescription,
+            variantLabel: grouping.variantLabel,
+            specificationValues: grouping.specificationValues,
+            familySpecsMeta: grouping.familySpecsMeta,
+            hasCustomSpecificationOverride: grouping.hasCustomSpecificationOverride,
             sortOrder: line.sortOrder ?? line.lineNumber,
             lineNumber: line.lineNumber,
             itemCode: line.itemCodeSnapshot,
@@ -1758,6 +1828,7 @@ export class QuotationService {
           .filter((line) => (line.lineVisibility ?? 'customer') !== 'internal_bundled')
           .map((line, visibleIdx) => {
             const meta = metaMap.get(line.id);
+            const grouping = resolveEffectiveLineGrouping(line.id, meta, snapshotLineGrouping?.[line.id]);
             const children = childrenByParent.get(line.id) ?? [];
             let displayedLineTotal = new Decimal(line.lineTotal);
             let displayedQuotedUnitRate = new Decimal(line.quotedUnitRate);
@@ -1792,11 +1863,17 @@ export class QuotationService {
               section: line.sectionSnapshot,
               categoryName: meta?.categoryName ?? null,
               categoryDisplayOrder: meta?.categoryDisplayOrder ?? null,
-              familyId: meta?.familyId ?? null,
-              familyName: meta?.familyName ?? null,
-              groupVariantsInPdf: meta?.groupVariantsInPdf ?? false,
-              sharedBoqDescription: meta?.sharedBoqDescription ?? null,
-              variantLabel: meta?.variantLabel ?? null,
+              familyId: grouping.familyId,
+              familyCode: grouping.familyCode,
+              familyName: grouping.familyName,
+              familyScopeDescription: grouping.familyScopeDescription,
+              groupVariantsInDocuments: grouping.groupVariantsInDocuments,
+              groupVariantsInPdf: grouping.groupVariantsInPdf,
+              sharedBoqDescription: grouping.sharedBoqDescription,
+              variantLabel: grouping.variantLabel,
+              specificationValues: grouping.specificationValues,
+              familySpecsMeta: grouping.familySpecsMeta,
+              hasCustomSpecificationOverride: grouping.hasCustomSpecificationOverride,
               sortOrder: line.sortOrder ?? line.lineNumber,
               lineNumber: visibleIdx + 1,
               itemCode: line.itemCodeSnapshot,
@@ -1934,6 +2011,33 @@ export class QuotationService {
     const companySettings = brandingSource.settings;
     const effectiveTemplate: PdfTemplateStyle =
       templateOverride ?? companySettings.defaultPdfTemplate;
+    const metaByLineId = new Map(lineMeta.map((m) => [m.quotationLineId, m]));
+    const lineGroupingSnapshots: Record<string, QuotationLineGroupingSnapshot> = {};
+    for (const line of lines) {
+      const meta = metaByLineId.get(line.id);
+      if (!meta) continue;
+      lineGroupingSnapshots[line.id] = {
+        familyId: meta.familyId,
+        familyCode: meta.familyCode ?? null,
+        familyName: meta.familyName,
+        familyScopeDescription: meta.familyScopeDescription ?? meta.sharedBoqDescription ?? null,
+        groupVariantsInDocuments:
+          meta.groupVariantsInDocuments !== undefined
+            ? meta.groupVariantsInDocuments
+            : meta.groupVariantsInPdf,
+        variantLabel: resolveVariantLabel(
+          {
+            variantLabel: meta.variantLabel,
+            specificationValues: meta.specificationValues,
+            familySpecsMeta: meta.familySpecsMeta,
+            familyCode: meta.familyCode,
+            familyName: meta.familyName,
+          },
+          meta.familySpecsMeta,
+        ),
+        hasCustomSpecificationOverride: Boolean(meta.hasCustomSpecificationOverride),
+      };
+    }
     const pdfRenderSnapshot: QuotationPdfRenderSnapshot = {
       template: effectiveTemplate,
       sectionBandColor: companySettings.sectionBandColor,
@@ -1959,6 +2063,7 @@ export class QuotationService {
       titles: companySettings.titles,
       labels: companySettings.labels,
       pdfColumns: companySettings.pdfColumns,
+      lineGroupingSnapshots,
     };
     const pdf = await this.renderPdf(
       {

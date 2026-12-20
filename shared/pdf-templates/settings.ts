@@ -143,6 +143,16 @@ export type CompanyQuotationSettings = {
   pdfColumns: QuotationPdfColumnsConfig;
 };
 
+export type QuotationLineGroupingSnapshot = {
+  familyId: string | null;
+  familyCode: string | null;
+  familyName: string | null;
+  familyScopeDescription: string | null;
+  groupVariantsInDocuments: boolean;
+  variantLabel: string | null;
+  hasCustomSpecificationOverride?: boolean;
+};
+
 export type QuotationPdfRenderSnapshot = {
   template: PdfTemplateStyle;
   sectionBandColor: string;
@@ -163,6 +173,7 @@ export type QuotationPdfRenderSnapshot = {
   titles?: PdfDocumentTitlesConfig;
   labels?: PdfDocumentLabelsConfig;
   pdfColumns: QuotationPdfColumnsConfig;
+  lineGroupingSnapshots?: Record<string, QuotationLineGroupingSnapshot>;
 };
 
 export const DEFAULT_QUOTATION_PDF_COLUMNS: QuotationPdfColumnsConfig = {

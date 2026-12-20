@@ -1,5 +1,12 @@
 import { Decimal } from 'decimal.js';
-import { describeQuotationLine } from './layout.js';
+import {
+  groupSectionLinesForDocuments,
+  normalizeMakeForGrouping,
+  toVariantAlphaLabel,
+  type FamilySpecMetaItem,
+} from './variantGrouping.js';
+
+export { normalizeMakeForGrouping, toVariantAlphaLabel };
 
 export interface PresentationInputLine {
   section?: string;
@@ -13,9 +20,15 @@ export interface PresentationInputLine {
   specification: string;
   variantLabel?: string | null;
   familyId?: string | null;
+  familyCode?: string | null;
   familyName?: string | null;
+  familyScopeDescription?: string | null;
+  groupVariantsInDocuments?: boolean | null;
   groupVariantsInPdf?: boolean;
   sharedBoqDescription?: string | null;
+  specificationValues?: Record<string, string> | null;
+  familySpecsMeta?: FamilySpecMetaItem[] | null;
+  hasCustomSpecificationOverride?: boolean | null;
   brandName: string | null;
   quantity: string;
   unitSymbol: string;
@@ -55,6 +68,7 @@ export type PresentationRow<T extends PresentationInputLine = PresentationInputL
       kind: 'variant_group';
       srNo: string;
       familyId: string | null;
+      familyCode: string | null;
       familyName: string;
       headerDescription: string;
       commonFields: string[];
@@ -86,56 +100,6 @@ export function toSectionLetter(index: number): string {
     result = String.fromCharCode(65 + (n % 26)) + result;
     n = Math.floor(n / 26) - 1;
   }
-  return result;
-}
-
-export function toVariantAlphaLabel(index: number): string {
-  let n = index;
-  let result = '';
-  while (n >= 0) {
-    result = String.fromCharCode(97 + (n % 26)) + result;
-    n = Math.floor(n / 26) - 1;
-  }
-  return result;
-}
-
-export function normalizeMakeForGrouping(brandName: string | null | undefined): string {
-  return (brandName ?? 'Unbranded').trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
-function assignSmartMakeSpans<T extends PresentationInputLine>(
-  entries: Array<{ subLabel: string; description: string; line: T }>,
-): PresentationSubRow<T>[] {
-  const result: PresentationSubRow<T>[] = entries.map((entry) => ({
-    ...entry,
-    makeDisplay: entry.line.brandName ?? 'Unbranded',
-    renderMakeCell: true,
-    makeRowSpan: 1,
-  }));
-
-  let runStart = 0;
-  while (runStart < result.length) {
-    const startHasChildren = (result[runStart]!.line.bundledChildren?.length ?? 0) > 0;
-    const key = normalizeMakeForGrouping(result[runStart]!.line.brandName);
-    let runEnd = runStart;
-    while (
-      !startHasChildren &&
-      runEnd + 1 < result.length &&
-      (result[runEnd + 1]!.line.bundledChildren?.length ?? 0) === 0 &&
-      normalizeMakeForGrouping(result[runEnd + 1]!.line.brandName) === key
-    ) {
-      runEnd += 1;
-    }
-    const span = runEnd - runStart + 1;
-    result[runStart]!.makeRowSpan = span;
-    result[runStart]!.renderMakeCell = true;
-    for (let i = runStart + 1; i <= runEnd; i++) {
-      result[i]!.makeRowSpan = 0;
-      result[i]!.renderMakeCell = false;
-    }
-    runStart = runEnd + 1;
-  }
-
   return result;
 }
 
@@ -228,119 +192,56 @@ export function buildBoqPresentation<T extends PresentationInputLine>(
       .sort((a, b) => a.sortOrder - b.sortOrder || a.originalIndex - b.originalIndex)
       .map((entry) => entry.line);
 
-    const groupableFamilyCounts = new Map<string, number>();
-    const linesByGroupableFamily = new Map<string, T[]>();
-    for (const line of sortedItems) {
-      if (line.familyId && line.groupVariantsInPdf === true) {
-        groupableFamilyCounts.set(
-          line.familyId,
-          (groupableFamilyCounts.get(line.familyId) ?? 0) + 1,
-        );
-        const list = linesByGroupableFamily.get(line.familyId) ?? [];
-        list.push(line);
-        linesByGroupableFamily.set(line.familyId, list);
-      }
-    }
-
+    const grouped = groupSectionLinesForDocuments(sortedItems, { startSrNo: nextSrNo });
     const rows: PresentationRow<T>[] = [];
-    const emittedFamilies = new Set<string>();
-    let idx = 0;
+    let highestSrNo = nextSrNo - 1;
+    let gIdx = 0;
 
-    while (idx < sortedItems.length) {
-      const line = sortedItems[idx]!;
-      const explicitFamilyCount =
-        line.familyId && line.groupVariantsInPdf === true
-          ? (groupableFamilyCounts.get(line.familyId) ?? 0)
-          : 0;
-
-      if (explicitFamilyCount >= 2 && line.familyId) {
-        if (emittedFamilies.has(line.familyId)) {
-          idx += 1;
-          continue;
+    while (gIdx < grouped.length) {
+      const entry = grouped[gIdx]!;
+      if (entry.kind === 'group_parent') {
+        const subRows: PresentationSubRow<T>[] = [];
+        let childIdx = gIdx + 1;
+        while (childIdx < grouped.length && grouped[childIdx]!.kind === 'group_child') {
+          const child = grouped[childIdx]!;
+          if (child.kind === 'group_child') {
+            subRows.push({
+              subLabel: child.srNo,
+              description: child.description,
+              makeDisplay: child.makeDisplay,
+              renderMakeCell: child.renderMakeCell,
+              makeRowSpan: child.makeRowSpan,
+              line: child.line,
+            });
+          }
+          childIdx += 1;
         }
-        emittedFamilies.add(line.familyId);
-        const familyLines = linesByGroupableFamily.get(line.familyId)!;
-        const firstLine = familyLines[0]!;
-        const headerDescription =
-          familyLines.find((l) => l.sharedBoqDescription?.trim())?.sharedBoqDescription?.trim() ||
-          describeQuotationLine(firstLine).scope ||
-          firstLine.specification?.trim() ||
-          firstLine.itemName;
-
-        const subEntries = familyLines.map((entry, subIdx) => {
-          const fallbackSpec =
-            entry.specification?.trim() && entry.specification.trim() !== headerDescription
-              ? entry.specification.trim()
-              : entry.itemName;
-          return {
-            subLabel: toVariantAlphaLabel(subIdx),
-            description: entry.variantLabel?.trim() || fallbackSpec,
-            line: entry,
-          };
-        });
-
+        highestSrNo = Number(entry.srNo);
         rows.push({
           kind: 'variant_group',
-          srNo: String(nextSrNo++),
-          familyId: line.familyId,
-          familyName: firstLine.familyName?.trim() || firstLine.itemName,
-          headerDescription,
+          srNo: entry.srNo,
+          familyId: entry.familyId,
+          familyCode: entry.familyCode,
+          familyName: entry.title,
+          headerDescription: entry.description,
           commonFields: [],
           isLegacyHeuristic: false,
-          subRows: assignSmartMakeSpans(subEntries),
+          subRows,
         });
-        idx += 1;
-        continue;
+        gIdx = childIdx;
+      } else if (entry.kind === 'standalone') {
+        highestSrNo = Number(entry.srNo);
+        rows.push({
+          kind: 'item',
+          srNo: entry.srNo,
+          line: entry.line,
+        });
+        gIdx += 1;
+      } else {
+        gIdx += 1;
       }
-
-      if (line.familyId === undefined && line.groupVariantsInPdf === undefined) {
-        const desc = describeQuotationLine(line);
-        if (desc.scope.length > 50) {
-          const heuristicGroup: T[] = [line];
-          let lookahead = idx + 1;
-          while (lookahead < sortedItems.length) {
-            const candidate = sortedItems[lookahead]!;
-            if (candidate.familyId !== undefined || candidate.groupVariantsInPdf !== undefined) break;
-            const candidateDesc = describeQuotationLine(candidate);
-            if (candidateDesc.scope === desc.scope && candidateDesc.family === desc.family) {
-              heuristicGroup.push(candidate);
-              lookahead += 1;
-            } else {
-              break;
-            }
-          }
-          if (heuristicGroup.length >= 2) {
-            const commonFields = describeQuotationLine(heuristicGroup[0]!).fields.filter((field) =>
-              heuristicGroup.every((entry) => describeQuotationLine(entry).fields.includes(field)),
-            );
-            const subEntries = heuristicGroup.map((entry, subIdx) => ({
-              subLabel: toVariantAlphaLabel(subIdx),
-              description: entry.variantLabel?.trim() || entry.itemName,
-              line: entry,
-            }));
-            rows.push({
-              kind: 'variant_group',
-              srNo: String(nextSrNo++),
-              familyId: null,
-              familyName: desc.family,
-              headerDescription: desc.scope,
-              commonFields,
-              isLegacyHeuristic: true,
-              subRows: assignSmartMakeSpans(subEntries),
-            });
-            idx = lookahead;
-            continue;
-          }
-        }
-      }
-
-      rows.push({
-        kind: 'item',
-        srNo: String(nextSrNo++),
-        line,
-      });
-      idx += 1;
     }
+    nextSrNo = highestSrNo + 1;
 
     const sectionTotalDecimal = sortedItems
       .reduce((sum, entry) => sum.plus(entry.lineTotal || '0'), new Decimal(0))

@@ -636,9 +636,9 @@ export function MasterDataPage() {
               <div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <p className="font-medium">{rowName(row)}</p>
-                  {familyRow?.groupVariantsInPdf && (
-                    <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
-                      PDF Grouped (a, b, c)
+                  {(familyRow?.groupVariantsInDocuments ?? familyRow?.groupVariantsInPdf) && (
+                    <Badge variant="secondary" className="h-5 px-1.5 text-xs">
+                      Variants Grouped (a, b, c)
                     </Badge>
                   )}
                   {itemRow?.variantLabel && (
@@ -1589,8 +1589,8 @@ function FamilyFields({
   const [defaultUnitId, setDefaultUnitId] = useState(
     family?.defaultUnitId ?? "none",
   );
-  const [groupVariantsInPdf, setGroupVariantsInPdf] = useState(
-    family?.groupVariantsInPdf ?? false,
+  const [groupVariantsInDocuments, setGroupVariantsInDocuments] = useState(
+    family?.groupVariantsInDocuments ?? family?.groupVariantsInPdf ?? true,
   );
   const [rows, setRows] = useState<SpecificationRow[]>(() =>
     (family?.specifications ?? []).map((specification, index) => ({
@@ -1661,29 +1661,31 @@ function FamilyFields({
         <Label className="flex items-start gap-3 font-normal cursor-pointer">
           <input
             type="hidden"
-            name="groupVariantsInPdf"
-            value={groupVariantsInPdf ? "on" : "off"}
+            name="groupVariantsInDocuments"
+            value={groupVariantsInDocuments ? "on" : "off"}
           />
           <Checkbox
-            checked={groupVariantsInPdf}
-            onCheckedChange={(checked) => setGroupVariantsInPdf(checked === true)}
+            checked={groupVariantsInDocuments}
+            onCheckedChange={(checked) => setGroupVariantsInDocuments(checked === true)}
           />
           <div>
-            <span className="text-sm font-medium block">Group Variants in PDF (a, b, c…)</span>
+            <span className="text-sm font-medium block">
+              Group variants under one common specification in BOQ &amp; Quotation exports
+            </span>
             <span className="text-xs text-muted-foreground">
-              When 2 or more items from this family appear in the same BOQ/Quotation section, group them under a shared numbered scope heading with a, b, c sub-rows (ideal for pipes, valves, cables).
+              When enabled, consecutive sizes/variants from this family in the same section render as one parent specification row with a, b, c sub-rows.
             </span>
           </div>
         </Label>
-        {groupVariantsInPdf && (
+        {groupVariantsInDocuments && (
           <div className="space-y-2 pt-1">
-            <Label htmlFor="family-shared-boq-desc">Shared BOQ Specification</Label>
+            <Label htmlFor="family-shared-boq-desc">Shared BOQ Specification (optional override)</Label>
             <Textarea
               defaultValue={family?.sharedBoqDescription ?? ""}
               id="family-shared-boq-desc"
               maxLength={4000}
               name="sharedBoqDescription"
-              placeholder="e.g. Supply, installation, testing & commissioning of G.I. 'B' Class pipeline complete with fittings..."
+              placeholder="Defaults to the family's Reusable scope description if left blank."
               rows={3}
             />
           </div>
@@ -1991,7 +1993,7 @@ function masterInput(
       displayOrder: Number(form.get("displayOrder") ?? 0) || 0,
     };
   if (resource === "item-families") {
-    const groupVariants = form.get("groupVariantsInPdf") === "on";
+    const groupVariants = form.get("groupVariantsInDocuments") === "on";
     return {
       ...base,
       categoryId: String(form.get("categoryId")),
@@ -2000,6 +2002,7 @@ function masterInput(
         optional(form, "defaultUnitId") === "none"
           ? undefined
           : optional(form, "defaultUnitId"),
+      groupVariantsInDocuments: groupVariants,
       groupVariantsInPdf: groupVariants,
       sharedBoqDescription: groupVariants ? (optional(form, "sharedBoqDescription") ?? null) : null,
       specifications: form

@@ -1,6 +1,11 @@
 import { and, asc, count, desc, eq, ilike, inArray, max, or, sql } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
+  isCustomSpecificationOverride,
+  loadFamilySpecsMetaMap,
+  resolveFamilyScopeDescription,
+} from './documentGroupingMeta.js';
+import {
   boqLines,
   boqReviewActions,
   boqRevisionContributors,
@@ -536,8 +541,13 @@ export function createBoqRepository(executor: DatabaseExecutor) {
         categoryName: itemCategories.name,
         categoryDisplayOrder: itemCategories.displayOrder,
         familyId: itemFamilies.id,
+        familyCode: itemFamilies.code,
         familyName: itemFamilies.name,
         familyGroupVariantsInPdf: itemFamilies.groupVariantsInPdf,
+        familyGroupVariantsInDocuments: itemFamilies.groupVariantsInDocuments,
+        familyScopeDescription: itemFamilies.scopeDescription,
+        sharedBoqDescription: itemFamilies.sharedBoqDescription,
+        specificationValues: items.specificationValues,
         unitId: units.id,
         unitName: units.name,
         unitSymbol: units.symbol,
@@ -550,10 +560,13 @@ export function createBoqRepository(executor: DatabaseExecutor) {
           eq(items.companyId, companyId), eq(items.status, 'active'), eq(units.status, 'active'),
           search ? or(ilike(items.code, `%${search}%`), ilike(items.name, `%${search}%`), ilike(items.specification, `%${search}%`), ilike(itemCategories.name, `%${search}%`), ilike(itemFamilies.name, `%${search}%`)) : undefined,
         )).orderBy(asc(items.name), asc(items.id)).limit(search ? 150 : 300);
-      const accessories = await this.listDefaultAccessoriesByParentIds(
-        companyId,
-        rows.map((r) => r.id),
-      );
+      const [accessories, familySpecsMap] = await Promise.all([
+        this.listDefaultAccessoriesByParentIds(
+          companyId,
+          rows.map((r) => r.id),
+        ),
+        loadFamilySpecsMetaMap(executor, companyId, rows.map((r) => r.familyId)),
+      ]);
       const accMap = new Map<string, typeof accessories>();
       for (const acc of accessories) {
         const list = accMap.get(acc.parentItemId) ?? [];
@@ -562,6 +575,15 @@ export function createBoqRepository(executor: DatabaseExecutor) {
       }
       return rows.map((row) => ({
         ...row,
+        familyScopeDescription: resolveFamilyScopeDescription(
+          row.sharedBoqDescription,
+          row.familyScopeDescription,
+        ),
+        familyGroupVariantsInDocuments: row.familyId
+          ? (row.familyGroupVariantsInDocuments ?? true)
+          : false,
+        specificationValues: (row.specificationValues as Record<string, string> | null) ?? null,
+        familySpecsMeta: row.familyId ? (familySpecsMap.get(row.familyId) ?? []) : [],
         defaultAccessories: accMap.get(row.id) ?? [],
       }));
     },
@@ -671,11 +693,17 @@ export function createBoqRepository(executor: DatabaseExecutor) {
     async listLineMeta(companyId: string, boqId: string) {
       const rows = await executor.select({
         lineId: boqLines.id,
+        lineSpecification: boqLines.specificationSnapshot,
+        itemSpecification: items.specification,
+        specificationValues: items.specificationValues,
         categoryId: itemCategories.id,
         categoryName: itemCategories.name,
         categoryDisplayOrder: itemCategories.displayOrder,
         familyId: itemFamilies.id,
+        familyCode: itemFamilies.code,
         familyName: itemFamilies.name,
+        familyScopeDescription: itemFamilies.scopeDescription,
+        groupVariantsInDocuments: itemFamilies.groupVariantsInDocuments,
         groupVariantsInPdf: itemFamilies.groupVariantsInPdf,
         sharedBoqDescription: itemFamilies.sharedBoqDescription,
         variantLabel: items.variantLabel,
@@ -688,7 +716,30 @@ export function createBoqRepository(executor: DatabaseExecutor) {
         .innerJoin(units, eq(units.id, boqLines.unitId))
         .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
         .where(and(eq(boqLines.companyId, companyId), eq(boqLines.boqRevisionId, boqId)));
-      return rows.map((row) => ({ ...row, groupVariantsInPdf: Boolean(row.groupVariantsInPdf) }));
+
+      const familySpecsMap = await loadFamilySpecsMetaMap(
+        executor,
+        companyId,
+        rows.map((row) => row.familyId),
+      );
+
+      return rows.map((row) => ({
+        ...row,
+        familyScopeDescription: resolveFamilyScopeDescription(
+          row.sharedBoqDescription,
+          row.familyScopeDescription,
+        ),
+        groupVariantsInDocuments: row.familyId
+          ? (row.groupVariantsInDocuments ?? true)
+          : false,
+        groupVariantsInPdf: Boolean(row.groupVariantsInPdf),
+        specificationValues: (row.specificationValues as Record<string, string> | null) ?? null,
+        familySpecsMeta: row.familyId ? (familySpecsMap.get(row.familyId) ?? []) : [],
+        hasCustomSpecificationOverride: isCustomSpecificationOverride(
+          row.lineSpecification,
+          row.itemSpecification,
+        ),
+      }));
     },
 
     async listUnitsByIds(companyId: string, unitIds: string[]) {

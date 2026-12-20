@@ -155,6 +155,7 @@ export const itemFamilies = pgTable(
       onDelete: "restrict",
     }),
     groupVariantsInPdf: boolean("group_variants_in_pdf").notNull().default(false),
+    groupVariantsInDocuments: boolean("group_variants_in_documents").notNull().default(true),
     sharedBoqDescription: text("shared_boq_description"),
     status: masterStatusEnum("status").notNull().default("active"),
     rowVersion: integer("row_version").notNull().default(1),

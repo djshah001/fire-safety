@@ -339,9 +339,9 @@ export async function renderCustomerBoqOrQuotationExcel(input: {
       } else {
         // Variant Group Header Row
         const headerDesc = safeText(
-          [row.headerDescription, ...row.commonFields].filter(Boolean).join('\n'),
+          [row.familyName, row.headerDescription, ...row.commonFields].filter(Boolean).join('\n'),
         );
-        styleDataRow(rowNumber, calcRowHeight(headerDesc, 52, 20));
+        styleDataRow(rowNumber, calcRowHeight(headerDesc, 52, 22));
         boqSheet.getCell(rowNumber, 1).value = row.srNo;
         boqSheet.getCell(rowNumber, 2).value = headerDesc;
         for (let c = 1; c <= totalCols; c += 1) {
@@ -360,11 +360,12 @@ export async function renderCustomerBoqOrQuotationExcel(input: {
         for (const sub of row.subRows) {
           sectionItemCount += 1;
           const line = sub.line;
-          const desc = formatLineDescription(line, {
+          const rawSubDesc = formatLineDescription(line, {
             sharedScope: true,
             commonFields: row.commonFields,
-            explicitDescription: row.isLegacyHeuristic ? undefined : sub.description,
+            explicitDescription: sub.description,
           });
+          const desc = safeText(`  ${rawSubDesc}`);
           const make = safeText(sub.makeDisplay.replaceAll(' · ', '\n'));
           styleDataRow(rowNumber, Math.max(calcRowHeight(desc, 52), calcRowHeight(make, 18)));
           boqSheet.getCell(rowNumber, 1).value = sub.subLabel;
@@ -386,6 +387,9 @@ export async function renderCustomerBoqOrQuotationExcel(input: {
               result: numeric(line.lineTotal),
             };
             boqSheet.getCell(rowNumber, amountCol).font = { name: 'Arial', size: 8.5, bold: true };
+          }
+          if (showMake && sub.renderMakeCell && sub.makeRowSpan > 1) {
+            boqSheet.mergeCells(rowNumber, 3, rowNumber + sub.makeRowSpan - 1, 3);
           }
           rowNumber += 1;
         }

@@ -172,12 +172,26 @@ export function designFileUrl(jobId: string, revisionId: string, fileId: string)
 
 export type BoqLineVisibility = 'customer' | 'internal_bundled';
 
+export type BoqFamilySpecMetaItem = {
+  key: string;
+  label: string;
+  unitLabel: string | null;
+  sortOrder: number;
+};
+
 export type BoqLine = {
   id: string; parentLineId?: string | null; lineVisibility?: BoqLineVisibility;
   lineNumber: number; sortOrder: number; section: string; itemId: string; itemCode: string; itemName: string;
   specification: string; variantLabel?: string | null;
   categoryName: string; categoryDisplayOrder?: number;
-  familyId?: string | null; familyName: string | null; familyGroupVariantsInPdf?: boolean; sharedBoqDescription?: string | null;
+  familyId?: string | null; familyCode?: string | null; familyName: string | null;
+  familyScopeDescription?: string | null;
+  familyGroupVariantsInDocuments?: boolean;
+  familyGroupVariantsInPdf?: boolean;
+  sharedBoqDescription?: string | null;
+  specificationValues?: Record<string, string> | null;
+  familySpecsMeta?: BoqFamilySpecMetaItem[];
+  hasCustomSpecificationOverride?: boolean;
   allowFractional: boolean;
   itemType?: 'standard' | 'consumable'; defaultBoqVisibility?: BoqLineVisibility;
   brand: string | null; model: string | null; unitId: string; unitSymbol: string;
@@ -232,7 +246,12 @@ export type BoqCatalogItem = {
   defaultBoqVisibility?: BoqLineVisibility;
   defaultAccessories?: BoqCatalogDefaultAccessory[];
   categoryId: string; categoryName: string; categoryDisplayOrder?: number;
-  familyId: string | null; familyName: string | null; familyGroupVariantsInPdf?: boolean;
+  familyId: string | null; familyCode?: string | null; familyName: string | null;
+  familyScopeDescription?: string | null;
+  familyGroupVariantsInDocuments?: boolean;
+  familyGroupVariantsInPdf?: boolean;
+  specificationValues?: Record<string, string> | null;
+  familySpecsMeta?: BoqFamilySpecMetaItem[];
   unitId: string; unitName: string; unitSymbol: string; allowFractional: boolean;
 };
 export type BoqTemplateStatus = 'draft' | 'active' | 'inactive';

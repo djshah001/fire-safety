@@ -172,7 +172,9 @@ export const SHARED_PRINT_CSS = `
 .fs-doc .make, .fs-doc .unit, .fs-doc .serial, .fs-doc .scope td.number { text-align: center; vertical-align: middle; font-size: 6.5pt; font-variant-numeric: tabular-nums; }
 .fs-doc .component, .fs-doc .amount { font-size: 6.5pt; }
 .fs-doc .amount { font-weight: bold; }
-.fs-doc .family-scope { break-after: avoid; }
+.fs-doc .family-scope { break-after: avoid; page-break-after: avoid; }
+.fs-doc .family-scope td { border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; }
+.fs-doc .variant-child-desc { padding-left: 14px !important; }
 .fs-doc .variant-group { break-inside: avoid; }
 .fs-doc .section-start { break-after: avoid; }
 .section-page-break { break-before: page; page-break-before: always; }
@@ -278,7 +280,7 @@ function ItemRowNodes({
               </>
             ) : null}
           </td>
-          <td className="description">
+          <td className={sharedScope ? 'description variant-child-desc' : 'description'}>
             {index > 0 ? (
               <strong>Continued description</strong>
             ) : !sharedScope && !explicitDescription ? (
@@ -656,7 +658,7 @@ export const DocumentSectionBlock = memo(function DocumentSectionBlock({
                 >
                   <td className="serial">{chunkIdx === 0 ? row.srNo : null}</td>
                   <td className="description">
-                    {chunkIdx === 0 && row.isLegacyHeuristic ? (
+                    {chunkIdx === 0 && row.familyName ? (
                       <strong>{row.familyName}</strong>
                     ) : null}
                     <p>{part}</p>
@@ -681,7 +683,7 @@ export const DocumentSectionBlock = memo(function DocumentSectionBlock({
                     priced={priced}
                     layout={layout}
                     serialLabel={sub.subLabel}
-                    explicitDescription={row.isLegacyHeuristic ? undefined : sub.description}
+                    explicitDescription={sub.description}
                     sharedScope={true}
                     commonFields={row.commonFields}
                     makeCell={{

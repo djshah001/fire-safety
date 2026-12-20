@@ -70,8 +70,20 @@ export const inlineBoqLineSchema = z
     allowFractional: z.boolean(),
     itemType: z.enum(["standard", "consumable"]).optional(),
     familyId: z.string().nullable().optional(),
+    familyCode: z.string().nullable().optional(),
+    familyName: z.string().nullable().optional(),
+    familyScopeDescription: z.string().nullable().optional(),
+    familyGroupVariantsInDocuments: z.boolean().optional(),
     familyGroupVariantsInPdf: z.boolean().optional(),
     variantLabel: z.string().nullable().optional(),
+    specificationValues: z.record(z.string(), z.string()).nullable().optional(),
+    familySpecsMeta: z.array(z.object({
+      key: z.string(),
+      label: z.string(),
+      unitLabel: z.string().nullable(),
+      sortOrder: z.number(),
+    })).optional(),
+    hasCustomSpecificationOverride: z.boolean().optional(),
     categoryDisplayOrder: z.number().nullable().optional(),
     section: z.string().trim().min(1, "Section name is required.").max(120),
     quantity: z
@@ -245,7 +257,8 @@ export function computeVariantGroupLabels(
   const labels = new Map<string, { subLabel: string; groupSize: number }>();
   const byFamily = new Map<string, InlineBoqLineValue[]>();
   for (const line of sectionLines) {
-    if (line.lineVisibility === "customer" && line.familyId && line.familyGroupVariantsInPdf) {
+    const canGroup = line.familyGroupVariantsInDocuments ?? line.familyGroupVariantsInPdf ?? false;
+    if (line.lineVisibility === "customer" && line.familyId && canGroup) {
       const list = byFamily.get(line.familyId) ?? [];
       list.push(line);
       byFamily.set(line.familyId, list);
@@ -911,8 +924,15 @@ export function InlineBoqGrid({
       categoryName: item.categoryName,
       categoryDisplayOrder: item.categoryDisplayOrder ?? null,
       familyId: item.familyId ?? null,
+      familyCode: item.familyCode ?? null,
+      familyName: item.familyName ?? null,
+      familyScopeDescription: item.familyScopeDescription ?? null,
+      familyGroupVariantsInDocuments: item.familyGroupVariantsInDocuments ?? false,
       familyGroupVariantsInPdf: item.familyGroupVariantsInPdf ?? false,
       variantLabel: item.variantLabel ?? null,
+      specificationValues: item.specificationValues ?? null,
+      familySpecsMeta: item.familySpecsMeta ?? [],
+      hasCustomSpecificationOverride: false,
       unitId: item.unitId,
       unitSymbol: item.unitSymbol,
       allowFractional: item.allowFractional,
@@ -1230,8 +1250,15 @@ export function InlineBoqGrid({
         categoryName: item.categoryName,
         categoryDisplayOrder: item.categoryDisplayOrder ?? null,
         familyId: item.familyId ?? null,
+        familyCode: item.familyCode ?? null,
+        familyName: item.familyName ?? null,
+        familyScopeDescription: item.familyScopeDescription ?? null,
+        familyGroupVariantsInDocuments: item.familyGroupVariantsInDocuments ?? false,
         familyGroupVariantsInPdf: item.familyGroupVariantsInPdf ?? false,
         variantLabel: item.variantLabel ?? null,
+        specificationValues: item.specificationValues ?? null,
+        familySpecsMeta: item.familySpecsMeta ?? [],
+        hasCustomSpecificationOverride: false,
         unitId: item.unitId,
         unitSymbol: item.unitSymbol,
         allowFractional: item.allowFractional,

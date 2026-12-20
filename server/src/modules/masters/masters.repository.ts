@@ -176,6 +176,7 @@ export function createMastersRepository(executor: DatabaseExecutor) {
             defaultUnitId: itemFamilies.defaultUnitId,
             defaultUnitName: units.name,
             defaultUnitSymbol: units.symbol,
+            groupVariantsInDocuments: itemFamilies.groupVariantsInDocuments,
             groupVariantsInPdf: itemFamilies.groupVariantsInPdf,
             sharedBoqDescription: itemFamilies.sharedBoqDescription,
             status: itemFamilies.status,
@@ -263,6 +264,7 @@ export function createMastersRepository(executor: DatabaseExecutor) {
             variantLabel: items.variantLabel,
             familyId: items.familyId,
             familyName: itemFamilies.name,
+            familyGroupVariantsInDocuments: itemFamilies.groupVariantsInDocuments,
             familyGroupVariantsInPdf: itemFamilies.groupVariantsInPdf,
             costingBrandId: items.costingBrandId,
             costingBrandName: brands.name,
@@ -662,6 +664,7 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         | "scopeDescription"
         | "categoryId"
         | "defaultUnitId"
+        | "groupVariantsInDocuments"
         | "groupVariantsInPdf"
         | "sharedBoqDescription"
       >,

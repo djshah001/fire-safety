@@ -115,10 +115,16 @@ export type QuotationLine = {
   section: string;
   categoryDisplayOrder?: number;
   familyId?: string | null;
+  familyCode?: string | null;
   familyName?: string | null;
+  familyScopeDescription?: string | null;
+  familyGroupVariantsInDocuments?: boolean;
   familyGroupVariantsInPdf?: boolean;
   sharedBoqDescription?: string | null;
   variantLabel?: string | null;
+  specificationValues?: Record<string, string> | null;
+  familySpecsMeta?: Array<{ key: string; label: string; unitLabel: string | null; sortOrder: number }>;
+  hasCustomSpecificationOverride?: boolean;
   itemCode: string;
   itemName: string;
   specification: string;

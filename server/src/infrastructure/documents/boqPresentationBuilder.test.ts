@@ -84,7 +84,7 @@ describe("boqPresentationBuilder", () => {
     ]);
   });
 
-  it("groups >= 2 same-family variants in sortOrder when groupVariantsInPdf=true, keeps count=1 flat, and keeps groupVariantsInPdf=false separate", () => {
+  it("groups >= 2 consecutive same-family variants in sortOrder when groupVariantsInPdf=true, keeps count=1 flat, and keeps groupVariantsInPdf=false separate", () => {
     const pipeFamily = "fam-pipe";
     const pumpFamily = "fam-pump";
     const loneFamily = "fam-lone";
@@ -106,18 +106,6 @@ describe("boqPresentationBuilder", () => {
         lineNumber: 2,
         sortOrder: 2,
         section: "Hydrant",
-        familyId: loneFamily,
-        familyName: "Lone Valve",
-        groupVariantsInPdf: true,
-        sharedBoqDescription: "Should not appear as lone header",
-        variantLabel: "65mm",
-        itemName: "Lone Air Release Valve",
-        lineTotal: "200.00",
-      }),
-      makeLine({
-        lineNumber: 3,
-        sortOrder: 3,
-        section: "Hydrant",
         familyId: pipeFamily,
         familyName: "GI Pipe",
         groupVariantsInPdf: true,
@@ -127,8 +115,8 @@ describe("boqPresentationBuilder", () => {
         lineTotal: "750.50",
       }),
       makeLine({
-        lineNumber: 4,
-        sortOrder: 4,
+        lineNumber: 3,
+        sortOrder: 3,
         section: "Hydrant",
         familyId: pipeFamily,
         familyName: "GI Pipe",
@@ -137,6 +125,18 @@ describe("boqPresentationBuilder", () => {
         variantLabel: "80mm dia.",
         brandName: "Tata",
         lineTotal: "500.25",
+      }),
+      makeLine({
+        lineNumber: 4,
+        sortOrder: 4,
+        section: "Hydrant",
+        familyId: loneFamily,
+        familyName: "Lone Valve",
+        groupVariantsInPdf: true,
+        sharedBoqDescription: "Should not appear as lone header",
+        variantLabel: "65mm",
+        itemName: "Lone Air Release Valve",
+        lineTotal: "200.00",
       }),
       // Major equipment family has groupVariantsInPdf = false -> stays ungrouped flat rows
       makeLine({

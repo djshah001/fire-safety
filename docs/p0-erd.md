@@ -3,7 +3,7 @@
 > **Auto-generated** from `server/src/infrastructure/database/schema/` by `server/src/scripts/generateDocs.ts`. Do not edit manually; run `npm run docs:generate`.
 
 - **Total PostgreSQL tables:** 185
-- **Total columns:** 2942
+- **Total columns:** 2943
 - **Total foreign keys:** 788
 - **Total check constraints:** 523
 
@@ -739,6 +739,7 @@ erDiagram
 | `scope_description` | `varchar(4000)` | NOT NULL | — |
 | `default_unit_id` | `uuid` | NULL | FK -> `units.id` |
 | `group_variants_in_pdf` | `boolean` | NOT NULL | — |
+| `group_variants_in_documents` | `boolean` | NOT NULL | — |
 | `shared_boq_description` | `text` | NULL | — |
 | `status` | `master_status` | NOT NULL | — |
 | `row_version` | `integer` | NOT NULL | — |

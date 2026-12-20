@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { FamilySpecMetaItem } from '@fire-safety/shared/pdf-templates';
 import { eq } from 'drizzle-orm';
 import { activeCompanyProfile } from '../../config/profiles/index.js';
 import {
@@ -126,10 +127,16 @@ function publicTechnicalLine(
     categoryName: string;
     categoryDisplayOrder?: number;
     familyId?: string | null;
+    familyCode?: string | null;
     familyName: string | null;
+    familyScopeDescription?: string | null;
+    groupVariantsInDocuments?: boolean;
     groupVariantsInPdf?: boolean;
     sharedBoqDescription?: string | null;
     variantLabel?: string | null;
+    specificationValues?: Record<string, string> | null;
+    familySpecsMeta?: FamilySpecMetaItem[];
+    hasCustomSpecificationOverride?: boolean;
     allowFractional: boolean;
     itemType?: string;
     defaultBoqVisibility?: string;
@@ -150,9 +157,16 @@ function publicTechnicalLine(
     categoryName: meta?.categoryName ?? 'General',
     categoryDisplayOrder: meta?.categoryDisplayOrder ?? 0,
     familyId: meta?.familyId ?? null,
+    familyCode: meta?.familyCode ?? null,
     familyName: meta?.familyName ?? null,
+    familyScopeDescription: meta?.familyScopeDescription ?? meta?.sharedBoqDescription ?? null,
+    familyGroupVariantsInDocuments:
+      meta?.groupVariantsInDocuments ?? (meta?.familyId ? true : false),
     familyGroupVariantsInPdf: meta?.groupVariantsInPdf ?? false,
     sharedBoqDescription: meta?.sharedBoqDescription ?? null,
+    specificationValues: meta?.specificationValues ?? null,
+    familySpecsMeta: meta?.familySpecsMeta ?? [],
+    hasCustomSpecificationOverride: meta?.hasCustomSpecificationOverride ?? false,
     allowFractional: meta?.allowFractional ?? true,
     itemType: meta?.itemType ?? 'standard',
     defaultBoqVisibility: meta?.defaultBoqVisibility ?? 'customer',
@@ -306,10 +320,16 @@ export class BoqService {
       ...entry,
       categoryDisplayOrder: entry.categoryDisplayOrder,
       familyId: entry.familyId,
+      familyCode: entry.familyCode,
       familyName: entry.familyName,
+      familyScopeDescription: entry.familyScopeDescription,
+      groupVariantsInDocuments: entry.familyGroupVariantsInDocuments,
       groupVariantsInPdf: entry.familyGroupVariantsInPdf,
       sharedBoqDescription: entry.sharedBoqDescription,
       variantLabel: entry.variantLabel,
+      specificationValues: entry.specificationValues,
+      familySpecsMeta: entry.familySpecsMeta,
+      hasCustomSpecificationOverride: entry.hasCustomSpecificationOverride,
       itemName: entry.lineVisibility === 'internal_bundled' ? `↳ [Bundled] ${entry.itemName}` : entry.itemName,
       brandName: entry.brand,
       supplyRate: '0',

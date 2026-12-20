@@ -277,11 +277,13 @@ export class MastersService {
       ]);
       if (!category || category.status !== 'active') throw new NotFoundError('Active item category not found.');
       if (input.defaultUnitId && (!defaultUnit || defaultUnit.status !== 'active')) throw new NotFoundError('Active default unit not found.');
+      const groupVariants = input.groupVariantsInDocuments ?? input.groupVariantsInPdf ?? true;
       const family = await repository.createItemFamily({
         companyId: principal.companyId, categoryId: input.categoryId, code: input.code,
         name: input.name, nameNormalized: normalizeName(input.name), scopeDescription: input.scopeDescription,
         defaultUnitId: input.defaultUnitId,
-        groupVariantsInPdf: input.groupVariantsInPdf,
+        groupVariantsInDocuments: groupVariants,
+        groupVariantsInPdf: groupVariants,
         sharedBoqDescription: input.sharedBoqDescription ?? null,
         createdByUserId: principal.userId,
       });
@@ -300,10 +302,12 @@ export class MastersService {
       ]);
       if (!category || category.status !== 'active') throw new NotFoundError('Active item category not found.');
       if (input.defaultUnitId && (!defaultUnit || defaultUnit.status !== 'active')) throw new NotFoundError('Active default unit not found.');
+      const groupVariants = input.groupVariantsInDocuments ?? input.groupVariantsInPdf ?? true;
       const family = await repository.updateItemFamily(principal.companyId, id, input.expectedVersion, {
         code: input.code, name: input.name, nameNormalized: normalizeName(input.name),
         scopeDescription: input.scopeDescription, categoryId: input.categoryId, defaultUnitId: input.defaultUnitId,
-        groupVariantsInPdf: input.groupVariantsInPdf,
+        groupVariantsInDocuments: groupVariants,
+        groupVariantsInPdf: groupVariants,
         sharedBoqDescription: input.sharedBoqDescription ?? null,
       }, new Date());
       if (!family) throw new ConflictError('The item family changed before this update. Refresh and try again.');

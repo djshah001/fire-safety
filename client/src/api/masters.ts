@@ -22,7 +22,7 @@ export type Brand = {
 export type ItemFamily = {
   id: string; code: string; name: string; scopeDescription: string; categoryId: string; categoryName: string;
   defaultUnitId: string | null; defaultUnitName: string | null; defaultUnitSymbol: string | null;
-  groupVariantsInPdf: boolean; sharedBoqDescription: string | null;
+  groupVariantsInDocuments?: boolean; groupVariantsInPdf: boolean; sharedBoqDescription: string | null;
   specifications: Array<{ key: string; label: string; valueType: 'text' | 'number' | 'boolean'; unitLabel: string | null; isRequired: boolean; sortOrder: number }>;
   status: MasterStatus; rowVersion: number; updatedAt: string;
 };
@@ -33,7 +33,7 @@ export type Item = {
   id: string; code: string; name: string; specification: string | null;
   variantLabel: string | null;
   itemType: ItemType; defaultBoqVisibility: BoqLineVisibility; defaultAccessoryCount?: number;
-  familyId: string | null; familyName: string | null; familyGroupVariantsInPdf?: boolean;
+  familyId: string | null; familyName: string | null; familyGroupVariantsInDocuments?: boolean; familyGroupVariantsInPdf?: boolean;
   model: string | null; specificationValues: Record<string, string | number | boolean>;
   categoryId: string; categoryName: string; unitId: string; unitName: string; unitSymbol: string;
   brands: Array<{ id: string; code: string; name: string; status: MasterStatus }>;

@@ -211,22 +211,36 @@ describe("quotation print template", () => {
     input.lines = [
       {
         ...input.lines[0]!,
+        familyId: "fam-gi-pipe",
+        familyCode: "GI_B_PIPE",
+        familyName: "GI B-Class Pipe",
+        familyScopeDescription: scope,
+        groupVariantsInDocuments: true,
+        specificationValues: { diameter: "100" },
+        familySpecsMeta: [{ key: "diameter", label: "Nominal Diameter", unitLabel: "mm", sortOrder: 0 }],
         itemName: "GI B-Class pipe 100 mm",
-        specification: scope + "\nNominal diameter: 100 mm",
+        specification: `${scope}\nNominal diameter: 100 mm`,
         brandName: "Apollo model A",
       },
       {
         ...input.lines[0]!,
         lineNumber: 2,
+        familyId: "fam-gi-pipe",
+        familyCode: "GI_B_PIPE",
+        familyName: "GI B-Class Pipe",
+        familyScopeDescription: scope,
+        groupVariantsInDocuments: true,
+        specificationValues: { diameter: "80" },
+        familySpecsMeta: [{ key: "diameter", label: "Nominal Diameter", unitLabel: "mm", sortOrder: 0 }],
         itemName: "GI B-Class pipe 80 mm",
-        specification: scope + "\nNominal diameter: 80 mm",
+        specification: `${scope}\nNominal diameter: 80 mm`,
         brandName: "Asian model B",
       },
     ];
     const output = buildQuotationHtml(input);
     expect(output.match(/class="family-scope"/g)).toHaveLength(1);
-    expect(output).toContain("Nominal diameter: 100 mm");
-    expect(output).toContain("Nominal diameter: 80 mm");
+    expect(output).toContain("100 mm nominal dia.");
+    expect(output).toContain("80 mm nominal dia.");
     expect(output).toContain("Apollo model A");
     expect(output).toContain("Asian model B");
     expect(

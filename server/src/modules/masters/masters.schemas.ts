@@ -76,7 +76,8 @@ export const itemFamilyCreateSchema = z.object({
   categoryId: z.uuid(),
   scopeDescription: z.string().trim().min(2).max(4_000),
   defaultUnitId: z.uuid().optional(),
-  groupVariantsInPdf: z.boolean().default(false),
+  groupVariantsInDocuments: z.boolean().optional(),
+  groupVariantsInPdf: z.boolean().optional(),
   sharedBoqDescription: z.string().trim().max(4_000).nullable().optional().transform((v) => v || null),
   specifications: z.array(specificationDefinitionSchema).max(30).default([]),
 }).superRefine((value, context) => {
