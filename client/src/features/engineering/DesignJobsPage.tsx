@@ -414,7 +414,7 @@ export function DesignJobsPage() {
   );
 
   return (
-    <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8">
+    <main className="mx-auto w-full max-w-[1800px] p-4 sm:p-6 lg:p-8">
       <div>
         <p className="text-xs font-semibold uppercase tracking-wider text-primary">
           Engineering

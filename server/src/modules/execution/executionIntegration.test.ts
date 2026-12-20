@@ -584,17 +584,17 @@ describe('Execution P7 End-to-End Integration', () => {
     });
 
     const msUpdates = updated.get(projectMilestones) ?? [];
-    expect(msUpdates.map((u) => u.targetDate)).toEqual(['2026-12-06', '2026-12-15']);
+    expect(msUpdates.map((u) => u.targetDate)).toEqual(['2026-12-07', '2026-12-16']);
 
     const taskUpdates = updated.get(projectTasks) ?? [];
     expect(taskUpdates).toHaveLength(2);
     expect(taskUpdates[0]).toMatchObject({
-      plannedStartDate: '2026-12-06',
-      plannedEndDate: '2026-12-10',
+      plannedStartDate: '2026-12-07',
+      plannedEndDate: '2026-12-11',
     });
     expect(taskUpdates[1]).toMatchObject({
       plannedStartDate: '2026-12-11',
-      plannedEndDate: '2026-12-15',
+      plannedEndDate: '2026-12-16',
     });
 
     const delayUpdates = updated.get(projectDelays) ?? [];
@@ -758,16 +758,32 @@ describe('Execution P7 End-to-End Integration', () => {
     expect((inserted.get(auditEvents) ?? []).some((a) => a.action === 'execution.milestone_ready_for_invoicing')).toBe(true);
   });
 
-  it('rejects negative or invalid extraMaterialItems deltaQty in schema validation', async () => {
-    const { service } = createServiceHarness(new Map());
+  it('accepts negative extraMaterialItems deltaQty for deductions and rejects zero/invalid quantities', async () => {
+    const { service } = createServiceHarness(
+      new Map([
+        [projects, { selectDefault: [{ id: PROJECT_ID, targetCompletionDate: '2026-12-30' }] }],
+      ]),
+    );
+    const negativeVar = await service.createVariation(pmPrincipal, PROJECT_ID, {
+      title: 'Scope Deduction',
+      description: 'Remove redundant loop',
+      reasonCategory: 'customer_request',
+      scopeDeltaSummary: 'Deduct 5 items',
+      extraMaterialItems: [{ itemId: ITEM_ID, deltaQty: '-5' }],
+      idempotencyKey: 'neg-delta-key',
+    });
+    expect(negativeVar.extraMaterialItems).toHaveLength(1);
+    expect(negativeVar.extraMaterialItems[0]?.deltaQty).toBe('-5.0000');
+
     await expect(
       service.createVariation(pmPrincipal, PROJECT_ID, {
-        title: 'Bad delta',
-        description: 'Invalid item qty',
+        title: 'Bad delta zero',
+        description: 'Zero item qty',
         reasonCategory: 'customer_request',
         scopeDeltaSummary: 'Summary',
-        extraMaterialItems: [{ itemId: ITEM_ID, deltaQty: '-5' }],
+        extraMaterialItems: [{ itemId: ITEM_ID, deltaQty: '0' }],
+        idempotencyKey: 'bad-delta-zero-key',
       }),
-    ).rejects.toThrow(/Enter a positive quantity/);
+    ).rejects.toThrow(/Quantity change must be non-zero/);
   });
 });

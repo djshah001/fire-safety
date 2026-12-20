@@ -16,17 +16,20 @@ import {
   boqReviewSchema,
   boqRevisionLineParamsSchema,
   boqRevisionParamsSchema,
+  boqRevisionSyncLinesSchema,
   boqTemplateCloneSchema,
   boqTemplateInputSchema,
   boqTemplateListQuerySchema,
   boqTemplateParamsSchema,
   boqTemplateStatusSchema,
+  boqTemplateSyncItemsSchema,
   createBoqSchema,
   itemCatalogQuerySchema,
   versionInputSchema,
 } from './boq.schemas.js';
 import { boqService } from './boq.service.js';
 import { designJobParamsSchema } from './engineering.schemas.js';
+import { parseOptionalPdfTemplateParam } from './quotation.schemas.js';
 
 export function createBoqRouter() {
   const router = Router();
@@ -34,8 +37,17 @@ export function createBoqRouter() {
 
   router.get('/design-jobs/:jobId/boqs/:boqId/export.pdf', async (request, response) => {
     const { jobId, boqId } = boqParamsSchema.parse(request.params);
+    const template = parseOptionalPdfTemplateParam(request.query.template);
     response.setHeader('Cache-Control', 'private, no-store');
-    response.type('application/pdf').attachment(`BOQ-${boqId}.pdf`).send(await boqService.exportPdf(getPrincipal(request), jobId, boqId));
+    response.type('application/pdf').attachment(`BOQ-${boqId}.pdf`).send(await boqService.exportPdf(getPrincipal(request), jobId, boqId, template));
+  });
+
+  router.get('/design-jobs/:jobId/boqs/:boqId/export/customer-excel', async (request, response) => {
+    const { jobId, boqId } = boqParamsSchema.parse(request.params);
+    const result = await boqService.exportCustomerExcel(getPrincipal(request), jobId, boqId);
+    response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    response.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(result.filename)}"`);
+    response.send(result.buffer);
   });
 
   router.get('/design-jobs/:jobId/boqs', async (request, response) => {
@@ -75,6 +87,14 @@ export function createBoqRouter() {
       getPrincipal(request), templateId, boqTemplateInputSchema.parse(request.body), getRequestId(request),
     );
     sendData(request, response, { template });
+  });
+
+  router.put('/boq-templates/:templateId/items', requireCsrf, requirePermission('engineering.boq.template.manage'), async (request, response) => {
+    const { templateId } = boqTemplateParamsSchema.parse(request.params);
+    const result = await boqService.syncTemplateItems(
+      getPrincipal(request), templateId, boqTemplateSyncItemsSchema.parse(request.body), getRequestId(request),
+    );
+    sendData(request, response, result);
   });
 
   router.post('/boq-templates/:templateId/clone', requireCsrf, requirePermission('engineering.boq.template.manage'), async (request, response) => {
@@ -153,6 +173,16 @@ export function createBoqRouter() {
     sendData(request, response, await boqService.addLines(principal, jobId, boqId, boqAddLinesSchema.parse(request.body), getRequestId(request)), 201);
   });
 
+  router.put('/boqs/:boqId/lines', requireCsrf, requirePermission('engineering.design.write'), async (request, response) => {
+    const { boqId } = boqRevisionParamsSchema.parse(request.params);
+    sendData(request, response, await boqService.syncBoqLines(getPrincipal(request), boqId, boqRevisionSyncLinesSchema.parse(request.body), getRequestId(request)));
+  });
+
+  router.put('/design-jobs/:jobId/boqs/:boqId/lines', requireCsrf, requirePermission('engineering.design.write'), async (request, response) => {
+    const { boqId } = boqParamsSchema.parse(request.params);
+    sendData(request, response, await boqService.syncBoqLines(getPrincipal(request), boqId, boqRevisionSyncLinesSchema.parse(request.body), getRequestId(request)));
+  });
+
   router.post('/design-jobs/:jobId/boqs/:boqId/lines/bulk-delete', requireCsrf, requirePermission('engineering.design.write'), async (request, response) => {
     const { jobId, boqId } = boqParamsSchema.parse(request.params);
     sendData(request, response, await boqService.bulkDeleteLines(getPrincipal(request), jobId, boqId, boqBulkDeleteLinesSchema.parse(request.body), getRequestId(request)));
@@ -213,6 +243,24 @@ export function createBoqRouter() {
     const { jobId, boqId } = boqParamsSchema.parse(request.params);
     const revision = await boqService.reviewBoq(getPrincipal(request), jobId, boqId, boqReviewSchema.parse(request.body), getRequestId(request));
     sendData(request, response, { revision });
+  });
+
+  return router;
+}
+
+/** Root `/api/v1/boq/:boqId*` aliases owned by the BOQ router (mounted under requireEnabledModule('engineering')). */
+export function createBoqAliasRouter() {
+  const router = Router();
+  router.use(requireAuthentication);
+
+  router.get('/:boqId/export/customer-excel', async (request, response) => {
+    const principal = getPrincipal(request);
+    const { boqId } = boqRevisionParamsSchema.parse(request.params);
+    const jobId = await boqService.resolveJobIdForBoq(principal, boqId);
+    const result = await boqService.exportCustomerExcel(principal, jobId, boqId);
+    response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    response.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(result.filename)}"`);
+    response.send(result.buffer);
   });
 
   return router;

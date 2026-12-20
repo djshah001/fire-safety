@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Select,
   SelectContent,
@@ -572,21 +573,17 @@ export function AmcContractsPage() {
                 <Label className="text-xs font-semibold">
                   Operationally Completed Project
                 </Label>
-                <Select
+                <SearchableSelect
                   value={form.watch("sourceProjectId") || ""}
                   onValueChange={(v) => form.setValue("sourceProjectId", v)}
-                >
-                  <SelectTrigger className="h-9 text-xs">
-                    <SelectValue placeholder="Select handed-over project..." />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(lookupsQuery.data?.completedProjects ?? []).map((p) => (
-                      <SelectItem key={p.id} value={p.id} className="text-xs">
-                        {p.projectNumber} — {p.title}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  options={(lookupsQuery.data?.completedProjects ?? []).map((p) => ({
+                    value: p.id,
+                    label: `${p.projectNumber} — ${p.title}`,
+                  }))}
+                  placeholder="Select handed-over project..."
+                  searchPlaceholder="Search completed projects..."
+                  triggerClassName="h-9 text-xs"
+                />
                 {form.formState.errors.sourceProjectId && (
                   <p className="text-[11px] text-destructive">
                     {form.formState.errors.sourceProjectId.message}
@@ -597,43 +594,35 @@ export function AmcContractsPage() {
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label className="text-xs font-semibold">Customer</Label>
-                  <Select
+                  <SearchableSelect
                     value={form.watch("customerId") || ""}
                     onValueChange={(v) => {
                       form.setValue("customerId", v);
                       form.setValue("siteId", "");
                     }}
-                  >
-                    <SelectTrigger className="h-9 text-xs">
-                      <SelectValue placeholder="Select customer..." />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(lookupsQuery.data?.customers ?? []).map((c) => (
-                        <SelectItem key={c.id} value={c.id} className="text-xs">
-                          {c.displayName}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    options={(lookupsQuery.data?.customers ?? []).map((c) => ({
+                      value: c.id,
+                      label: c.displayName,
+                    }))}
+                    placeholder="Select customer..."
+                    searchPlaceholder="Search customers..."
+                    triggerClassName="h-9 text-xs"
+                  />
                 </div>
 
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label className="text-xs font-semibold">Site Location</Label>
-                  <Select
+                  <SearchableSelect
                     value={form.watch("siteId") || ""}
                     onValueChange={(v) => form.setValue("siteId", v)}
-                  >
-                    <SelectTrigger className="h-9 text-xs">
-                      <SelectValue placeholder="Select site..." />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {availableSites.map((s) => (
-                        <SelectItem key={s.id} value={s.id} className="text-xs">
-                          {s.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    options={availableSites.map((s) => ({
+                      value: s.id,
+                      label: s.name,
+                    }))}
+                    placeholder="Select site..."
+                    searchPlaceholder="Search site locations..."
+                    triggerClassName="h-9 text-xs"
+                  />
                   {form.formState.errors.siteId && (
                     <p className="text-[11px] text-destructive">
                       {form.formState.errors.siteId.message}

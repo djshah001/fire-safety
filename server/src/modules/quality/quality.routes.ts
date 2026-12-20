@@ -287,6 +287,20 @@ export function createQualityRouter() {
     }
   });
 
+  router.post('/projects/:projectId/punch-items/:itemId/cancel', requireCsrf, requirePermission('project.punch_item.manage'), async (req, res, next) => {
+    try {
+      const punchItem = await qualityService.cancelPunchItem(
+        getPrincipal(req),
+        req.params.projectId as string,
+        req.params.itemId as string,
+        req.body,
+      );
+      sendData(req, res, { punchItem });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // ==========================================
   // Handover & Statutory Documents
   // ==========================================
@@ -309,6 +323,72 @@ export function createQualityRouter() {
         req.params.projectId as string,
       );
       sendData(req, res, { readiness });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/projects/:projectId/handover/quality-gate', requirePermission('project.quality.read'), async (req, res, next) => {
+    try {
+      const qualityGate = await qualityService.getHandoverQualityGate(
+        getPrincipal(req),
+        req.params.projectId as string,
+      );
+      sendData(req, res, { qualityGate });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/projects/:projectId/handover/required-tests', requireCsrf, requirePermission('project.handover.manage'), async (req, res, next) => {
+    try {
+      const handover = await qualityService.updateRequiredTestTypes(
+        getPrincipal(req),
+        req.params.projectId as string,
+        req.body,
+      );
+      sendData(req, res, { handover });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/projects/:projectId/handover/ld-decision', requireCsrf, requirePermission('project.handover.certify'), async (req, res, next) => {
+    try {
+      const handover = await qualityService.decideLiquidatedDamages(
+        getPrincipal(req),
+        req.params.projectId as string,
+        req.body,
+      );
+      sendData(req, res, { handover });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/projects/:projectId/handover/:docType/review', requireCsrf, requirePermission('project.handover.certify'), async (req, res, next) => {
+    try {
+      const handover = await qualityService.reviewHandoverDocument(
+        getPrincipal(req),
+        req.params.projectId as string,
+        req.params.docType as string,
+        req.body,
+      );
+      sendData(req, res, { handover });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/projects/:projectId/handover/:docType/waive', requireCsrf, requirePermission('project.handover.certify'), async (req, res, next) => {
+    try {
+      const handover = await qualityService.waiveHandoverDocument(
+        getPrincipal(req),
+        req.params.projectId as string,
+        req.params.docType as string,
+        req.body,
+      );
+      sendData(req, res, { handover });
     } catch (err) {
       next(err);
     }

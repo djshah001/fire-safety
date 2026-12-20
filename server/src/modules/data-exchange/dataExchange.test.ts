@@ -2255,7 +2255,7 @@ describe('Section C Hardening & ExcelJS XML Integrity', () => {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(itemTplBuf as unknown as Parameters<typeof wb.xlsx.load>[0]);
     wb.getWorksheet('Items')!.getRow(3).values = [
-      'ITM-NORATE-1', 'Smoke Sensor', 'PANELS', 'NOS', 'ALARM_PANELS', '', '', '', 'active', '1000', '200', '50', '', '',
+      'ITM-NORATE-1', 'Smoke Sensor', 'PANELS', 'NOS', 'ALARM_PANELS', '', '', '', 'active', 'standard', 'customer',
     ];
     const res = await service.commitImport(
       importOnlyItemsPrincipal,

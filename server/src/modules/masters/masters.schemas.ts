@@ -1,3 +1,4 @@
+import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 
 const optionalText = (maximum: number) => z.string().trim().max(maximum).optional()
@@ -14,11 +15,12 @@ export const masterListQuerySchema = z.object({
   isActive: z.preprocess((val) => val === 'true' ? true : val === 'false' ? false : val, z.boolean().optional()),
   categoryId: z.uuid().optional(),
   familyId: z.uuid().optional(),
+  itemType: z.enum(['standard', 'consumable']).optional(),
   search: optionalText(120),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(500).default(20),
   limit: z.coerce.number().int().min(1).max(500).optional(),
-  sort: z.enum(['code', 'name', 'status', 'updatedAt']).default('name'),
+  sort: z.enum(['code', 'name', 'status', 'updatedAt', 'displayOrder']).default('name'),
   direction: z.enum(['asc', 'desc']).default('asc'),
   approvalStatus: z.string().optional(),
   isArchived: z.preprocess((val) => val === 'true' ? true : val === 'false' ? false : val, z.boolean().optional()),
@@ -44,8 +46,15 @@ export const unitUpdateSchema = unitCreateSchema.extend(versionedMasterSchema.sh
 export const itemCategoryCreateSchema = z.object({
   code: codeSchema(40),
   name: z.string().trim().min(2).max(120),
+  displayOrder: z.coerce.number().int().min(0).max(100_000).default(0),
 });
 export const itemCategoryUpdateSchema = itemCategoryCreateSchema.extend(versionedMasterSchema.shape);
+export const itemCategoryReorderSchema = z.object({
+  orderedIds: z.array(z.uuid()).min(1).max(500).refine(
+    (ids) => new Set(ids).size === ids.length,
+    'Category IDs must be unique.',
+  ),
+}).strict();
 
 export const brandCreateSchema = z.object({
   code: codeSchema(40),
@@ -67,6 +76,8 @@ export const itemFamilyCreateSchema = z.object({
   categoryId: z.uuid(),
   scopeDescription: z.string().trim().min(2).max(4_000),
   defaultUnitId: z.uuid().optional(),
+  groupVariantsInPdf: z.boolean().default(false),
+  sharedBoqDescription: z.string().trim().max(4_000).nullable().optional().transform((v) => v || null),
   specifications: z.array(specificationDefinitionSchema).max(30).default([]),
 }).superRefine((value, context) => {
   const keys = value.specifications.map((item) => item.key);
@@ -78,15 +89,34 @@ export const itemCreateSchema = z.object({
   code: codeSchema(50),
   name: z.string().trim().min(2).max(160),
   specification: optionalText(2_000),
+  variantLabel: z.string().trim().max(300).nullable().optional().transform((v) => v || null),
   familyId: z.uuid(),
   model: optionalText(120),
   specificationValues: z.record(z.string(), z.union([z.string().max(500), z.number(), z.boolean()])).default({}),
   categoryId: z.uuid().optional(),
   unitId: z.uuid(),
+  itemType: z.enum(['standard', 'consumable']).default('standard'),
+  defaultBoqVisibility: z.enum(['customer', 'internal_bundled']).default('customer'),
   brandIds: z.array(z.uuid()).max(50).default([])
     .refine((values) => new Set(values).size === values.length, 'Choose each brand/make only once.'),
 });
 export const itemUpdateSchema = itemCreateSchema.extend(versionedMasterSchema.shape);
+
+export const itemDefaultAccessoriesPutSchema = z.object({
+  accessories: z.array(
+    z.object({
+      childItemId: z.uuid(),
+      defaultQtyPerUnit: z.string().trim()
+        .regex(/^\d{1,14}(?:\.\d{1,4})?$/, 'Enter a positive decimal with at most four decimal places.')
+        .refine((v) => new Decimal(v).gt(0), 'Quantity per unit must be greater than zero.'),
+      notes: optionalText(1_000),
+      sortOrder: z.coerce.number().int().min(0).default(0),
+    }).strict(),
+  ).max(100).refine(
+    (entries) => new Set(entries.map((entry) => entry.childItemId)).size === entries.length,
+    'Each accessory item may appear only once.',
+  ),
+}).strict();
 
 export const itemOfferingParamsSchema = z.object({ id: z.uuid(), offeringId: z.uuid() });
 export const itemOfferingCreateSchema = z.object({
@@ -333,6 +363,7 @@ export type ItemFamilyCreateInput = z.infer<typeof itemFamilyCreateSchema>;
 export type ItemFamilyUpdateInput = z.infer<typeof itemFamilyUpdateSchema>;
 export type ItemCreateInput = z.infer<typeof itemCreateSchema>;
 export type ItemUpdateInput = z.infer<typeof itemUpdateSchema>;
+export type ItemDefaultAccessoriesPutInput = z.infer<typeof itemDefaultAccessoriesPutSchema>;
 export type ItemOfferingCreateInput = z.infer<typeof itemOfferingCreateSchema>;
 export type ItemOfferingUpdateInput = z.infer<typeof itemOfferingUpdateSchema>;
 export type ItemRateCreateInput = z.infer<typeof itemRateCreateSchema>;

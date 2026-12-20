@@ -2596,6 +2596,7 @@ export class PlatformRepository {
             tradeName: companyCommercialSettings.tradeName,
             tagline: companyCommercialSettings.tagline,
             logoStorageName: companyCommercialSettings.logoStorageName,
+            updatedAt: companyCommercialSettings.updatedAt,
             isProductionCommercialEnabled: companyCommercialSettings.isProductionCommercialEnabled,
           })
           .from(companyCommercialSettings)

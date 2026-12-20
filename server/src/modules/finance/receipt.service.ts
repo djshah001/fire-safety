@@ -5,6 +5,7 @@ import { relocateUploadedFileIfPresent } from '../../infrastructure/storage/fold
 import { removePrivateFile, resolvePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
+import { assertProjectWritable } from '../projects/projectWriteLock.js';
 import { FinanceRepository } from './finance.repository.js';
 import {
   allocateReceiptSchema,
@@ -88,6 +89,12 @@ export class ReceiptService {
       parsed.projectId,
     );
     if (!projectCtx) throw new NotFoundError('Project not found.');
+    if ((projectCtx as { projectStatus?: string }).projectStatus) {
+      assertProjectWritable(
+        (projectCtx as { projectStatus: string }).projectStatus,
+        'receipt_record',
+      );
+    }
 
     const amount = new Decimal(parsed.amount).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
     const paymentBucket = parsed.paymentMethod === 'cash' ? 'cash' : 'non_cash';

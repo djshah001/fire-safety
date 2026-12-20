@@ -1,19 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { motion } from 'framer-motion';
 import {
   AlertCircle,
   CalendarDays,
   CheckCircle2,
   Eye,
-  FileText,
+  Image as ImageIcon,
   Loader2,
   Plus,
   RefreshCw,
+  RotateCw,
+  Trash2,
   User,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { currentUserQuery } from '@/api/auth';
 import { getApiErrorMessage } from '@/api/client';
+import { uploadProjectPrivateFile } from '@/api/projects';
 import { MutationRetryAlert } from '@/components/feedback/MutationRetryAlert';
 import {
   createDailyReport,
@@ -26,7 +29,6 @@ import {
 import { stockBalancesQuery } from '@/api/inventory';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -37,6 +39,8 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { UploadDropzone } from '@/components/shared/UploadDropzone';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import {
   Select,
   SelectContent,
@@ -61,12 +65,36 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import { TRANSITION_FAST } from '@/lib/motion';
+import {
+  compressSitePhoto,
+  createSequentialCompressionQueue,
+} from '@/lib/imageCompression';
 import { cn } from '@/lib/utils';
 import {
   SEMANTIC_BADGE_CLASSES,
   type SemanticTone,
 } from '../projectBadgeStyles';
+import {
+  buildDprDraftStorageKey,
+  clearDprDraft,
+  loadDprDraft,
+  saveDprDraft,
+} from './dprDraftStorage';
+
+export { buildDprDraftStorageKey, clearDprDraft, loadDprDraft, saveDprDraft };
+
+type PhotoQueueItem = {
+  localId: string;
+  name: string;
+  caption: string;
+  originalBytes: number;
+  finalBytes: number;
+  idempotencyKey: string;
+  status: 'compressing' | 'uploading' | 'uploaded' | 'failed';
+  file?: File;
+  uploadedFile?: { id: string; downloadUrl: string };
+  errorMessage?: string;
+};
 
 const reportStatusBadges: Record<
   DailyReportStatus,
@@ -78,8 +106,16 @@ const reportStatusBadges: Record<
   returned: { label: 'Returned', tone: 'danger' },
 };
 
-export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
+export function DailyProgressReportsTab({
+  projectId,
+  onDirtyChange,
+}: {
+  projectId: string;
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const queryClient = useQueryClient();
+  const { data: currentUser } = useQuery(currentUserQuery);
+  const userId = currentUser?.id ?? 'anon';
   const reportsQuery = useQuery(projectDailyReportsQuery(projectId));
   const tasksQuery = useQuery(projectTasksQuery(projectId));
   const siteBalancesQuery = useQuery({
@@ -105,6 +141,10 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
   const [reportDate, setReportDate] = useState(
     new Date().toISOString().split('T')[0]!,
   );
+  const [workAreaOrShift, setWorkAreaOrShift] = useState('general');
+  const [reportAttemptKey, setReportAttemptKey] = useState(() =>
+    crypto.randomUUID(),
+  );
   const [weatherCondition, setWeatherCondition] = useState('clear');
   const [workSummary, setWorkSummary] = useState('');
   const [obstacles, setObstacles] = useState('');
@@ -119,17 +159,249 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
   const [taskWorkDone, setTaskWorkDone] = useState('');
   const [taskProgressPct, setTaskProgressPct] = useState('50');
   const [consumedQtys, setConsumedQtys] = useState<Record<string, string>>({});
+  const [photoQueue, setPhotoQueue] = useState<PhotoQueueItem[]>([]);
+  const compressionQueueRef = useRef(createSequentialCompressionQueue());
+  const activeUploadCountRef = useRef(0);
+  const pendingUploadIdsRef = useRef<string[]>([]);
+  const retryAttemptsRef = useRef<Record<string, number>>({});
+  const photoQueueRef = useRef<PhotoQueueItem[]>([]);
+  photoQueueRef.current = photoQueue;
+
+  const draftStorageKey = buildDprDraftStorageKey(userId, projectId, reportDate);
+
+  // Restore saved local draft when projectId / userId / reportDate changes
+  useEffect(() => {
+    const saved = loadDprDraft(draftStorageKey);
+    if (!saved) return;
+    setWorkAreaOrShift(saved.workAreaOrShift || 'general');
+    setWeatherCondition(saved.weatherCondition || 'clear');
+    setWorkSummary(saved.workSummary || '');
+    setObstacles(saved.obstacles || '');
+    setCorrectiveActions(saved.correctiveActions || '');
+    setManpowerCount(saved.manpowerCount || '4');
+    setSkilLabor(saved.skilLabor || '2');
+    setUnskilledLabor(saved.unskilledLabor || '2');
+    setEquipmentList(saved.equipmentList || '');
+    setSelectedTaskId(saved.selectedTaskId || 'none');
+    setTaskWorkDone(saved.taskWorkDone || '');
+    setTaskProgressPct(saved.taskProgressPct || '50');
+    setConsumedQtys(saved.consumedQtys || {});
+    setPhotoQueue(
+      (saved.uploadedPhotos || []).map((p) => ({
+        localId: p.fileId,
+        name: p.caption || 'site-photo',
+        caption: p.caption || '',
+        originalBytes: 0,
+        finalBytes: 0,
+        idempotencyKey: p.fileId,
+        status: 'uploaded' as const,
+        uploadedFile: { id: p.fileId, downloadUrl: p.url },
+      })),
+    );
+  }, [draftStorageKey]);
+
+  const uploadedPhotos = photoQueue
+    .filter((p) => p.status === 'uploaded' && p.uploadedFile)
+    .map((p) => ({
+      fileId: p.uploadedFile!.id,
+      url: p.uploadedFile!.downloadUrl,
+      caption: p.caption || p.name,
+    }));
+
+  // Persist draft and notify parent dirty-tab guard
+  const hasDraftContent =
+    workSummary.trim().length > 0 ||
+    obstacles.trim().length > 0 ||
+    correctiveActions.trim().length > 0 ||
+    equipmentList.trim().length > 0 ||
+    Object.values(consumedQtys).some((v) => Number(v) > 0) ||
+    photoQueue.length > 0;
+
+  useEffect(() => {
+    onDirtyChange?.(newReportDialogOpen && hasDraftContent);
+    if (!hasDraftContent) return;
+    saveDprDraft(draftStorageKey, {
+      workAreaOrShift,
+      weatherCondition,
+      workSummary,
+      obstacles,
+      correctiveActions,
+      manpowerCount,
+      skilLabor,
+      unskilledLabor,
+      equipmentList,
+      selectedTaskId,
+      taskWorkDone,
+      taskProgressPct,
+      consumedQtys,
+      uploadedPhotos,
+    });
+  }, [
+    newReportDialogOpen,
+    hasDraftContent,
+    draftStorageKey,
+    workAreaOrShift,
+    weatherCondition,
+    workSummary,
+    obstacles,
+    correctiveActions,
+    manpowerCount,
+    skilLabor,
+    unskilledLabor,
+    equipmentList,
+    selectedTaskId,
+    taskWorkDone,
+    taskProgressPct,
+    consumedQtys,
+    photoQueue,
+    onDirtyChange,
+  ]);
+
+  const pumpUploadQueue = () => {
+    while (activeUploadCountRef.current < 2 && pendingUploadIdsRef.current.length > 0) {
+      const nextId = pendingUploadIdsRef.current.shift()!;
+      const item = photoQueueRef.current.find((p) => p.localId === nextId);
+      if (!item || !item.file || item.status === 'uploaded') continue;
+
+      activeUploadCountRef.current += 1;
+      setPhotoQueue((prev) =>
+        prev.map((p) =>
+          p.localId === nextId ? { ...p, status: 'uploading', errorMessage: undefined } : p,
+        ),
+      );
+
+      void uploadProjectPrivateFile(projectId, 'general', item.file, {
+        idempotencyKey: item.idempotencyKey,
+      })
+        .then((uploaded) => {
+          delete retryAttemptsRef.current[nextId];
+          setPhotoQueue((prev) =>
+            prev.map((p) =>
+              p.localId === nextId
+                ? {
+                    ...p,
+                    status: 'uploaded',
+                    uploadedFile: { id: uploaded.id, downloadUrl: uploaded.downloadUrl },
+                    errorMessage: undefined,
+                  }
+                : p,
+            ),
+          );
+        })
+        .catch((err) => {
+          const attempt = retryAttemptsRef.current[nextId] ?? 0;
+          if (attempt < 2) {
+            retryAttemptsRef.current[nextId] = attempt + 1;
+            const delayMs = 400 * Math.pow(2, attempt);
+            window.setTimeout(() => {
+              const current = photoQueueRef.current.find((p) => p.localId === nextId);
+              if (current?.file && current.status !== 'uploaded') {
+                pendingUploadIdsRef.current.push(nextId);
+                pumpUploadQueue();
+              }
+            }, delayMs);
+            return;
+          }
+          const msg = getApiErrorMessage(err, 'Photo upload failed');
+          setPhotoQueue((prev) =>
+            prev.map((p) =>
+              p.localId === nextId
+                ? { ...p, status: 'failed', errorMessage: msg }
+                : p,
+            ),
+          );
+        })
+        .finally(() => {
+          activeUploadCountRef.current = Math.max(0, activeUploadCountRef.current - 1);
+          pumpUploadQueue();
+        });
+    }
+  };
+
+  const handlePhotoFilesSelected = (files: File[] | FileList | null) => {
+    if (!files || files.length === 0) return;
+    Array.from(files).forEach((rawFile) => {
+      const localId = crypto.randomUUID();
+      const idempotencyKey = crypto.randomUUID();
+      setPhotoQueue((prev) => [
+        ...prev,
+        {
+          localId,
+          name: rawFile.name,
+          caption: rawFile.name,
+          originalBytes: rawFile.size,
+          finalBytes: rawFile.size,
+          idempotencyKey,
+          status: 'compressing',
+        },
+      ]);
+
+      void compressionQueueRef.current(async () => {
+        const result = await compressSitePhoto(rawFile);
+        setPhotoQueue((prev) =>
+          prev.map((p) =>
+            p.localId === localId
+              ? {
+                  ...p,
+                  file: result.file,
+                  finalBytes: result.outputBytes,
+                  status: 'uploading',
+                }
+              : p,
+          ),
+        );
+        pendingUploadIdsRef.current.push(localId);
+        pumpUploadQueue();
+      });
+    });
+  };
+
+  const retryPhotoUpload = (localId: string) => {
+    const item = photoQueueRef.current.find((p) => p.localId === localId);
+    if (!item?.file) return;
+    retryAttemptsRef.current[localId] = 0;
+    pendingUploadIdsRef.current.push(localId);
+    pumpUploadQueue();
+  };
+
+  const discardDraft = () => {
+    clearDprDraft(draftStorageKey);
+    onDirtyChange?.(false);
+    setWorkAreaOrShift('general');
+    setWeatherCondition('clear');
+    setWorkSummary('');
+    setObstacles('');
+    setCorrectiveActions('');
+    setManpowerCount('4');
+    setSkilLabor('2');
+    setUnskilledLabor('2');
+    setEquipmentList('');
+    setSelectedTaskId('none');
+    setTaskWorkDone('');
+    setTaskProgressPct('50');
+    setConsumedQtys({});
+    setPhotoQueue([]);
+    retryAttemptsRef.current = {};
+    setReportAttemptKey(crypto.randomUUID());
+    toast.success('Local DPR draft discarded');
+  };
 
   const createReportMutation = useMutation({
     mutationFn: (input: Parameters<typeof createDailyReport>[1]) =>
       createDailyReport(projectId, input),
     onSuccess: () => {
       toast.success('Daily progress report submitted successfully');
+      clearDprDraft(draftStorageKey);
+      onDirtyChange?.(false);
       setNewReportDialogOpen(false);
       setWorkSummary('');
       setObstacles('');
       setCorrectiveActions('');
+      setEquipmentList('');
       setConsumedQtys({});
+      setPhotoQueue([]);
+      setWorkAreaOrShift('general');
+      setReportAttemptKey(crypto.randomUUID());
       queryClient.invalidateQueries({
         queryKey: ['projects', projectId, 'daily-reports'],
       });
@@ -172,13 +444,68 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
   );
   const detail = detailQuery.data;
 
+  const hasActivePhotoUploads = photoQueue.some(
+    (p) => p.status === 'compressing' || p.status === 'uploading',
+  );
+  const hasFailedPhotoUploads = photoQueue.some((p) => p.status === 'failed');
+  const isSubmitBlockedByPhotos = hasActivePhotoUploads || hasFailedPhotoUploads;
+
+  const buildReportPayload = () => {
+    const taskProgress =
+      selectedTaskId !== 'none'
+        ? [
+            {
+              taskId: selectedTaskId,
+              workCompletedToday: taskWorkDone.trim() || 'Work continued',
+              progressPercentage: Number(taskProgressPct) || 0,
+            },
+          ]
+        : [];
+    const manpowerDetails = [
+      { trade: 'Skilled Technician', count: Number(skilLabor) || 0 },
+      { trade: 'Helper / Unskilled', count: Number(unskilledLabor) || 0 },
+    ];
+    const equipmentDetails = equipmentList
+      ? equipmentList.split(',').map((eq) => ({
+          equipmentName: eq.trim(),
+          count: 1,
+          status: 'operational',
+        }))
+      : [];
+    const materialConsumption = siteBalances
+      .map((bal) => {
+        const key = `${bal.itemId}::${bal.brandOfferingId ?? ''}`;
+        const qty = Number(consumedQtys[key] || 0);
+        return qty > 0
+          ? {
+              itemId: bal.itemId,
+              brandOfferingId: bal.brandOfferingId ?? null,
+              quantityConsumed: qty,
+            }
+          : null;
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    return {
+      reportDate,
+      workAreaOrShift: workAreaOrShift.trim() || 'general',
+      weatherCondition,
+      workSummary: workSummary.trim(),
+      obstaclesEncountered: obstacles.trim() || undefined,
+      correctiveActions: correctiveActions.trim() || undefined,
+      manpowerCount: Number(manpowerCount) || 0,
+      manpowerDetails,
+      equipmentDetails,
+      sitePhotos: uploadedPhotos.length > 0 ? uploadedPhotos : undefined,
+      taskProgress,
+      materialConsumption:
+        materialConsumption.length > 0 ? materialConsumption : undefined,
+      idempotencyKey: reportAttemptKey,
+    };
+  };
+
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={TRANSITION_FAST}
-      className="space-y-6"
-    >
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold">
@@ -200,8 +527,7 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
       </div>
 
       {reports.length === 0 ? (
-        <div className="rounded-xl border-2 border-dashed p-8 text-center">
-          <FileText className="mx-auto mb-2.5 size-8 text-muted-foreground/50" />
+        <div className="rounded-md border border-border bg-card px-6 py-10 text-center">
           <p className="text-sm font-semibold text-foreground">
             No daily progress reports logged yet
           </p>
@@ -219,89 +545,93 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
           </Button>
         </div>
       ) : (
-        <Card className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader className="bg-muted/40">
-                <TableRow>
-                  <TableHead className="text-xs">Date</TableHead>
-                  <TableHead className="text-xs">Report Number</TableHead>
-                  <TableHead className="text-xs">Site Engineer</TableHead>
-                  <TableHead className="text-xs">Revision</TableHead>
-                  <TableHead className="text-xs">Status</TableHead>
-                  <TableHead className="text-xs">Review Notes</TableHead>
-                  <TableHead className="text-right text-xs">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {reports.map((report) => {
-                  const badge = reportStatusBadges[report.status] || {
-                    label: report.status,
-                    tone: 'neutral' as SemanticTone,
-                  };
-                  return (
-                    <TableRow
-                      key={report.id}
-                      className="transition-colors duration-150 hover:bg-muted/30"
-                    >
-                      <TableCell className="py-2.5 font-mono text-xs font-medium tabular-nums">
-                        <div className="flex items-center gap-1.5">
-                          <CalendarDays className="size-3.5 text-muted-foreground" />
-                          {report.reportDate}
-                        </div>
-                      </TableCell>
-                      <TableCell className="py-2.5 font-mono text-xs font-semibold text-primary tabular-nums">
-                        {report.reportNumber}
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <div className="flex items-center gap-1.5 text-xs">
-                          <User className="size-3.5 text-muted-foreground" />
-                          {report.siteEngineerName}
-                        </div>
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            'px-2 py-0.5 font-mono text-[11px] tabular-nums',
-                            SEMANTIC_BADGE_CLASSES.neutral,
+        <div className="overflow-x-auto rounded-md border border-border bg-card">
+          <Table>
+            <TableHeader className="sticky top-0 z-10 border-b border-border bg-background">
+              <TableRow>
+                <TableHead className="px-3 py-2 text-xs">Date</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Report Number</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Site Engineer</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Revision</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Status</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Review Notes</TableHead>
+                <TableHead className="px-3 py-2 text-right text-xs">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {reports.map((report) => {
+                const badge = reportStatusBadges[report.status] || {
+                  label: report.status,
+                  tone: 'neutral' as SemanticTone,
+                };
+                return (
+                  <TableRow
+                    key={report.id}
+                    className="transition-colors duration-150 hover:bg-muted/40"
+                  >
+                    <TableCell className="px-3 py-2 font-mono text-xs font-medium tabular-nums">
+                      <div className="flex items-center gap-1.5">
+                        <CalendarDays className="size-3.5 text-muted-foreground" />
+                        <span>{report.reportDate}</span>
+                        {report.workAreaOrShift &&
+                          report.workAreaOrShift !== 'general' && (
+                            <Badge variant="outline" className="rounded-md text-xs">
+                              {report.workAreaOrShift}
+                            </Badge>
                           )}
-                        >
-                          Rev {report.currentRevisionNumber}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            'px-2 py-0.5 text-[11px] font-medium',
-                            SEMANTIC_BADGE_CLASSES[badge.tone],
-                          )}
-                        >
-                          {badge.label}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="max-w-[200px] truncate py-2.5 text-xs text-muted-foreground">
-                        {report.reviewNotes || '—'}
-                      </TableCell>
-                      <TableCell className="py-2.5 text-right">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 text-xs"
-                          onClick={() => setSelectedReportId(report.id)}
-                        >
-                          <Eye className="mr-1 size-3.5" />
-                          Inspect
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-        </Card>
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-3 py-2 font-mono text-xs font-semibold text-primary tabular-nums">
+                      {report.reportNumber}
+                    </TableCell>
+                    <TableCell className="px-3 py-2">
+                      <div className="flex items-center gap-1.5 text-xs">
+                        <User className="size-3.5 text-muted-foreground" />
+                        {report.siteEngineerName}
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-3 py-2">
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'rounded-md px-2 py-0.5 font-mono text-xs tabular-nums',
+                          SEMANTIC_BADGE_CLASSES.neutral,
+                        )}
+                      >
+                        Rev {report.currentRevisionNumber}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="px-3 py-2">
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'rounded-md px-2 py-0.5 text-xs font-medium',
+                          SEMANTIC_BADGE_CLASSES[badge.tone],
+                        )}
+                      >
+                        {badge.label}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="max-w-[200px] truncate px-3 py-2 text-xs text-muted-foreground">
+                      {report.reviewNotes || '—'}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-right">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 text-xs"
+                        onClick={() => setSelectedReportId(report.id)}
+                      >
+                        <Eye className="mr-1 size-3.5" />
+                        Inspect
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
       )}
 
       {/* Sheet: View Report Details & Review */}
@@ -323,7 +653,7 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
                   <Badge
                     variant="outline"
                     className={cn(
-                      'px-2 py-0.5 text-[11px] font-medium',
+                      'rounded-md px-2 py-0.5 text-xs font-medium',
                       SEMANTIC_BADGE_CLASSES[
                         reportStatusBadges[detail.report.status]?.tone ??
                           'neutral'
@@ -347,8 +677,8 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
 
               <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
                 {detail.report.reviewNotes && (
-                  <div className="rounded-lg border bg-muted/30 p-3 text-xs">
-                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  <div className="rounded-md border bg-muted/30 p-3 text-xs">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                       Manager Review Feedback
                     </p>
                     <p className="mt-1 text-foreground">
@@ -426,7 +756,7 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
                               <Badge
                                 variant="outline"
                                 className={cn(
-                                  'font-mono text-[11px] tabular-nums',
+                                  'rounded-md font-mono text-xs tabular-nums',
                                   SEMANTIC_BADGE_CLASSES.progress,
                                 )}
                               >
@@ -460,7 +790,7 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
                                     <Badge
                                       variant="outline"
                                       className={cn(
-                                        'px-1.5 py-0 text-[10px]',
+                                        'rounded-md px-1.5 py-0 text-xs',
                                         SEMANTIC_BADGE_CLASSES.danger,
                                       )}
                                     >
@@ -471,7 +801,7 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
                                     <Badge
                                       variant="outline"
                                       className={cn(
-                                        'px-1.5 py-0 text-[10px]',
+                                        'rounded-md px-1.5 py-0 text-xs',
                                         SEMANTIC_BADGE_CLASSES.success,
                                       )}
                                     >
@@ -524,20 +854,23 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
         </SheetContent>
       </Sheet>
 
-      {/* Dialog: Create Daily Report */}
-      <Dialog open={newReportDialogOpen} onOpenChange={setNewReportDialogOpen}>
-        <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
-          <DialogHeader className="shrink-0 border-b px-6 py-4 pr-12">
-            <DialogTitle className="text-base font-semibold">
+      {/* Sheet: Create Daily Report */}
+      <Sheet open={newReportDialogOpen} onOpenChange={setNewReportDialogOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-3xl"
+        >
+          <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
               Submit Daily Progress Report
-            </DialogTitle>
-            <DialogDescription className="text-xs">
+            </SheetTitle>
+            <SheetDescription className="text-xs">
               Record manpower, tasks completed, site stock consumed, and site
               conditions for the day.
-            </DialogDescription>
-          </DialogHeader>
+            </SheetDescription>
+          </SheetHeader>
           <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-3">
               <div className="space-y-1.5">
                 <Label htmlFor="dpr-date" className="text-xs font-semibold">
                   Report Date *
@@ -548,6 +881,18 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
                   className="h-9 font-mono text-xs tabular-nums"
                   value={reportDate}
                   onChange={(e) => setReportDate(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="dpr-area" className="text-xs font-semibold">
+                  Work Area / Shift
+                </Label>
+                <Input
+                  id="dpr-area"
+                  className="h-9 text-xs"
+                  placeholder="general"
+                  value={workAreaOrShift}
+                  onChange={(e) => setWorkAreaOrShift(e.target.value)}
                 />
               </div>
               <div className="space-y-1.5">
@@ -655,31 +1000,35 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
               />
             </div>
 
-            {/* Task Progress Link */}
-            {tasks.length > 0 && (
-              <div className="space-y-2.5 rounded-lg border bg-muted/20 p-3">
-                <Label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            {/* Task Progress Link (exclude system_hook tasks driven automatically by POD/NOC/Handover) */}
+            {tasks.some((t) => t.progressSource !== 'system_hook') && (
+              <div className="space-y-2.5 rounded-md border bg-muted/20 p-3">
+                <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   Task Progress Update (Optional)
                 </Label>
                 <div className="space-y-2">
-                  <Select
+                  <SearchableSelect
                     value={selectedTaskId}
                     onValueChange={setSelectedTaskId}
-                  >
-                    <SelectTrigger className="h-9 text-xs">
-                      <SelectValue placeholder="Select task to advance" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none" className="text-xs">
-                        None
-                      </SelectItem>
-                      {tasks.map((t) => (
-                        <SelectItem key={t.id} value={t.id} className="text-xs">
-                          {t.taskNumber} - {t.title}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    placeholder="Select task to advance"
+                    searchPlaceholder="Search task number or title..."
+                    options={[
+                      { value: 'none', label: 'None' },
+                      ...tasks
+                        .filter((t) => t.progressSource !== 'system_hook')
+                        .map((t) => ({
+                          value: t.id,
+                          label: `${t.taskNumber} - ${t.title}`,
+                          meta: t.milestoneCode ?? undefined,
+                        })),
+                    ]}
+                    triggerClassName="h-9 text-xs"
+                  />
+                  {tasks.some((t) => t.progressSource === 'system_hook') && (
+                    <p className="text-xs text-muted-foreground">
+                      System-driven tasks (POD deliveries, site returns, Fire NOC, handover) update automatically and are excluded from manual DPR progress.
+                    </p>
+                  )}
 
                   {selectedTaskId !== 'none' && (
                     <div className="grid grid-cols-2 gap-3 pt-1">
@@ -714,12 +1063,12 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
             )}
 
             {siteBalances.length > 0 && (
-              <div className="space-y-2.5 rounded-lg border bg-muted/20 p-3">
+              <div className="space-y-2.5 rounded-md border bg-muted/20 p-3">
                 <div className="flex items-center justify-between">
-                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Site Stock Material Consumption (Deducted on Approval)
                   </h4>
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-xs text-muted-foreground">
                     Live Verified Site Stock
                   </span>
                 </div>
@@ -777,148 +1126,131 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
                 onChange={(e) => setObstacles(e.target.value)}
               />
             </div>
-          </div>
-          <DialogFooter className="shrink-0 border-t bg-card px-6 py-3">
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-9 text-xs"
-              onClick={() => setNewReportDialogOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              className="h-9 text-xs"
-              disabled={!workSummary.trim() || createReportMutation.isPending}
-              onClick={() => {
-                const taskProgress =
-                  selectedTaskId !== 'none'
-                    ? [
-                        {
-                          taskId: selectedTaskId,
-                          workCompletedToday:
-                            taskWorkDone.trim() || 'Work continued',
-                          progressPercentage: Number(taskProgressPct) || 0,
-                        },
-                      ]
-                    : [];
 
-                const manpowerDetails = [
-                  { trade: 'Skilled Technician', count: Number(skilLabor) || 0 },
-                  {
-                    trade: 'Helper / Unskilled',
-                    count: Number(unskilledLabor) || 0,
-                  },
-                ];
-
-                const equipmentDetails = equipmentList
-                  ? equipmentList.split(',').map((eq) => ({
-                      equipmentName: eq.trim(),
-                      count: 1,
-                      status: 'operational',
-                    }))
-                  : [];
-
-                const materialConsumption = siteBalances
-                  .map((bal) => {
-                    const key = `${bal.itemId}::${bal.brandOfferingId ?? ''}`;
-                    const qty = Number(consumedQtys[key] || 0);
-                    return qty > 0
-                      ? {
-                          itemId: bal.itemId,
-                          brandOfferingId: bal.brandOfferingId ?? null,
-                          quantityConsumed: qty,
-                        }
-                      : null;
-                  })
-                  .filter((x): x is NonNullable<typeof x> => Boolean(x));
-
-                createReportMutation.mutate({
-                  reportDate,
-                  weatherCondition,
-                  workSummary: workSummary.trim(),
-                  obstaclesEncountered: obstacles.trim() || undefined,
-                  correctiveActions: correctiveActions.trim() || undefined,
-                  manpowerCount: Number(manpowerCount) || 0,
-                  manpowerDetails,
-                  equipmentDetails,
-                  taskProgress,
-                  materialConsumption:
-                    materialConsumption.length > 0
-                      ? materialConsumption
-                      : undefined,
-                });
-              }}
-            >
-              {createReportMutation.isPending && (
-                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+            <div className="space-y-2 rounded-md border bg-muted/20 p-3">
+              <div>
+                <Label htmlFor="dpr-photos" className="text-xs font-semibold">
+                  Site Progress Photos (Optional)
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  Images &ge; 1 MiB are compressed cleanly on-device; max 2 parallel uploads with automatic retry.
+                </p>
+              </div>
+              <UploadDropzone
+                accept="image/*"
+                capture="environment"
+                multiple
+                hint="Drop or capture site progress photos (up to 2 uploaded in parallel)"
+                onFilesSelected={handlePhotoFilesSelected}
+              />
+              {photoQueue.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  {photoQueue.map((item) => (
+                    <div
+                      key={item.localId}
+                      className="flex items-center justify-between gap-2 rounded-md border bg-background px-2.5 py-1.5 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <ImageIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                        <div className="min-w-0">
+                          <p className="truncate font-medium">{item.name}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {item.status === 'compressing'
+                              ? 'Compressing on device…'
+                              : item.status === 'uploading'
+                                ? 'Uploading…'
+                                : item.status === 'uploaded'
+                                  ? `Uploaded${item.originalBytes > item.finalBytes && item.originalBytes > 0 ? ` (${Math.round(item.originalBytes / 1024)} KB → ${Math.round(item.finalBytes / 1024)} KB)` : ''}`
+                                  : item.errorMessage || 'Upload failed'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {item.status === 'failed' && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => retryPhotoUpload(item.localId)}
+                          >
+                            <RotateCw className="mr-1 size-3" />
+                            Retry
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() =>
+                            setPhotoQueue((prev) =>
+                              prev.filter((p) => p.localId !== item.localId),
+                            )
+                          }
+                        >
+                          <Trash2 className="size-3 text-muted-foreground" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
-              {createReportMutation.isPending ? 'Submitting...' : 'Submit DPR'}
-            </Button>
-          </DialogFooter>
+              {isSubmitBlockedByPhotos && (
+                <p className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                  {hasFailedPhotoUploads
+                    ? 'Retry or remove failed photo uploads before submitting.'
+                    : 'Wait for photo compression and uploads to finish before submitting.'}
+                </p>
+              )}
+            </div>
+          </div>
           {createReportMutation.isError && (
             <div className="px-6 pb-3">
               <MutationRetryAlert
                 error={createReportMutation.error}
                 isPending={createReportMutation.isPending}
-                onRetry={() => {
-                  const taskProgress =
-                    selectedTaskId !== 'none'
-                      ? [
-                          {
-                            taskId: selectedTaskId,
-                            workCompletedToday:
-                              taskWorkDone.trim() || 'Work continued',
-                            progressPercentage: Number(taskProgressPct) || 0,
-                          },
-                        ]
-                      : [];
-                  const manpowerDetails = [
-                    { trade: 'Skilled Technician', count: Number(skilLabor) || 0 },
-                    { trade: 'Helper / Unskilled', count: Number(unskilledLabor) || 0 },
-                  ];
-                  const equipmentDetails = equipmentList
-                    ? equipmentList.split(',').map((eq) => ({
-                        equipmentName: eq.trim(),
-                        count: 1,
-                        status: 'operational',
-                      }))
-                    : [];
-                  const materialConsumption = siteBalances
-                    .map((bal) => {
-                      const key = `${bal.itemId}::${bal.brandOfferingId ?? ''}`;
-                      const qty = Number(consumedQtys[key] || 0);
-                      return qty > 0
-                        ? {
-                            itemId: bal.itemId,
-                            brandOfferingId: bal.brandOfferingId ?? null,
-                            quantityConsumed: qty,
-                          }
-                        : null;
-                    })
-                    .filter((x): x is NonNullable<typeof x> => Boolean(x));
-                  createReportMutation.mutate({
-                    reportDate,
-                    weatherCondition,
-                    workSummary: workSummary.trim(),
-                    obstaclesEncountered: obstacles.trim() || undefined,
-                    correctiveActions: correctiveActions.trim() || undefined,
-                    manpowerCount: Number(manpowerCount) || 0,
-                    manpowerDetails,
-                    equipmentDetails,
-                    taskProgress,
-                    materialConsumption:
-                      materialConsumption.length > 0
-                        ? materialConsumption
-                        : undefined,
-                  });
-                }}
+                onRetry={() => createReportMutation.mutate(buildReportPayload())}
               />
             </div>
           )}
-        </DialogContent>
-      </Dialog>
+          <SheetFooter className="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-t border-border bg-card px-6 py-3">
+            <div>
+              {hasDraftContent && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-9 text-xs text-muted-foreground hover:text-destructive"
+                  disabled={createReportMutation.isPending}
+                  onClick={discardDraft}
+                >
+                  Discard Draft
+                </Button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-9 text-xs"
+                onClick={() => setNewReportDialogOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                className="h-9 text-xs"
+                disabled={!workSummary.trim() || createReportMutation.isPending || isSubmitBlockedByPhotos}
+                onClick={() => createReportMutation.mutate(buildReportPayload())}
+              >
+                {createReportMutation.isPending && (
+                  <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                )}
+                {createReportMutation.isPending ? 'Submitting...' : 'Submit DPR'}
+              </Button>
+            </div>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
       {/* Dialog: Review Report */}
       <Dialog open={reviewDialogOpen} onOpenChange={setReviewDialogOpen}>
@@ -987,6 +1319,6 @@ export function DailyProgressReportsTab({ projectId }: { projectId: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </motion.div>
+    </div>
   );
 }

@@ -16,8 +16,10 @@ import {
   createVendorInvitationSchema,
   deactivateMasterSchema,
   itemCategoryCreateSchema,
+  itemCategoryReorderSchema,
   itemCategoryUpdateSchema,
   itemCreateSchema,
+  itemDefaultAccessoriesPutSchema,
   itemFamilyCreateSchema,
   itemFamilyUpdateSchema,
   itemOfferingCreateSchema,
@@ -77,6 +79,10 @@ export function createMastersRouter() {
   router.post('/item-categories', requireCsrf, requirePermission('procurement.item.manage'), async (request, response) => {
     const category = await mastersService.createItemCategory(getPrincipal(request), itemCategoryCreateSchema.parse(request.body), getRequestId(request));
     sendData(request, response, { category }, 201);
+  });
+  router.put('/item-categories/reorder', requireCsrf, requirePermission('procurement.item.manage'), async (request, response) => {
+    const input = itemCategoryReorderSchema.parse(request.body);
+    sendData(request, response, await mastersService.reorderItemCategories(getPrincipal(request), input.orderedIds, getRequestId(request)));
   });
   router.put('/item-categories/:id', requireCsrf, requirePermission('procurement.item.manage'), async (request, response) => {
     const { id } = masterIdParamsSchema.parse(request.params);
@@ -148,6 +154,16 @@ export function createMastersRouter() {
   router.get('/items/:id/offerings', requirePermission('procurement.item.read'), async (request, response) => {
     const { id } = masterIdParamsSchema.parse(request.params);
     sendData(request, response, { offerings: await mastersService.listItemOfferings(getPrincipal(request), id) });
+  });
+  router.get('/items/:id/default-accessories', requirePermission('procurement.item.read'), async (request, response) => {
+    const { id } = masterIdParamsSchema.parse(request.params);
+    sendData(request, response, { accessories: await mastersService.listItemDefaultAccessories(getPrincipal(request), id) });
+  });
+  router.put('/items/:id/default-accessories', requireCsrf, requirePermission('procurement.item.manage'), async (request, response) => {
+    const { id } = masterIdParamsSchema.parse(request.params);
+    const input = itemDefaultAccessoriesPutSchema.parse(request.body);
+    const accessories = await mastersService.putItemDefaultAccessories(getPrincipal(request), id, input, getRequestId(request));
+    sendData(request, response, { accessories });
   });
   router.post('/items/:id/offerings', requireCsrf, requirePermission('procurement.item.manage'), async (request, response) => {
     const { id } = masterIdParamsSchema.parse(request.params);

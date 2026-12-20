@@ -1,36 +1,30 @@
 # Fire Safety — Product and Interface Design
 
-## Reference quotation print layout — Updated 2026-11-26 (`boq-reference-v6-customer`, supersedes 2026-10-31 11-column PDF)
+Version: 1.4 · 2026-12-19 · Confirmed: desktop + mobile, light/dark theme, supplied shadcn preset (`b2pkVETXH`) + Framer Motion system · Consolidates `crm-design.md` anti-slop rules
+
+## Reference quotation print layout — Updated 2026-11-26 (`boq-reference-v6-customer`)
 
 Use the Puppeteer A4 portrait HTML/CSS template for quotation previews/new issues and scoped BOQ exports. Match the supplied reference's gold serif letterhead, thin red rule, recipient/contact boxes, black table borders, orange section bands, size variants under common scope, specification dividers and Page X of Y footer. Preserve configurable sender details rather than copying sample company/customer facts into production. An optional trusted local PNG/JPEG provides the original logo. Tagline and recipient contact/phone are editable per revision through the shadcn Document details dialog.
 
-Customer-facing Quotation PDFs (`boq-reference-v6-customer`) render seven clean columns: serial, description/specification, selected make/model, unit, quantity, all-inclusive **Unit Rate**, and **Amount** — completely redacting **Supply**, **Installation**, **Markup**, and **Miscellaneous** columns and wording. Do not put price breakdowns inside descriptions or notes. Common scope/specifications have size subrows; identical makes may share a merged cell, while distinct selected make/model/SKU values remain separate. Preserve exact decimals and Indian grouping in PDFs, orange sections and section/grand totals. Repeat PDF/table print headers, retain technical fields with units and split oversized descriptions without duplicating billing. Technical exports omit commercial content. Draft previews remain marked and old issued bytes are never regenerated.
+Customer-facing Quotation PDFs (`boq-reference-v6-customer`) render seven clean columns: serial, description/specification, selected make/model, unit, quantity, all-inclusive **Unit Rate**, and **Amount** — completely redacting **Supply**, **Installation**, **Markup**, and **Miscellaneous** columns and wording. Do not put price breakdowns inside descriptions or notes. Common scope/specifications have size subrows (`a, b, c...`); identical contiguous makes may share a merged cell, while distinct selected make/model/SKU values remain separate. Preserve exact decimals and Indian grouping in PDFs, orange sections and section/grand totals. Repeat PDF/table print headers, retain technical fields with units and split oversized descriptions without duplicating billing. Technical BOQ exports use a wider description column and omit all commercial content and terms. Draft previews say **PREVIEW - NOT ISSUED**, and old issued bytes are never regenerated.
 
 Internal Excel (`quotation.excel.ts`) and authorized internal ERP views (`BoqWorkspacePage`, `QuotationWorkspacePage`) retain all eleven columns (including Supply, Installation, Markup %/Amount, Miscellaneous, Unit Rate, and Amount) plus Excel's visible Markup inputs sheet. Exact line-number lookups keep percentages/discounts attached to their products after sorting. Changing inputs recalculates markup, unit rate, billable amount, section totals and the full-value summary with explicit discounts/tax/rounding. These local workbook edits do not update ERP records. Keep all values typed, formulas cached and headings/terms editable; reject values outside Excel's numeric precision instead of silently rounding them.
 
-Customer design decisions (2026-10-30): label evidence as required with a 3–1,000 character limit and optional notes with a 1,000 character limit. Trim and validate before sending, retain inputs on failure, and display API field errors instead of only a generic validation message. Evidence and exact revision/version remain required.
+Draft quotation action bars include **Document details** and **Preview PDF**. The shadcn details form uses labelled ordinary fields for letterhead, customer address/GSTIN, document date, bank details and signatory; no JSON editor is exposed. Purchase users prepare quotations; creation preloads editable workbook terms and milestone payment wording, and the header editor updates those values and 7-day default validity. Show the cash/non-cash **Configure** action only for accepted quotations.
 
-Quotation form refinement (2026-10-30): use the repository-owned Collapsible, Badge, Button and Textarea primitives for compact clause cards. Keep textareas at a bounded height, preserve clause text in form state while collapsed, and scroll only the dialog body so header and Save/Cancel stay visible on desktop/mobile. Administrators see enabled review controls even when they contributed; ordinary employees retain independent review restrictions.
+Customer design decisions: label evidence as required with a 3–1,000 character limit and optional notes with a 1,000 character limit. Trim and validate before sending, retain inputs on failure, and display API field errors instead of only a generic validation message. Evidence and exact revision/version remain required.
 
-## Quotation document/forms update (2026-10-30)
-
-Draft quotation action bars include **Document details** and **Preview PDF**. The shadcn details dialog uses labelled ordinary fields for letterhead, customer address/GSTIN, document date, bank details and signatory; no JSON editor is exposed. Preview PDFs say **PREVIEW - NOT ISSUED**. Technical BOQ exports use a wider description column and omit commercial columns and terms. Long descriptions, headings and unbroken strings wrap across pages with continuation markers.
-
-Purchase users prepare quotations. The create dialog preloads editable workbook terms and milestone payment wording; the header dialog edits those values and validity. Show the cash/non-cash Configure action only for accepted quotations. BOQ workspace offers PDF download. Generated documents follow the reference portrait format with section headings, descriptions, make/model, unit, quantity, supply, installation, markup, miscellaneous, rate and amount, followed by section totals and terms. Restricted BOQ exports display technical quantities without costs.
-
-Version: 1.2 · 2026-11-26 · Confirmed: desktop + mobile, light/dark theme, supplied shadcn preset + Framer Motion system
+Quotation clause refinement: use repository-owned `Collapsible`, `Badge`, `Button` and `Textarea` primitives for compact clause cards. Keep textareas at a bounded height, preserve clause text in form state while collapsed, and scroll only the sheet/dialog body so header and Save/Cancel stay pinned on desktop/mobile. Administrators see enabled review controls even when they contributed; ordinary employees retain independent review restrictions.
 
 ## 1. Design direction
 
 Internal operational software: clear hierarchy, compact readable tables on desktop, practical forms/cards on mobile, explicit workflow actions, zero layout shift, and crisp micro-interactions. Use the working name **Fire Safety** without inventing a company logo or claim about its services. English is the default until another language is requested.
 
-The supplied preset/base/template is authoritative. Its encoded font/icon/style choices have not been resolved in this task; inspect generated output rather than guessing them. Preserve the exact tokens below; do not substitute a generic red theme.
+The supplied preset/base/template is authoritative. Preserve the exact tokens below; do not substitute a generic red theme.
 
 ```bash
 npx shadcn@latest init --preset b2pkVETXH --base radix --template vite --pointer
 ```
-
-This is the user's bootstrap command, not a command executed during documentation generation. Run it in the intended new client location after checking scaffold behavior, selected CLI version and existing starter contents. Review changes and lock compatible versions. If `--pointer` is unavailable in that CLI, preserve the pointer-cursor preference deliberately instead of changing the other options.
 
 ## 2. Exact supplied theme tokens
 
@@ -117,45 +111,49 @@ Desktop: expandable sidebar (`<Sidebar variant="inset">`), sticky slim header (`
 
 Mobile: header with labelled menu/search/notifications, focus-managed drawer, readable page title, filter drawer and prominent primary action. Use single-column forms; line-item edit opens a full-width sheet/card. Tables can scroll internally, but the page must not overflow horizontally. Keep key action buttons reachable without obscuring fields; minimum touch target 44px.
 
-| Pilot group    | Screens                                                             |
+| Group          | Screens                                                             |
 | -------------- | ------------------------------------------------------------------- |
 | Workspace      | My work dashboard, approvals, notifications                         |
 | CRM            | Leads, customers, sites, follow-ups                                 |
 | Engineering    | Design jobs, drawing revisions, BOQ/estimates, quotations           |
-| Projects       | Minimal project register and detail hub                             |
+| Projects       | Project register and grouped left-rail project workspace            |
 | Procurement    | Requisitions, RFQs/comparison, POs, deliveries/inspection           |
-| Masters        | Vendors, items/units and relevant categories                        |
+| Inventory      | Warehouse stock, thresholds, SRR, MIR, DC/POD, site returns         |
+| Quality & AMC  | Checklist templates, handover, AMC contracts, PM visits, tickets    |
+| Finance        | Invoices, credit notes, receipts, vendor bills, P&L, Tally exports  |
+| HR             | Employees, KYC, attendance, leaves, salary structures, payroll      |
+| Masters        | Vendors, items/units, categories, families, brands                  |
 | Administration | Users, assignments, approval policies, settings, import/job history |
 
-Later groups: inventory, execution, quality/handover and finance when implemented. Role-visible navigation improves usability; backend policies still govern access.
+Role-visible navigation improves usability; backend policies still govern access.
 
-Implemented P2 master directories reuse the shared shadcn `ServerDataTable` and `ListToolbar`, with URL search/status/sort/page state, a Sheet filter, Dialog create/edit/deactivate forms, semantic status badges and Sonner feedback. Vendor operational contacts are shown without bank fields; item rows show inherited category and unit context. Product entry is guided: the chosen family reveals typed specification controls, never JSON or delimiter syntax. A separate shadcn manager handles brand/model offerings and their dated rates. Deactivation preserves referenced history.
+Master directories reuse the shared shadcn `ServerDataTable` and `ListToolbar`, with URL search/status/sort/page state, a Sheet filter, Sheet/Dialog forms per Section 9, semantic status indicators and Sonner feedback. Vendor operational contacts are shown without bank fields; item rows show inherited category and unit context. Product entry is guided: the chosen family reveals typed specification controls, never JSON or delimiter syntax. Deactivation preserves referenced history.
 
-Implemented P4 sourcing uses permission-visible **Procurement → Requisitions & sourcing** and **Technical reviews** submenus. Both directories keep URL-backed search/status/sort/pagination in the shared table/toolbar. The commercial workspace separates approved demand, internal RFQ metadata, comparable offer cards/tables, exact-line engineering decisions and the durable manager decision. The design-head workspace shows only approved/offered technical specifications, makes and deviation notes—never rates, totals, taxes, freight or payment terms. Dialogs capture exact-line approve/reject reasons, states remain prominently badged, persistent Alerts explain authority boundaries/external delivery status, and Sonner reports mutations.
+Procurement sourcing uses permission-visible **Procurement → Requisitions & sourcing** and **Technical reviews** submenus. Both directories keep URL-backed search/status/sort/pagination in the shared table/toolbar. The commercial workspace separates approved demand, internal RFQ metadata, comparable offer cards/tables, exact-line engineering decisions and the durable manager decision. The design-head workspace shows only approved/offered technical specifications, makes and deviation notes—never rates, totals, taxes, freight or payment terms.
 
 ## 4. Screens and workflows
 
 | Screen               | Main content                                                                                                                          | Primary actions / safeguards                                                                                                                                                           |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| My work              | Due follow-ups, assigned design requests, approval queue, open deliveries                                                             | Scope-filtered counts; empty states explain actual next action                                                                                                                         |
+| My work              | Due follow-ups, assigned design requests, approval queue, open deliveries                                                             | Scope-filtered counts; quiet empty states explain actual next action                                                                                                                   |
 | Notifications        | Personal assignment, deadline, return and approval events                                                                             | Header unread badge; server-paginated/searchable list; read/all-read actions; links recheck destination access                                                                         |
-| Design job           | Stage stepper, stat cards (with buffer history `Popover`), 3-tab workspace (Design Revisions default, Site Surveys, Client Documents) | Latest revision expanded, older revisions collapsed; designer-only reasoned 3-day buffer (0–3 used); separated nav links vs. primary CTA                                               |
+| Design job           | Stage stepper, stat figures (with buffer history `Popover`), 3-tab workspace (Design Revisions default, Site Surveys, Client Documents) | Latest revision expanded, older revisions collapsed; designer-only reasoned 3-day buffer (0–3 used); separated nav links vs. primary CTA                                               |
 | Lead list/detail     | Full-width table + unified right-side `Sheet` workspace (Overview, Activity with inline quick-log, Follow-ups, Documents)             | `Configure` dropdown for admin setup; stage stepper + single primary next-step CTA + `⋯` menu for Hold/Lost; Lost requires reason                                                      |
 | Design jobs register | Full-width 6-column table (conditional inline `Survey` badge), active stage pills + `Closed / Hold` dropdown + `Overdue SLA`          | 3-section grouped filter popover; URL-synced sort/filter/pagination                                                                                                                    |
-| BOQ templates        | Sector, ordered active catalogue items (optional legacy approver metadata)                                                             | Active-master validation, optimistic edit, zero mandatory costing chain                                                                                                                |
-| Catalogue masters    | Families, reusable scope/specification definitions, stable variants, units/makes and effective rate history                           | Shadcn server tables and dialogs; immutable new rate versions; purchase-manager rate permission; no stock balance implied                                                              |
-| BOQ editor           | Template item/spec/unit, inline editable quantity, sectioning, drag/button reorder, bulk edits                                        | Design engineer edits technical scope/quantities only (`draft`); submits directly to Design Head for Approve/Return; zero pricing/costing exposure                                      |
-| Quotation editor     | Revision/make Combobox, inline-editable Supply/Labour/Misc/Markup % over auto-fetched master defaults, readiness card, bulk markup %  | Rate override `Edited` badge + default tooltip; collapsible `Next-Step Readiness` checklist with direct fix buttons; server exact math; Excel formulas; 7-column redacted customer PDF |
-| Project hub          | Approved design baseline, site/team/dates, commercial state                                                                           | Start after approved design; no compulsory customer PO field                                                                                                                           |
+| BOQ templates        | Section-card inline grid (`+ Add Section`, per-section `+ Add Item`, bundled accessories, section reordering)                         | Active-master validation, atomic bulk save (`rowVersion`), zero pricing                                                                                                                |
+| Catalogue masters    | Families, reusable scope/specification definitions, stable variants, units/makes, default accessories and effective rate history      | Shadcn server tables and sheets; immutable new rate versions; purchase-manager rate permission; no stock balance implied                                                               |
+| BOQ editor           | Section-card inline grid with `internal_bundled` accessories, `default_quantity`, notes, reorder, bulk save                           | Design engineer edits technical scope/quantities only (`draft`); submits directly to Design Head for Approve/Return; zero pricing/costing exposure                                      |
+| Quotation editor     | Section-grouped lines, make Combobox, inline-editable Supply/Labour/Misc/Markup %, `rollup_children` / `lump_sum_parent`, readiness   | Rate override `Edited` badge + default tooltip; collapsible `Next-Step Readiness` checklist; server exact math; Excel formulas; 7-column redacted customer PDF                         |
+| Project hub          | Grouped Left Sub-Nav Rail (Overview & Team, Materials, Execution, Quality & Handover, Documents & Finance)                            | Strict `B-06` start gate (Approved Design + Accepted Quotation); right-side `<Sheet>` forms; role-based default tab; `assertProjectWritable` guards                                    |
 | Vendor comparison    | Equivalent line offers, totals/freight/lead time/spec differences                                                                     | Select + reason; single-source exception requires authorized approval                                                                                                                  |
 | PO workspace         | Revision/lines/vendor/project/delivery/terms, approvals/history                                                                       | Submit, issue, amend, cancel/short-close with reasons                                                                                                                                  |
 | Receipt/inspection   | Ordered/prior delivery/current delivery/accepted/rejected/return                                                                      | Partial/direct-site receipt; excessive quantity/substitution errors; retry-safe save                                                                                                   |
 | Import wizard        | Template, upload, map, preview/validate, confirm, row results                                                                         | No background silent commit; duplicate strategy visible                                                                                                                                |
-| Approval queue       | Exact target/revision, author, changes, evidence and decision history                                                                 | Approve/return/reject with permissions; self-approval unavailable                                                                                                                      |
+| Approval queue       | Exact target/revision, author, changes, evidence and decision history                                                                 | Approve/return/reject with permissions; self-approval unavailable; dual-approval countersigns tab                                                                                      |
 
-Design details show customer approval as a separate decision from internal approval and quotation acceptance. Start-project dialog shows approved design, required site/member assignment and commercial state. It allows pending quotation; show plain text such as “Quotation not yet accepted” without a fake blocker.
+Design details show customer approval as a separate decision from internal approval and quotation acceptance. **Start Project** opens a wide right-side **`<Sheet>`** (`w-full sm:max-w-3xl`, never a cramped modal) displaying the mandatory **Approved Design** and **Accepted Quotation** (`B-06`) baselines, active site, `manualFulfillmentPlan` toggle, and `<SearchableSelect />` for PM and team members, with idempotency protection and `409` duplicate links.
 
-Project pilot tabs: Overview, Team, Design & BOQ, Quotations, Procurement, Deliveries, Documents, History. Commercial/payment-plan tab appears only for authorized users. Later tabs: Tasks, Materials, Daily reports, Delays & changes, Quality, Handover and Finance. Tabs cannot expose forbidden totals or preload forbidden records.
+**Project Workspace Navigation:** Uses a flat, IDE-style **Left Sub-Nav Rail** (`w-56`) on desktop grouping tabs into five sections (**Overview & Team**, **Materials**, **Execution**, **Quality & Handover**, **Documents & Finance**), collapsing to a Group Selector + Sub-Tabs on mobile. Empty groups are hidden, users land on their role-appropriate default tab, forbidden/unknown `?tab=` falls back to the first visible tab, and unauthorized tabs never expose forbidden totals or preload forbidden records.
 
 An approval panel shows author, exact revision, current step, eligible approver, evidence and reason. Action buttons wait for server result. Success shows durable record status; failure leaves input intact. Do not label draft PDFs final or provider-queued emails delivered.
 
@@ -166,6 +164,21 @@ An approval panel shows author, exact revision, current step, eligible approver,
 Use the actual repository-owned shadcn component layer in `client/src/components/ui`, not only shadcn-compatible colors and utility classes. All applicable screens use the shared shadcn `Button`, `Input`, `Textarea`, `Select`, `Checkbox`, `Dialog`, `Sheet`, `Popover`, `Command`, `Alert`, `Badge`, `Card`, `Table`, `Tabs`, `DropdownMenu`, `Tooltip`, `Separator` and `Skeleton` primitives rather than page-local imitations. Extend variants centrally when needed. Add missing components only after inspecting `client/components.json`; retain preset `b2pkVETXH`, the Radix base, Vite aliases and the exact light/dark tokens above. Native controls (such as raw `<input type="checkbox">`) are strictly eliminated in favor of repository-owned Shadcn primitives.
 
 ### Standardized Design System Pillars
+
+#### 0. Visual Restraint & Anti-Slop Rules (apply before every other pillar)
+
+Principle: every visual element must carry information or aid orientation; if removing it loses nothing, remove it. The behavioural rules below stay firm; these appearance rules keep the interface from looking like a generic template.
+
+- **Neutral by default**: surfaces use `background`, `card`, `muted`. Colour is for (a) the one primary action, (b) focus and active navigation, (c) exceptional status.
+- **Brand colour is not a status colour**: the supplied rose `--primary` is reserved for the primary button, focus ring and active nav indicator. Danger, overdue and lost states use `--destructive` and ALWAYS pair an icon with a word, so they are never separated from the brand by hue alone.
+- **Flat over layered**: 1px borders and dividers instead of nested cards; no card inside a card. Shadows only on floating layers (popover, sheet, bulk bar), `shadow-md` or lighter.
+- **No glass**: no `backdrop-blur` and no translucent `bg-*/95` on sticky headers or bars; use opaque `bg-background` or `bg-card`.
+- **Component-level radius override** (documented per Section 2, tokens unchanged): `--radius` stays `0.875rem` and applies to Sheet, Dialog, Popover and Card. Button, Input, Select, Badge, table elements and the bulk bar use `rounded-md`. Verify in the generated `client/src/components/ui/*` files and adjust centrally.
+- **Text before icons**: icons belong on icon-only buttons, navigation and status glyphs, not on every button and menu item.
+- **Charts**: single-series charts use one neutral or primary tone; use the supplied green `--chart-*` scale only for genuine multi-series data, always with labels/patterns.
+- **Quiet empty states**: one sentence plus one action when applicable.
+- **Anti-patterns (do not generate)**: tinted pill badges in many hues, pulsing/ping dots, shimmer/glow/gradients, `shadow-2xl`, `rounded-2xl` on tools, KPI tile grids with delta pills and sparklines, staggered page-load animations, dashed-border icon empty states, text below `text-xs`, decorative icons on every row or heading.
+- **Anti-slop review per screen** (light and dark): any blur/glow/heavy shadow? more than one accent hue in a normal table? brand colour used for anything but primary action/focus/active nav? card-in-card? metric without real API data? looping or entrance animation? every danger state shows icon and word? still readable in greyscale?
 
 #### 1. Workspace Ergonomics & Anti-Clutter Rules
 
@@ -181,37 +194,37 @@ Use the actual repository-owned shadcn component layer in `client/src/components
 
 #### 2. Shared Operational Components
 
-- **ServerDataTable & ListToolbar**: URL-synchronized search, allowlisted server sorting, status filters, bounded server pagination, sticky headers (`sticky top-0 z-10 bg-background/95 backdrop-blur-xs border-b border-border/80`), tabular figures (`tabular-nums` / `font-mono`), active-row highlight (`bg-muted/60`), and a dedicated Sheet/Popover filter drawer.
-- **Bulk Selection Bar**: Explicit per-row and current-page checkboxes with an animated floating Shadcn action bar (`fixed bottom-4 left-1/2 -translate-x-1/2 z-30 rounded-2xl border border-border/80 bg-background/95 px-3.5 py-2 shadow-2xl backdrop-blur-md`); never implies "all filtered records" are selected.
+- **ServerDataTable & ListToolbar**: URL-synchronized search, allowlisted server sorting, status filters, bounded server pagination, sticky headers (`sticky top-0 z-10 bg-background border-b border-border`), tabular figures (`tabular-nums` / `font-mono`), active-row highlight (`bg-muted/60`), and a dedicated Sheet/Popover filter drawer.
+- **Bulk Selection Bar**: Explicit per-row and current-page checkboxes with an animated floating Shadcn action bar (`fixed bottom-4 left-1/2 -translate-x-1/2 z-30 rounded-md border border-border bg-card px-3 py-2 shadow-md`); never implies "all filtered records" are selected.
 - **LineItemEditor & Two-Tier Item Rows**: Replaces cramped single-line 6-column tables. Formats line items into two tiers:
   - _Tier 1 (Top)_: Item Name (`flex-1`), Quantity (`w-24`), Unit (`w-24`), and accessible Delete action button wrapped in a Shadcn `Tooltip`.
   - _Tier 2 (Bottom)_: Full-width specification / brand / model requirement subtly layered underneath with smaller text and muted styling.
-- **Searchable Combobox / ScopedEntityPicker**: Replaces standard `<Select>` dropdowns with a `cmdk`-backed `Command` palette inside a Radix `Popover` for entity lists exceeding 15 items (Catalogue Items, Vendors, Customers, Assignees).
+- **Searchable Combobox / `<SearchableSelect />`**: Replaces standard `<Select>` dropdowns with a `cmdk`-backed `Command` palette inside a Radix `Popover` for any selector with more than 8 options or referencing master entities (Catalogue Items, Vendors, Customers, Assignees), matching Section 9.
 - **DecimalInput**: Enforces `NUMERIC(18,2)` / `NUMERIC(18,4)` precision and Indian number grouping without float round-trip corruption.
 - **ApprovalPanel & DocumentVersionPanel**: Displays author, exact revision (R02), current workflow step, required evidence (3–1,000 chars), and audited override controls for administrators.
 - **ConflictDialog & MissingRequirementsPanel**: Traps 409 stale-version conflicts with explicit review/reload choices and renders structured 422 blockers inline.
 - **ActivityTimeline & ImportWizard**: Standardizes immutable CRM/audit timelines (vertical `border-l-2 border-border/60` with left-offset icon circles and full datetime tooltips) and handles staged Excel imports with row-level validation previews.
-- **Designed Empty States**: When collections are empty (`items.length === 0`), render a dashed border container (`border-dashed border-2 rounded-xl p-8`) with a themed icon, clear heading, instructional subtext, and an actionable CTA button.
+- **Quiet Empty States**: when `items.length === 0`, render one muted sentence saying what is missing and, where an action exists, one `<Button>`. No dashed container, icon medallion or marketing copy.
 
 #### 3. Forms, Validation, Sizing Scale & Mutation Architecture
 
-- **React Hook Form + Zod**: Universal adoption of `useForm` with `zodResolver` and `useFieldArray`. Invalid fields display red borders (`border-destructive focus-visible:ring-destructive`) and inline error messages (`<p className="text-[11px] text-destructive">`) directly under the input.
+- **React Hook Form + Zod**: Universal adoption of `useForm` with `zodResolver` and `useFieldArray`. Invalid fields display red borders (`border-destructive focus-visible:ring-destructive`) and inline error messages (`<p className="text-xs text-destructive">`) directly under the input.
 - **Strict Dialog, Sheet & Route Sizing Scale**:
-  - _Compact Dialog (`sm:max-w-md`)_: 1-step confirmations, deactivation, mark-lost reasons, assignment, and deadline buffer extensions.
-  - _Form Dialog (`sm:max-w-lg` or `sm:max-w-xl`)_: Medium creation/edit forms (New Lead, Schedule Batch Reminders, New Survey Draft). Scroll only the inner body (`max-h-[85vh] overflow-y-auto`) while header and Save/Cancel stay pinned.
-  - _Slide-Out Sheet (`side="right"`, `w-full sm:max-w-2xl`)_: Standard for multi-tab record inspectors (Leads, Customers, Vendors) and complex multi-section forms (Price Inquiry, Quotation Clauses, Comparison Matrix). Uses pinned header, scrollable body (`flex-1 overflow-y-auto px-6 py-5`), and pinned footer (`border-t bg-card shrink-0`).
+  - _Compact Dialog (`sm:max-w-md`)_: 1-step confirmations, deactivation, mark-lost reasons, unsaved-changes confirm, `rowVersion` reload confirm, and tiny 1–2 field reason prompts.
+  - _Slide-Out Sheet (`side="right"`, `w-full sm:max-w-lg` / `sm:max-w-2xl` / `sm:max-w-3xl`)_: Standard for all create/edit/review forms (> 2 fields), multi-tab record inspectors (Leads, Customers, Vendors), and complex multi-section forms (Start Project, DPR, Stock Movement, Price Inquiry, Quotation Clauses, Comparison Matrix, Team/Delegates/Transfer PM). Uses pinned header, scrollable body (`flex-1 overflow-y-auto px-6 py-5`), and pinned footer (`border-t bg-card shrink-0`).
   - _Dedicated Routes_: Primary authoring hubs (BOQ Workspace, Quotation Workspace, Design Job Workspace, Requisition Workspace).
 - **Collapsible Clause Cards**: Uses Shadcn `Collapsible`, `Badge`, and bounded-height `Textarea` primitives for quotation/PO clauses, preserving form state while collapsed.
 - **API Field Error Mapping & Optimistic Concurrency**: Maps `{ fieldErrors, missingRequirements }` from 400/422 responses directly into inline form errors and summary alerts while keeping user inputs intact. Mutating requests transmit `expectedVersion` (`rowVersion`).
 
 #### 4. Semantic Status System, Tabular Figures & Power-User Shortcuts
 
-- **High-Contrast Status Tokens** (use with text/icons, never random colours):
-  - _Pending / Draft_: `bg-zinc-500/10 text-zinc-600 border-zinc-500/20 dark:text-zinc-400`
-  - _In Progress / Contacted_: `bg-blue-500/10 text-blue-600 border-blue-500/20 dark:text-blue-400`
-  - _Won / Active / Approved_: `bg-emerald-500/10 text-emerald-600 border-emerald-500/20 dark:text-emerald-400`
-  - _Attention / Follow-up Due / On Hold_: `bg-amber-500/10 text-amber-600 border-amber-500/20 dark:text-amber-400`
-  - _Lost / Cancelled / Overdue_: `bg-rose-500/10 text-rose-600 border-rose-500/20 dark:text-rose-400`
+- **Status System** (dot or glyph plus a plain-text label; colour only where attention is needed, never random colours):
+  - _Pending / Draft_: `text-muted-foreground` with a muted dot
+  - _In Progress / Contacted_: `text-foreground` with a `bg-blue-500` dot
+  - _Won / Active / Approved_: `text-foreground` with a `bg-emerald-500` dot
+  - _Attention / Follow-up Due / On Hold_: amber dot; a chip (`bg-amber-500/10 text-amber-700 dark:text-amber-400`) is allowed
+  - _Lost / Cancelled / Overdue_: `AlertTriangle` or `XCircle` icon plus label in `text-destructive`; a chip (`bg-destructive/10 text-destructive`) is allowed
+  - Tinted chips are reserved for Attention and Danger so exceptions stand out; most table rows read as neutral text. Danger always carries an icon and a word, and the brand `--primary` is never used for status.
 - **Tabular Figures**: Always apply `font-mono` or `tabular-nums` to currency amounts, dates, phone numbers, and numeric IDs.
 - **Accessible Icon Buttons**: Every icon-only button (`Trash2`, `Send`, `ExternalLink`, `Copy`, `Eye`, `Download`) is wrapped in a Shadcn `<Tooltip>` with `<TooltipTrigger asChild>`, descriptive `<TooltipContent>`, and explicit `aria-label`.
 - **Global Command Palette (`Cmd+K`) & Hotkeys**: Use shadcn `<CommandDialog>` for permitted global entity search, quick actions (`New Lead`, `Export View`), and module navigation. Standard hotkeys (disabled when typing inside inputs): `c` (create), `f` (focus search), `/` (open filters), `Esc` (close sheet/clear selection).
@@ -219,33 +232,22 @@ Use the actual repository-owned shadcn component layer in `client/src/components
 #### 5. Motion, Transitions & Micro-Interactions (Framer Motion + CSS)
 
 - **Global Reduced Motion**: Wrap the app root (`main.tsx` / `App.tsx`) in `<MotionConfig reducedMotion="user">` so OS `prefers-reduced-motion` disables transform/layout motion while preserving opacity cues.
-- **Shared Motion Presets Module (`client/src/lib/motion.ts`)**: Import all Framer Motion timing/transition constants from a single shared module rather than duplicating inline transition objects across pages:
+- **Shared Motion Presets Module (`client/src/lib/motion.ts`)**: Import all Framer Motion timing/transition constants from a single shared module:
   - `EASE_STANDARD = [0.2, 0, 0, 1]`
   - `SPRING_CRISP = { type: "spring", stiffness: 450, damping: 35, bounce: 0.05 }`
   - `DURATION_FAST = 0.15` (hover, focus, tab content fade)
   - `DURATION_BASE = 0.2` (bulk bar, accordions, filter chips, line items)
   - Never exceed `300ms` for interactive controls; keep spring `bounce <= 0.1`.
 - **Standardized Motion Patterns**:
-  - _Floating Bulk Action Bar_: `<AnimatePresence>` slide-up (`initial={{ opacity: 0, y: 16, scale: 0.98 }}`, `animate={{ opacity: 1, y: 0, scale: 1 }}`, `exit={{ opacity: 0, y: 16, scale: 0.98 }}`, `duration: 0.18`).
+  - _Floating Bulk Action Bar_: `<AnimatePresence>` slide-up (`initial={{ opacity: 0, y: 12 }}`, `animate={{ opacity: 1, y: 0 }}`, `exit={{ opacity: 0, y: 12 }}`, `duration: 0.18`).
   - _Collapsible Revision & Clause Cards_: `<AnimatePresence initial={false}>` smooth height/opacity reveal (`height: 0 -> "auto"`, `overflow-hidden`, `duration: 0.2`) + `transition-transform duration-200` on chevrons.
   - _Dynamic Line Items & Filter Chips_: `<AnimatePresence mode="popLayout" initial={false}>` for smooth insertion/removal without layout jitter.
-  - _Tab Content & Active Indicators_: Subtle content fade (`opacity: 0 -> 1`, `y: 4 -> 0`, `duration: 0.15`) and optional `layoutId` underline glide.
-  - _Status Indicators_: Subtle pulsing status dot (`animate-ping` outer ring) next to live active/pending states where appropriate.
-  - _Initial Card Stagger_: Fast, subtle stagger (`staggerChildren: 0.04`, `y: 6 -> 0`, `duration: 0.18`) on initial mount only—never re-triggered on filter/pagination refetches.
+  - _Tab Content & Active Indicators_: Subtle content fade (`opacity: 0 -> 1`, `y: 4 -> 0`, `duration: 0.15`); the active tab indicator is a static underline or background change, with no shared-layout glide.
 - **Strict Motion & Styling Guardrails**:
   - Animate GPU-composited properties (`transform`, `opacity`) wherever possible.
   - NEVER animate data table rows on sort, pagination, or filter refetches; use CSS `transition-colors duration-150` for hover/selection only.
+  - No decorative motion: no staggered entrances, looping or pulsing indicators, or scale "pop" effects.
   - NEVER place Tailwind `shadow-*` classes inside ternary expressions in JSX; keep base shadow classes static and toggle border or background tokens instead.
-
-Server tables use pagination/filter/sort with scoped total count. URL stores filters, not transient form edits. Bulk selection states whether it affects selected IDs on current pages; no accidental “all records” action. Offer only permitted actions and report per-record success/failure.
-
-Implemented list standard (2026-10-10): use the shared shadcn-based `ServerDataTable` and `ListToolbar`. Sort headers send allowlisted field/direction parameters to the server, pagination and page size are server-side, search/filter/sort/page state is shareable in the URL, and non-trivial filters open in a shadcn `Sheet`. Use Sonner for concise mutation results while retaining inline `Alert` content for errors that need persistent context. Navigation uses the shadcn collapsible `Sidebar` with permission-visible groups and submenus; future modules extend those groups rather than adding page-local navigation.
-
-CRM density follow-up (2026-10-11, informed by `crm-design.md`): operational screens use compact text and controls, sticky table headers, tabular numeric/date columns, semantic status badges and bounded inner scrolling instead of marketing-page spacing. Selectable directories expose explicit per-row/current-page checkboxes; selection opens a floating shadcn action bar and never implies all filtered records. Dashboard tiles and recent-work lists must use scoped API results, not fabricated trends or later-module data. Inset shell, mobile drawer and permission-visible navigation remain the shared frame. Deep-linked inspectors, column preferences and command search are incremental enhancements when their APIs and persistence rules are implemented; the blueprint does not authorize speculative modules or optimistic critical actions.
-
-Full currency totals and technical quantities remain distinct. Payment split displays full basis, provisional/confirmed status, cash plan and non-cash plan; actual paid/unpaid figures are absent until receipts exist. Separate permission controls keep sensitive financial fields out of API responses. Decimals have explicit unit/currency formatting; no formatting round-trip corrupts saved values.
-
-Small dialogs handle reasons/assignment; long forms use dedicated routes with sections. Preserve unsaved data during query refetch; save uses expected version. Stale conflict dialog offers review/reload with explicit acknowledgement before discarding. Accessible errors point to the relevant field and include a form summary when useful.
 
 ## 6. Search, notifications, documents and printing
 
@@ -259,17 +261,23 @@ Document manager shows original filename, revision, author/time, type/size, read
 
 Check at 360, 390, 768, 1024 and 1440px widths with both themes. Check keyboard-only login, drawer, search, table selection, forms, approval and file preview. Modal/sheet focus is trapped/restored; icon buttons have accessible labels wrapped in `<Tooltip>`; status and errors use words as well as colour. Verify `prefers-reduced-motion: reduce` disables transform/layout animations cleanly and respects browser zoom.
 
-States to design before considering a screen complete: loading, empty, disconnected/retry, validation error, forbidden, stale edit, pending mutation, success and failed external delivery. No full offline sync is committed; show disconnected state and avoid claiming a draft reached the server. Screenshots/actual browser checks belong to implementation phases; this file alone does not validate the final UI.
+States to design before considering a screen complete: loading (skeletons), empty (quiet), disconnected/retry, validation error, forbidden, stale edit (`rowVersion` 409), pending mutation, success and failed external delivery. No full offline sync is committed; show disconnected state and avoid claiming a draft reached the server.
 
 ## 8. Implementation roadmap & phased upgrade steps
 
-Follow this sequence when upgrading existing screens or building new modules so layout, state, and motion stay consistent across the platform:
-
-1. **Typography, Density & Status Foundation**: Standardize base sizes (`text-xs` / `text-sm`), `tabular-nums` / `font-mono` on numeric/date columns, and semantic status badges (`StatusBadge.tsx`).
-2. **Global Motion Setup**: Wrap the application root in `<MotionConfig reducedMotion="user">` and create `client/src/lib/motion.ts` exporting shared easing, spring, and transition presets.
+1. **Typography, Density & Status Foundation**: Standardize base sizes (`text-xs` / `text-sm`), `tabular-nums` / `font-mono` on numeric/date columns, and semantic status indicators (`StatusBadge.tsx`).
+2. **Global Motion Setup**: Wrap the application root in `<MotionConfig reducedMotion="user">` and use `client/src/lib/motion.ts`.
 3. **URL State Synchronization**: Wire all table filters, sorting, search queries, pagination, and deep-linked inspector IDs (`?selectedId=`) into `URLSearchParams`.
-4. **Zero-Layout-Shift Data Tables**: Ensure all list tables use 100% width, sticky headers, active-row highlights (`bg-muted/60`), conditional inline badges (removing low-value boolean columns), and the animated floating bulk action bar.
-5. **Unified Tabbed Inspector Sheets**: Replace split top/side panels with right-side `<Sheet sm:max-w-2xl>` workspaces containing a pinned header (ID, status, stage stepper, single primary CTA, `⋯` overflow menu) and full scrollable tabs (Overview, Activity with inline quick-log, Follow-ups, Documents).
-6. **Header, Filter & Revision Hygiene**: Collapse admin setup actions into a `Configure` dropdown, group filter popovers into 2–3 labeled sections with `<Separator />`, collapse terminal states into a `Closed / Hold` dropdown, and collapse older immutable revisions on detail pages.
-7. **Power-User Layer (`Cmd+K`, Hotkeys & Comboboxes)**: Connect `<CommandDialog>` to permitted global metadata search, wire keyboard shortcuts (`c`, `f`, `/`, `Esc`), and replace `<Select>` dropdowns exceeding 15 items with searchable `Command` + `Popover` Comboboxes.
-8. **Verification Pass**: Validate light/dark themes, 360px–1440px viewports, keyboard navigation, `prefers-reduced-motion`, 409 stale-edit conflicts, and 422 inline field error mapping before marking a screen complete.
+4. **Zero-Layout-Shift Data Tables**: 100% width, opaque sticky headers, active-row highlights (`bg-muted/60`), conditional inline badges, and floating bulk action bar.
+5. **Unified Tabbed Inspector Sheets**: Right-side `<Sheet sm:max-w-2xl>` workspaces with pinned header and full scrollable tabs.
+6. **Header, Filter & Revision Hygiene**: `Configure` dropdown, grouped filter popovers, `Closed / Hold` dropdown, and collapsed older immutable revisions.
+7. **Power-User Layer (`Cmd+K`, Hotkeys & Comboboxes)**: `<CommandDialog>`, keyboard shortcuts (`c`, `f`, `/`, `Esc`), and `<SearchableSelect />`.
+8. **Verification Pass**: Light/dark themes, 360px–1800px viewports, keyboard navigation, `prefers-reduced-motion`, 409 stale-edit conflicts, and 422 inline field error mapping.
+
+## 9. Permanent Layout, Form, Navigation & Upload Standards
+
+1. **No `Dialog` Popups for Data-Heavy or Multi-Line Forms**: Centered `<Dialog>` modals are restricted strictly to 1-step confirmations, `rowVersion` reload prompts, and tiny 1–2 field reason actions. Any create/edit/review form (> 2 fields) or multi-line workflow (Start Project, DPR, Stock Movement, BOQ grids, Requisitions, MIR/DC, Vendor Bills, Receipts, Team/Delegates/Transfer PM, HR profiles) MUST render inside a right-side slide-over `<Sheet>` (`w-full sm:max-w-lg` / `sm:max-w-2xl` / `sm:max-w-3xl`) with a pinned header and footer, or on its own dedicated route.
+2. **Bounded Selects & Mandatory `<SearchableSelect />` for Entity Dropdowns**: Base `SelectContent` in `client/src/components/ui/select.tsx` is strictly constrained (`max-h-72`, `w-[var(--radix-select-trigger-width)] max-w-[calc(100vw-2rem)]`) with `truncate` triggers/items. Reserve native `<Select>` for small fixed enums (`<= 8` static choices). Every searchable master/entity selector (> 8 options or database entities) MUST use `@/components/ui/searchable-select` (`<SearchableSelect />`).
+3. **Wide-Screen Fluid Operational Workspaces**: Operational workspace, queue, directory, and detail `<main>` containers MUST use `mx-auto w-full max-w-[1800px] p-4 sm:p-6 lg:p-8`. Reserve `max-w-3xl` / `max-w-4xl` strictly for focused authentication, account/profile, public token forms, and error/not-found states.
+4. **Grouped Left Sub-Nav Rail for Deep Workspaces**: Any detail hub with more than 6 tabs (such as the Project Workspace) MUST use a flat, IDE-style sticky Left Sub-Nav Rail (`w-56`) with grouped sections and restrained right-aligned counts on desktop, collapsing to a Group Selector + Sub-Tabs on mobile.
+5. **Standardized Drag-and-Drop Private Uploads**: File and photo uploads (including DPR site photos, handover documents, test certificates, and expense receipts) MUST use the shared `UploadDropzone` (`client/src/components/shared/UploadDropzone.tsx`) posting to private `.staging/` storage and returning private file IDs (zero raw external URLs). Apply client-side EXIF-safe sequential compression (`createImageBitmap(..., { imageOrientation: 'from-image' })`) for non-EXIF-dependent field photos while keeping HR `mobile_field` attendance EXIF-preserved (`B-37`).

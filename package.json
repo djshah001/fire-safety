@@ -10,6 +10,7 @@
     "npm": ">=11"
   },
   "workspaces": [
+    "shared",
     "client",
     "server"
   ],
@@ -23,8 +24,8 @@
     "dev:client": "npm run dev --workspace @fire-safety/client",
     "dev:server": "npm run dev --workspace @fire-safety/server",
     "dev:worker": "npm run dev:worker --workspace @fire-safety/server",
-    "build": "npm run build --workspace @fire-safety/server && npm run build --workspace @fire-safety/client",
-    "typecheck": "npm run typecheck --workspaces --if-present",
+    "build": "npm run build --workspace @fire-safety/shared && npm run build --workspace @fire-safety/server && npm run build --workspace @fire-safety/client",
+    "typecheck": "npm run build --workspace @fire-safety/shared && npm run typecheck --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
     "test": "npm run test --workspace @fire-safety/server",
     "test:client": "npm run test --workspace @fire-safety/client",

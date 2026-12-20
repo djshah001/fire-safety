@@ -1,20 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Boxes,
   Eye,
   Factory,
+  GripVertical,
   Layers3,
   LoaderCircle,
   MessageSquare,
+  PackagePlus,
   Pencil,
   Plus,
   Power,
   Ruler,
   Star,
   Tags,
+  Trash2,
   Truck,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   useLocation,
   useOutletContext,
@@ -28,16 +34,21 @@ import {
   createItemOffering,
   createItemRate,
   deactivateMaster,
+  itemDefaultAccessoriesQuery,
   masterListQuery,
   masterLookupsQuery,
   itemOfferingsQuery,
   offeringRatesQuery,
+  putItemDefaultAccessories,
+  reorderItemCategories,
   updateMaster,
+  type BoqLineVisibility,
   type Brand,
   type Item,
   type ItemFamily,
   type ItemOffering,
   type ItemCategory,
+  type ItemType,
   type MasterResource,
   type MasterSort,
   type MasterStatus,
@@ -71,6 +82,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Select,
   SelectContent,
@@ -188,6 +200,7 @@ export function MasterDataPage() {
   const [deactivating, setDeactivating] = useState<MasterRow>();
   const [offeringItem, setOfferingItem] = useState<Item>();
   const [rateOffering, setRateOffering] = useState<ItemOffering>();
+  const [accessoriesItem, setAccessoriesItem] = useState<Item>();
 
   // Vendor-specific state
   const selectedVendorIdParam =
@@ -209,6 +222,10 @@ export function MasterDataPage() {
     undefined,
   );
   const [whatsappInviteOpen, setWhatsappInviteOpen] = useState(false);
+  const [reorderCategoriesOpen, setReorderCategoriesOpen] = useState(false);
+  const [reorderList, setReorderList] = useState<ItemCategory[]>([]);
+  const [reorderDragIdx, setReorderDragIdx] = useState<number | null>(null);
+  const [offeringBrandId, setOfferingBrandId] = useState("none");
   const search = params.get("search") ?? "";
   const status = (
     ["active", "inactive"].includes(params.get("status") ?? "")
@@ -224,9 +241,11 @@ export function MasterDataPage() {
     ? Number(params.get("pageSize"))
     : defaultPageSize;
   const sort = (
-    ["code", "name", "status", "updatedAt"].includes(params.get("sort") ?? "")
+    ["code", "name", "status", "updatedAt", "displayOrder"].includes(params.get("sort") ?? "")
       ? params.get("sort")
-      : "name"
+      : config.resource === "item-categories"
+        ? "displayOrder"
+        : "name"
   ) as MasterSort;
   const direction = params.get("direction") === "desc" ? "desc" : "asc";
   const records = useQuery(
@@ -259,10 +278,44 @@ export function MasterDataPage() {
     ...masterLookupsQuery("item-families"),
     enabled: config.resource === "items" && Boolean(editing),
   });
+  const allCategoriesQuery = useQuery({
+    ...masterListQuery<ItemCategory>("item-categories", {
+      page: 1,
+      pageSize: 500,
+      sort: "displayOrder",
+      direction: "asc",
+    }),
+    enabled: config.resource === "item-categories" && reorderCategoriesOpen,
+  });
+  useEffect(() => {
+    if (reorderCategoriesOpen && allCategoriesQuery.data?.items) {
+      setReorderList(allCategoriesQuery.data.items);
+    }
+  }, [reorderCategoriesOpen, allCategoriesQuery.data]);
+  const saveCategoryOrder = useMutation({
+    mutationFn: (orderedIds: string[]) => reorderItemCategories(orderedIds),
+    async onSuccess() {
+      await queryClient.invalidateQueries({ queryKey: ["masters", "item-categories"] });
+      await queryClient.invalidateQueries({ queryKey: ["master-lookups"] });
+      toast.success("Category display order saved.");
+      setReorderCategoriesOpen(false);
+    },
+    onError(error) {
+      toast.error(getApiErrorMessage(error));
+    },
+  });
+
   const offerings = useQuery(itemOfferingsQuery(offeringItem?.id));
   const rates = useQuery(
     offeringRatesQuery(offeringItem?.id, rateOffering?.id),
   );
+  const itemDefaultAccessories = useQuery(
+    itemDefaultAccessoriesQuery(accessoriesItem?.id),
+  );
+  const accessoryCatalogItems = useQuery({
+    ...masterLookupsQuery("items"),
+    enabled: config.resource === "items" && Boolean(accessoriesItem),
+  });
   const queryClient = useQueryClient();
 
   const save = useMutation({
@@ -576,14 +629,45 @@ export function MasterDataPage() {
           label: "Name",
           sort: "name",
           className: "min-w-56",
-          cell: (row) => (
-            <div>
-              <p className="font-medium">{rowName(row)}</p>
-              <p className="max-w-md truncate text-xs text-muted-foreground">
-                {detail(row)}
-              </p>
-            </div>
-          ),
+          cell: (row) => {
+            const itemRow = config.resource === "items" ? (row as Item) : null;
+            const familyRow = config.resource === "item-families" ? (row as ItemFamily) : null;
+            return (
+              <div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="font-medium">{rowName(row)}</p>
+                  {familyRow?.groupVariantsInPdf && (
+                    <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                      PDF Grouped (a, b, c)
+                    </Badge>
+                  )}
+                  {itemRow?.variantLabel && (
+                    <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
+                      Variant: {itemRow.variantLabel}
+                    </Badge>
+                  )}
+                  {itemRow?.itemType === "consumable" && (
+                    <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                      Consumable
+                    </Badge>
+                  )}
+                  {itemRow?.defaultBoqVisibility === "internal_bundled" && (
+                    <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
+                      Bundled Default
+                    </Badge>
+                  )}
+                  {(itemRow?.defaultAccessoryCount ?? 0) > 0 && (
+                    <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
+                      Kit +{itemRow!.defaultAccessoryCount}
+                    </Badge>
+                  )}
+                </div>
+                <p className="max-w-md truncate text-xs text-muted-foreground">
+                  {detail(row)}
+                </p>
+              </div>
+            );
+          },
         },
         {
           key: "status",
@@ -591,6 +675,17 @@ export function MasterDataPage() {
           sort: "status",
           cell: (row) => <StatusBadge status={row.status} />,
         },
+        ...(config.resource === "item-categories"
+          ? [
+              {
+                key: "displayOrder",
+                label: "Order",
+                sort: "displayOrder" as const,
+                className: "w-20 font-mono text-xs tabular-nums",
+                cell: (row: MasterRow) => (row as ItemCategory).displayOrder ?? 0,
+              },
+            ]
+          : []),
         {
           key: "updated",
           label: "Updated",
@@ -615,8 +710,20 @@ export function MasterDataPage() {
                         }}
                         size="icon-sm"
                         variant="ghost"
+                        title="Brand offerings & rates"
                       >
                         <Boxes />
+                      </Button>
+                    )}
+                    {config.resource === "items" && (
+                      <Button
+                        aria-label={`Manage default accessories for ${rowName(row)}`}
+                        onClick={() => setAccessoriesItem(row as Item)}
+                        size="icon-sm"
+                        variant="ghost"
+                        title="Default accessory kit"
+                      >
+                        <PackagePlus />
                       </Button>
                     )}
                     <Button
@@ -652,7 +759,7 @@ export function MasterDataPage() {
   const Icon = config.icon;
 
   return (
-    <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8">
+    <main className="mx-auto w-full max-w-[1800px] p-4 sm:p-6 lg:p-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-sm font-semibold text-primary">Masters</p>
@@ -696,15 +803,26 @@ export function MasterDataPage() {
                 </Button>
               </>
             ) : (
-              <Button
-                onClick={() => {
-                  save.reset();
-                  setEditing("new");
-                }}
-              >
-                <Plus />
-                Add {config.singular}
-              </Button>
+              <>
+                {config.resource === "item-categories" && (
+                  <Button
+                    variant="outline"
+                    onClick={() => setReorderCategoriesOpen(true)}
+                  >
+                    <ArrowUpDown className="size-4" />
+                    Reorder Display Order
+                  </Button>
+                )}
+                <Button
+                  onClick={() => {
+                    save.reset();
+                    setEditing("new");
+                  }}
+                >
+                  <Plus />
+                  Add {config.singular}
+                </Button>
+              </>
             ))}
         </div>
       </div>
@@ -832,6 +950,108 @@ export function MasterDataPage() {
       </Dialog>
 
       <Dialog
+        open={reorderCategoriesOpen}
+        onOpenChange={setReorderCategoriesOpen}
+      >
+        <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Reorder Item Categories (Default PDF Section Order)</DialogTitle>
+            <DialogDescription>
+              Drag or use arrows to set the global fallback section order when a BOQ or Quotation does not specify a custom section order.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5 py-2">
+            {allCategoriesQuery.isPending ? (
+              <p className="text-sm text-muted-foreground">Loading categories…</p>
+            ) : reorderList.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No categories found.</p>
+            ) : (
+              reorderList.map((cat, idx) => (
+                <div
+                  key={cat.id}
+                  draggable
+                  onDragStart={() => setReorderDragIdx(idx)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (reorderDragIdx === null || reorderDragIdx === idx) return;
+                    setReorderList((prev) => {
+                      const next = [...prev];
+                      const [moved] = next.splice(reorderDragIdx, 1);
+                      next.splice(idx, 0, moved!);
+                      return next;
+                    });
+                    setReorderDragIdx(null);
+                  }}
+                  className="flex items-center justify-between gap-2 rounded-md border bg-card px-3 py-2 text-sm"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <GripVertical className="size-4 shrink-0 cursor-grab text-muted-foreground" />
+                    <span className="font-mono text-xs text-muted-foreground w-6">#{idx + 1}</span>
+                    <span className="font-medium truncate">{cat.name}</span>
+                    <Badge variant="outline" className="font-mono text-[10px]">{cat.code}</Badge>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      disabled={idx === 0}
+                      aria-label={`Move ${cat.name} up`}
+                      onClick={() =>
+                        setReorderList((prev) => {
+                          if (idx === 0) return prev;
+                          const next = [...prev];
+                          [next[idx - 1], next[idx]] = [next[idx]!, next[idx - 1]!];
+                          return next;
+                        })
+                      }
+                    >
+                      <ArrowUp className="size-3.5" />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      disabled={idx === reorderList.length - 1}
+                      aria-label={`Move ${cat.name} down`}
+                      onClick={() =>
+                        setReorderList((prev) => {
+                          if (idx === prev.length - 1) return prev;
+                          const next = [...prev];
+                          [next[idx], next[idx + 1]] = [next[idx + 1]!, next[idx]!];
+                          return next;
+                        })
+                      }
+                    >
+                      <ArrowDown className="size-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setReorderCategoriesOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={saveCategoryOrder.isPending || reorderList.length === 0}
+              onClick={() => saveCategoryOrder.mutate(reorderList.map((c) => c.id))}
+            >
+              {saveCategoryOrder.isPending && <LoaderCircle className="animate-spin" />}
+              Save Order
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
         open={Boolean(offeringItem) && !rateOffering}
         onOpenChange={(open) => !open && setOfferingItem(undefined)}
       >
@@ -898,27 +1118,27 @@ export function MasterDataPage() {
                   event.preventDefault();
                   saveOffering.mutate(new FormData(event.currentTarget));
                   event.currentTarget.reset();
+                  setOfferingBrandId("none");
                 }}
               >
                 <h3 className="font-medium">Add offering</h3>
                 <div className="mt-3 grid gap-4 sm:grid-cols-2">
                   <div className="space-y-2">
                     <Label>Brand / make</Label>
-                    <Select defaultValue="none" name="brandId">
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">
-                          Unbranded / service
-                        </SelectItem>
-                        {(brandLookups.data?.items ?? []).map((brand) => (
-                          <SelectItem key={brand.id} value={brand.id}>
-                            {brand.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect
+                      name="brandId"
+                      value={offeringBrandId}
+                      onValueChange={setOfferingBrandId}
+                      options={[
+                        { value: "none", label: "Unbranded / service" },
+                        ...(brandLookups.data?.items ?? []).map((brand) => ({
+                          value: brand.id,
+                          label: brand.name,
+                        })),
+                      ]}
+                      placeholder="Select brand…"
+                      searchPlaceholder="Search brands…"
+                    />
                   </div>
                   <Field
                     label="Manufacturer model"
@@ -1151,6 +1371,20 @@ export function MasterDataPage() {
           />
         </>
       )}
+
+      {config.resource === "items" && (
+        <DefaultAccessoriesDialog
+          item={accessoriesItem}
+          initialAccessories={itemDefaultAccessories.data ?? []}
+          loading={itemDefaultAccessories.isPending}
+          catalogItems={(accessoryCatalogItems.data?.items ?? []) as Item[]}
+          onClose={() => setAccessoriesItem(undefined)}
+          onSaved={async () => {
+            await queryClient.invalidateQueries({ queryKey: ["masters", "items"] });
+            setAccessoriesItem(undefined);
+          }}
+        />
+      )}
     </main>
   );
 }
@@ -1228,6 +1462,16 @@ function MasterForm({
             <span>Allow fractional quantities</span>
           </Label>
         </>
+      )}
+      {resource === "item-categories" && (
+        <Field
+          defaultValue={String(row && "displayOrder" in row ? row.displayOrder : 0)}
+          label="Default display order"
+          min={0}
+          max={100000}
+          name="displayOrder"
+          type="number"
+        />
       )}
       {resource === "item-families" && (
         <FamilyFields
@@ -1341,6 +1585,13 @@ function FamilyFields({
   units: Unit[];
   categories: ItemCategory[];
 }) {
+  const [categoryId, setCategoryId] = useState(family?.categoryId ?? "");
+  const [defaultUnitId, setDefaultUnitId] = useState(
+    family?.defaultUnitId ?? "none",
+  );
+  const [groupVariantsInPdf, setGroupVariantsInPdf] = useState(
+    family?.groupVariantsInPdf ?? false,
+  );
   const [rows, setRows] = useState<SpecificationRow[]>(() =>
     (family?.specifications ?? []).map((specification, index) => ({
       ...specification,
@@ -1364,37 +1615,37 @@ function FamilyFields({
     <>
       <div className="space-y-2">
         <Label htmlFor="master-category">Category</Label>
-        <Select defaultValue={family?.categoryId} name="categoryId" required>
-          <SelectTrigger id="master-category">
-            <SelectValue placeholder="Choose category" />
-          </SelectTrigger>
-          <SelectContent>
-            {categories.map((category) => (
-              <SelectItem key={category.id} value={category.id}>
-                {category.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <SearchableSelect
+          id="master-category"
+          name="categoryId"
+          required
+          value={categoryId}
+          onValueChange={setCategoryId}
+          options={categories.map((category) => ({
+            value: category.id,
+            label: category.name,
+          }))}
+          placeholder="Choose category"
+          searchPlaceholder="Search categories…"
+        />
       </div>
       <div className="space-y-2">
         <Label htmlFor="family-unit">Default unit (optional)</Label>
-        <Select
-          defaultValue={family?.defaultUnitId ?? "none"}
+        <SearchableSelect
+          id="family-unit"
           name="defaultUnitId"
-        >
-          <SelectTrigger id="family-unit">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="none">No default</SelectItem>
-            {units.map((unit) => (
-              <SelectItem key={unit.id} value={unit.id}>
-                {unit.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          value={defaultUnitId}
+          onValueChange={setDefaultUnitId}
+          options={[
+            { value: "none", label: "No default" },
+            ...units.map((unit) => ({
+              value: unit.id,
+              label: unit.name,
+            })),
+          ]}
+          placeholder="No default"
+          searchPlaceholder="Search units…"
+        />
       </div>
       <div className="space-y-2 sm:col-span-2">
         <Label htmlFor="family-scope">Reusable scope description</Label>
@@ -1405,6 +1656,38 @@ function FamilyFields({
           name="scopeDescription"
           required
         />
+      </div>
+      <div className="space-y-3 rounded-lg border p-3.5 sm:col-span-2">
+        <Label className="flex items-start gap-3 font-normal cursor-pointer">
+          <input
+            type="hidden"
+            name="groupVariantsInPdf"
+            value={groupVariantsInPdf ? "on" : "off"}
+          />
+          <Checkbox
+            checked={groupVariantsInPdf}
+            onCheckedChange={(checked) => setGroupVariantsInPdf(checked === true)}
+          />
+          <div>
+            <span className="text-sm font-medium block">Group Variants in PDF (a, b, c…)</span>
+            <span className="text-xs text-muted-foreground">
+              When 2 or more items from this family appear in the same BOQ/Quotation section, group them under a shared numbered scope heading with a, b, c sub-rows (ideal for pipes, valves, cables).
+            </span>
+          </div>
+        </Label>
+        {groupVariantsInPdf && (
+          <div className="space-y-2 pt-1">
+            <Label htmlFor="family-shared-boq-desc">Shared BOQ Specification</Label>
+            <Textarea
+              defaultValue={family?.sharedBoqDescription ?? ""}
+              id="family-shared-boq-desc"
+              maxLength={4000}
+              name="sharedBoqDescription"
+              placeholder="e.g. Supply, installation, testing & commissioning of G.I. 'B' Class pipeline complete with fittings..."
+              rows={3}
+            />
+          </div>
+        )}
       </div>
       <fieldset className="space-y-3 rounded-lg border p-4 sm:col-span-2">
         <div className="flex items-center justify-between gap-3">
@@ -1512,27 +1795,33 @@ function ItemFields({
 }) {
   const [familyId, setFamilyId] = useState(item?.familyId ?? "");
   const family = families.find((entry) => entry.id === familyId);
+  const [unitId, setUnitId] = useState(
+    item?.unitId ?? family?.defaultUnitId ?? "",
+  );
   return (
     <>
       <div className="space-y-2">
         <Label htmlFor="master-family">Item family</Label>
-        <Select
-          value={familyId}
-          onValueChange={setFamilyId}
+        <SearchableSelect
+          id="master-family"
           name="familyId"
           required
-        >
-          <SelectTrigger id="master-family">
-            <SelectValue placeholder="Choose family" />
-          </SelectTrigger>
-          <SelectContent>
-            {families.map((entry) => (
-              <SelectItem key={entry.id} value={entry.id}>
-                {entry.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          value={familyId}
+          onValueChange={(nextId) => {
+            setFamilyId(nextId);
+            const nextFamily = families.find((entry) => entry.id === nextId);
+            if (!item && nextFamily?.defaultUnitId && !unitId) {
+              setUnitId(nextFamily.defaultUnitId);
+            }
+          }}
+          options={families.map((entry) => ({
+            value: entry.id,
+            label: entry.name,
+            meta: entry.categoryName,
+          }))}
+          placeholder="Choose family"
+          searchPlaceholder="Search item families…"
+        />
         {family && (
           <p className="text-xs text-muted-foreground">
             Category inherited automatically: {family.categoryName}
@@ -1541,22 +1830,19 @@ function ItemFields({
       </div>
       <div className="space-y-2">
         <Label htmlFor="master-unit">Unit</Label>
-        <Select
-          defaultValue={item?.unitId ?? family?.defaultUnitId ?? undefined}
+        <SearchableSelect
+          id="master-unit"
           name="unitId"
           required
-        >
-          <SelectTrigger id="master-unit">
-            <SelectValue placeholder="Choose unit" />
-          </SelectTrigger>
-          <SelectContent>
-            {units.map((unit) => (
-              <SelectItem key={unit.id} value={unit.id}>
-                {unit.name} ({unit.symbol})
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          value={unitId}
+          onValueChange={setUnitId}
+          options={units.map((unit) => ({
+            value: unit.id,
+            label: `${unit.name} (${unit.symbol})`,
+          }))}
+          placeholder="Choose unit"
+          searchPlaceholder="Search units…"
+        />
       </div>
       <Field
         defaultValue={item?.model}
@@ -1564,6 +1850,49 @@ function ItemFields({
         maxLength={120}
         name="model"
       />
+      <div className="space-y-2">
+        <Label htmlFor="master-item-type">Item Classification</Label>
+        <Select
+          defaultValue={item?.itemType ?? "standard"}
+          name="itemType"
+        >
+          <SelectTrigger id="master-item-type">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="standard">Standard / Equipment (BOQ Scoped)</SelectItem>
+            <SelectItem value="consumable">Site Consumable (Allow Non-BOQ Requests)</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor="master-default-visibility">Default BOQ Visibility</Label>
+        <Select
+          defaultValue={item?.defaultBoqVisibility ?? "customer"}
+          name="defaultBoqVisibility"
+        >
+          <SelectTrigger id="master-default-visibility">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="customer">Customer Scope Line</SelectItem>
+            <SelectItem value="internal_bundled">Internal Bundled Accessory</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="space-y-2 sm:col-span-2">
+        <Label htmlFor="master-variant-label">PDF Variant Label (optional)</Label>
+        <Input
+          defaultValue={item?.variantLabel ?? ""}
+          id="master-variant-label"
+          maxLength={300}
+          name="variantLabel"
+          placeholder="e.g. 150mm dia., 15mm, 100mm Butterfly Valve"
+        />
+        <p className="text-xs text-muted-foreground">
+          Printed on the a, b, c sub-row in BOQ and Quotation PDFs when this item&apos;s family has variant grouping enabled.
+        </p>
+      </div>
       <div className="space-y-2 sm:col-span-2">
         <Label htmlFor="master-specification">
           Readable variant specification
@@ -1655,8 +1984,14 @@ function masterInput(
       symbol: String(form.get("symbol")),
       allowFractional: form.get("allowFractional") === "on",
     };
-  if (resource === "item-categories" || resource === "brands") return base;
-  if (resource === "item-families")
+  if (resource === "brands") return base;
+  if (resource === "item-categories")
+    return {
+      ...base,
+      displayOrder: Number(form.get("displayOrder") ?? 0) || 0,
+    };
+  if (resource === "item-families") {
+    const groupVariants = form.get("groupVariantsInPdf") === "on";
     return {
       ...base,
       categoryId: String(form.get("categoryId")),
@@ -1665,6 +2000,8 @@ function masterInput(
         optional(form, "defaultUnitId") === "none"
           ? undefined
           : optional(form, "defaultUnitId"),
+      groupVariantsInPdf: groupVariants,
+      sharedBoqDescription: groupVariants ? (optional(form, "sharedBoqDescription") ?? null) : null,
       specifications: form
         .getAll("specRowId")
         .map(String)
@@ -1676,6 +2013,7 @@ function masterInput(
           isRequired: form.get(`specRequired:${id}`) === "on",
         })),
     };
+  }
   if (resource === "items") {
     const specificationValues: Record<string, string | number | boolean> = {};
     for (const [name, value] of form.entries())
@@ -1691,8 +2029,11 @@ function masterInput(
     return {
       ...base,
       specification: optional(form, "specification"),
+      variantLabel: optional(form, "variantLabel") ?? null,
       familyId: String(form.get("familyId")),
       model: optional(form, "model"),
+      itemType: (String(form.get("itemType") ?? "standard") as ItemType),
+      defaultBoqVisibility: (String(form.get("defaultBoqVisibility") ?? "customer") as BoqLineVisibility),
       specificationValues,
       unitId: String(form.get("unitId")),
       brandIds: [],
@@ -1716,4 +2057,199 @@ function masterInput(
       email: optional(form, "email"),
     },
   };
+}
+
+function DefaultAccessoriesDialog({
+  item,
+  initialAccessories,
+  loading,
+  catalogItems,
+  onClose,
+  onSaved,
+}: {
+  item?: Item;
+  initialAccessories: Array<{
+    childItemId: string;
+    childItemCode: string;
+    childItemName: string;
+    childUnitSymbol: string;
+    childAllowFractional: boolean;
+    defaultQtyPerUnit: string;
+    notes: string | null;
+  }>;
+  loading: boolean;
+  catalogItems: Item[];
+  onClose: () => void;
+  onSaved: () => Promise<void> | void;
+}) {
+  const [rows, setRows] = useState<
+    Array<{ childItemId: string; defaultQtyPerUnit: string; notes: string }>
+  >([]);
+  const [addItemId, setAddItemId] = useState("");
+
+  useEffect(() => {
+    if (!item) return;
+    setRows(
+      initialAccessories.map((a) => ({
+        childItemId: a.childItemId,
+        defaultQtyPerUnit: a.defaultQtyPerUnit,
+        notes: a.notes ?? "",
+      })),
+    );
+    setAddItemId("");
+  }, [item, initialAccessories]);
+
+  const mutation = useMutation({
+    mutationFn: async () => {
+      if (!item) return;
+      await putItemDefaultAccessories(
+        item.id,
+        rows.map((row, idx) => ({
+          childItemId: row.childItemId,
+          defaultQtyPerUnit: row.defaultQtyPerUnit.trim(),
+          notes: row.notes.trim() || null,
+          sortOrder: idx + 1,
+        })),
+      );
+    },
+    async onSuccess() {
+      toast.success("Default bundled accessory kit updated.");
+      await onSaved();
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const itemMap = new Map(catalogItems.map((c) => [c.id, c]));
+  const eligibleChildren = catalogItems.filter(
+    (c) => c.id !== item?.id && !rows.some((r) => r.childItemId === c.id),
+  );
+
+  return (
+    <Dialog open={Boolean(item)} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl">
+        {item && (
+          <>
+            <DialogHeader>
+              <DialogTitle>Default Accessory Kit · {item.name}</DialogTitle>
+              <DialogDescription>
+                Configure optional Copy-on-Add accessories suggested whenever {item.code} is added to a BOQ template or technical BOQ.
+              </DialogDescription>
+            </DialogHeader>
+
+            {loading ? (
+              <p className="py-4 text-sm text-muted-foreground">Loading default accessories…</p>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <SearchableSelect
+                    value={addItemId}
+                    onValueChange={setAddItemId}
+                    options={eligibleChildren.map((child) => ({
+                      value: child.id,
+                      label: `${child.code} · ${child.name} (${child.unitSymbol})`,
+                    }))}
+                    placeholder="Choose child accessory item…"
+                    searchPlaceholder="Search item code or name…"
+                    triggerClassName="flex-1 min-w-[220px]"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={!addItemId}
+                    onClick={() => {
+                      if (!addItemId) return;
+                      setRows((prev) => [
+                        ...prev,
+                        { childItemId: addItemId, defaultQtyPerUnit: "1", notes: "" },
+                      ]);
+                      setAddItemId("");
+                    }}
+                  >
+                    <Plus className="mr-1 h-4 w-4" />
+                    Add Accessory
+                  </Button>
+                </div>
+
+                {rows.length === 0 ? (
+                  <Alert>
+                    <AlertDescription>
+                      No default accessories configured for this item yet.
+                    </AlertDescription>
+                  </Alert>
+                ) : (
+                  <div className="space-y-2">
+                    {rows.map((row, idx) => {
+                      const child = itemMap.get(row.childItemId);
+                      const fallback = initialAccessories.find((a) => a.childItemId === row.childItemId);
+                      const code = child?.code ?? fallback?.childItemCode ?? "";
+                      const name = child?.name ?? fallback?.childItemName ?? row.childItemId;
+                      const unitSym = child?.unitSymbol ?? fallback?.childUnitSymbol ?? "";
+                      return (
+                        <div key={row.childItemId} className="grid gap-2 rounded-lg border p-3 sm:grid-cols-12 items-end">
+                          <div className="sm:col-span-5 min-w-0">
+                            <p className="font-mono text-[11px] text-muted-foreground">{code}</p>
+                            <p className="text-xs font-medium truncate">{name}</p>
+                          </div>
+                          <div className="sm:col-span-3 space-y-1">
+                            <Label className="text-[11px]">Qty per parent ({unitSym})</Label>
+                            <Input
+                              inputMode="decimal"
+                              className="h-8 text-xs font-mono"
+                              value={row.defaultQtyPerUnit}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setRows((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, defaultQtyPerUnit: val } : r)),
+                                );
+                              }}
+                            />
+                          </div>
+                          <div className="sm:col-span-3 space-y-1">
+                            <Label className="text-[11px]">Note (optional)</Label>
+                            <Input
+                              className="h-8 text-xs"
+                              value={row.notes}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setRows((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, notes: val } : r)),
+                                );
+                              }}
+                            />
+                          </div>
+                          <div className="sm:col-span-1 text-right">
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              onClick={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
+                            >
+                              <Trash2 className="h-4 w-4 text-destructive" />
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={mutation.isPending}
+                onClick={() => mutation.mutate()}
+              >
+                {mutation.isPending ? "Saving…" : "Save Kit"}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
 }

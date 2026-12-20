@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronDown, FolderKanban, X } from 'lucide-react';
+import { ChevronDown, X } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getApiErrorMessage } from '@/api/client';
 import {
@@ -52,9 +52,9 @@ type Sort =
   | 'startDate'
   | 'targetCompletionDate';
 
-const statuses: ProjectStatus[] = ['started', 'on_hold', 'completed', 'cancelled'];
-const activeQuickStatuses: ProjectStatus[] = ['started', 'completed'];
-const terminalStatuses: ProjectStatus[] = ['on_hold', 'cancelled'];
+const statuses: ProjectStatus[] = ['started', 'on_hold', 'completed', 'dlp_reopened', 'commercial_closed', 'cancelled'];
+const activeQuickStatuses: ProjectStatus[] = ['started', 'completed', 'dlp_reopened'];
+const terminalStatuses: ProjectStatus[] = ['on_hold', 'commercial_closed', 'cancelled'];
 const commercialStates: CommercialState[] = [
   'unawarded',
   'quoted',
@@ -171,7 +171,7 @@ export function ProjectsPage() {
           <p className="text-xs font-medium text-foreground">
             {item.customerName}
           </p>
-          <p className="text-[11px] text-muted-foreground">{item.siteName}</p>
+          <p className="text-xs text-muted-foreground">{item.siteName}</p>
         </div>
       ),
     },
@@ -203,7 +203,7 @@ export function ProjectsPage() {
   const totalCount = query.data?.total ?? 0;
 
   return (
-    <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">
+    <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 sm:p-6 lg:p-8">
       <div>
         <p className="text-xs font-semibold uppercase tracking-wider text-primary">
           Operations
@@ -237,7 +237,7 @@ export function ProjectsPage() {
               type="button"
               size="sm"
               variant={!status ? 'secondary' : 'ghost'}
-              className="h-7 px-2.5 text-[11px]"
+              className="h-7 px-2.5 text-xs"
               onClick={() => update({ status: undefined })}
             >
               All
@@ -248,7 +248,7 @@ export function ProjectsPage() {
                 type="button"
                 size="sm"
                 variant={status === item ? 'secondary' : 'ghost'}
-                className="h-7 px-2.5 text-[11px]"
+                className="h-7 px-2.5 text-xs"
                 onClick={() =>
                   update({ status: status === item ? undefined : item })
                 }
@@ -263,7 +263,7 @@ export function ProjectsPage() {
                   type="button"
                   size="sm"
                   variant={isTerminalSelected ? 'secondary' : 'ghost'}
-                  className="h-7 px-2.5 text-[11px]"
+                  className="h-7 px-2.5 text-xs"
                 >
                   {isTerminalSelected ? formatLabel(status!) : 'Closed / Hold'}
                   <ChevronDown className="ml-1 size-3 opacity-60" />
@@ -371,8 +371,7 @@ export function ProjectsPage() {
               rowKey={(item) => item.id}
               loading={query.isPending}
               empty={
-                <div className="mx-auto my-6 max-w-md rounded-xl border-2 border-dashed p-8 text-center">
-                  <FolderKanban className="mx-auto mb-3 size-8 text-muted-foreground/60" />
+                <div className="mx-auto my-6 max-w-md rounded-md border border-border bg-card px-6 py-8 text-center">
                   <p className="text-sm font-semibold text-foreground">
                     No assigned projects in this view
                   </p>

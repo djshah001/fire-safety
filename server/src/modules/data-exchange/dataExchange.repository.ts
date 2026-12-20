@@ -164,6 +164,8 @@ export function createDataExchangeRepository(executor: DatabaseExecutor) {
           costingBrandCode: brands.code,
           model: items.model,
           specification: items.specification,
+          itemType: items.itemType,
+          defaultBoqVisibility: items.defaultBoqVisibility,
           status: items.status,
         })
         .from(items)

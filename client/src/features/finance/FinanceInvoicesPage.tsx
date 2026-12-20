@@ -34,6 +34,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import {
   Sheet,
   SheetContent,
@@ -272,7 +273,7 @@ export function FinanceInvoicesPage() {
   ];
 
   return (
-    <main className="mx-auto max-w-6xl space-y-5 p-6">
+    <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 sm:p-6 lg:p-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Customer Invoices</h1>
@@ -406,18 +407,17 @@ export function FinanceInvoicesPage() {
           <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Project *</Label>
-              <Select value={projectId} onValueChange={setProjectId}>
-                <SelectTrigger className="h-9 text-xs">
-                  <SelectValue placeholder="Select project…" />
-                </SelectTrigger>
-                <SelectContent>
-                  {(projectsListQuery.data?.items ?? []).map((p) => (
-                    <SelectItem key={p.id} value={p.id} className="text-xs">
-                      {p.projectNumber} — {p.title}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={projectId}
+                onValueChange={setProjectId}
+                options={(projectsListQuery.data?.items ?? []).map((p) => ({
+                  value: p.id,
+                  label: `${p.projectNumber} — ${p.title}`,
+                }))}
+                placeholder="Select project…"
+                searchPlaceholder="Search project number or title…"
+                triggerClassName="h-9 text-xs"
+              />
             </div>
 
             <div className="grid grid-cols-2 gap-3">

@@ -11,6 +11,7 @@ import {
   designPackageRevisions,
   estimateCostLines,
   itemCategories,
+  itemDefaultAccessories,
   itemFamilies,
   items,
   leadPurposes,
@@ -134,6 +135,7 @@ export function createBoqRepository(executor: DatabaseExecutor) {
           purposeName: leadPurposes.name,
           name: boqTemplates.name,
           description: boqTemplates.description,
+          sectionOrder: boqTemplates.sectionOrderJsonb,
           costingUserId: boqTemplates.costingUserId,
           costingUserName: sql<string | null>`(select ${users.name} from ${users} where ${users.id} = ${boqTemplates.costingUserId})`,
           purchaseHeadUserId: boqTemplates.purchaseHeadUserId,
@@ -149,7 +151,7 @@ export function createBoqRepository(executor: DatabaseExecutor) {
         .leftJoin(leadPurposes, eq(leadPurposes.id, boqTemplates.purposeId))
         .where(and(eq(boqTemplates.companyId, companyId), eq(boqTemplates.id, templateId)))
         .limit(1);
-      return row ? { ...row, purposeName: row.purposeName ?? null } : undefined;
+      return row ? { ...row, purposeName: row.purposeName ?? null, sectionOrder: row.sectionOrder ?? null } : undefined;
     },
 
     async findTemplateByCode(companyId: string, code: string) {
@@ -186,6 +188,8 @@ export function createBoqRepository(executor: DatabaseExecutor) {
     listTemplateItems(companyId: string, templateId: string) {
       return executor.select({
         id: boqTemplateItems.id,
+        parentLineId: boqTemplateItems.parentLineId,
+        lineVisibility: boqTemplateItems.lineVisibility,
         itemId: boqTemplateItems.itemId,
         section: boqTemplateItems.section,
         sortOrder: boqTemplateItems.sortOrder,
@@ -195,10 +199,15 @@ export function createBoqRepository(executor: DatabaseExecutor) {
         itemName: items.name,
         specification: items.specification,
         itemStatus: items.status,
+        itemType: items.itemType,
+        defaultBoqVisibility: items.defaultBoqVisibility,
+        variantLabel: items.variantLabel,
         categoryId: itemCategories.id,
         categoryName: itemCategories.name,
+        categoryDisplayOrder: itemCategories.displayOrder,
         familyId: itemFamilies.id,
         familyName: itemFamilies.name,
+        familyGroupVariantsInPdf: itemFamilies.groupVariantsInPdf,
         unitId: units.id,
         unitSymbol: units.symbol,
         unitStatus: units.status,
@@ -228,20 +237,123 @@ export function createBoqRepository(executor: DatabaseExecutor) {
     async replaceTemplateItems(
       companyId: string,
       templateId: string,
-      values: Array<{ itemId: string; section: string; defaultQuantity?: string; notes?: string | null }>,
+      values: Array<{
+        clientId?: string;
+        parentClientId?: string | null;
+        lineVisibility?: 'customer' | 'internal_bundled';
+        itemId: string;
+        section: string;
+        defaultQuantity?: string;
+        notes?: string | null;
+      }>,
     ) {
       await executor.delete(boqTemplateItems).where(and(
         eq(boqTemplateItems.companyId, companyId), eq(boqTemplateItems.templateId, templateId),
       ));
-      await executor.insert(boqTemplateItems).values(values.map((value, index) => ({
-        companyId,
-        templateId,
-        itemId: value.itemId,
-        section: value.section,
+      const clientToDbId = new Map<string, string>();
+      const entries = values.map((value, index) => ({
+        value,
         sortOrder: index + 1,
-        defaultQuantity: value.defaultQuantity ?? '1.0000',
-        notes: value.notes ?? null,
-      })));
+        visibility: value.lineVisibility ?? 'customer',
+      }));
+      for (const entry of entries) {
+        if (entry.visibility !== 'customer') continue;
+        const [inserted] = await executor.insert(boqTemplateItems).values({
+          companyId,
+          templateId,
+          parentLineId: null,
+          lineVisibility: 'customer',
+          itemId: entry.value.itemId,
+          section: entry.value.section,
+          sortOrder: entry.sortOrder,
+          defaultQuantity: entry.value.defaultQuantity ?? '1.0000',
+          notes: entry.value.notes ?? null,
+        }).returning({ id: boqTemplateItems.id });
+        if (entry.value.clientId && inserted) {
+          clientToDbId.set(entry.value.clientId, inserted.id);
+        }
+      }
+      for (const entry of entries) {
+        if (entry.visibility !== 'internal_bundled') continue;
+        const parentDbId = entry.value.parentClientId ? clientToDbId.get(entry.value.parentClientId) ?? null : null;
+        await executor.insert(boqTemplateItems).values({
+          companyId,
+          templateId,
+          parentLineId: parentDbId,
+          lineVisibility: 'internal_bundled',
+          itemId: entry.value.itemId,
+          section: entry.value.section,
+          sortOrder: entry.sortOrder,
+          defaultQuantity: entry.value.defaultQuantity ?? '1.0000',
+          notes: entry.value.notes ?? null,
+        });
+      }
+    },
+
+    async bumpTemplateForSync(
+      companyId: string,
+      templateId: string,
+      expectedVersion: number,
+      sectionOrder?: string[] | null,
+    ) {
+      const [row] = await executor.update(boqTemplates).set({
+        ...(sectionOrder !== undefined ? { sectionOrderJsonb: sectionOrder } : {}),
+        rowVersion: sql`${boqTemplates.rowVersion} + 1`,
+        updatedAt: new Date(),
+      }).where(and(
+        eq(boqTemplates.companyId, companyId),
+        eq(boqTemplates.id, templateId),
+        eq(boqTemplates.rowVersion, expectedVersion),
+        inArray(boqTemplates.status, ['draft', 'active']),
+      )).returning();
+      return row;
+    },
+
+    async listTemplateItemIds(companyId: string, templateId: string) {
+      const rows = await executor.select({ id: boqTemplateItems.id })
+        .from(boqTemplateItems)
+        .where(and(eq(boqTemplateItems.companyId, companyId), eq(boqTemplateItems.templateId, templateId)));
+      return rows.map((r) => r.id);
+    },
+
+    async offsetTemplateItemSortOrders(companyId: string, templateId: string) {
+      await executor.update(boqTemplateItems).set({
+        sortOrder: sql`${boqTemplateItems.sortOrder} + 1000000`,
+      }).where(and(eq(boqTemplateItems.companyId, companyId), eq(boqTemplateItems.templateId, templateId)));
+    },
+
+    async createTemplateItem(input: typeof boqTemplateItems.$inferInsert) {
+      const [row] = await executor.insert(boqTemplateItems).values(input).returning();
+      return row!;
+    },
+
+    async updateTemplateItem(
+      companyId: string,
+      templateId: string,
+      id: string,
+      values: Partial<typeof boqTemplateItems.$inferInsert>,
+    ) {
+      const [row] = await executor.update(boqTemplateItems).set(values).where(and(
+        eq(boqTemplateItems.companyId, companyId),
+        eq(boqTemplateItems.templateId, templateId),
+        eq(boqTemplateItems.id, id),
+      )).returning();
+      return row!;
+    },
+
+    async deleteTemplateItemsNotIn(companyId: string, templateId: string, keepIds: string[]) {
+      if (keepIds.length === 0) {
+        await executor.delete(boqTemplateItems).where(and(
+          eq(boqTemplateItems.companyId, companyId),
+          eq(boqTemplateItems.templateId, templateId),
+        ));
+        return;
+      }
+      await executor.delete(boqTemplateItems).where(and(
+        eq(boqTemplateItems.companyId, companyId),
+        eq(boqTemplateItems.templateId, templateId),
+        sql`${boqTemplateItems.id} not in (${sql.join(keepIds.map((id) => sql`${id}`), sql`, `)})`,
+      ));
     },
     listEligibleDesignRevisions(companyId: string, jobId: string) {
       return executor.select({
@@ -277,6 +389,37 @@ export function createBoqRepository(executor: DatabaseExecutor) {
       return templates.map((t) => ({ ...t, itemCount: countMap.get(t.id) ?? 0 }));
     },
 
+    async listDefaultAccessoriesByParentIds(companyId: string, parentItemIds: string[]) {
+      if (parentItemIds.length === 0) return [];
+      return executor
+        .select({
+          parentItemId: itemDefaultAccessories.parentItemId,
+          childItemId: itemDefaultAccessories.childItemId,
+          childItemCode: items.code,
+          childItemName: items.name,
+          specification: items.specification,
+          unitId: units.id,
+          unitName: units.name,
+          unitSymbol: units.symbol,
+          allowFractional: units.allowFractional,
+          defaultQtyPerUnit: itemDefaultAccessories.defaultQtyPerUnit,
+          notes: itemDefaultAccessories.notes,
+          sortOrder: itemDefaultAccessories.sortOrder,
+        })
+        .from(itemDefaultAccessories)
+        .innerJoin(items, eq(items.id, itemDefaultAccessories.childItemId))
+        .innerJoin(units, eq(units.id, items.unitId))
+        .where(
+          and(
+            eq(itemDefaultAccessories.companyId, companyId),
+            inArray(itemDefaultAccessories.parentItemId, parentItemIds),
+            eq(items.status, 'active'),
+            eq(units.status, 'active'),
+          ),
+        )
+        .orderBy(asc(itemDefaultAccessories.sortOrder), asc(items.name));
+    },
+
     async searchActiveItems(
       companyId: string,
       filters: { search?: string; categoryId?: string; familyId?: string; limit: number; offset: number },
@@ -304,10 +447,15 @@ export function createBoqRepository(executor: DatabaseExecutor) {
             code: items.code,
             name: items.name,
             specification: items.specification,
+            itemType: items.itemType,
+            defaultBoqVisibility: items.defaultBoqVisibility,
+            variantLabel: items.variantLabel,
             categoryId: itemCategories.id,
             categoryName: itemCategories.name,
+            categoryDisplayOrder: itemCategories.displayOrder,
             familyId: itemFamilies.id,
             familyName: itemFamilies.name,
+            familyGroupVariantsInPdf: itemFamilies.groupVariantsInPdf,
             unitId: units.id,
             unitName: units.name,
             unitSymbol: units.symbol,
@@ -329,18 +477,45 @@ export function createBoqRepository(executor: DatabaseExecutor) {
           .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
           .where(where),
       ]);
-      return { items: rows, total: Number(totalRows[0]?.count ?? 0) };
+      const accessories = await this.listDefaultAccessoriesByParentIds(
+        companyId,
+        rows.map((r) => r.id),
+      );
+      const accMap = new Map<string, typeof accessories>();
+      for (const acc of accessories) {
+        const list = accMap.get(acc.parentItemId) ?? [];
+        list.push(acc);
+        accMap.set(acc.parentItemId, list);
+      }
+      return {
+        items: rows.map((row) => ({
+          ...row,
+          defaultAccessories: accMap.get(row.id) ?? [],
+        })),
+        total: Number(totalRows[0]?.count ?? 0),
+      };
     },
 
     async listActiveCategoriesAndFamilies(companyId: string) {
       const [categories, families] = await Promise.all([
         executor
-          .select({ id: itemCategories.id, code: itemCategories.code, name: itemCategories.name })
+          .select({
+            id: itemCategories.id,
+            code: itemCategories.code,
+            name: itemCategories.name,
+            displayOrder: itemCategories.displayOrder,
+          })
           .from(itemCategories)
           .where(and(eq(itemCategories.companyId, companyId), eq(itemCategories.status, 'active')))
-          .orderBy(asc(itemCategories.name)),
+          .orderBy(asc(itemCategories.displayOrder), asc(itemCategories.name)),
         executor
-          .select({ id: itemFamilies.id, code: itemFamilies.code, name: itemFamilies.name, categoryId: itemFamilies.categoryId })
+          .select({
+            id: itemFamilies.id,
+            code: itemFamilies.code,
+            name: itemFamilies.name,
+            categoryId: itemFamilies.categoryId,
+            groupVariantsInPdf: itemFamilies.groupVariantsInPdf,
+          })
           .from(itemFamilies)
           .where(and(eq(itemFamilies.companyId, companyId), eq(itemFamilies.status, 'active')))
           .orderBy(asc(itemFamilies.name)),
@@ -349,15 +524,20 @@ export function createBoqRepository(executor: DatabaseExecutor) {
     },
 
     async listActiveItems(companyId: string, search?: string) {
-      return executor.select({
+      const rows = await executor.select({
         id: items.id,
         code: items.code,
         name: items.name,
         specification: items.specification,
+        variantLabel: items.variantLabel,
+        itemType: items.itemType,
+        defaultBoqVisibility: items.defaultBoqVisibility,
         categoryId: itemCategories.id,
         categoryName: itemCategories.name,
+        categoryDisplayOrder: itemCategories.displayOrder,
         familyId: itemFamilies.id,
         familyName: itemFamilies.name,
+        familyGroupVariantsInPdf: itemFamilies.groupVariantsInPdf,
         unitId: units.id,
         unitName: units.name,
         unitSymbol: units.symbol,
@@ -370,6 +550,47 @@ export function createBoqRepository(executor: DatabaseExecutor) {
           eq(items.companyId, companyId), eq(items.status, 'active'), eq(units.status, 'active'),
           search ? or(ilike(items.code, `%${search}%`), ilike(items.name, `%${search}%`), ilike(items.specification, `%${search}%`), ilike(itemCategories.name, `%${search}%`), ilike(itemFamilies.name, `%${search}%`)) : undefined,
         )).orderBy(asc(items.name), asc(items.id)).limit(search ? 150 : 300);
+      const accessories = await this.listDefaultAccessoriesByParentIds(
+        companyId,
+        rows.map((r) => r.id),
+      );
+      const accMap = new Map<string, typeof accessories>();
+      for (const acc of accessories) {
+        const list = accMap.get(acc.parentItemId) ?? [];
+        list.push(acc);
+        accMap.set(acc.parentItemId, list);
+      }
+      return rows.map((row) => ({
+        ...row,
+        defaultAccessories: accMap.get(row.id) ?? [],
+      }));
+    },
+
+    async findActiveItemsByIds(companyId: string, itemIds: string[]) {
+      if (itemIds.length === 0) return [];
+      return executor.select({
+        id: items.id,
+        code: items.code,
+        name: items.name,
+        specification: items.specification,
+        itemType: items.itemType,
+        defaultBoqVisibility: items.defaultBoqVisibility,
+        categoryName: itemCategories.name,
+        familyName: itemFamilies.name,
+        unitId: units.id,
+        unitName: units.name,
+        unitSymbol: units.symbol,
+        allowFractional: units.allowFractional,
+      }).from(items)
+        .innerJoin(units, eq(units.id, items.unitId))
+        .innerJoin(itemCategories, eq(itemCategories.id, items.categoryId))
+        .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
+        .where(and(
+          eq(items.companyId, companyId),
+          inArray(items.id, itemIds),
+          eq(items.status, 'active'),
+          eq(units.status, 'active'),
+        ));
     },
 
     async findActiveItem(companyId: string, itemId: string) {
@@ -448,18 +669,26 @@ export function createBoqRepository(executor: DatabaseExecutor) {
     },
 
     async listLineMeta(companyId: string, boqId: string) {
-      return executor.select({
+      const rows = await executor.select({
         lineId: boqLines.id,
         categoryId: itemCategories.id,
         categoryName: itemCategories.name,
+        categoryDisplayOrder: itemCategories.displayOrder,
+        familyId: itemFamilies.id,
         familyName: itemFamilies.name,
+        groupVariantsInPdf: itemFamilies.groupVariantsInPdf,
+        sharedBoqDescription: itemFamilies.sharedBoqDescription,
+        variantLabel: items.variantLabel,
         allowFractional: units.allowFractional,
+        itemType: items.itemType,
+        defaultBoqVisibility: items.defaultBoqVisibility,
       }).from(boqLines)
         .innerJoin(items, eq(items.id, boqLines.itemId))
         .innerJoin(itemCategories, eq(itemCategories.id, items.categoryId))
         .innerJoin(units, eq(units.id, boqLines.unitId))
         .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
         .where(and(eq(boqLines.companyId, companyId), eq(boqLines.boqRevisionId, boqId)));
+      return rows.map((row) => ({ ...row, groupVariantsInPdf: Boolean(row.groupVariantsInPdf) }));
     },
 
     async listUnitsByIds(companyId: string, unitIds: string[]) {
@@ -516,6 +745,44 @@ export function createBoqRepository(executor: DatabaseExecutor) {
 
     async deleteAllLines(companyId: string, boqId: string) {
       await executor.delete(boqLines).where(and(eq(boqLines.companyId, companyId), eq(boqLines.boqRevisionId, boqId)));
+    },
+
+    async offsetBoqLineOrders(companyId: string, boqId: string) {
+      await executor.update(boqLines).set({
+        lineNumber: sql`${boqLines.lineNumber} + 1000000`,
+        sortOrder: sql`${boqLines.sortOrder} + 1000000`,
+      }).where(and(eq(boqLines.companyId, companyId), eq(boqLines.boqRevisionId, boqId)));
+    },
+
+    async deleteBoqLinesNotIn(companyId: string, boqId: string, keepIds: string[]) {
+      if (keepIds.length === 0) {
+        await executor.delete(boqLines).where(and(eq(boqLines.companyId, companyId), eq(boqLines.boqRevisionId, boqId)));
+        return;
+      }
+      await executor.delete(boqLines).where(and(
+        eq(boqLines.companyId, companyId),
+        eq(boqLines.boqRevisionId, boqId),
+        sql`${boqLines.id} not in (${sql.join(keepIds.map((id) => sql`${id}`), sql`, `)})`,
+      ));
+    },
+
+    async bumpRevisionForSync(
+      companyId: string,
+      boqId: string,
+      expectedVersion: number,
+      sectionOrder?: string[] | null,
+    ) {
+      const [row] = await executor.update(boqRevisions).set({
+        ...(sectionOrder !== undefined ? { sectionOrderJsonb: sectionOrder } : {}),
+        rowVersion: sql`${boqRevisions.rowVersion} + 1`,
+        updatedAt: new Date(),
+      }).where(and(
+        eq(boqRevisions.companyId, companyId),
+        eq(boqRevisions.id, boqId),
+        eq(boqRevisions.rowVersion, expectedVersion),
+        inArray(boqRevisions.status, ['draft', 'returned']),
+      )).returning();
+      return row;
     },
 
     async renumberLines(companyId: string, boqId: string, orderedIds?: string[]) {

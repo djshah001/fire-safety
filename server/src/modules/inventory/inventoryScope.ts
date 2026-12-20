@@ -44,11 +44,39 @@ export function storeProjectScopeCondition(
   if (canSeeAllStore) return sql`true`;
   return sql`(
     ${administratorScope(companyId, userId)}
-    or exists (
-      select 1 from project_members pm
-      where pm.company_id = ${companyId}
-        and pm.project_id = ${projectIdColumn}
-        and pm.user_id = ${userId}
+    or (
+      exists (
+        select 1 from users u
+        where u.id = ${userId} and u.company_id = ${companyId} and u.status = 'active'
+      )
+      and exists (
+        select 1 from project_members pm
+        where pm.company_id = ${companyId}
+          and pm.project_id = ${projectIdColumn}
+          and pm.user_id = ${userId}
+      )
+      and (
+        exists (
+          select 1 from user_role_assignments ura
+          join roles r on r.id = ura.role_id
+          join role_permissions rp on rp.role_id = r.id
+          where ura.company_id = ${companyId}
+            and ura.user_id = ${userId}
+            and r.company_id = ${companyId}
+            and r.is_active = true
+            and ura.valid_from <= now()
+            and (ura.valid_until is null or ura.valid_until > now())
+            and rp.permission_code in ('project.read', 'inventory.pod.verify', 'inventory.stock.read', 'inventory.site_return.create')
+        )
+        or exists (
+          select 1 from scoped_grants sg
+          where sg.company_id = ${companyId}
+            and sg.user_id = ${userId}
+            and sg.permission_code in ('project.read', 'inventory.pod.verify', 'inventory.stock.read', 'inventory.site_return.create')
+            and sg.valid_from <= now()
+            and (sg.valid_until is null or sg.valid_until > now())
+        )
+      )
     )
   )`;
 }

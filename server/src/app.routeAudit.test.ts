@@ -30,6 +30,7 @@ const KNOWN_APP_MOUNT_PREFIXES = [
   '/api/v1/data-exchange',
   '/api/v1/vendor-price',
   '/api/v1/engineering',
+  '/api/v1/boq',
   '/api/v1/procurement',
   '/api/v1/quotations',
   '/api/v1/inventory',
@@ -139,6 +140,7 @@ const AUTH_ALLOWLIST = new Set([
   'POST /api/v1/auth/password-reset/request',
   'POST /api/v1/auth/password-reset/confirm',
   'GET /api/v1/platform/bootstrap',
+  'GET /api/v1/platform/logo',
   'GET /api/v1/uploads/policy',
   'POST /api/v1/webhooks/messaging/:provider',
   'POST /api/v1/webhooks/messaging/:provider/:token',
@@ -156,6 +158,7 @@ const MODULE_GATE_ALLOWLIST_PREFIXES = [
   '/api/v1/admin',
   '/api/v1/data-exchange/', // gated dynamically per :module inside resolveModuleAndGate
   '/api/v1/platform/bootstrap',
+  '/api/v1/platform/logo',
   '/api/v1/uploads/policy',
   '/api/v1/search',
   '/api/v1/approvals/',

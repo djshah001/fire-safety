@@ -113,6 +113,26 @@ export function createFinanceRouter() {
   );
 
   router.post(
+    '/projects/:projectId/payment-milestones/:id/invoice',
+    requireCsrf,
+    requirePermission('finance.invoice.manage'),
+    async (req, res, next) => {
+      try {
+        const created = await invoiceService.createInvoiceFromPaymentMilestone(
+          getPrincipal(req),
+          req.params.projectId as string,
+          req.params.id as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, created, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
     '/invoices/from-amc-schedule/:scheduleId',
     requireCsrf,
     requirePermission('finance.invoice.manage'),

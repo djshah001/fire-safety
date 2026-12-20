@@ -1,11 +1,9 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { motion } from 'framer-motion';
 import {
   AlertTriangle,
   CalendarDays,
   ExternalLink,
-  Gauge,
   Loader2,
   Plus,
   User,
@@ -20,6 +18,8 @@ import {
   type TestReportStatus,
   type TestReportType,
 } from '@/api/quality';
+import { projectTasksQuery, systemPacksQuery } from '@/api/execution';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -29,14 +29,6 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -46,9 +38,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
 import { Textarea } from '@/components/ui/textarea';
-import { TRANSITION_FAST } from '@/lib/motion';
 import { cn } from '@/lib/utils';
+import { projectPrivateFileDownloadUrl } from '@/api/projects';
+import { PrivateProjectFileInput } from '../components/PrivateProjectFileInput';
 import {
   SEMANTIC_BADGE_CLASSES,
   type SemanticTone,
@@ -86,7 +87,9 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
   );
   const [testLocation, setTestLocation] = useState('');
   const [witnessedBy, setWitnessedBy] = useState('');
-  const [certificateUrl, setCertificateUrl] = useState('');
+  const [certificateFileId, setCertificateFileId] = useState<string | null>(null);
+  const [linkedTaskId, setLinkedTaskId] = useState<string>('none');
+  const [systemPackCode, setSystemPackCode] = useState<string>('none');
   const [remarks, setRemarks] = useState('');
   const [testResult, setTestResult] = useState<'pass' | 'fail'>('pass');
 
@@ -109,14 +112,19 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
   const [alarmDb, setAlarmDb] = useState('85');
 
   const testReportsQuery = useQuery(projectTestReportsQueryOptions(projectId));
+  const tasksQuery = useQuery(projectTasksQuery(projectId));
+  const packsQuery = useQuery(systemPacksQuery());
 
   const logMutation = useMutation({
     mutationFn: (payload: {
       testType: TestReportType;
       testDate: string;
       testLocation: string;
+      linkedTaskId?: string | null;
+      systemPackCode?: string | null;
       parameters: Record<string, unknown>;
       witnessedBy?: string | null;
+      certificateFileId?: string | null;
       certificateUrl?: string | null;
       remarks?: string | null;
       status: TestReportStatus;
@@ -126,7 +134,9 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
       setIsLogOpen(false);
       setTestLocation('');
       setWitnessedBy('');
-      setCertificateUrl('');
+      setCertificateFileId(null);
+      setLinkedTaskId('none');
+      setSystemPackCode('none');
       setRemarks('');
       setTestResult('pass');
       queryClient.invalidateQueries({
@@ -166,12 +176,7 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
   const testReports = testReportsQuery.data ?? [];
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={TRANSITION_FAST}
-      className="space-y-6"
-    >
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold tracking-tight">
@@ -193,8 +198,7 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
       </div>
 
       {testReports.length === 0 ? (
-        <div className="rounded-xl border-2 border-dashed p-8 text-center">
-          <Gauge className="mx-auto mb-2.5 size-8 text-muted-foreground/50" />
+        <div className="rounded-md border border-border bg-card px-6 py-10 text-center">
           <p className="text-sm font-semibold text-foreground">
             No test reports recorded
           </p>
@@ -233,15 +237,30 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
                         {testTypeNames[tr.testType] ?? tr.testType}
                       </CardTitle>
                     </div>
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        'px-2 py-0.5 text-[11px] font-medium',
-                        SEMANTIC_BADGE_CLASSES[badge.tone],
+                    <div className="flex flex-col items-end gap-1">
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'rounded-md px-2 py-0.5 text-xs font-medium',
+                          SEMANTIC_BADGE_CLASSES[badge.tone],
+                        )}
+                      >
+                        {badge.label}
+                      </Badge>
+                      {tr.computedResult && tr.computedResult !== 'pending' && (
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            'rounded-md px-1.5 py-0 text-xs uppercase',
+                            tr.computedResult === 'pass'
+                              ? SEMANTIC_BADGE_CLASSES.success
+                              : SEMANTIC_BADGE_CLASSES.danger,
+                          )}
+                        >
+                          Criteria: {tr.computedResult}
+                        </Badge>
                       )}
-                    >
-                      {badge.label}
-                    </Badge>
+                    </div>
                   </div>
                   <CardDescription className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs">
                     <span className="flex items-center gap-1 font-mono tabular-nums">
@@ -253,6 +272,11 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
                       {tr.conductedByName ?? 'Engineer'}
                     </span>
                     {tr.witnessedBy && <span>Witness: {tr.witnessedBy}</span>}
+                    {tr.systemPackCode && (
+                      <Badge variant="outline" className="rounded-md px-1.5 py-0 font-mono text-xs">
+                        {tr.systemPackCode}
+                      </Badge>
+                    )}
                   </CardDescription>
                 </CardHeader>
 
@@ -283,9 +307,13 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    {tr.certificateUrl ? (
+                    {tr.certificateFileId || tr.certificateUrl ? (
                       <a
-                        href={tr.certificateUrl}
+                        href={
+                          tr.certificateFileId
+                            ? projectPrivateFileDownloadUrl(projectId, tr.certificateFileId)
+                            : tr.certificateUrl!
+                        }
                         target="_blank"
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
@@ -326,17 +354,20 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
         </div>
       )}
 
-      {/* Log Test Report Dialog */}
-      <Dialog open={isLogOpen} onOpenChange={setIsLogOpen}>
-        <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
-          <DialogHeader className="shrink-0 border-b px-6 py-4 pr-12">
-            <DialogTitle className="text-base font-semibold">
+      {/* Log Test Report Sheet */}
+      <Sheet open={isLogOpen} onOpenChange={setIsLogOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl"
+        >
+          <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
               Log Protocol Test Report
-            </DialogTitle>
-            <DialogDescription className="text-xs">
+            </SheetTitle>
+            <SheetDescription className="text-xs">
               Record hydrostatic, sounder, or detector testing parameters.
-            </DialogDescription>
-          </DialogHeader>
+            </SheetDescription>
+          </SheetHeader>
 
           <div className="flex-1 space-y-3.5 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
@@ -392,6 +423,47 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
               />
             </div>
 
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">System Pack Scope (Optional)</Label>
+                <SearchableSelect
+                  value={systemPackCode}
+                  onValueChange={setSystemPackCode}
+                  placeholder="All / General"
+                  searchPlaceholder="Search pack..."
+                  options={[
+                    { value: 'none', label: 'Unscoped / General' },
+                    ...(packsQuery.data ?? []).map((p) => ({
+                      value: p.code,
+                      label: p.name,
+                      meta: p.code,
+                    })),
+                  ]}
+                  triggerClassName="h-9 text-xs"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">Quality-Gate Task (Optional)</Label>
+                <SearchableSelect
+                  value={linkedTaskId}
+                  onValueChange={setLinkedTaskId}
+                  placeholder="Link to task..."
+                  searchPlaceholder="Search task..."
+                  options={[
+                    { value: 'none', label: 'None (Pack-level scope)' },
+                    ...(tasksQuery.data?.tasks ?? [])
+                      .filter((t) => (t.requiredTestTypes?.length ?? 0) > 0 || t.taskType === 'quality_gate')
+                      .map((t) => ({
+                        value: t.id,
+                        label: `${t.taskNumber} — ${t.title}`,
+                        meta: t.milestoneName ?? undefined,
+                      })),
+                  ]}
+                  triggerClassName="h-9 text-xs"
+                />
+              </div>
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Test Date</Label>
@@ -425,12 +497,12 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
 
             {testType === 'hydrostatic_pressure' && (
               <div className="space-y-2.5 rounded-md border bg-muted/40 p-3">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   Hydrostatic Parameters
                 </p>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="space-y-1">
-                    <Label className="text-[11px] font-semibold">
+                    <Label className="text-xs font-semibold">
                       Pressure (Bar)
                     </Label>
                     <Input
@@ -440,7 +512,7 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-[11px] font-semibold">
+                    <Label className="text-xs font-semibold">
                       Duration (Hr)
                     </Label>
                     <Input
@@ -450,7 +522,7 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-[11px] font-semibold">
+                    <Label className="text-xs font-semibold">
                       Drop (Bar)
                     </Label>
                     <Input
@@ -465,12 +537,12 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
 
             {testType === 'sounder_db_level' && (
               <div className="space-y-2.5 rounded-md border bg-muted/40 p-3">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   Sound Level Parameters
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-1">
-                    <Label className="text-[11px] font-semibold">
+                    <Label className="text-xs font-semibold">
                       Ambient dB
                     </Label>
                     <Input
@@ -480,7 +552,7 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-[11px] font-semibold">
+                    <Label className="text-xs font-semibold">
                       Alarm Sounder dB
                     </Label>
                     <Input
@@ -505,17 +577,13 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
               />
             </div>
 
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">
-                Signed Certificate File URL (Optional)
-              </Label>
-              <Input
-                className="h-9 text-sm"
-                placeholder="https://..."
-                value={certificateUrl}
-                onChange={(e) => setCertificateUrl(e.target.value)}
-              />
-            </div>
+            <PrivateProjectFileInput
+              projectId={projectId}
+              category="test_certificate"
+              label="Signed Certificate File (Optional)"
+              fileId={certificateFileId}
+              onFileIdChange={setCertificateFileId}
+            />
 
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">
@@ -531,7 +599,7 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
             </div>
           </div>
 
-          <DialogFooter className="shrink-0 border-t bg-card px-6 py-3">
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border bg-card px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -565,9 +633,11 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
                   testType,
                   testDate,
                   testLocation: testLocation.trim(),
+                  linkedTaskId: linkedTaskId !== 'none' ? linkedTaskId : null,
+                  systemPackCode: systemPackCode !== 'none' ? systemPackCode : null,
                   parameters: params,
                   witnessedBy: witnessedBy.trim() || null,
-                  certificateUrl: certificateUrl.trim() || null,
+                  certificateFileId: certificateFileId || null,
                   remarks: remarks.trim() || null,
                   status: testResult === 'fail' ? 'rejected' : 'verified',
                 });
@@ -578,29 +648,32 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
               )}
               {logMutation.isPending ? 'Logging...' : 'Log & Certify'}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
-      {/* Log Punch Item from Failed Test Dialog */}
-      <Dialog
+      {/* Log Punch Item from Failed Test Sheet */}
+      <Sheet
         open={Boolean(punchSourceReport)}
         onOpenChange={(open) => !open && setPunchSourceReport(null)}
       >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-lg"
+        >
+          <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
               Log Punch Item from Failed Test
-            </DialogTitle>
-            <DialogDescription className="text-xs">
+            </SheetTitle>
+            <SheetDescription className="text-xs">
               Link a tracked snag directly to{' '}
               <span className="font-mono">
                 {punchSourceReport?.reportNumber}
               </span>
               . Closing it will require a verified passing re-test.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3.5 py-2">
+            </SheetDescription>
+          </SheetHeader>
+          <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Snag Title *</Label>
               <Input
@@ -643,7 +716,7 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
               />
             </div>
           </div>
-          <DialogFooter>
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border bg-card px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -678,9 +751,9 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
                 ? 'Creating...'
                 : 'Create Linked Punch Item'}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </motion.div>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+    </div>
   );
 }

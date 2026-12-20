@@ -14,13 +14,16 @@ import {
 import { createAuthRepository } from "../auth/auth.repository.js";
 import { hasPermission } from "../auth/auth.middleware.js";
 import type { AuthenticatedPrincipal } from "../auth/auth.types.js";
-import { createCrmRepository } from "../crm/crm.repository.js";
-import { createNotificationRepository } from "../notifications/notification.repository.js";
-import { createProcurementRepository } from "./procurement.repository.js";
+import { createCrmRepository } from '../crm/crm.repository.js';
+import { createNotificationRepository } from '../notifications/notification.repository.js';
+import { assertProjectWritable } from '../projects/projectWriteLock.js';
+import { createProcurementRepository } from './procurement.repository.js';
 import {
+  approveRequisitionSchema,
   fromFulfillmentPlanSchema,
   fromSrrSchema,
 } from "./procurement.schemas.js";
+import { computeProjectConsumablesBudgetInTx } from "../finance/consumablesBudget.js";
 import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import {
   customers,
@@ -60,15 +63,21 @@ type ListInput = {
 };
 type RequisitionInput = {
   projectId: string;
-  quotationRevisionId: string;
+  requestCategory?: "boq_scope" | "site_consumable";
+  quotationRevisionId?: string | null;
   warehouseId?: string;
   title: string;
   purchaseManagerUserId: string;
   requiredBy: string;
   deliveryLocation: string;
+  reason?: string | null;
+  nonConsumableExceptionReason?: string | null;
   notes?: string;
   lines: Array<{
-    quotationLineId: string;
+    quotationLineId?: string | null;
+    itemId?: string | null;
+    brandOfferingId?: string | null;
+    unitId?: string | null;
     quantity: string;
     projectAllocationQty?: string;
     storeReplenishmentQty?: string;
@@ -226,6 +235,22 @@ export class ProcurementService {
     }
     const selectedWarehouseId = selectedWarehouse?.id ?? null;
 
+    const activeCatalogItems = await this.database
+      .select({
+        id: items.id,
+        code: items.code,
+        name: items.name,
+        itemType: items.itemType,
+        specification: items.specification,
+        unitId: items.unitId,
+        unitSymbol: units.symbol,
+        allowFractional: units.allowFractional,
+      })
+      .from(items)
+      .innerJoin(units, eq(units.id, items.unitId))
+      .where(and(eq(items.companyId, principal.companyId), eq(items.status, "active")))
+      .orderBy(asc(items.name));
+
     if (!query?.projectId) {
       return {
         projects: [...projectMap.values()],
@@ -233,6 +258,8 @@ export class ProcurementService {
         selectedWarehouseId,
         selectedProjectId: null,
         acceptedQuotation: null,
+        consumablesBudgetSummary: null,
+        activeCatalogItems,
         lines: [],
       };
     }
@@ -243,6 +270,11 @@ export class ProcurementService {
         "The started project is outside your assigned scope.",
       );
     }
+    const consumablesBudgetSummary = await computeProjectConsumablesBudgetInTx(
+      this.database,
+      principal.companyId,
+      selectedProject.id,
+    );
     if (!selectedProject.acceptedQuotation) {
       return {
         projects: [...projectMap.values()],
@@ -250,6 +282,8 @@ export class ProcurementService {
         selectedWarehouseId,
         selectedProjectId: selectedProject.id,
         acceptedQuotation: null,
+        consumablesBudgetSummary,
+        activeCatalogItems,
         lines: [],
       };
     }
@@ -571,6 +605,9 @@ export class ProcurementService {
 
       return {
         quotationLineId: qLine.id,
+        parentLineId: qLine.parentLineId ?? null,
+        lineVisibility: (qLine.lineVisibility as "customer" | "internal_bundled") ?? "customer",
+        bundlePricingMode: (qLine.bundlePricingMode as "rollup_children" | "lump_sum_parent") ?? "rollup_children",
         lineNumber: qLine.lineNumber,
         itemId: bLine.itemId,
         itemCode: qLine.itemCodeSnapshot,
@@ -604,6 +641,8 @@ export class ProcurementService {
       selectedWarehouseId,
       selectedProjectId: selectedProject.id,
       acceptedQuotation: selectedProject.acceptedQuotation,
+      consumablesBudgetSummary,
+      activeCatalogItems,
       lines: enrichedLines,
     };
   }
@@ -632,6 +671,9 @@ export class ProcurementService {
         "Choose an active employee eligible for purchase comparison selection.",
       );
 
+    const requestCategory = input.requestCategory ?? "boq_scope";
+    const isSiteConsumable = requestCategory === "site_consumable";
+
     return this.database.transaction(async (transaction) => {
       const repository = createProcurementRepository(transaction);
       const projectContext = await repository.findStartedProject(
@@ -644,11 +686,185 @@ export class ProcurementService {
           "The started project is outside your assigned scope.",
         );
 
+      const now = new Date();
+
+      if (isSiteConsumable) {
+        const memberIds = new Set(
+          (
+            await repository.listProjectMemberIds(
+              principal.companyId,
+              input.projectId,
+            )
+          ).map((member) => member.userId),
+        );
+        if (!memberIds.has(input.purchaseManagerUserId))
+          throw validation(
+            "The purchase manager must be an explicit member of this project.",
+          );
+        const itemIds = Array.from(
+          new Set(input.lines.map((line) => line.itemId).filter((id): id is string => Boolean(id))),
+        );
+        const itemRows = await transaction
+          .select({
+            id: items.id,
+            code: items.code,
+            name: items.name,
+            specification: items.specification,
+            itemType: items.itemType,
+            status: items.status,
+            unitId: items.unitId,
+            unitSymbol: units.symbol,
+            allowFractional: units.allowFractional,
+          })
+          .from(items)
+          .innerJoin(units, eq(units.id, items.unitId))
+          .where(and(eq(items.companyId, principal.companyId), inArray(items.id, itemIds)));
+        const itemMap = new Map(itemRows.map((row) => [row.id, row]));
+
+        let hasNonConsumableItem = false;
+        for (const line of input.lines) {
+          const item = line.itemId ? itemMap.get(line.itemId) : undefined;
+          if (!item || item.status !== "active") {
+            throw validation("Every site consumable line must reference an active item.");
+          }
+          if (!item.allowFractional && !new Decimal(line.quantity).isInteger()) {
+            throw validation(`Whole-unit quantity is required for ${item.name}.`);
+          }
+          if (item.itemType !== "consumable") {
+            hasNonConsumableItem = true;
+          }
+        }
+
+        const canGrantException =
+          isAdministrator(principal) ||
+          hasPermission(principal, "project.variation.approve") ||
+          hasPermission(principal, "project.expense.review");
+        if (hasNonConsumableItem) {
+          const trimmedException = input.nonConsumableExceptionReason?.trim() ?? "";
+          if (!canGrantException || trimmedException.length < 5) {
+            throw new AppError(
+              "NON_CONSUMABLE_REQUIRES_EXCEPTION",
+              "Standard or equipment items cannot be requested under Site Consumables without Project Manager / Management override and an exception reason (at least 5 characters).",
+              422,
+            );
+          }
+        }
+
+        const requisition = await repository.createRequisition({
+          companyId: principal.companyId,
+          projectId: input.projectId,
+          boqRevisionId: null,
+          quotationRevisionId: null,
+          requisitionNumber: await repository.allocateNumber(
+            principal.companyId,
+            "REQUISITION",
+            "REQ",
+            now,
+          ),
+          status: "pending_approval",
+          requestCategory: "site_consumable",
+          reason: input.reason?.trim() ?? null,
+          nonConsumableExceptionBy: hasNonConsumableItem ? principal.userId : null,
+          nonConsumableExceptionReason: hasNonConsumableItem
+            ? (input.nonConsumableExceptionReason?.trim() ?? null)
+            : null,
+          title: input.title,
+          buyerUserId: principal.userId,
+          purchaseManagerUserId: input.purchaseManagerUserId,
+          requiredBy: input.requiredBy,
+          deliveryLocation: input.deliveryLocation,
+          notes: input.notes,
+        });
+
+        await repository.createRequisitionLines(
+          input.lines.map((reqInput, index) => {
+            const item = itemMap.get(reqInput.itemId!)!;
+            const totalQty = new Decimal(reqInput.quantity);
+            const projQty = new Decimal(reqInput.projectAllocationQty ?? reqInput.quantity);
+            const storeQty = new Decimal(reqInput.storeReplenishmentQty ?? "0");
+            return {
+              companyId: principal.companyId,
+              requisitionId: requisition.id,
+              boqLineId: null,
+              quotationLineId: null,
+              requestCategory: "site_consumable" as const,
+              lineNumber: index + 1,
+              itemId: item.id,
+              brandOfferingId: reqInput.brandOfferingId ?? null,
+              brandNameSnapshot: null,
+              modelSkuSnapshot: null,
+              itemCodeSnapshot: item.code,
+              itemNameSnapshot: item.name,
+              specificationSnapshot: item.specification ?? item.name,
+              unitId: reqInput.unitId ?? item.unitId,
+              unitSymbolSnapshot: item.unitSymbol,
+              quantity: totalQty.toFixed(4),
+              projectAllocationQty: projQty.toFixed(4),
+              storeReplenishmentQty: storeQty.toFixed(4),
+              destinationType: "warehouse" as const,
+            };
+          }),
+        );
+
+        const consumablesBudgetSummary = await computeProjectConsumablesBudgetInTx(
+          transaction,
+          principal.companyId,
+          input.projectId,
+        );
+
+        await createNotificationRepository(transaction).create({
+          companyId: principal.companyId,
+          recipientUserId: input.purchaseManagerUserId,
+          type: "procurement.requisition_pending_approval",
+          severity: consumablesBudgetSummary.willExceedAllowance ? "warning" : "info",
+          title: "Site Consumable Requisition Awaiting Approval",
+          message: `${requisition.requisitionNumber} requests site consumables and requires approval before RFQ.`,
+          link: `/procurement/requisitions/${requisition.id}`,
+          targetType: "procurement_requisition",
+          targetId: requisition.id,
+          dedupKey: `procurement-requisition-pending:${requisition.id}`,
+        });
+
+        const authRepo = createAuthRepository(transaction);
+        if (hasNonConsumableItem) {
+          await authRepo.appendAuditEvent({
+            companyId: principal.companyId,
+            actorUserId: principal.userId,
+            action: "procurement.non_consumable_exception",
+            targetType: "procurement_requisition",
+            targetId: requisition.id,
+            requestId,
+            metadata: {
+              projectId: input.projectId,
+              nonConsumableExceptionReason: input.nonConsumableExceptionReason?.trim(),
+            },
+          });
+        }
+        await authRepo.appendAuditEvent({
+          companyId: principal.companyId,
+          actorUserId: principal.userId,
+          action: "procurement.requisition_created",
+          targetType: "procurement_requisition",
+          targetId: requisition.id,
+          requestId,
+          metadata: {
+            projectId: input.projectId,
+            requestCategory: "site_consumable",
+            reason: input.reason?.trim() ?? null,
+            nonConsumableExceptionBy: hasNonConsumableItem ? principal.userId : null,
+            warehouseId: input.warehouseId ?? null,
+            lineCount: input.lines.length,
+            purchaseManagerUserId: input.purchaseManagerUserId,
+          },
+        });
+        return { ...requisition, consumablesBudgetSummary };
+      }
+
       const quotationRevision = await repository.findProjectQuotationRevision(
         principal.companyId,
         projectContext.projectId,
         projectContext.opportunityId,
-        input.quotationRevisionId,
+        input.quotationRevisionId!,
       );
       if (!quotationRevision)
         throw new NotFoundError(
@@ -690,13 +906,13 @@ export class ProcurementService {
         .where(
           and(
             eq(quotationLines.companyId, principal.companyId),
-            eq(quotationLines.quotationRevisionId, input.quotationRevisionId),
+            eq(quotationLines.quotationRevisionId, input.quotationRevisionId!),
           ),
         )
         .orderBy(asc(quotationLines.sortOrder), asc(quotationLines.id));
 
       const requested = new Map(
-        input.lines.map((line) => [line.quotationLineId, line]),
+        input.lines.map((line) => [line.quotationLineId!, line]),
       );
       const selected = qLines.filter((row) =>
         requested.has(row.quotationLine.id),
@@ -717,18 +933,19 @@ export class ProcurementService {
           );
       }
 
-      const now = new Date();
       const requisition = await repository.createRequisition({
         companyId: principal.companyId,
         projectId: input.projectId,
         boqRevisionId: quotationRevision.boqRevisionId,
-        quotationRevisionId: input.quotationRevisionId,
+        quotationRevisionId: input.quotationRevisionId!,
         requisitionNumber: await repository.allocateNumber(
           principal.companyId,
           "REQUISITION",
           "REQ",
           now,
         ),
+        status: "open",
+        requestCategory: "boq_scope",
         title: input.title,
         buyerUserId: principal.userId,
         purchaseManagerUserId: input.purchaseManagerUserId,
@@ -805,7 +1022,124 @@ export class ProcurementService {
           purchaseManagerUserId: input.purchaseManagerUserId,
         },
       });
-      return requisition;
+      return { ...requisition, consumablesBudgetSummary: null };
+    });
+  }
+
+  async approveRequisition(
+    principal: AuthenticatedPrincipal,
+    requisitionId: string,
+    payload: unknown,
+    requestId: string,
+  ) {
+    const canApprove =
+      isAdministrator(principal) ||
+      hasPermission(principal, "procurement.comparison.select") ||
+      hasPermission(principal, "procurement.purchase_order.approve") ||
+      hasPermission(principal, "project.variation.approve") ||
+      hasPermission(principal, "project.expense.review");
+    if (!canApprove) {
+      throw new ForbiddenError(
+        "Forbidden: missing permission to approve site consumable requisitions.",
+      );
+    }
+    const parsed = approveRequisitionSchema.parse(payload ?? {});
+
+    return this.database.transaction(async (transaction) => {
+      const [requisition] = await transaction
+        .select()
+        .from(procurementRequisitions)
+        .where(
+          and(
+            eq(procurementRequisitions.companyId, principal.companyId),
+            eq(procurementRequisitions.id, requisitionId),
+          ),
+        )
+        .for("update")
+        .limit(1);
+      if (!requisition) {
+        throw new NotFoundError("Procurement requisition not found.");
+      }
+
+      const isAllowedByAssignmentOrPm =
+        isAdministrator(principal) ||
+        requisition.purchaseManagerUserId === principal.userId ||
+        requisition.buyerUserId === principal.userId;
+      if (!isAllowedByAssignmentOrPm) {
+        if (
+          requisition.projectId &&
+          (hasPermission(principal, "project.variation.approve") ||
+            hasPermission(principal, "project.expense.review"))
+        ) {
+          const members = await createProcurementRepository(
+            transaction,
+          ).listProjectMemberIds(principal.companyId, requisition.projectId);
+          if (!members.some((m) => m.userId === principal.userId)) {
+            throw new ForbiddenError(
+              "Procurement requisition is outside your project scope.",
+            );
+          }
+        } else {
+          throw new ForbiddenError(
+            "Procurement requisition is outside your assigned scope.",
+          );
+        }
+      }
+
+      if (requisition.status !== "pending_approval") {
+        throw new ConflictError(
+          `Only pending-approval requisitions can be approved (current status: ${requisition.status}).`,
+        );
+      }
+      if (
+        !isAdministrator(principal) &&
+        requisition.buyerUserId === principal.userId
+      ) {
+        throw new ForbiddenError(
+          "You cannot approve a procurement requisition that you created (B-09).",
+        );
+      }
+
+      const updated = await createProcurementRepository(
+        transaction,
+      ).approvePendingRequisition(
+        principal.companyId,
+        requisitionId,
+        principal.userId,
+      );
+      if (!updated) {
+        throw new ConflictError("Requisition state changed concurrently.");
+      }
+
+      await createNotificationRepository(transaction).create({
+        companyId: principal.companyId,
+        recipientUserId: requisition.buyerUserId,
+        type: "procurement.requisition_approved",
+        severity: "info",
+        title: "Site Consumable Requisition Approved",
+        message: `${requisition.requisitionNumber} was approved and is open for RFQ.`,
+        link: `/procurement/requisitions/${requisition.id}`,
+        targetType: "procurement_requisition",
+        targetId: requisition.id,
+        dedupKey: `procurement-requisition-approved:${requisition.id}`,
+      });
+
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: "procurement.requisition_approved",
+        targetType: "procurement_requisition",
+        targetId: requisition.id,
+        requestId,
+        metadata: {
+          requisitionNumber: requisition.requisitionNumber,
+          projectId: requisition.projectId,
+          requestCategory: requisition.requestCategory,
+          reason: parsed.reason ?? null,
+        },
+      });
+
+      return updated;
     });
   }
 
@@ -866,10 +1200,18 @@ export class ProcurementService {
       requisition.buyerUserId === principal.userId || isAdministrator(principal)
         ? await repository.listActiveVendors(principal.companyId)
         : [];
+    const consumablesBudgetSummary = requisition.projectId
+      ? await computeProjectConsumablesBudgetInTx(
+          this.database,
+          principal.companyId,
+          requisition.projectId,
+        )
+      : null;
     const rfq = await repository.findRfq(principal.companyId, requisitionId);
     if (!rfq)
       return {
         requisition,
+        consumablesBudgetSummary,
         lines,
         activeVendors,
         priceInquiries: linkedInquiries,
@@ -931,6 +1273,7 @@ export class ProcurementService {
       : [];
     return {
       requisition,
+      consumablesBudgetSummary,
       lines,
       activeVendors,
       priceInquiries: linkedInquiries,
@@ -986,6 +1329,11 @@ export class ProcurementService {
       requisition.buyerUserId !== principal.userId
     )
       throw new ForbiddenError("Only the assigned buyer can create this RFQ.");
+    if (requisition.status === "pending_approval") {
+      throw new ConflictError(
+        "This site consumable requisition must be approved before creating an RFQ.",
+      );
+    }
     if (requisition.status !== "open")
       throw new ConflictError("This requisition is already in sourcing.");
     const repository = createProcurementRepository(this.database);
@@ -2296,6 +2644,9 @@ export class ProcurementService {
 
         planLines.push({
           quotationLineId: line.id,
+          parentLineId: line.parentLineId ?? null,
+          lineVisibility: (line.lineVisibility as "customer" | "internal_bundled") ?? "customer",
+          bundlePricingMode: (line.bundlePricingMode as "rollup_children" | "lump_sum_parent") ?? "rollup_children",
           itemId: boqLine.itemId,
           itemCode: line.itemCodeSnapshot,
           itemName: line.itemNameSnapshot,
@@ -2415,8 +2766,12 @@ export class ProcurementService {
         );
 
       const projectCommercial = await tx
-        .select({ projectId: projectCommercialBaselines.projectId })
+        .select({
+          projectId: projectCommercialBaselines.projectId,
+          projectStatus: projects.status,
+        })
         .from(projectCommercialBaselines)
+        .innerJoin(projects, eq(projects.id, projectCommercialBaselines.projectId))
         .where(
           and(
             eq(projectCommercialBaselines.companyId, principal.companyId),
@@ -2432,6 +2787,7 @@ export class ProcurementService {
         throw new NotFoundError(
           "Accepted quotation is not linked to this project.",
         );
+      assertProjectWritable(projectCommercial[0].projectStatus, "procurement_project_create");
 
       const purchaseManagerUserId = await this.resolveDistinctPurchaseManager(
         tx,

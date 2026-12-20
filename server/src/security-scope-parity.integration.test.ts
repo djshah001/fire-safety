@@ -554,15 +554,15 @@ describe('Workstream A — Scope Parity & Security Integration Tests (PostgreSQL
     ).rows[0]!.id;
     const mirId = (
       await pool.query<{ id: string }>(
-        `insert into material_issue_requests (company_id, mir_number, project_id, warehouse_id, status, requested_by_user_id)
-         values ($1, 'SEC-MIR-001', $2, $3, 'dispatched', $4) returning id`,
+        `insert into material_issue_requests (company_id, mir_number, project_id, warehouse_id, request_category, reason, status, requested_by_user_id)
+         values ($1, 'SEC-MIR-001', $2, $3, 'site_consumable', 'Scope parity test MIR', 'dispatched', $4) returning id`,
         [companyId, projectId, warehouseId, ownerUserId],
       )
     ).rows[0]!.id;
     const mirLineId = (
       await pool.query<{ id: string }>(
-        `insert into material_issue_request_lines (company_id, mir_id, line_number, item_id, unit_id, requested_qty, dispatched_qty)
-         values ($1, $2, 1, $3, $4, '5.0000', '5.0000') returning id`,
+        `insert into material_issue_request_lines (company_id, mir_id, line_number, request_category, item_id, unit_id, requested_qty, dispatched_qty)
+         values ($1, $2, 1, 'site_consumable', $3, $4, '5.0000', '5.0000') returning id`,
         [companyId, mirId, itemId, unitId],
       )
     ).rows[0]!.id;

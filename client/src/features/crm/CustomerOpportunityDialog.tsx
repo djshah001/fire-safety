@@ -22,13 +22,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import { Textarea } from "@/components/ui/textarea";
 
 export function CustomerOpportunityDialog({
@@ -118,35 +112,36 @@ export function CustomerOpportunityDialog({
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Primary Contact *</Label>
-              <Select value={primaryContactId} onValueChange={setPrimaryContactId}>
-                <SelectTrigger className="h-9 text-xs">
-                  <SelectValue placeholder="Select contact…" />
-                </SelectTrigger>
-                <SelectContent>
-                  {activeContacts.map((c) => (
-                    <SelectItem key={c.id} value={c.id}>
-                      {c.name} {c.phone ? `(${c.phone})` : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={primaryContactId}
+                onValueChange={setPrimaryContactId}
+                options={activeContacts.map((c) => ({
+                  value: c.id,
+                  label: c.name,
+                  meta: c.phone ?? undefined,
+                }))}
+                placeholder="Select contact…"
+                searchPlaceholder="Search contacts…"
+                triggerClassName="h-9 text-xs"
+              />
             </div>
 
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Project Site</Label>
-              <Select value={siteId} onValueChange={setSiteId}>
-                <SelectTrigger className="h-9 text-xs">
-                  <SelectValue placeholder="Select site…" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No site selected yet</SelectItem>
-                  {activeSites.map((s) => (
-                    <SelectItem key={s.id} value={s.id}>
-                      {s.name} ({s.city})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={siteId}
+                onValueChange={setSiteId}
+                options={[
+                  { value: "none", label: "No site selected yet" },
+                  ...activeSites.map((s) => ({
+                    value: s.id,
+                    label: `${s.name} (${s.city})`,
+                  })),
+                ]}
+                placeholder="Select site…"
+                searchPlaceholder="Search sites…"
+                triggerClassName="h-9 text-xs"
+              />
             </div>
           </div>
 
@@ -174,18 +169,18 @@ export function CustomerOpportunityDialog({
                 <div className="space-y-3 pl-5">
                   <div className="space-y-1.5">
                     <Label className="text-xs font-semibold">Design Head *</Label>
-                    <Select value={designHeadUserId} onValueChange={setDesignHeadUserId}>
-                      <SelectTrigger className="h-9 text-xs">
-                        <SelectValue placeholder="Choose design head…" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {(designHeads.data ?? []).map((u) => (
-                          <SelectItem key={u.id} value={u.id}>
-                            {u.name} ({u.email})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect
+                      value={designHeadUserId}
+                      onValueChange={setDesignHeadUserId}
+                      options={(designHeads.data ?? []).map((u) => ({
+                        value: u.id,
+                        label: u.name,
+                        meta: u.email,
+                      }))}
+                      placeholder="Choose design head…"
+                      searchPlaceholder="Search design head…"
+                      triggerClassName="h-9 text-xs"
+                    />
                   </div>
                   <label className="flex items-center gap-2 text-xs cursor-pointer">
                     <Checkbox

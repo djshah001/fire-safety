@@ -18,6 +18,7 @@ import {
   opportunityAttachments,
   projectExpenses,
   projectHandoverRecords,
+  projectPrivateFiles,
   projectPunchItems,
   projects,
   purchaseOrderRevisions,
@@ -41,6 +42,7 @@ import { hasPermission } from '../auth/auth.middleware.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { createCrmRepository } from '../crm/crm.repository.js';
 import { createProjectRepository } from '../projects/project.repository.js';
+import type { ProjectDocumentFolderFilter } from '../projects/project.schemas.js';
 
 export type DocumentTreeEntry = {
   id: string;
@@ -50,6 +52,9 @@ export type DocumentTreeEntry = {
   createdAt: string;
   uploadedBy: string | null;
   downloadUrl: string;
+  subfolder?: DocumentSubfolder;
+  folderLabel?: string;
+  documentScope?: 'quality' | 'handover';
 };
 
 export type DocumentTreeFolder = {
@@ -65,6 +70,11 @@ export type DocumentTreeResponse = {
   entityName: string;
   entitySlug: string;
   folders: DocumentTreeFolder[];
+  activeFolder?: ProjectDocumentFolderFilter | null;
+  items?: DocumentTreeEntry[];
+  totalCount?: number;
+  page?: number;
+  pageSize?: number;
 };
 
 const FOLDER_LABELS: Record<DocumentSubfolder, string> = {
@@ -468,7 +478,7 @@ export class DocumentTreeService {
 
     // 8. Execution
     if (projectIds.length > 0 && canAny(principal, ['project.execution.read', 'project.read'])) {
-      const [expRows, dprRevRows] = await Promise.all([
+      const [expRows, dprRevRows, execPrivateFiles] = await Promise.all([
         this.database
           .select({
             id: projectExpenses.id,
@@ -503,9 +513,41 @@ export class DocumentTreeService {
             ),
           )
           .orderBy(desc(dailyReportRevisions.createdAt)),
+        this.database
+          .select({
+            id: projectPrivateFiles.id,
+            projectId: projectPrivateFiles.projectId,
+            category: projectPrivateFiles.category,
+            originalName: projectPrivateFiles.originalName,
+            mimeType: projectPrivateFiles.mimeType,
+            sizeBytes: projectPrivateFiles.sizeBytes,
+            createdAt: projectPrivateFiles.createdAt,
+            uploadedBy: users.name,
+          })
+          .from(projectPrivateFiles)
+          .leftJoin(users, eq(users.id, projectPrivateFiles.uploadedByUserId))
+          .where(
+            and(
+              eq(projectPrivateFiles.companyId, companyId),
+              inArray(projectPrivateFiles.projectId, projectIds),
+              inArray(projectPrivateFiles.category, ['expense_receipt', 'general']),
+            ),
+          )
+          .orderBy(desc(projectPrivateFiles.createdAt)),
       ]);
 
       const execFiles: DocumentTreeEntry[] = [];
+      for (const pf of execPrivateFiles) {
+        execFiles.push({
+          id: pf.id,
+          displayName: pf.originalName,
+          mimeType: pf.mimeType,
+          sizeBytes: pf.sizeBytes,
+          createdAt: pf.createdAt.toISOString(),
+          uploadedBy: pf.uploadedBy ?? null,
+          downloadUrl: `/api/v1/projects/${pf.projectId}/files/${pf.id}`,
+        });
+      }
       for (const e of expRows) {
         if (!e.receiptFileUrl) continue;
         execFiles.push({
@@ -547,7 +589,7 @@ export class DocumentTreeService {
       projectIds.length > 0 &&
       canAny(principal, ['project.quality.read', 'project.handover.manage', 'project.handover.certify', 'project.read'])
     ) {
-      const [testRows, punchRows, handoverRows] = await Promise.all([
+      const [testRows, punchRows, handoverRows, qualityPrivateFiles] = await Promise.all([
         this.database
           .select({
             id: qualityTestReports.id,
@@ -596,9 +638,54 @@ export class DocumentTreeService {
               inArray(projectHandoverRecords.projectId, projectIds),
             ),
           ),
+        this.database
+          .select({
+            id: projectPrivateFiles.id,
+            projectId: projectPrivateFiles.projectId,
+            category: projectPrivateFiles.category,
+            originalName: projectPrivateFiles.originalName,
+            mimeType: projectPrivateFiles.mimeType,
+            sizeBytes: projectPrivateFiles.sizeBytes,
+            createdAt: projectPrivateFiles.createdAt,
+            uploadedBy: users.name,
+          })
+          .from(projectPrivateFiles)
+          .leftJoin(users, eq(users.id, projectPrivateFiles.uploadedByUserId))
+          .where(
+            and(
+              eq(projectPrivateFiles.companyId, companyId),
+              inArray(projectPrivateFiles.projectId, projectIds),
+              inArray(projectPrivateFiles.category, [
+                'inspection_photo',
+                'test_certificate',
+                'punch_photo',
+                'handover_clearance',
+                'handover_noc',
+                'handover_completion',
+              ]),
+            ),
+          )
+          .orderBy(desc(projectPrivateFiles.createdAt)),
       ]);
 
+      const handoverCategories = new Set([
+        'handover_clearance',
+        'handover_noc',
+        'handover_completion',
+      ]);
       const qualityFiles: DocumentTreeEntry[] = [];
+      for (const pf of qualityPrivateFiles) {
+        qualityFiles.push({
+          id: pf.id,
+          displayName: pf.originalName,
+          mimeType: pf.mimeType,
+          sizeBytes: pf.sizeBytes,
+          createdAt: pf.createdAt.toISOString(),
+          uploadedBy: pf.uploadedBy ?? null,
+          downloadUrl: `/api/v1/projects/${pf.projectId}/files/${pf.id}`,
+          documentScope: handoverCategories.has(pf.category) ? 'handover' : 'quality',
+        });
+      }
       for (const tr of testRows) {
         if (!tr.certificateUrl) continue;
         qualityFiles.push({
@@ -609,6 +696,7 @@ export class DocumentTreeService {
           createdAt: tr.createdAt.toISOString(),
           uploadedBy: null,
           downloadUrl: tr.certificateUrl,
+          documentScope: 'quality',
         });
       }
       for (const pch of punchRows) {
@@ -621,6 +709,7 @@ export class DocumentTreeService {
             createdAt: pch.createdAt.toISOString(),
             uploadedBy: null,
             downloadUrl: pch.photoUrl,
+            documentScope: 'quality',
           });
         }
         if (pch.rectificationPhotoUrl) {
@@ -632,6 +721,7 @@ export class DocumentTreeService {
             createdAt: pch.createdAt.toISOString(),
             uploadedBy: null,
             downloadUrl: pch.rectificationPhotoUrl,
+            documentScope: 'quality',
           });
         }
       }
@@ -645,6 +735,7 @@ export class DocumentTreeService {
             createdAt: hr.updatedAt.toISOString(),
             uploadedBy: null,
             downloadUrl: hr.clearanceCertificateFileUrl,
+            documentScope: 'handover',
           });
         }
         if (hr.nocFileUrl) {
@@ -656,6 +747,7 @@ export class DocumentTreeService {
             createdAt: hr.updatedAt.toISOString(),
             uploadedBy: null,
             downloadUrl: hr.nocFileUrl,
+            documentScope: 'handover',
           });
         }
         if (hr.completionDocumentFileUrl) {
@@ -667,6 +759,7 @@ export class DocumentTreeService {
             createdAt: hr.updatedAt.toISOString(),
             uploadedBy: null,
             downloadUrl: hr.completionDocumentFileUrl,
+            documentScope: 'handover',
           });
         }
       }
@@ -872,6 +965,11 @@ export class DocumentTreeService {
   async getProjectDocumentsTree(
     principal: AuthenticatedPrincipal,
     projectId: string,
+    options?: {
+      folder?: ProjectDocumentFolderFilter;
+      page?: number;
+      pageSize?: number;
+    },
   ): Promise<DocumentTreeResponse> {
     if (principal.mustChangePassword) {
       throw new ForbiddenError('Change the temporary password before using this feature.');
@@ -946,12 +1044,54 @@ export class DocumentTreeService {
       isProjectContext: true,
     });
 
+    const page = Math.max(1, options?.page ?? 1);
+    const pageSize = Math.min(100, Math.max(1, options?.pageSize ?? 50));
+    const folderFilter = options?.folder ?? null;
+
+    const flattened: DocumentTreeEntry[] = [];
+    for (const folder of folders) {
+      for (const file of folder.files) {
+        if (folderFilter) {
+          if (folderFilter === 'materials') {
+            if (folder.subfolder !== 'procurement' && folder.subfolder !== 'store_challans') continue;
+          } else if (folderFilter === 'quality') {
+            if (folder.subfolder !== 'quality_handover' || file.documentScope !== 'quality') continue;
+          } else if (folderFilter === 'handover') {
+            if (folder.subfolder !== 'quality_handover' || file.documentScope !== 'handover') continue;
+          } else if (folder.subfolder !== folderFilter) {
+            continue;
+          }
+        }
+        flattened.push({
+          ...file,
+          subfolder: folder.subfolder,
+          folderLabel: folder.label,
+        });
+      }
+    }
+
+    flattened.sort((a, b) => {
+      const timeB = Date.parse(b.createdAt);
+      const timeA = Date.parse(a.createdAt);
+      if (timeB !== timeA) return timeB - timeA;
+      return b.id.localeCompare(a.id);
+    });
+
+    const totalCount = flattened.length;
+    const offset = (page - 1) * pageSize;
+    const items = flattened.slice(offset, offset + pageSize);
+
     return {
       entityType: 'project',
       entityId: projectRow.id,
       entityName: projectRow.title,
       entitySlug: sanitizeEntityFolderSlug(projectRow.title),
       folders,
+      activeFolder: folderFilter,
+      items,
+      totalCount,
+      page,
+      pageSize,
     };
   }
 

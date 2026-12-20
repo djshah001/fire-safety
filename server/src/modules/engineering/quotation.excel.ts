@@ -45,18 +45,28 @@ export async function renderQuotationExcel(quotation: PdfQuotation) {
     inputs.getCell(row, 3).dataValidation = { type: 'decimal', operator: 'between', formulae: [0, 1000], allowBlank: false, showErrorMessage: true, errorTitle: 'Invalid markup', error: 'Enter a percentage from 0 to 1000.' };
   }
   if (quotation.lines.length) inputs.autoFilter = { from: 'A1', to: `D${quotation.lines.length + 1}` };
-  sheet.columns = [3.5, 50, 10, 5, 5.5, 9, 10, 8, 10, 9, 12].map((width) => ({ width }));
-  sheet.mergeCells('A1:K1'); sheet.getCell('A1').value = quotation.preview ? 'PREVIEW - NOT ISSUED' : 'DEMO / NOT FOR PRODUCTION';
+  const hideMisc = Boolean(quotation.hideMiscellaneous);
+  const totalCols = hideMisc ? 10 : 11;
+  const rateCol = hideMisc ? 9 : 10;
+  const amountCol = hideMisc ? 10 : 11;
+  const amountColLetter = hideMisc ? 'J' : 'K';
+
+  sheet.columns = (hideMisc
+    ? [3.5, 50, 10, 5, 5.5, 9, 10, 8, 9, 12]
+    : [3.5, 50, 10, 5, 5.5, 9, 10, 8, 10, 9, 12]).map((width) => ({ width }));
+  sheet.mergeCells(`A1:${amountColLetter}1`); sheet.getCell('A1').value = quotation.preview ? 'PREVIEW - NOT ISSUED' : 'DEMO / NOT FOR PRODUCTION';
   sheet.getCell('A1').font = { name: 'Arial', size: 9, color: { argb: 'FF963B14' }, bold: true }; sheet.getRow(1).height = 18;
   sheet.mergeCells('A2:E2'); sheet.getCell('A2').value = `Quotation ${quotation.quotationNumber} / R${quotation.revisionNumber}`;
-  sheet.mergeCells('F2:K2'); sheet.getCell('F2').value = `Customer: ${quotation.customerName}`;
+  sheet.mergeCells(`F2:${amountColLetter}2`); sheet.getCell('F2').value = `Customer: ${quotation.customerName}`;
   sheet.getRow(2).font = { name: 'Arial', size: 9, bold: true }; sheet.getRow(2).height = 24;
-  sheet.mergeCells('A3:K3'); sheet.getCell('A3').value = quotation.title;
+  sheet.mergeCells(`A3:${amountColLetter}3`); sheet.getCell('A3').value = quotation.title;
   sheet.getRow(3).height = 30; sheet.getRow(3).font = { name: 'Arial', size: 9, bold: true };
-  sheet.mergeCells('A4:K4'); sheet.getCell('A4').value = `Currency: ${quotation.currency}. All component rates and markup amounts are per unit. Percentages and line discounts are editable on Markup inputs.`;
+  sheet.mergeCells(`A4:${amountColLetter}4`); sheet.getCell('A4').value = `Currency: ${quotation.currency}. All component rates and markup amounts are per unit. Percentages and line discounts are editable on Markup inputs.`;
   sheet.getRow(4).height = 25; sheet.getRow(4).font = { name: 'Arial', size: 8 };
   for (const row of [2, 3, 4]) sheet.getRow(row).alignment = { vertical: 'middle', wrapText: true };
-  sheet.getRow(5).values = ['Sr. No.', 'DESCRIPTION', 'MAKE / MODEL', 'UNIT', 'Qty.', 'Supply', 'Installation', 'Markup', 'Miscellaneous', 'Rate', 'Amount'];
+  sheet.getRow(5).values = hideMisc
+    ? ['Sr. No.', 'DESCRIPTION', 'MAKE / MODEL', 'UNIT', 'Qty.', 'Supply', 'Installation', 'Markup', 'Rate', 'Amount']
+    : ['Sr. No.', 'DESCRIPTION', 'MAKE / MODEL', 'UNIT', 'Qty.', 'Supply', 'Installation', 'Markup', 'Miscellaneous', 'Rate', 'Amount'];
   if (quotation.lines.length) {
     const last = quotation.lines.length + 1;
     const values = quotation.lines.map((line) => new Decimal(line.markupPercent));
@@ -67,16 +77,16 @@ export async function renderQuotationExcel(quotation: PdfQuotation) {
   sheet.getRow(5).height = 27;
   sheet.getRow(5).font = { name: 'Arial', size: 8, bold: true };
   sheet.getRow(5).alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-  for (let col = 1; col <= 11; col++) sheet.getCell(5, col).border = border;
+  for (let col = 1; col <= totalCols; col++) sheet.getCell(5, col).border = border;
 
   function styleRow(row: number, height: number) {
     sheet.getRow(row).height = height;
-    for (let col = 1; col <= 11; col++) {
+    for (let col = 1; col <= totalCols; col++) {
       const cell = sheet.getCell(row, col);
       cell.font = { name: 'Arial', size: 8 };
       cell.border = border; cell.alignment = { vertical: 'middle', horizontal: col === 2 ? 'left' : col >= 5 ? 'right' : 'center', wrapText: true };
-      if (col >= 6 && col <= 10) cell.numFmt = 'General';
-      if (col === 11) cell.numFmt = '#,##0.00';
+      if (col >= 6 && col <= rateCol) cell.numFmt = 'General';
+      if (col === amountCol) cell.numFmt = '#,##0.00';
       if (col === 5) cell.numFmt = 'General';
     }
   }
@@ -89,18 +99,18 @@ export async function renderQuotationExcel(quotation: PdfQuotation) {
   const sectionTotals: string[] = [];
   function finishSection() {
     if (!section) return;
-    styleRow(rowNumber, 20); sheet.mergeCells(rowNumber, 1, rowNumber, 10);
+    styleRow(rowNumber, 20); sheet.mergeCells(rowNumber, 1, rowNumber, totalCols - 1);
     sheet.getCell(rowNumber, 1).value = `TOTAL OF ${section}`;
     sheet.getCell(rowNumber, 1).alignment = { horizontal: 'right', vertical: 'middle' };
-    sheet.getCell(rowNumber, 11).value = { formula: `SUMIFS(K${sectionStart}:K${rowNumber - 1},A${sectionStart}:A${rowNumber - 1},">0")`, result: numeric(sectionTotal.toString()) };
+    sheet.getCell(rowNumber, amountCol).value = { formula: `SUMIFS(${amountColLetter}${sectionStart}:${amountColLetter}${rowNumber - 1},A${sectionStart}:A${rowNumber - 1},">0")`, result: numeric(sectionTotal.toString()) };
     sheet.getRow(rowNumber).font = { name: 'Arial', size: 8, bold: true };
-    sectionTotals.push(`K${rowNumber}`); rowNumber++;
+    sectionTotals.push(`${amountColLetter}${rowNumber}`); rowNumber++;
   }
   for (const group of groupQuotationLines(quotation.lines)) {
     if (group.section !== section) {
       finishSection(); section = group.section; sectionTotal = new Decimal(0);
       styleRow(rowNumber, 18); sheet.getCell(rowNumber, 1).value = String.fromCharCode(65 + sectionIndex++ % 26);
-      sheet.mergeCells(rowNumber, 2, rowNumber, 11); sheet.getCell(rowNumber, 2).value = section.toUpperCase();
+      sheet.mergeCells(rowNumber, 2, rowNumber, totalCols); sheet.getCell(rowNumber, 2).value = section.toUpperCase();
       sheet.getRow(rowNumber).fill = fill; sheet.getRow(rowNumber).font = { name: 'Arial', size: 9, bold: true };
       sheet.getCell(rowNumber, 2).alignment = { horizontal: 'center', vertical: 'middle' };
       rowNumber++; sectionStart = rowNumber;
@@ -125,7 +135,10 @@ export async function renderQuotationExcel(quotation: PdfQuotation) {
         sheet.getCell(rowNumber, 2).value = field;
         sheet.getCell(rowNumber, 2).font = { name: 'Arial', size: 8, bold: true };
       }
-      for (const col of [1, ...(!mergedMake ? [3] : []), 4, 5, 6, 7, 8, 9, 10, 11]) {
+      const mergeCols = hideMisc
+        ? [1, ...(!mergedMake ? [3] : []), 4, 5, 6, 7, 8, 9, 10]
+        : [1, ...(!mergedMake ? [3] : []), 4, 5, 6, 7, 8, 9, 10, 11];
+      for (const col of mergeCols) {
         if (start !== rowNumber) sheet.mergeCells(start, col, rowNumber, col);
       }
       sheet.getCell(start, 1).value = line.lineNumber;
@@ -135,9 +148,14 @@ export async function renderQuotationExcel(quotation: PdfQuotation) {
       sheet.getCell(start, 6).value = numeric(line.supplyRate);
       sheet.getCell(start, 7).value = numeric(line.labourRate);
       sheet.getCell(start, 8).value = { formula: `ROUND((F${start}+G${start})*${inputValue('C', start)}/100,4)`, result: numeric(line.markupAmount) };
-      sheet.getCell(start, 9).value = numeric(line.miscellaneousRate);
-      sheet.getCell(start, 10).value = { formula: `ROUND(F${start}+G${start}+H${start}+I${start},4)`, result: numeric(line.quotedUnitRate) };
-      sheet.getCell(start, 11).value = { formula: `ROUND(E${start}*J${start},2)-${inputValue('D', start)}`, result: numeric(line.lineTotal) };
+      if (!hideMisc) {
+        sheet.getCell(start, 9).value = numeric(line.miscellaneousRate);
+        sheet.getCell(start, 10).value = { formula: `ROUND(F${start}+G${start}+H${start}+I${start},4)`, result: numeric(line.quotedUnitRate) };
+        sheet.getCell(start, 11).value = { formula: `ROUND(E${start}*J${start},2)-${inputValue('D', start)}`, result: numeric(line.lineTotal) };
+      } else {
+        sheet.getCell(start, 9).value = { formula: `ROUND(F${start}+G${start}+H${start},4)`, result: numeric(line.quotedUnitRate) };
+        sheet.getCell(start, 10).value = { formula: `ROUND(E${start}*I${start},2)-${inputValue('D', start)}`, result: numeric(line.lineTotal) };
+      }
       sectionTotal = sectionTotal.plus(line.lineTotal); rowNumber++;
     }
     if (mergedMake) {
@@ -156,11 +174,11 @@ export async function renderQuotationExcel(quotation: PdfQuotation) {
     ['Additional discount', quotation.additionalDiscount, numeric(quotation.additionalDiscount)],
     [quotation.taxLabel ?? 'Tax', quotation.taxAmount, numeric(quotation.taxAmount)],
     ['Rounding adjustment', quotation.roundingAdjustment, numeric(quotation.roundingAdjustment)],
-    [`GRAND TOTAL (${quotation.currency})`, quotation.grandTotal, { formula: `K${summaryStart}-K${summaryStart + 1}-K${summaryStart + 2}+K${summaryStart + 3}+K${summaryStart + 4}`, result: numeric(quotation.grandTotal) }],
+    [`GRAND TOTAL (${quotation.currency})`, quotation.grandTotal, { formula: `${amountColLetter}${summaryStart}-${amountColLetter}${summaryStart + 1}-${amountColLetter}${summaryStart + 2}+${amountColLetter}${summaryStart + 3}+${amountColLetter}${summaryStart + 4}`, result: numeric(quotation.grandTotal) }],
   ];
   for (const [label, , value] of summaries) {
-    styleRow(rowNumber, 21); sheet.mergeCells(rowNumber, 1, rowNumber, 10); sheet.getCell(rowNumber, 1).value = label;
-    sheet.getCell(rowNumber, 1).alignment = { horizontal: 'right', vertical: 'middle' }; sheet.getCell(rowNumber, 11).value = value;
+    styleRow(rowNumber, 21); sheet.mergeCells(rowNumber, 1, rowNumber, totalCols - 1); sheet.getCell(rowNumber, 1).value = label;
+    sheet.getCell(rowNumber, 1).alignment = { horizontal: 'right', vertical: 'middle' }; sheet.getCell(rowNumber, amountCol).value = value;
     if (label.startsWith('GRAND TOTAL')) { sheet.getRow(rowNumber).font = { name: 'Arial', size: 9, bold: true }; sheet.getRow(rowNumber).fill = fill; }
     rowNumber++;
   }
@@ -170,15 +188,15 @@ export async function renderQuotationExcel(quotation: PdfQuotation) {
     ['Bank details', quotation.details?.bankDetails ?? ''], ['Authorized signatory', quotation.details?.signatory ?? ''],
   ]) {
     if (!text) continue;
-    rowNumber++; sheet.mergeCells(rowNumber, 1, rowNumber, 11); sheet.getCell(rowNumber, 1).value = label!;
+    rowNumber++; sheet.mergeCells(rowNumber, 1, rowNumber, totalCols); sheet.getCell(rowNumber, 1).value = label!;
     sheet.getRow(rowNumber).font = { name: 'Arial', size: 9, bold: true }; sheet.getRow(rowNumber).height = 22; rowNumber++;
     for (const paragraph of text.split('\n').filter(Boolean)) {
-      sheet.mergeCells(rowNumber, 1, rowNumber, 11); sheet.getCell(rowNumber, 1).value = paragraph;
+      sheet.mergeCells(rowNumber, 1, rowNumber, totalCols); sheet.getCell(rowNumber, 1).value = paragraph;
       sheet.getRow(rowNumber).font = { name: 'Arial', size: 8 }; sheet.getRow(rowNumber).height = textHeight(paragraph, 150);
       sheet.getRow(rowNumber).alignment = { vertical: 'middle', wrapText: true }; rowNumber++;
     }
   }
-  sheet.pageSetup.printArea = `A1:K${rowNumber - 1}`; sheet.pageSetup.printTitlesRow = '5:5';
+  sheet.pageSetup.printArea = `A1:${amountColLetter}${rowNumber - 1}`; sheet.pageSetup.printTitlesRow = '5:5';
   sheet.pageSetup.margins = { left: 0.2, right: 0.2, top: 0.3, bottom: 0.4, header: 0.1, footer: 0.2 };
   sheet.headerFooter.oddFooter = '&CPage &P of &N';
   return Buffer.from(await workbook.xlsx.writeBuffer());

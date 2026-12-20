@@ -230,6 +230,18 @@ function makeInventoryService(
       createdAt: new Date(),
       updatedAt: new Date(),
     } as never,
+    inTransitReturnLocation: {
+      id: IN_TRANSIT_LOC_ID,
+      companyId: COMPANY_ID,
+      warehouseId: WAREHOUSE_ID,
+      code: 'IN_TRANSIT_RETURN',
+      name: 'In-Transit Site Return',
+      locationType: 'in_transit_return',
+      projectId: null,
+      isActive: 1,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as never,
   });
   vi.spyOn(repo, 'ensureProjectSiteLocation').mockResolvedValue({
     id: SITE_LOC_ID,
@@ -336,7 +348,7 @@ describe('Store & Procurement integrated workflows', () => {
   it('enforces brand-exact stock isolation when creating an MIR', async () => {
     const purchaseExec = makePrincipal(BUYER_ID, purchaseExecutivePermissionCodes);
     const handlers = new Map<object, TableHandler>([
-      [projects, { selectDefault: [{ id: PROJECT_ID, companyId: COMPANY_ID }] }],
+      [projects, { selectDefault: [{ id: PROJECT_ID, companyId: COMPANY_ID, status: 'started' }] }],
       [warehouses, { selectDefault: [{ id: WAREHOUSE_ID, companyId: COMPANY_ID, isActive: 1 }] }],
       [
         quotationRevisions,
@@ -644,7 +656,7 @@ describe('Store & Procurement integrated workflows', () => {
       const mock = createTableMockDb(
         new Map<object, TableHandler>([
           [warehouses, { selectDefault: [{ id: WAREHOUSE_ID, companyId: COMPANY_ID, code: 'WH-1', name: 'Central Store', isActive: 1 }] }],
-          [projects, { selectDefault: [{ id: PROJECT_ID, companyId: COMPANY_ID, projectNumber: 'PRJ-01', title: 'Plant Hydrant' }] }],
+          [projects, { selectDefault: [{ id: PROJECT_ID, companyId: COMPANY_ID, projectNumber: 'PRJ-01', title: 'Plant Hydrant', status: 'started' }] }],
           [quotationRevisions, { selectDefault: [{ id: QUOTATION_REV_ID, companyId: COMPANY_ID, status: 'accepted' }] }],
           [
             quotationLines,
@@ -681,6 +693,7 @@ describe('Store & Procurement integrated workflows', () => {
       vi.spyOn(repo, 'ensureWarehouseSystemLocations').mockResolvedValue({
         mainLocation: { id: MAIN_LOC_ID, code: 'MAIN', locationType: 'main' } as never,
         inTransitLocation: { id: IN_TRANSIT_LOC_ID, code: 'IN_TRANSIT', locationType: 'in_transit' } as never,
+        inTransitReturnLocation: { id: IN_TRANSIT_LOC_ID, code: 'IN_TRANSIT_RETURN', locationType: 'in_transit_return' } as never,
       });
       vi.spyOn(repo, 'ensureProjectSiteLocation').mockResolvedValue({
         id: SITE_LOC_ID,
@@ -864,6 +877,7 @@ describe('Store & Procurement integrated workflows', () => {
       siteEngineer,
       DC_ID,
       {
+        idempotencyKey: 'pod-lc-1',
         rowVersion: 1,
         lines: [{ dcLineId: DC_LINE_ID, verifiedReceivedQty: '5', damagedOrShortQty: '0' }],
       },
@@ -1087,6 +1101,7 @@ describe('Store & Procurement integrated workflows', () => {
         storekeeper,
         DC_ID,
         {
+          idempotencyKey: 'pod-self-1',
           rowVersion: 1,
           lines: [{ dcLineId: DC_LINE_ID, verifiedReceivedQty: '10', damagedOrShortQty: '0' }],
         },
@@ -1146,6 +1161,7 @@ describe('Store & Procurement integrated workflows', () => {
         siteEngineer,
         DC_ID,
         {
+          idempotencyKey: 'pod-mismatch-1',
           rowVersion: 1,
           lines: [{ dcLineId: DC_LINE_ID, verifiedReceivedQty: '8', damagedOrShortQty: '1' }],
         },
@@ -1189,68 +1205,72 @@ describe('Store & Procurement integrated workflows', () => {
           ],
         },
       ],
-      [
-        stockLocations,
+        [
+          stockLocations,
+          {
+            selectQueue: [
+              [{ id: IN_TRANSIT_LOC_ID, companyId: COMPANY_ID, warehouseId: WAREHOUSE_ID, locationType: 'in_transit' }],
+              [{ id: SITE_LOC_ID, companyId: COMPANY_ID, warehouseId: WAREHOUSE_ID, locationType: 'site', projectId: PROJECT_ID }],
+              [{ id: '10000000-0000-4000-8000-000000000999', companyId: COMPANY_ID, warehouseId: WAREHOUSE_ID, locationType: 'discrepancy_quarantine' }],
+            ],
+          },
+        ],
+        [
+          stockBalances,
+          {
+            selectQueue: [
+              [{ id: 'bal-transit', quantityOnHand: '10.0000', quantityReserved: '0.0000' }],
+              [{ id: 'bal-site', quantityOnHand: '0.0000', quantityReserved: '0.0000' }],
+              [{ id: 'bal-transit', quantityOnHand: '3.0000', quantityReserved: '0.0000' }],
+              [{ id: 'bal-quarantine', quantityOnHand: '0.0000', quantityReserved: '0.0000' }],
+            ],
+          },
+        ],
+        [
+          materialIssueRequestLines,
+          {
+            selectDefault: [
+              {
+                id: MIR_LINE_ID,
+                requestedQty: '10.0000',
+                dispatchedQty: '10.0000',
+                verifiedQty: '7.0000',
+                verifiedAtSiteQty: '7.0000',
+                verifiedDamagedQty: '3.0000',
+                verifiedReceivedQty: '7.0000',
+                shortClosedQty: '0.0000',
+              },
+            ],
+          },
+        ],
+        [materialIssueRequests, { selectDefault: [{ id: MIR_ID, rowVersion: 2 }] }],
+        [warehouseItemThresholds, { selectDefault: [] }],
+        [projectMembers, { selectDefault: [{ userId: 'pm-1', role: 'project_manager' }] }],
+        [users, { selectDefault: [{ id: 'pm-1' }] }],
+      ]);
+      const partialMock = createTableMockDb(partialHandlers);
+      const partialSvc = makeInventoryService(partialMock.db, {
+        ensureStockBalanceResult: (opts) => ({
+          id: opts.locationId === IN_TRANSIT_LOC_ID ? 'bal-transit' : 'bal-site',
+          quantityOnHand: opts.locationId === IN_TRANSIT_LOC_ID ? '10.0000' : '0.0000',
+          quantityReserved: '0.0000',
+        }),
+      });
+      await partialSvc.verifyPod(
+        siteEngineer,
+        DC_ID,
         {
-          selectQueue: [
-            [{ id: IN_TRANSIT_LOC_ID, companyId: COMPANY_ID, warehouseId: WAREHOUSE_ID, locationType: 'in_transit' }],
-            [{ id: SITE_LOC_ID, companyId: COMPANY_ID, warehouseId: WAREHOUSE_ID, locationType: 'site', projectId: PROJECT_ID }],
-          ],
+          idempotencyKey: 'pod-partial-1',
+          rowVersion: 1,
+          lines: [{ dcLineId: DC_LINE_ID, verifiedReceivedQty: '7', damagedOrShortQty: '3' }],
         },
-      ],
-      [
-        stockBalances,
-        {
-          selectQueue: [
-            [{ id: 'bal-transit', quantityOnHand: '10.0000', quantityReserved: '0.0000' }],
-            [{ id: 'bal-site', quantityOnHand: '0.0000', quantityReserved: '0.0000' }],
-          ],
-        },
-      ],
-      [
-        materialIssueRequestLines,
-        {
-          selectDefault: [
-            {
-              id: MIR_LINE_ID,
-              requestedQty: '10.0000',
-              dispatchedQty: '10.0000',
-              verifiedQty: '7.0000',
-              verifiedAtSiteQty: '7.0000',
-              verifiedDamagedQty: '3.0000',
-              verifiedReceivedQty: '7.0000',
-              shortClosedQty: '0.0000',
-            },
-          ],
-        },
-      ],
-      [materialIssueRequests, { selectDefault: [{ id: MIR_ID, rowVersion: 2 }] }],
-      [warehouseItemThresholds, { selectDefault: [] }],
-      [projectMembers, { selectDefault: [{ userId: 'pm-1', role: 'project_manager' }] }],
-      [users, { selectDefault: [{ id: 'pm-1' }] }],
-    ]);
-    const partialMock = createTableMockDb(partialHandlers);
-    const partialSvc = makeInventoryService(partialMock.db, {
-      ensureStockBalanceResult: (opts) => ({
-        id: opts.locationId === IN_TRANSIT_LOC_ID ? 'bal-transit' : 'bal-site',
-        quantityOnHand: opts.locationId === IN_TRANSIT_LOC_ID ? '10.0000' : '0.0000',
-        quantityReserved: '0.0000',
-      }),
-    });
-    await partialSvc.verifyPod(
-      siteEngineer,
-      DC_ID,
-      {
-        rowVersion: 1,
-        lines: [{ dcLineId: DC_LINE_ID, verifiedReceivedQty: '7', damagedOrShortQty: '3' }],
-      },
-      { storageName: 'signed-pod.jpg', checksumSha256: 'sha256-pod' },
-    );
-    expect(partialMock.updated.get(deliveryChallans)?.[0]).toMatchObject({
-      status: 'discrepancy_pending',
-      podPhotoStorageName: 'signed-pod.jpg',
-    });
-    expect(partialMock.inserted.get(stockLedgerEntries)).toHaveLength(2);
+        { storageName: 'signed-pod.jpg', checksumSha256: 'sha256-pod' },
+      );
+      expect(partialMock.updated.get(deliveryChallans)?.[0]).toMatchObject({
+        status: 'discrepancy_pending',
+        podPhotoStorageName: 'signed-pod.jpg',
+      });
+      expect(partialMock.inserted.get(stockLedgerEntries)).toHaveLength(4);
 
     // Step F: Admin override allowed when same user is system_admin
     const adminOverrideMock = createTableMockDb(
@@ -1339,6 +1359,7 @@ describe('Store & Procurement integrated workflows', () => {
       admin,
       DC_ID,
       {
+        idempotencyKey: 'pod-admin-1',
         rowVersion: 1,
         lines: [{ dcLineId: DC_LINE_ID, verifiedReceivedQty: '10', damagedOrShortQty: '0' }],
       },

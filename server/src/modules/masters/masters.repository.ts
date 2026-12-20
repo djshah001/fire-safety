@@ -17,6 +17,7 @@ import {
   itemBrandOfferings,
   itemBrands,
   itemCategories,
+  itemDefaultAccessories,
   itemFamilies,
   itemFamilySpecifications,
   itemRateVersions,
@@ -95,13 +96,15 @@ export function createMastersRepository(executor: DatabaseExecutor) {
             ? itemCategories.status
             : input.sort === "updatedAt"
               ? itemCategories.updatedAt
-              : itemCategories.name;
+              : input.sort === "displayOrder"
+                ? itemCategories.displayOrder
+                : itemCategories.name;
       const [rows, total] = await Promise.all([
         executor
           .select()
           .from(itemCategories)
           .where(where)
-          .orderBy(direction(input)(sortColumn), asc(itemCategories.id))
+          .orderBy(direction(input)(sortColumn), asc(itemCategories.displayOrder), asc(itemCategories.name), asc(itemCategories.id))
           .limit(input.pageSize)
           .offset(pageOffset(input)),
         executor.select({ count: count() }).from(itemCategories).where(where),
@@ -173,6 +176,8 @@ export function createMastersRepository(executor: DatabaseExecutor) {
             defaultUnitId: itemFamilies.defaultUnitId,
             defaultUnitName: units.name,
             defaultUnitSymbol: units.symbol,
+            groupVariantsInPdf: itemFamilies.groupVariantsInPdf,
+            sharedBoqDescription: itemFamilies.sharedBoqDescription,
             status: itemFamilies.status,
             rowVersion: itemFamilies.rowVersion,
             updatedAt: itemFamilies.updatedAt,
@@ -231,6 +236,7 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         effectiveStatus ? eq(items.status, effectiveStatus) : undefined,
         input.categoryId ? eq(items.categoryId, input.categoryId) : undefined,
         input.familyId ? eq(items.familyId, input.familyId) : undefined,
+        input.itemType ? eq(items.itemType, input.itemType) : undefined,
         input.search
           ? or(
               ilike(items.code, `%${input.search}%`),
@@ -254,8 +260,10 @@ export function createMastersRepository(executor: DatabaseExecutor) {
             code: items.code,
             name: items.name,
             specification: items.specification,
+            variantLabel: items.variantLabel,
             familyId: items.familyId,
             familyName: itemFamilies.name,
+            familyGroupVariantsInPdf: itemFamilies.groupVariantsInPdf,
             costingBrandId: items.costingBrandId,
             costingBrandName: brands.name,
             model: items.model,
@@ -266,6 +274,8 @@ export function createMastersRepository(executor: DatabaseExecutor) {
             unitName: units.name,
             unitSymbol: units.symbol,
             allowFractional: units.allowFractional,
+            itemType: items.itemType,
+            defaultBoqVisibility: items.defaultBoqVisibility,
             status: items.status,
             rowVersion: items.rowVersion,
             updatedAt: items.updatedAt,
@@ -304,9 +314,32 @@ export function createMastersRepository(executor: DatabaseExecutor) {
                 ),
               )
               .orderBy(asc(brands.name));
+      const accessoryCounts =
+        rows.length === 0
+          ? []
+          : await executor
+              .select({
+                parentItemId: itemDefaultAccessories.parentItemId,
+                count: sql<number>`count(*)::int`,
+              })
+              .from(itemDefaultAccessories)
+              .where(
+                and(
+                  eq(itemDefaultAccessories.companyId, companyId),
+                  inArray(
+                    itemDefaultAccessories.parentItemId,
+                    rows.map((row) => row.id),
+                  ),
+                ),
+              )
+              .groupBy(itemDefaultAccessories.parentItemId);
+      const accessoryCountMap = new Map(
+        accessoryCounts.map((entry) => [entry.parentItemId, Number(entry.count)]),
+      );
       return {
         items: rows.map((row) => ({
           ...row,
+          defaultAccessoryCount: accessoryCountMap.get(row.id) ?? 0,
           brands: assignments
             .filter((brand) => brand.itemId === row.id)
             .map(({ itemId: _itemId, ...brand }) => brand),
@@ -629,6 +662,8 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         | "scopeDescription"
         | "categoryId"
         | "defaultUnitId"
+        | "groupVariantsInPdf"
+        | "sharedBoqDescription"
       >,
       now: Date,
     ) {
@@ -762,7 +797,7 @@ export function createMastersRepository(executor: DatabaseExecutor) {
       values: Pick<
         typeof itemCategories.$inferInsert,
         "code" | "name" | "nameNormalized"
-      >,
+      > & { displayOrder?: number },
       now: Date,
     ) {
       const [row] = await executor
@@ -781,6 +816,44 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         )
         .returning();
       return row;
+    },
+    async reorderItemCategories(
+      companyId: string,
+      orderedIds: string[],
+      now: Date,
+    ) {
+      const matched = await executor
+        .select({ id: itemCategories.id })
+        .from(itemCategories)
+        .where(
+          and(
+            eq(itemCategories.companyId, companyId),
+            inArray(itemCategories.id, orderedIds),
+          ),
+        );
+      if (matched.length !== orderedIds.length) {
+        return null;
+      }
+      for (const [index, categoryId] of orderedIds.entries()) {
+        await executor
+          .update(itemCategories)
+          .set({
+            displayOrder: index + 1,
+            rowVersion: sql`${itemCategories.rowVersion} + 1`,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(itemCategories.companyId, companyId),
+              eq(itemCategories.id, categoryId),
+            ),
+          );
+      }
+      return executor
+        .select()
+        .from(itemCategories)
+        .where(eq(itemCategories.companyId, companyId))
+        .orderBy(asc(itemCategories.displayOrder), asc(itemCategories.name), asc(itemCategories.id));
     },
     async deactivateItemCategory(
       companyId: string,
@@ -904,7 +977,9 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         | "specificationValues"
         | "categoryId"
         | "unitId"
-      > & { status?: "active" | "inactive" },
+        | "itemType"
+        | "defaultBoqVisibility"
+      > & { variantLabel?: string | null; status?: "active" | "inactive" },
       now: Date,
     ) {
       const [row] = await executor
@@ -923,6 +998,90 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         )
         .returning();
       return row;
+    },
+    listItemDefaultAccessories(companyId: string, parentItemId: string) {
+      return executor
+        .select({
+          id: itemDefaultAccessories.id,
+          parentItemId: itemDefaultAccessories.parentItemId,
+          childItemId: itemDefaultAccessories.childItemId,
+          childItemCode: items.code,
+          childItemName: items.name,
+          childItemStatus: items.status,
+          unitId: units.id,
+          unitName: units.name,
+          unitSymbol: units.symbol,
+          allowFractional: units.allowFractional,
+          defaultQtyPerUnit: itemDefaultAccessories.defaultQtyPerUnit,
+          notes: itemDefaultAccessories.notes,
+          sortOrder: itemDefaultAccessories.sortOrder,
+        })
+        .from(itemDefaultAccessories)
+        .innerJoin(items, eq(items.id, itemDefaultAccessories.childItemId))
+        .innerJoin(units, eq(units.id, items.unitId))
+        .where(
+          and(
+            eq(itemDefaultAccessories.companyId, companyId),
+            eq(itemDefaultAccessories.parentItemId, parentItemId),
+          ),
+        )
+        .orderBy(asc(itemDefaultAccessories.sortOrder), asc(items.name));
+    },
+    async findActiveItemsWithUnits(companyId: string, itemIds: string[]) {
+      if (itemIds.length === 0) return [];
+      return executor
+        .select({
+          id: items.id,
+          code: items.code,
+          name: items.name,
+          status: items.status,
+          unitId: units.id,
+          unitName: units.name,
+          allowFractional: units.allowFractional,
+        })
+        .from(items)
+        .innerJoin(units, eq(units.id, items.unitId))
+        .where(
+          and(
+            eq(items.companyId, companyId),
+            inArray(items.id, itemIds),
+            eq(items.status, "active"),
+            eq(units.status, "active"),
+          ),
+        );
+    },
+    async replaceItemDefaultAccessories(
+      companyId: string,
+      parentItemId: string,
+      entries: Array<{
+        childItemId: string;
+        defaultQtyPerUnit: string;
+        notes: string | null;
+        sortOrder: number;
+      }>,
+    ) {
+      await executor
+        .delete(itemDefaultAccessories)
+        .where(
+          and(
+            eq(itemDefaultAccessories.companyId, companyId),
+            eq(itemDefaultAccessories.parentItemId, parentItemId),
+          ),
+        );
+      if (entries.length === 0) return [];
+      return executor
+        .insert(itemDefaultAccessories)
+        .values(
+          entries.map((entry, index) => ({
+            companyId,
+            parentItemId,
+            childItemId: entry.childItemId,
+            defaultQtyPerUnit: entry.defaultQtyPerUnit,
+            notes: entry.notes,
+            sortOrder: entry.sortOrder ?? index,
+          })),
+        )
+        .returning();
     },
     async replaceItemBrands(
       companyId: string,

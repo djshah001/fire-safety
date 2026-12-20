@@ -6,6 +6,7 @@ import {
   FILE_COLUMN_REGEX,
   FILE_REFERENCES,
   JSON_FILE_REFERENCES,
+  JSON_OBJECT_FILE_REFERENCES,
   getRegisteredFileColumnsSet,
 } from './fileStorageRegistry.js';
 
@@ -30,7 +31,7 @@ describe('fileStorageRegistry completeness', () => {
     }
 
     expect(unregistered).toEqual([]);
-    for (const ref of [...FILE_REFERENCES, ...JSON_FILE_REFERENCES]) {
+    for (const ref of [...FILE_REFERENCES, ...JSON_FILE_REFERENCES, ...JSON_OBJECT_FILE_REFERENCES]) {
       expect(schemaTables.has(ref.table)).toBe(true);
     }
   });

@@ -5,9 +5,11 @@ import {
   date,
   index,
   integer,
+  jsonb,
   numeric,
   pgEnum,
   pgTable,
+  text,
   timestamp,
   uniqueIndex,
   uuid,
@@ -19,7 +21,7 @@ import { itemBrandOfferings, items, units } from './masters.js';
 import { users } from './identity.js';
 import { companies } from './organizations.js';
 import { purchaseOrders } from './procurement.js';
-import { projects } from './projects.js';
+import { projectPrivateFiles, projects } from './projects.js';
 
 export const warehouseTypeEnum = pgEnum('warehouse_type', [
   'central_warehouse',
@@ -64,8 +66,10 @@ export const stockLedgerDirectionEnum = pgEnum('stock_ledger_direction', [
 export const stockLocationTypeEnum = pgEnum('stock_location_type', [
   'main',
   'in_transit',
+  'in_transit_return',
   'site',
   'staging',
+  'discrepancy_quarantine',
 ]);
 
 export const stockLedgerSourceTypeEnum = pgEnum('stock_ledger_source_type', [
@@ -96,6 +100,7 @@ export const replenishmentRequestStatusEnum = pgEnum('replenishment_request_stat
 ]);
 
 export const materialIssueRequestStatusEnum = pgEnum('material_issue_request_status', [
+  'pending_approval',
   'open',
   'partially_dispatched',
   'dispatched',
@@ -407,6 +412,13 @@ export const materialIssueRequests = pgTable('material_issue_requests', {
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'restrict' }),
   quotationRevisionId: uuid('quotation_revision_id').references(() => quotationRevisions.id, { onDelete: 'restrict' }),
   warehouseId: uuid('warehouse_id').notNull().references(() => warehouses.id, { onDelete: 'restrict' }),
+  requestCategory: varchar('request_category', { length: 30 }).notNull().default('boq_scope'),
+  reason: text('reason'),
+  nonConsumableExceptionBy: uuid('non_consumable_exception_by').references(() => users.id, { onDelete: 'restrict' }),
+  nonConsumableExceptionReason: text('non_consumable_exception_reason'),
+  approvedByUserId: uuid('approved_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
+  approvedAt: timestamp('approved_at', { withTimezone: true }),
+  isWarrantyCost: boolean('is_warranty_cost').notNull().default(false),
   status: materialIssueRequestStatusEnum('status').notNull().default('open'),
   requestedByUserId: uuid('requested_by_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
   notes: varchar('notes', { length: 2_000 }),
@@ -418,6 +430,11 @@ export const materialIssueRequests = pgTable('material_issue_requests', {
   index('material_issue_requests_project_status_idx').on(table.companyId, table.projectId, table.status),
   index('material_issue_requests_warehouse_status_idx').on(table.companyId, table.warehouseId, table.status),
   check('material_issue_requests_row_version_positive', sql`${table.rowVersion} > 0`),
+  check('material_issue_requests_category_valid', sql`${table.requestCategory} in ('boq_scope', 'site_consumable')`),
+  check(
+    'material_issue_requests_category_consistent',
+    sql`(${table.requestCategory} = 'boq_scope' and ${table.quotationRevisionId} is not null) or (${table.requestCategory} = 'site_consumable' and ${table.reason} is not null and length(trim(${table.reason})) > 0)`,
+  ),
 ]);
 
 export const materialIssueRequestLines = pgTable('material_issue_request_lines', {
@@ -425,7 +442,9 @@ export const materialIssueRequestLines = pgTable('material_issue_request_lines',
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   mirId: uuid('mir_id').notNull().references(() => materialIssueRequests.id, { onDelete: 'restrict' }),
   lineNumber: integer('line_number').notNull(),
+  requestCategory: varchar('request_category', { length: 30 }).notNull().default('boq_scope'),
   quotationLineId: uuid('quotation_line_id').references(() => quotationLines.id, { onDelete: 'restrict' }),
+  systemPackCode: text('system_pack_code'),
   itemId: uuid('item_id').notNull().references(() => items.id, { onDelete: 'restrict' }),
   brandOfferingId: uuid('brand_offering_id').references(() => itemBrandOfferings.id, { onDelete: 'restrict' }),
   unitId: uuid('unit_id').notNull().references(() => units.id, { onDelete: 'restrict' }),
@@ -444,6 +463,14 @@ export const materialIssueRequestLines = pgTable('material_issue_request_lines',
   check(
     'material_issue_request_lines_quantities_valid',
     sql`${table.requestedQty} > 0 and ${table.reservedQty} >= 0 and ${table.dispatchedQty} >= 0 and ${table.dispatchedQty} <= ${table.requestedQty} and ${table.verifiedReceivedQty} >= 0 and ${table.damagedOrShortQty} >= 0 and ${table.verifiedReceivedQty} + ${table.damagedOrShortQty} <= ${table.dispatchedQty}`,
+  ),
+  check(
+    'material_issue_request_lines_category_valid',
+    sql`${table.requestCategory} in ('boq_scope', 'site_consumable')`,
+  ),
+  check(
+    'material_issue_request_lines_scope_line_required',
+    sql`${table.requestCategory} = 'site_consumable' or ${table.quotationLineId} is not null`,
   ),
 ]);
 
@@ -465,10 +492,15 @@ export const deliveryChallans = pgTable('delivery_challans', {
   pdfChecksumSha256: varchar('pdf_checksum_sha256', { length: 64 }),
   verifiedByUserId: uuid('verified_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
   verifiedAt: timestamp('verified_at', { withTimezone: true }),
+  isWarrantyCost: boolean('is_warranty_cost').notNull().default(false),
   podPhotoStorageName: varchar('pod_photo_storage_name', { length: 255 }),
+  podPhotoFileId: uuid('pod_photo_file_id').references(() => projectPrivateFiles.id, { onDelete: 'restrict' }),
   podPhotoChecksumSha256: varchar('pod_photo_checksum_sha256', { length: 64 }),
   verificationNotes: varchar('verification_notes', { length: 2_000 }),
   discrepancyResolutionNotes: varchar('discrepancy_resolution_notes', { length: 2_000 }),
+  ownerUserId: uuid('owner_user_id').references(() => users.id, { onDelete: 'restrict' }),
+  resolutionType: varchar('resolution_type', { length: 30 }),
+  replacementDcId: uuid('replacement_dc_id'),
   resolvedByUserId: uuid('resolved_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
   resolvedAt: timestamp('resolved_at', { withTimezone: true }),
   rowVersion: integer('row_version').notNull().default(1),
@@ -479,6 +511,34 @@ export const deliveryChallans = pgTable('delivery_challans', {
   index('delivery_challans_project_status_idx').on(table.companyId, table.projectId, table.status),
   index('delivery_challans_mir_idx').on(table.companyId, table.mirId),
   check('delivery_challans_row_version_positive', sql`${table.rowVersion} > 0`),
+  check('delivery_challans_resolution_type_valid', sql`${table.resolutionType} is null or ${table.resolutionType} in ('vendor_claim_rtv', 'write_off', 'replacement_dc')`),
+]);
+
+export const discrepancyReports = pgTable('discrepancy_reports', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
+  dcId: uuid('dc_id').notNull().references(() => deliveryChallans.id, { onDelete: 'cascade' }),
+  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'restrict' }),
+  warehouseId: uuid('warehouse_id').notNull().references(() => warehouses.id, { onDelete: 'restrict' }),
+  ownerUserId: uuid('owner_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
+  status: varchar('status', { length: 30 }).notNull().default('open'),
+  resolutionType: varchar('resolution_type', { length: 30 }),
+  replacementDcId: uuid('replacement_dc_id').references(() => deliveryChallans.id, { onDelete: 'set null' }),
+  discrepantItemsJsonb: jsonb('discrepant_items_jsonb')
+    .$type<Array<{ dcLineId: string; itemId: string; brandOfferingId?: string | null; damagedOrShortQty: string }>>()
+    .notNull()
+    .default([]),
+  resolutionNotes: varchar('resolution_notes', { length: 2_000 }),
+  resolvedByUserId: uuid('resolved_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
+  resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('discrepancy_reports_dc_uidx').on(table.dcId),
+  index('discrepancy_reports_owner_status_idx').on(table.companyId, table.ownerUserId, table.status),
+  index('discrepancy_reports_project_status_idx').on(table.companyId, table.projectId, table.status),
+  check('discrepancy_reports_status_valid', sql`${table.status} in ('open', 'resolved')`),
+  check('discrepancy_reports_resolution_type_valid', sql`${table.resolutionType} is null or ${table.resolutionType} in ('vendor_claim_rtv', 'write_off', 'replacement_dc')`),
 ]);
 
 export const deliveryChallanLines = pgTable('delivery_challan_lines', {
@@ -487,6 +547,7 @@ export const deliveryChallanLines = pgTable('delivery_challan_lines', {
   dcId: uuid('dc_id').notNull().references(() => deliveryChallans.id, { onDelete: 'restrict' }),
   mirLineId: uuid('mir_line_id').notNull().references(() => materialIssueRequestLines.id, { onDelete: 'restrict' }),
   lineNumber: integer('line_number').notNull(),
+  systemPackCode: text('system_pack_code'),
   itemId: uuid('item_id').notNull().references(() => items.id, { onDelete: 'restrict' }),
   brandOfferingId: uuid('brand_offering_id').references(() => itemBrandOfferings.id, { onDelete: 'restrict' }),
   dispatchedQty: numeric('dispatched_qty', { precision: 18, scale: 4 }).notNull(),
@@ -516,6 +577,9 @@ export const siteReturns = pgTable('site_returns', {
   submittedAt: timestamp('submitted_at', { withTimezone: true }).notNull().defaultNow(),
   acceptedByUserId: uuid('accepted_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
   acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+  rejectedByUserId: uuid('rejected_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
+  rejectedAt: timestamp('rejected_at', { withTimezone: true }),
+  rejectionReason: varchar('rejection_reason', { length: 1_000 }),
   reason: varchar('reason', { length: 1_000 }).notNull(),
   notes: varchar('notes', { length: 2_000 }),
   rowVersion: integer('row_version').notNull().default(1),

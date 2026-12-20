@@ -1,8 +1,15 @@
 import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { activeCompanyProfile } from '../../config/profiles/index.js';
+import {
+  resolveCompanyQuotationSettings,
+  type PdfTemplateStyle,
+} from '../../core/documents/quotationSettings.js';
 import { isAdministrator } from '../../core/security/administrator.js';
 import { Decimal } from 'decimal.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
 import { db, type Database } from '../../infrastructure/database/db.js';
+import { companyCommercialSettings } from '../../infrastructure/database/schema/platform.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
 import { hasPermission } from '../auth/auth.middleware.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
@@ -13,6 +20,7 @@ import { createBoqRepository } from './boq.repository.js';
 import { createEngineeringRepository } from './engineering.repository.js';
 import { createQuotationRepository } from './quotation.repository.js';
 import { getPdfTemplates } from '../../infrastructure/documents/templates/registry.js';
+import { renderCustomerBoqOrQuotationExcel } from './customerExcel.js';
 import { quotationDefaults } from './quotation.defaults.js';
 
 type TemplateInput = {
@@ -25,9 +33,60 @@ type TemplateInput = {
   costingUserId?: string;
   purchaseHeadUserId?: string;
   adminApproverUserId?: string;
+  sectionOrder?: string[] | null;
   expectedVersion?: number;
-  items: Array<{ itemId: string; section: string; defaultQuantity: string; notes: string | null }>;
+  items: Array<{
+    clientId?: string;
+    parentClientId?: string | null;
+    lineVisibility?: 'customer' | 'internal_bundled';
+    itemId: string;
+    section: string;
+    defaultQuantity: string;
+    notes: string | null;
+  }>;
 };
+
+export type BoqSyncLineInput = {
+  id?: string | null;
+  clientId: string;
+  parentClientId: string | null;
+  sectionName?: string;
+  itemId: string;
+  description?: string;
+  quantity: string;
+  unitId: string;
+  lineVisibility: 'customer' | 'internal_bundled';
+  notes?: string | null;
+  sortOrder: number;
+};
+
+function validateNestedSyncLines(lines: BoqSyncLineInput[]) {
+  const byClientId = new Map<string, BoqSyncLineInput>();
+  for (const line of lines) {
+    if (byClientId.has(line.clientId)) {
+      throw validationError(`Duplicate clientId "${line.clientId}" in lines payload.`);
+    }
+    byClientId.set(line.clientId, line);
+  }
+  for (const line of lines) {
+    if (line.lineVisibility === 'customer') {
+      if (line.parentClientId !== null) {
+        throw validationError('Customer-visible lines cannot have a parentClientId.');
+      }
+    } else {
+      if (!line.parentClientId) {
+        throw validationError('Internal bundled accessory lines must specify a parentClientId.');
+      }
+      const parent = byClientId.get(line.parentClientId);
+      if (!parent) {
+        throw validationError('Internal bundled accessory references a missing parentClientId.');
+      }
+      if (parent.lineVisibility !== 'customer' || parent.parentClientId !== null) {
+        throw validationError('Bundled accessories can only nest 1 level deep under a customer line.');
+      }
+    }
+  }
+}
 
 type TemplateListQuery = {
   search?: string;
@@ -45,12 +104,41 @@ function validationError(message: string) {
   return new AppError('VALIDATION_ERROR', message, 422);
 }
 
+function normalizeSectionOrder(sectionOrder?: string[] | null): string[] | null | undefined {
+  if (sectionOrder === undefined) return undefined;
+  if (sectionOrder === null) return null;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of sectionOrder) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 function publicTechnicalLine(
   line: Awaited<ReturnType<ReturnType<typeof createBoqRepository>['listLines']>>[number],
-  meta?: { categoryName: string; familyName: string | null; allowFractional: boolean },
+  meta?: {
+    categoryName: string;
+    categoryDisplayOrder?: number;
+    familyId?: string | null;
+    familyName: string | null;
+    groupVariantsInPdf?: boolean;
+    sharedBoqDescription?: string | null;
+    variantLabel?: string | null;
+    allowFractional: boolean;
+    itemType?: string;
+    defaultBoqVisibility?: string;
+  },
 ) {
   return {
     id: line.id,
+    parentLineId: line.parentLineId ?? null,
+    lineVisibility: (line.lineVisibility as 'customer' | 'internal_bundled') ?? 'customer',
     lineNumber: line.lineNumber,
     sortOrder: line.sortOrder,
     section: line.section,
@@ -58,9 +146,16 @@ function publicTechnicalLine(
     itemCode: line.itemCodeSnapshot,
     itemName: line.itemNameSnapshot,
     specification: line.specificationSnapshot,
+    variantLabel: meta?.variantLabel ?? null,
     categoryName: meta?.categoryName ?? 'General',
+    categoryDisplayOrder: meta?.categoryDisplayOrder ?? 0,
+    familyId: meta?.familyId ?? null,
     familyName: meta?.familyName ?? null,
+    familyGroupVariantsInPdf: meta?.groupVariantsInPdf ?? false,
+    sharedBoqDescription: meta?.sharedBoqDescription ?? null,
     allowFractional: meta?.allowFractional ?? true,
+    itemType: meta?.itemType ?? 'standard',
+    defaultBoqVisibility: meta?.defaultBoqVisibility ?? 'customer',
     brand: line.brand,
     model: line.model,
     unitId: line.unitId,
@@ -77,14 +172,145 @@ function publicTechnicalLine(
 export class BoqService {
   constructor(private readonly database: Database = db) {}
 
-  async exportPdf(principal: AuthenticatedPrincipal, jobId: string, boqId: string) {
+  private async getDocumentBrandingPreview(companyId: string, fallbackCompanyName?: string) {
+    if (typeof (this.database as { select?: unknown })?.select !== 'function') {
+      const defaults = resolveCompanyQuotationSettings();
+      return {
+        defaultPdfTemplate: defaults.defaultPdfTemplate,
+        sectionBandColor: defaults.sectionBandColor,
+        headerMode: defaults.headerMode,
+        showFooterBanner: defaults.showFooterBanner !== false,
+        showSummaryCover: defaults.showSummaryCover ?? (defaults.defaultPdfTemplate === 'professional'),
+        showBrochurePage: false,
+        brochurePlacement: defaults.brochurePlacement ?? 'front_cover',
+        repeatLetterheadMode: defaults.repeatLetterheadMode ?? 'every_page',
+        repeatMetaBoxMode: defaults.repeatMetaBoxMode ?? 'first_page_only',
+        termsPlacement: defaults.termsPlacement ?? 'after_summary',
+        titles: defaults.titles,
+        labels: defaults.labels,
+        pdfColumns: defaults.pdfColumns,
+        hasFullLetterhead: false,
+        hasFullFooter: false,
+        hasBrochurePage: false,
+        hasLogo: false,
+        hasSignature: false,
+        hasStamp: false,
+        brandingVersion: 1,
+        senderName: fallbackCompanyName ?? activeCompanyProfile.defaults.defaultTradeName,
+        senderTagline: null as string | null,
+        senderAddress: null as string | null,
+        senderContact: null as string | null,
+        senderGstin: null as string | null,
+      };
+    }
+    try {
+      const row = await this.database
+        .select()
+        .from(companyCommercialSettings)
+        .where(eq(companyCommercialSettings.companyId, companyId))
+        .limit(1)
+        .then((rows) => rows[0]);
+      const resolved = resolveCompanyQuotationSettings(row?.quotationSettingsJsonb, {
+        hasFullLetterhead: Boolean(row?.fullLetterheadStorageName),
+        hasBrochure: Boolean(row?.brochureStorageName),
+      });
+      const senderContact = [row?.contactPhone, row?.contactEmail].filter(Boolean).join(' | ') || null;
+      return {
+        defaultPdfTemplate: resolved.defaultPdfTemplate,
+        sectionBandColor: resolved.sectionBandColor,
+        headerMode: resolved.headerMode,
+        showFooterBanner: resolved.showFooterBanner !== false,
+        showSummaryCover: resolved.showSummaryCover ?? (resolved.defaultPdfTemplate === 'professional'),
+        showBrochurePage: Boolean(resolved.showBrochurePage && row?.brochureStorageName),
+        brochurePlacement: resolved.brochurePlacement ?? 'front_cover',
+        repeatLetterheadMode: resolved.repeatLetterheadMode ?? 'every_page',
+        repeatMetaBoxMode: resolved.repeatMetaBoxMode ?? 'first_page_only',
+        termsPlacement: resolved.termsPlacement ?? 'after_summary',
+        titles: resolved.titles,
+        labels: resolved.labels,
+        pdfColumns: resolved.pdfColumns,
+        hasFullLetterhead: Boolean(row?.fullLetterheadStorageName),
+        hasFullFooter: Boolean(row?.fullFooterStorageName),
+        hasBrochurePage: Boolean(row?.brochureStorageName),
+        hasLogo: Boolean(row?.logoStorageName),
+        hasSignature: Boolean(row?.signatureStorageName),
+        hasStamp: Boolean(row?.stampStorageName),
+        brandingVersion: row?.rowVersion ?? 1,
+        senderName:
+          row?.tradeName ||
+          row?.legalName ||
+          fallbackCompanyName ||
+          activeCompanyProfile.defaults.defaultTradeName,
+        senderTagline: row?.tagline ?? null,
+        senderAddress: row?.addressLine ?? null,
+        senderContact,
+        senderGstin: row?.gstin ?? null,
+      };
+    } catch {
+      const defaults = resolveCompanyQuotationSettings();
+      return {
+        defaultPdfTemplate: defaults.defaultPdfTemplate,
+        sectionBandColor: defaults.sectionBandColor,
+        headerMode: defaults.headerMode,
+        showFooterBanner: defaults.showFooterBanner !== false,
+        showSummaryCover: defaults.showSummaryCover ?? (defaults.defaultPdfTemplate === 'professional'),
+        showBrochurePage: false,
+        brochurePlacement: defaults.brochurePlacement ?? 'front_cover',
+        repeatLetterheadMode: defaults.repeatLetterheadMode ?? 'every_page',
+        repeatMetaBoxMode: defaults.repeatMetaBoxMode ?? 'first_page_only',
+        termsPlacement: defaults.termsPlacement ?? 'after_summary',
+        titles: defaults.titles,
+        labels: defaults.labels,
+        pdfColumns: defaults.pdfColumns,
+        hasFullLetterhead: false,
+        hasFullFooter: false,
+        hasBrochurePage: false,
+        hasLogo: false,
+        hasSignature: false,
+        hasStamp: false,
+        brandingVersion: 1,
+        senderName: fallbackCompanyName ?? activeCompanyProfile.defaults.defaultTradeName,
+        senderTagline: null as string | null,
+        senderAddress: null as string | null,
+        senderContact: null as string | null,
+        senderGstin: null as string | null,
+      };
+    }
+  }
+
+  private async buildTechnicalDocumentData(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    boqId: string,
+    templateOverride?: PdfTemplateStyle,
+  ) {
     const workspace = await this.getWorkspace(principal, jobId);
     const boq = workspace.boqs.find((entry) => entry.id === boqId);
     if (!boq) throw new NotFoundError('BOQ revision not found.');
-    const context = await createQuotationRepository(this.database).findContext(principal.companyId, jobId);
+    const [context, brandingPreview] = await Promise.all([
+      createQuotationRepository(this.database).findContext(principal.companyId, jobId),
+      this.getDocumentBrandingPreview(principal.companyId),
+    ]);
     if (!context) throw new NotFoundError('BOQ customer not found.');
-    const lines = boq.technicalLines.map((entry) => ({
+    const effectiveTemplate: PdfTemplateStyle =
+      templateOverride ?? brandingPreview.defaultPdfTemplate;
+    const childrenByParent = new Map<string, typeof boq.technicalLines>();
+    for (const entry of boq.technicalLines) {
+      if (entry.lineVisibility === 'internal_bundled' && entry.parentLineId) {
+        const list = childrenByParent.get(entry.parentLineId) ?? [];
+        list.push(entry);
+        childrenByParent.set(entry.parentLineId, list);
+      }
+    }
+    const mapTechPdfLine = (entry: typeof boq.technicalLines[number]) => ({
       ...entry,
+      categoryDisplayOrder: entry.categoryDisplayOrder,
+      familyId: entry.familyId,
+      familyName: entry.familyName,
+      groupVariantsInPdf: entry.familyGroupVariantsInPdf,
+      sharedBoqDescription: entry.sharedBoqDescription,
+      variantLabel: entry.variantLabel,
+      itemName: entry.lineVisibility === 'internal_bundled' ? `↳ [Bundled] ${entry.itemName}` : entry.itemName,
       brandName: entry.brand,
       supplyRate: '0',
       labourRate: '0',
@@ -95,27 +321,87 @@ export class BoqService {
       unitRate: '0',
       discountAmount: '0',
       lineTotal: '0',
-    }));
-    return getPdfTemplates().boqPdf({
-      documentTitle: 'BILL OF QUANTITIES - TECHNICAL',
-      quotationNumber: `BOQ R${boq.revisionNumber}`,
-      revisionNumber: boq.revisionNumber,
-      showPrices: false,
-      preview: boq.status !== 'approved',
-      details: { senderName: context.companyName },
-      customerName: context.customerName,
-      title: boq.title,
-      currency: boq.estimateCurrency,
-      ...quotationDefaults,
-      subtotal: '0',
-      grandTotal: '0',
-      lineDiscountTotal: '0',
-      additionalDiscount: '0',
-      taxLabel: null,
-      taxAmount: '0',
-      roundingAdjustment: '0',
-      lines,
-    }, principal.companyId);
+    });
+    const lines = boq.technicalLines
+      .filter((entry) => entry.lineVisibility !== 'internal_bundled')
+      .map((entry) => ({
+        ...mapTechPdfLine(entry),
+        bundledChildren: (childrenByParent.get(entry.id) ?? []).map(mapTechPdfLine),
+      }));
+    return {
+      boq,
+      effectiveTemplate,
+      doc: {
+        quotationNumber: `BOQ R${boq.revisionNumber}`,
+        revisionNumber: boq.revisionNumber,
+        template: effectiveTemplate,
+        headerMode: brandingPreview.headerMode,
+        sectionBandColor: brandingPreview.sectionBandColor,
+        showFooterBanner: brandingPreview.showFooterBanner,
+        showSummaryCover:
+          templateOverride && templateOverride !== brandingPreview.defaultPdfTemplate
+            ? templateOverride === 'professional'
+            : brandingPreview.showSummaryCover,
+        showBrochurePage: brandingPreview.showBrochurePage,
+        brochurePlacement: brandingPreview.brochurePlacement,
+        repeatLetterheadMode: brandingPreview.repeatLetterheadMode,
+        repeatMetaBoxMode: brandingPreview.repeatMetaBoxMode,
+        termsPlacement: brandingPreview.termsPlacement,
+        titles: brandingPreview.titles,
+        labels: brandingPreview.labels,
+        pdfColumns: brandingPreview.pdfColumns,
+        showPrices: false,
+        sectionOrder: boq.sectionOrder ?? null,
+        preview: boq.status !== 'approved',
+        details: { senderName: context.companyName },
+        customerName: context.customerName,
+        title: boq.title,
+        currency: boq.estimateCurrency,
+        ...quotationDefaults,
+        subtotal: '0',
+        grandTotal: '0',
+        lineDiscountTotal: '0',
+        additionalDiscount: '0',
+        taxLabel: null,
+        taxAmount: '0',
+        roundingAdjustment: '0',
+        lines,
+      },
+    };
+  }
+
+  async exportPdf(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    boqId: string,
+    templateOverride?: PdfTemplateStyle,
+  ) {
+    const { effectiveTemplate, doc } = await this.buildTechnicalDocumentData(
+      principal,
+      jobId,
+      boqId,
+      templateOverride,
+    );
+    return getPdfTemplates(activeCompanyProfile, { boqPdf: effectiveTemplate }).boqPdf(
+      doc,
+      principal.companyId,
+    );
+  }
+
+  async exportCustomerExcel(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    boqId: string,
+  ) {
+    const { boq, doc } = await this.buildTechnicalDocumentData(principal, jobId, boqId);
+    const buffer = await renderCustomerBoqOrQuotationExcel({
+      mode: 'boq',
+      doc,
+    });
+    return {
+      buffer,
+      filename: `BOQ-R${boq.revisionNumber}-Customer.xlsx`,
+    };
   }
 
   private async job(principal: AuthenticatedPrincipal, jobId: string) {
@@ -148,10 +434,14 @@ export class BoqService {
     const job = await this.job(principal, jobId);
     const repository = createBoqRepository(this.database);
     const isAdmin = isAdministrator(principal);
-    const [revisions, availableTemplates, eligibleDesignRevisions] = await Promise.all([
+    const [revisions, availableTemplates, eligibleDesignRevisions, categoriesAndFamilies, documentBranding] = await Promise.all([
       repository.listRevisions(principal.companyId, jobId),
       repository.listActiveTemplatesSummary(principal.companyId),
       repository.listEligibleDesignRevisions(principal.companyId, jobId),
+      typeof repository.listActiveCategoriesAndFamilies === 'function'
+        ? repository.listActiveCategoriesAndFamilies(principal.companyId)
+        : Promise.resolve({ categories: [], families: [] }),
+      this.getDocumentBrandingPreview(principal.companyId),
     ]);
     const boqs = await Promise.all(revisions.map(async (revision) => {
       const [rawLines, lineMeta, reviews] = await Promise.all([
@@ -181,6 +471,7 @@ export class BoqService {
         (isAdmin || ((job.designHeadUserId === principal.userId || isSelfSubmittedByHead) && !isSelfPrepared));
       return {
         ...revision,
+        sectionOrder: revision.sectionOrderJsonb ?? null,
         technicalLines,
         reviews,
         canEditQuantity,
@@ -210,8 +501,10 @@ export class BoqService {
       job,
       eligibleDesignRevisions,
       availableTemplates,
+      categories: categoriesAndFamilies.categories,
       canCreateBoq,
       boqs,
+      documentBranding,
     };
   }
 
@@ -339,6 +632,7 @@ export class BoqService {
         code: resolvedCode,
         name: input.name,
         description: input.description ?? null,
+        sectionOrderJsonb: input.sectionOrder !== undefined ? (normalizeSectionOrder(input.sectionOrder) ?? null) : existingTemplate?.sectionOrderJsonb ?? null,
         costingUserId: input.costingUserId ?? null,
         purchaseHeadUserId: input.purchaseHeadUserId ?? null,
         adminApproverUserId: input.adminApproverUserId ?? null,
@@ -397,6 +691,7 @@ export class BoqService {
         code: cloneCode,
         name: cloneName,
         description: source.description,
+        sectionOrderJsonb: source.sectionOrderJsonb ?? null,
         costingUserId: source.costingUserId,
         purchaseHeadUserId: source.purchaseHeadUserId,
         adminApproverUserId: source.adminApproverUserId,
@@ -404,10 +699,20 @@ export class BoqService {
         createdByUserId: principal.userId,
       });
       if (sourceItems.length > 0) {
+        const hasNested = sourceItems.some(
+          (entry) => entry.lineVisibility === 'internal_bundled' || Boolean(entry.parentLineId),
+        );
         await tx.replaceTemplateItems(
           principal.companyId,
           cloned.id,
           sourceItems.map((entry) => ({
+            ...(hasNested
+              ? {
+                  clientId: entry.id,
+                  parentClientId: entry.parentLineId ?? null,
+                  lineVisibility: (entry.lineVisibility as 'customer' | 'internal_bundled') ?? 'customer',
+                }
+              : {}),
             itemId: entry.itemId,
             section: entry.section,
             defaultQuantity: entry.defaultQuantity,
@@ -429,6 +734,288 @@ export class BoqService {
         metadata: { sourceTemplateId: source.id, code: cloneCode, itemCount: clonedItems.length },
       });
       return { ...(detail ?? cloned), items: clonedItems };
+    });
+  }
+
+  async syncTemplateItems(
+    principal: AuthenticatedPrincipal,
+    templateId: string,
+    input: { rowVersion: number; sectionOrder?: string[] | null; lines: BoqSyncLineInput[] },
+    requestId: string,
+  ) {
+    if (!hasPermission(principal, 'engineering.boq.template.manage')) throw new ForbiddenError();
+    validateNestedSyncLines(input.lines);
+
+    const repository = createBoqRepository(this.database);
+    const activeItems = await repository.findActiveItemsByIds(
+      principal.companyId,
+      [...new Set(input.lines.map((line) => line.itemId))],
+    );
+    const itemMap = new Map(activeItems.map((item) => [item.id, item]));
+    for (const line of input.lines) {
+      const catalogItem = itemMap.get(line.itemId);
+      if (!catalogItem) {
+        throw validationError('Every template item must be active and use an active unit.');
+      }
+      if (catalogItem.unitId !== line.unitId) {
+        throw validationError(`${catalogItem.name}: unitId does not match the active catalogue unit.`);
+      }
+      const qty = new Decimal(line.quantity);
+      if (qty.lte(0)) {
+        throw validationError(`${catalogItem.name}: template default quantity must be greater than zero.`);
+      }
+      if (!catalogItem.allowFractional && !qty.isInteger()) {
+        throw validationError(`${catalogItem.name}: ${catalogItem.unitName} quantities must be whole numbers.`);
+      }
+    }
+
+    const sorted = input.lines
+      .map((line, originalIndex) => ({ line, originalIndex }))
+      .sort((a, b) => a.line.sortOrder - b.line.sortOrder || a.originalIndex - b.originalIndex)
+      .map((entry, idx) => ({ ...entry.line, normalizedOrder: idx + 1 }));
+
+    return this.database.transaction(async (transaction) => {
+      const tx = createBoqRepository(transaction);
+      const existingTemplate = await tx.findTemplate(principal.companyId, templateId);
+      if (!existingTemplate) throw new NotFoundError('BOQ template not found.');
+      if (!['draft', 'active'].includes(existingTemplate.status)) {
+        throw new ConflictError('Inactive BOQ templates cannot be edited. Clone or reactivate first.');
+      }
+      const normalizedSectionOrder = normalizeSectionOrder(input.sectionOrder);
+      const bumped = await tx.bumpTemplateForSync(principal.companyId, templateId, input.rowVersion, normalizedSectionOrder);
+      if (!bumped) {
+        throw new ConflictError('The BOQ template changed before this update (409 Conflict). Refresh and try again.');
+      }
+
+      const existingIds = new Set(await tx.listTemplateItemIds(principal.companyId, templateId));
+      for (const line of sorted) {
+        if (line.id && !existingIds.has(line.id)) {
+          throw validationError('One or more line IDs do not belong to this BOQ template.');
+        }
+      }
+
+      await tx.offsetTemplateItemSortOrders(principal.companyId, templateId);
+
+      const clientToDbId = new Map<string, string>();
+      const keptIds: string[] = [];
+
+      // Pass 1: Upsert customer (parent) lines
+      for (const line of sorted) {
+        if (line.lineVisibility !== 'customer') continue;
+        const payload = {
+          parentLineId: null,
+          lineVisibility: 'customer' as const,
+          itemId: line.itemId,
+          section: line.sectionName?.trim() || 'General',
+          sortOrder: line.normalizedOrder,
+          defaultQuantity: new Decimal(line.quantity).toFixed(4),
+          notes: line.notes?.trim() ? line.notes.trim() : null,
+        };
+        const persisted = line.id && existingIds.has(line.id)
+          ? await tx.updateTemplateItem(principal.companyId, templateId, line.id, payload)
+          : await tx.createTemplateItem({
+              companyId: principal.companyId,
+              templateId,
+              ...payload,
+            });
+        clientToDbId.set(line.clientId, persisted.id);
+        keptIds.push(persisted.id);
+      }
+
+      // Pass 2: Upsert internal_bundled (child) lines
+      for (const line of sorted) {
+        if (line.lineVisibility !== 'internal_bundled') continue;
+        const parentDbId = line.parentClientId ? clientToDbId.get(line.parentClientId) : undefined;
+        if (!parentDbId) {
+          throw validationError('Bundled accessory parent line could not be resolved.');
+        }
+        const payload = {
+          parentLineId: parentDbId,
+          lineVisibility: 'internal_bundled' as const,
+          itemId: line.itemId,
+          section: line.sectionName?.trim() || 'General',
+          sortOrder: line.normalizedOrder,
+          defaultQuantity: new Decimal(line.quantity).toFixed(4),
+          notes: line.notes?.trim() ? line.notes.trim() : null,
+        };
+        const persisted = line.id && existingIds.has(line.id)
+          ? await tx.updateTemplateItem(principal.companyId, templateId, line.id, payload)
+          : await tx.createTemplateItem({
+              companyId: principal.companyId,
+              templateId,
+              ...payload,
+            });
+        keptIds.push(persisted.id);
+      }
+
+      // Pass 3: Delete removed lines
+      await tx.deleteTemplateItemsNotIn(principal.companyId, templateId, keptIds);
+
+      const [detail, items] = await Promise.all([
+        tx.findTemplateDetail(principal.companyId, templateId),
+        tx.listTemplateItems(principal.companyId, templateId),
+      ]);
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'engineering.boq_template_items_synced',
+        targetType: 'boq_template',
+        targetId: templateId,
+        requestId,
+        metadata: { rowVersion: bumped.rowVersion, itemCount: items.length },
+      });
+      return { rowVersion: bumped.rowVersion, template: detail ?? bumped, items };
+    });
+  }
+
+  async syncBoqLines(
+    principal: AuthenticatedPrincipal,
+    boqId: string,
+    input: { rowVersion: number; sectionOrder?: string[] | null; lines: BoqSyncLineInput[] },
+    requestId: string,
+  ) {
+    if (!hasPermission(principal, 'engineering.design.write')) throw new ForbiddenError();
+    validateNestedSyncLines(input.lines);
+
+    const repository = createBoqRepository(this.database);
+    const rev = await repository.findRevisionById(principal.companyId, boqId);
+    if (!rev) throw new NotFoundError('BOQ revision not found.');
+    await this.designer(principal, rev.designJobId);
+    if (!['draft', 'returned'].includes(rev.status)) {
+      throw new ConflictError('Technical quantities are frozen after submission.');
+    }
+
+    const activeItems = await repository.findActiveItemsByIds(
+      principal.companyId,
+      [...new Set(input.lines.map((line) => line.itemId))],
+    );
+    const itemMap = new Map(activeItems.map((item) => [item.id, item]));
+    for (const line of input.lines) {
+      const catalogItem = itemMap.get(line.itemId);
+      if (!catalogItem) {
+        throw validationError('Every BOQ item must be active and use an active unit.');
+      }
+      if (catalogItem.unitId !== line.unitId) {
+        throw validationError(`${catalogItem.name}: unitId does not match the active catalogue unit.`);
+      }
+      const qty = new Decimal(line.quantity);
+      if (qty.isNegative()) {
+        throw validationError(`${catalogItem.name}: quantity cannot be negative.`);
+      }
+      if (!catalogItem.allowFractional && !qty.isInteger()) {
+        throw validationError(`${catalogItem.name}: ${catalogItem.unitName} quantities must be whole numbers.`);
+      }
+    }
+
+    const sorted = input.lines
+      .map((line, originalIndex) => ({ line, originalIndex }))
+      .sort((a, b) => a.line.sortOrder - b.line.sortOrder || a.originalIndex - b.originalIndex)
+      .map((entry, idx) => ({ ...entry.line, normalizedOrder: idx + 1 }));
+
+    return this.database.transaction(async (transaction) => {
+      const tx = createBoqRepository(transaction);
+      const normalizedSectionOrder = normalizeSectionOrder(input.sectionOrder);
+      const bumped = await tx.bumpRevisionForSync(principal.companyId, boqId, input.rowVersion, normalizedSectionOrder);
+      if (!bumped) {
+        throw new ConflictError('The BOQ changed before this update (409 Conflict). Refresh and try again.');
+      }
+
+      const existingLines = await tx.listLines(principal.companyId, boqId);
+      const existingIds = new Set(existingLines.map((l) => l.id));
+      for (const line of sorted) {
+        if (line.id && !existingIds.has(line.id)) {
+          throw validationError('One or more line IDs do not belong to this BOQ revision.');
+        }
+      }
+
+      await tx.offsetBoqLineOrders(principal.companyId, boqId);
+
+      const clientToDbId = new Map<string, string>();
+      const keptIds: string[] = [];
+
+      // Pass 1: Upsert customer (parent) lines
+      for (const line of sorted) {
+        if (line.lineVisibility !== 'customer') continue;
+        const catalogItem = itemMap.get(line.itemId)!;
+        const spec = line.description?.trim()
+          || catalogItem.specification
+          || 'As per approved design and active item master.';
+        const payload = {
+          parentLineId: null,
+          lineVisibility: 'customer' as const,
+          lineNumber: line.normalizedOrder,
+          sortOrder: line.normalizedOrder,
+          section: line.sectionName?.trim() || catalogItem.categoryName || 'General',
+          itemId: catalogItem.id,
+          itemCodeSnapshot: catalogItem.code,
+          itemNameSnapshot: catalogItem.name,
+          specificationSnapshot: spec,
+          unitId: catalogItem.unitId,
+          unitSymbolSnapshot: catalogItem.unitSymbol,
+          quantity: new Decimal(line.quantity).toFixed(4),
+          notes: line.notes?.trim() ? line.notes.trim() : null,
+        };
+        const persisted = line.id && existingIds.has(line.id)
+          ? await tx.updateLineUnchecked(principal.companyId, boqId, line.id, payload)
+          : await tx.createLine({
+              companyId: principal.companyId,
+              boqRevisionId: boqId,
+              ...payload,
+            });
+        clientToDbId.set(line.clientId, persisted!.id);
+        keptIds.push(persisted!.id);
+      }
+
+      // Pass 2: Upsert internal_bundled (child) lines
+      for (const line of sorted) {
+        if (line.lineVisibility !== 'internal_bundled') continue;
+        const parentDbId = line.parentClientId ? clientToDbId.get(line.parentClientId) : undefined;
+        if (!parentDbId) {
+          throw validationError('Bundled accessory parent line could not be resolved.');
+        }
+        const catalogItem = itemMap.get(line.itemId)!;
+        const spec = line.description?.trim()
+          || catalogItem.specification
+          || 'As per approved design and active item master.';
+        const payload = {
+          parentLineId: parentDbId,
+          lineVisibility: 'internal_bundled' as const,
+          lineNumber: line.normalizedOrder,
+          sortOrder: line.normalizedOrder,
+          section: line.sectionName?.trim() || catalogItem.categoryName || 'General',
+          itemId: catalogItem.id,
+          itemCodeSnapshot: catalogItem.code,
+          itemNameSnapshot: catalogItem.name,
+          specificationSnapshot: spec,
+          unitId: catalogItem.unitId,
+          unitSymbolSnapshot: catalogItem.unitSymbol,
+          quantity: new Decimal(line.quantity).toFixed(4),
+          notes: line.notes?.trim() ? line.notes.trim() : null,
+        };
+        const persisted = line.id && existingIds.has(line.id)
+          ? await tx.updateLineUnchecked(principal.companyId, boqId, line.id, payload)
+          : await tx.createLine({
+              companyId: principal.companyId,
+              boqRevisionId: boqId,
+              ...payload,
+            });
+        keptIds.push(persisted!.id);
+      }
+
+      // Pass 3: Delete removed lines
+      await tx.deleteBoqLinesNotIn(principal.companyId, boqId, keptIds);
+
+      await tx.addContributor(principal.companyId, boqId, principal.userId, 'quantity');
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'engineering.boq_lines_synced',
+        targetType: 'boq_revision',
+        targetId: boqId,
+        requestId,
+        metadata: { designJobId: rev.designJobId, rowVersion: bumped.rowVersion, lineCount: keptIds.length },
+      });
+      return { rowVersion: bumped.rowVersion, sectionOrder: bumped.sectionOrderJsonb ?? null, technicalLines: await this.enrichedLines(tx, principal.companyId, boqId) };
     });
   }
 
@@ -507,6 +1094,7 @@ export class BoqService {
         designRevisionId: input.designRevisionId,
         templateId: templateResult.template.id,
         templateNameSnapshot: templateResult.template.name,
+        sectionOrderJsonb: source?.sectionOrderJsonb ?? templateResult.template.sectionOrderJsonb ?? null,
         costingUserId: null,
         purchaseHeadUserId: null,
         adminApproverUserId: null,
@@ -522,10 +1110,36 @@ export class BoqService {
           previousQuantities.set(line.itemId, line.quantity);
         }
       }
+      const templateIdToBoqLineId = new Map<string, string>();
       for (const [index, templateItem] of templateItems.entries()) {
+        if ((templateItem.lineVisibility ?? 'customer') !== 'customer') continue;
+        const createdLine = await tx.createLine({
+          companyId: principal.companyId,
+          boqRevisionId: created.id,
+          parentLineId: null,
+          lineVisibility: 'customer',
+          lineNumber: index + 1,
+          sortOrder: index + 1,
+          section: templateItem.section,
+          itemId: templateItem.itemId,
+          itemCodeSnapshot: templateItem.itemCode,
+          itemNameSnapshot: templateItem.itemName,
+          specificationSnapshot: templateItem.specification ?? 'As per approved design and active item master.',
+          unitId: templateItem.unitId,
+          unitSymbolSnapshot: templateItem.unitSymbol,
+          quantity: previousQuantities.get(templateItem.itemId) ?? templateItem.defaultQuantity ?? '0.0000',
+          notes: templateItem.notes ?? 'Selected automatically from the sector BOQ template.',
+        });
+        templateIdToBoqLineId.set(templateItem.id, createdLine.id);
+      }
+      for (const [index, templateItem] of templateItems.entries()) {
+        if (templateItem.lineVisibility !== 'internal_bundled') continue;
+        const parentBoqLineId = templateItem.parentLineId ? templateIdToBoqLineId.get(templateItem.parentLineId) ?? null : null;
         await tx.createLine({
           companyId: principal.companyId,
           boqRevisionId: created.id,
+          parentLineId: parentBoqLineId,
+          lineVisibility: parentBoqLineId ? 'internal_bundled' : 'customer',
           lineNumber: index + 1,
           sortOrder: index + 1,
           section: templateItem.section,
@@ -720,16 +1334,43 @@ export class BoqService {
         ? await tx.updateRevisionMetadata(principal.companyId, boqId, input.expectedVersion, 'draft', {
             templateId: template.id,
             templateNameSnapshot: template.name,
+            sectionOrderJsonb: template.sectionOrderJsonb ?? null,
           })
         : await tx.bumpRevision(principal.companyId, boqId, input.expectedVersion, 'draft');
       if (!updated) throw new ConflictError('The BOQ changed. Refresh and try again.');
 
       if (input.mode === 'replace') {
         await tx.deleteAllLines(principal.companyId, boqId);
+        const templateIdToBoqLineId = new Map<string, string>();
         for (const [index, item] of templateItems.entries()) {
+          if ((item.lineVisibility ?? 'customer') !== 'customer') continue;
+          const createdLine = await tx.createLine({
+            companyId: principal.companyId,
+            boqRevisionId: boqId,
+            parentLineId: null,
+            lineVisibility: 'customer',
+            lineNumber: index + 1,
+            sortOrder: index + 1,
+            section: item.section,
+            itemId: item.itemId,
+            itemCodeSnapshot: item.itemCode,
+            itemNameSnapshot: item.itemName,
+            specificationSnapshot: item.specification ?? 'As per approved design and active item master.',
+            unitId: item.unitId,
+            unitSymbolSnapshot: item.unitSymbol,
+            quantity: item.defaultQuantity ?? '0.0000',
+            notes: item.notes ?? 'Applied from BOQ template.',
+          });
+          templateIdToBoqLineId.set(item.id, createdLine.id);
+        }
+        for (const [index, item] of templateItems.entries()) {
+          if (item.lineVisibility !== 'internal_bundled') continue;
+          const parentBoqLineId = item.parentLineId ? templateIdToBoqLineId.get(item.parentLineId) ?? null : null;
           await tx.createLine({
             companyId: principal.companyId,
             boqRevisionId: boqId,
+            parentLineId: parentBoqLineId,
+            lineVisibility: parentBoqLineId ? 'internal_bundled' : 'customer',
             lineNumber: index + 1,
             sortOrder: index + 1,
             section: item.section,
@@ -745,12 +1386,40 @@ export class BoqService {
         }
       } else {
         const existingItemIds = new Set(existing.map((line) => line.itemId));
-        const toAppend = templateItems.filter((item) => !existingItemIds.has(item.itemId));
+        const appendedParentIds = new Map<string, string>();
         let nextOrder = existing.length + 1;
-        for (const item of toAppend) {
+        for (const item of templateItems) {
+          if ((item.lineVisibility ?? 'customer') !== 'customer') continue;
+          if (existingItemIds.has(item.itemId)) continue;
+          const createdLine = await tx.createLine({
+            companyId: principal.companyId,
+            boqRevisionId: boqId,
+            parentLineId: null,
+            lineVisibility: 'customer',
+            lineNumber: nextOrder,
+            sortOrder: nextOrder,
+            section: item.section,
+            itemId: item.itemId,
+            itemCodeSnapshot: item.itemCode,
+            itemNameSnapshot: item.itemName,
+            specificationSnapshot: item.specification ?? 'As per approved design and active item master.',
+            unitId: item.unitId,
+            unitSymbolSnapshot: item.unitSymbol,
+            quantity: item.defaultQuantity ?? '0.0000',
+            notes: item.notes ?? 'Appended from BOQ template.',
+          });
+          appendedParentIds.set(item.id, createdLine.id);
+          nextOrder++;
+        }
+        for (const item of templateItems) {
+          if (item.lineVisibility !== 'internal_bundled') continue;
+          const parentBoqLineId = item.parentLineId ? appendedParentIds.get(item.parentLineId) : undefined;
+          if (!parentBoqLineId) continue;
           await tx.createLine({
             companyId: principal.companyId,
             boqRevisionId: boqId,
+            parentLineId: parentBoqLineId,
+            lineVisibility: 'internal_bundled',
             lineNumber: nextOrder,
             sortOrder: nextOrder,
             section: item.section,
@@ -993,7 +1662,7 @@ export class BoqService {
   ) {
     const job = await this.designer(principal, jobId);
     const revision = await this.revision(principal, jobId, boqId);
-    if (revision.status !== 'draft') throw new ConflictError('This BOQ is no longer accepting quantities.');
+    if (revision.status !== 'draft' && revision.status !== 'returned') throw new ConflictError('This BOQ is no longer accepting quantities.');
     const lines = await createBoqRepository(this.database).listLines(principal.companyId, boqId);
     if (lines.length === 0) throw validationError('The sector template did not provide any BOQ items.');
     if (lines.some((line) => new Decimal(line.quantity).lte(0))) {
@@ -1001,7 +1670,7 @@ export class BoqService {
     }
     return this.database.transaction(async (transaction) => {
       const tx = createBoqRepository(transaction);
-      const updated = await tx.transitionRevision(principal.companyId, boqId, expectedVersion, 'draft', {
+      const updated = await tx.transitionRevision(principal.companyId, boqId, expectedVersion, revision.status, {
         status: 'design_head_review',
         submittedByUserId: principal.userId,
         submittedAt: new Date(),

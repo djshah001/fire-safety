@@ -164,7 +164,11 @@ export async function closePdfBrowser() {
   await rm(pdfUserDataDir, { recursive: true, force: true }).catch(() => undefined);
 }
 
-export async function printPdf(html: string, footer: string) {
+export async function printPdf(
+  html: string,
+  footer: string,
+  options?: { hasFooterBanner?: boolean },
+) {
   await acquire();
   if (idleTimer) {
     clearTimeout(idleTimer);
@@ -184,7 +188,8 @@ export async function printPdf(html: string, footer: string) {
       page.on("request", (request) => {
         const allowed =
           request.url().startsWith("data:image/png;base64,") ||
-          request.url().startsWith("data:image/jpeg;base64,");
+          request.url().startsWith("data:image/jpeg;base64,") ||
+          request.url().startsWith("data:image/webp;base64,");
         void (allowed ? request.continue() : request.abort()).catch(
           () => undefined,
         );
@@ -198,7 +203,12 @@ export async function printPdf(html: string, footer: string) {
           format: "A4",
           printBackground: true,
           preferCSSPageSize: true,
-          margin: { top: "8mm", right: "8mm", bottom: "13mm", left: "8mm" },
+          margin: {
+            top: "8mm",
+            right: "8mm",
+            bottom: options?.hasFooterBanner ? "28mm" : "14mm",
+            left: "8mm",
+          },
           displayHeaderFooter: true,
           headerTemplate: "<span></span>",
           footerTemplate: footer,

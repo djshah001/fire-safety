@@ -1,20 +1,21 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { motion } from 'framer-motion';
-import { Clock, Loader2, Plus } from 'lucide-react';
+import { Ban, Loader2, Plus, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiErrorMessage } from '@/api/client';
 import {
+  cancelExecutionEntity,
   createProjectDelay,
   projectDelaysQuery,
   projectMilestonesQuery,
+  reverseProjectDelayCascade,
   reviewProjectDelay,
   type DelayStatus,
   type ProjectDelay,
 } from '@/api/execution';
+import { PrivateProjectFileInput } from '../components/PrivateProjectFileInput';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
@@ -26,6 +27,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import {
   Select,
   SelectContent,
@@ -33,6 +35,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
 import {
   Table,
   TableBody,
@@ -42,7 +52,6 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import { TRANSITION_FAST } from '@/lib/motion';
 import { cn } from '@/lib/utils';
 import {
   SEMANTIC_BADGE_CLASSES,
@@ -57,7 +66,15 @@ const delayStatusBadges: Record<
   under_review: { label: 'Under Review', tone: 'progress' },
   approved: { label: 'Approved', tone: 'success' },
   rejected: { label: 'Rejected', tone: 'danger' },
+  cancelled: { label: 'Cancelled', tone: 'neutral' },
 };
+
+function addDaysToIsoDate(dateStr: string, days: number): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !Number.isFinite(days)) return '';
+  const dt = new Date(`${dateStr}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + Math.trunc(days));
+  return dt.toISOString().slice(0, 10);
+}
 
 const reasonLabels: Record<string, string> = {
   client_delay: 'Client Site Clearance',
@@ -94,6 +111,12 @@ export function DelaysTab({ projectId }: { projectId: string }) {
   const [revisedTargetDate, setRevisedTargetDate] = useState('');
   const [impactDescription, setImpactDescription] = useState('');
   const [mitigationPlan, setMitigationPlan] = useState('');
+  const [isEotRequest, setIsEotRequest] = useState(false);
+  const [eotEvidenceFileId, setEotEvidenceFileId] = useState<string | null>(null);
+  const [reverseTarget, setReverseTarget] = useState<ProjectDelay | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [cancelTarget, setCancelTarget] = useState<ProjectDelay | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
 
   const createDelayMutation = useMutation({
     mutationFn: (input: Parameters<typeof createProjectDelay>[1]) =>
@@ -104,6 +127,8 @@ export function DelaysTab({ projectId }: { projectId: string }) {
       setAffectedMilestoneId('none');
       setImpactDescription('');
       setMitigationPlan('');
+      setIsEotRequest(false);
+      setEotEvidenceFileId(null);
       queryClient.invalidateQueries({
         queryKey: ['projects', projectId, 'delays'],
       });
@@ -143,16 +168,44 @@ export function DelaysTab({ projectId }: { projectId: string }) {
     },
   });
 
+  const reverseCascadeMutation = useMutation({
+    mutationFn: (input: { delayId: string; reason: string }) =>
+      reverseProjectDelayCascade(projectId, input.delayId, { reason: input.reason }),
+    onSuccess: () => {
+      toast.success('Delay schedule cascade reversed');
+      setReverseTarget(null);
+      setReverseReason('');
+      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'delays'] });
+      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'milestones'] });
+      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['projects', projectId] });
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, 'Failed to reverse delay cascade'));
+    },
+  });
+
+  const cancelDelayMutation = useMutation({
+    mutationFn: (input: { delayId: string; cancellationReason: string }) =>
+      cancelExecutionEntity(projectId, 'delays', input.delayId, {
+        cancellationReason: input.cancellationReason,
+      }),
+    onSuccess: () => {
+      toast.success('Delay notice cancelled');
+      setCancelTarget(null);
+      setCancelReason('');
+      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'delays'] });
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, 'Failed to cancel delay notice'));
+    },
+  });
+
   const delays = delaysQuery.data || [];
   const milestones = milestonesQuery.data || [];
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={TRANSITION_FAST}
-      className="space-y-6"
-    >
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold">
@@ -174,8 +227,7 @@ export function DelaysTab({ projectId }: { projectId: string }) {
       </div>
 
       {delays.length === 0 ? (
-        <div className="rounded-xl border-2 border-dashed p-8 text-center">
-          <Clock className="mx-auto mb-2.5 size-8 text-muted-foreground/50" />
+        <div className="rounded-md border border-border bg-card px-6 py-10 text-center">
           <p className="text-sm font-semibold text-foreground">
             No site delays reported
           </p>
@@ -193,131 +245,183 @@ export function DelaysTab({ projectId }: { projectId: string }) {
           </Button>
         </div>
       ) : (
-        <Card className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader className="bg-muted/40">
-                <TableRow>
-                  <TableHead className="text-xs">Delay Number</TableHead>
-                  <TableHead className="text-xs">Category</TableHead>
-                  <TableHead className="text-xs">Responsible</TableHead>
-                  <TableHead className="text-xs">Days Impact</TableHead>
-                  <TableHead className="text-xs">Target Revised</TableHead>
-                  <TableHead className="text-xs">Status</TableHead>
-                  <TableHead className="text-xs">Reported By</TableHead>
-                  <TableHead className="text-right text-xs">Action</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {delays.map((delay) => {
-                  const badge = delayStatusBadges[delay.status] || {
-                    label: delay.status,
-                    tone: 'neutral' as SemanticTone,
-                  };
-                  return (
-                    <TableRow
-                      key={delay.id}
-                      className="transition-colors duration-150 hover:bg-muted/30"
-                    >
-                      <TableCell className="py-2.5 font-mono text-xs font-semibold text-primary tabular-nums">
-                        {delay.delayNumber}
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <span className="text-xs font-medium">
-                          {reasonLabels[delay.reasonCategory] ||
-                            delay.reasonCategory}
+        <div className="overflow-x-auto rounded-md border border-border bg-card">
+          <Table>
+            <TableHeader className="sticky top-0 z-10 border-b border-border bg-background">
+              <TableRow>
+                <TableHead className="px-3 py-2 text-xs">Delay Number</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Category</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Responsible</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Days Impact</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Target Revised</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Status</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Reported By</TableHead>
+                <TableHead className="px-3 py-2 text-right text-xs">Action</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {delays.map((delay) => {
+                const badge = delayStatusBadges[delay.status] || {
+                  label: delay.status,
+                  tone: 'neutral' as SemanticTone,
+                };
+                return (
+                  <TableRow
+                    key={delay.id}
+                    className="transition-colors duration-150 hover:bg-muted/40"
+                  >
+                    <TableCell className="px-3 py-2 font-mono text-xs font-semibold text-primary tabular-nums">
+                      {delay.delayNumber}
+                    </TableCell>
+                    <TableCell className="px-3 py-2">
+                      <span className="text-xs font-medium">
+                        {reasonLabels[delay.reasonCategory] ||
+                          delay.reasonCategory}
+                      </span>
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-xs capitalize">
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'rounded-md px-2 py-0.5 text-xs font-medium capitalize',
+                          SEMANTIC_BADGE_CLASSES.neutral,
+                        )}
+                      >
+                        {delay.responsibleParty.replaceAll('_', ' ')}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="px-3 py-2 font-mono text-xs font-semibold tabular-nums">
+                      +{delay.delayDays} days
+                    </TableCell>
+                    <TableCell className="px-3 py-2 font-mono text-xs tabular-nums">
+                      <div className="flex items-center gap-1 text-muted-foreground">
+                        <span>{delay.originalTargetDate}</span>
+                        <span>→</span>
+                        <span className="font-semibold text-foreground">
+                          {delay.revisedTargetDate}
                         </span>
-                      </TableCell>
-                      <TableCell className="py-2.5 text-xs capitalize">
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <Badge
                           variant="outline"
                           className={cn(
-                            'px-2 py-0.5 text-[11px] font-medium capitalize',
-                            SEMANTIC_BADGE_CLASSES.neutral,
+                            'rounded-md px-2 py-0.5 text-xs font-medium',
+                            SEMANTIC_BADGE_CLASSES[badge.tone],
                           )}
                         >
-                          {delay.responsibleParty.replaceAll('_', ' ')}
+                          {badge.label}
                         </Badge>
-                      </TableCell>
-                      <TableCell className="py-2.5 font-mono text-xs font-semibold tabular-nums">
-                        +{delay.delayDays} days
-                      </TableCell>
-                      <TableCell className="py-2.5 font-mono text-xs tabular-nums">
-                        <div className="flex items-center gap-1 text-muted-foreground">
-                          <span>{delay.originalTargetDate}</span>
-                          <span>→</span>
-                          <span className="font-semibold text-foreground">
-                            {delay.revisedTargetDate}
-                          </span>
-                        </div>
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        {delay.cascadeApplied && (
                           <Badge
                             variant="outline"
                             className={cn(
-                              'px-2 py-0.5 text-[11px] font-medium',
-                              SEMANTIC_BADGE_CLASSES[badge.tone],
+                              'rounded-md px-1.5 py-0 text-xs',
+                              delay.isReversed
+                                ? SEMANTIC_BADGE_CLASSES.neutral
+                                : SEMANTIC_BADGE_CLASSES.progress,
                             )}
                           >
-                            {badge.label}
+                            {delay.isReversed
+                              ? 'Cascade Reversed'
+                              : 'Schedule Cascaded'}
                           </Badge>
-                          {delay.cascadeApplied && (
-                            <Badge
-                              variant="outline"
-                              className={cn(
-                                'px-1.5 py-0 text-[10px]',
-                                SEMANTIC_BADGE_CLASSES.progress,
-                              )}
-                            >
-                              Schedule Cascaded
-                            </Badge>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell className="py-2.5 text-xs text-muted-foreground">
-                        {delay.reportedByName}
-                      </TableCell>
-                      <TableCell className="py-2.5 text-right">
-                        {delay.status === 'reported' && (
-                          <Button
-                            size="sm"
+                        )}
+                        {delay.isEotRequest && (
+                          <Badge
                             variant="outline"
-                            className="h-7 text-xs"
-                            onClick={() => {
-                              setSelectedDelay(delay);
-                              setReviewDialogOpen(true);
-                            }}
+                            className={cn(
+                              'rounded-md px-1.5 py-0 text-xs',
+                              SEMANTIC_BADGE_CLASSES.attention,
+                            )}
                           >
-                            Review
-                          </Button>
+                            {delay.eotApprovedAt ? 'EOT Approved' : 'EOT Request'}
+                          </Badge>
                         )}
-                        {delay.status !== 'reported' && delay.reviewNotes && (
-                          <span className="inline-block max-w-[150px] truncate text-xs text-muted-foreground">
-                            {delay.reviewNotes}
-                          </span>
-                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-xs text-muted-foreground">
+                      {delay.reportedByName}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          {(delay.status === 'reported' ||
+                            delay.status === 'under_review') && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs"
+                              onClick={() => {
+                                setSelectedDelay(delay);
+                                setReviewDialogOpen(true);
+                              }}
+                            >
+                              Review
+                            </Button>
+                          )}
+                          {delay.status === 'approved' &&
+                            delay.cascadeApplied &&
+                            !delay.isReversed && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 text-xs"
+                                onClick={() => {
+                                  setReverseTarget(delay);
+                                  setReverseReason('');
+                                }}
+                              >
+                                <RotateCcw className="mr-1 size-3" />
+                                Reverse
+                              </Button>
+                            )}
+                          {delay.status !== 'cancelled' &&
+                            (!delay.cascadeApplied || delay.isReversed) && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 text-xs text-destructive hover:text-destructive"
+                                onClick={() => {
+                                  setCancelTarget(delay);
+                                  setCancelReason('');
+                                }}
+                              >
+                                <Ban className="mr-1 size-3" />
+                                Cancel
+                              </Button>
+                            )}
+                          {delay.status !== 'reported' &&
+                            delay.status !== 'under_review' &&
+                            delay.reviewNotes && (
+                              <span className="inline-block max-w-[140px] truncate text-xs text-muted-foreground">
+                                {delay.reviewNotes}
+                              </span>
+                            )}
+                        </div>
                       </TableCell>
                     </TableRow>
                   );
                 })}
               </TableBody>
             </Table>
-          </div>
-        </Card>
+        </div>
       )}
 
-      {/* Dialog: Report Delay */}
-      <Dialog open={reportDialogOpen} onOpenChange={setReportDialogOpen}>
-        <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
-          <DialogHeader className="shrink-0 border-b px-6 py-4 pr-12">
-            <DialogTitle className="text-base font-semibold">
+      {/* Sheet: Report Delay */}
+      <Sheet open={reportDialogOpen} onOpenChange={setReportDialogOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl"
+        >
+          <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
               Report Site Delay
-            </DialogTitle>
-            <DialogDescription className="text-xs">
+            </SheetTitle>
+            <SheetDescription className="text-xs">
               Record an obstacle and assess its impact on the schedule baseline.
-            </DialogDescription>
-          </DialogHeader>
+            </SheetDescription>
+          </SheetHeader>
           <div className="flex-1 space-y-3.5 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Reason Category *</Label>
@@ -386,24 +490,21 @@ export function DelaysTab({ projectId }: { projectId: string }) {
               <Label className="text-xs font-semibold">
                 Affected Milestone (Optional)
               </Label>
-              <Select
+              <SearchableSelect
                 value={affectedMilestoneId}
                 onValueChange={setAffectedMilestoneId}
-              >
-                <SelectTrigger className="h-9 text-xs">
-                  <SelectValue placeholder="All open milestones / Project baseline" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none" className="text-xs">
-                    All open milestones
-                  </SelectItem>
-                  {milestones.map((ms) => (
-                    <SelectItem key={ms.id} value={ms.id} className="text-xs">
-                      {ms.milestoneNumber} - {ms.name} (Due {ms.targetDate})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                placeholder="All open milestones / Project baseline"
+                searchPlaceholder="Search milestone..."
+                options={[
+                  { value: 'none', label: 'All open milestones' },
+                  ...milestones.map((ms) => ({
+                    value: ms.id,
+                    label: `${ms.milestoneNumber} - ${ms.name}`,
+                    meta: `Due ${ms.targetDate}`,
+                  })),
+                ]}
+                triggerClassName="h-9 text-xs"
+              />
             </div>
 
             <div className="grid grid-cols-3 gap-3">
@@ -417,7 +518,15 @@ export function DelaysTab({ projectId }: { projectId: string }) {
                   min="1"
                   className="h-9 font-mono text-xs tabular-nums"
                   value={delayDays}
-                  onChange={(e) => setDelayDays(e.target.value)}
+                  onChange={(e) => {
+                    const nextDays = e.target.value;
+                    setDelayDays(nextDays);
+                    const computed = addDaysToIsoDate(
+                      originalTargetDate,
+                      Number(nextDays),
+                    );
+                    if (computed) setRevisedTargetDate(computed);
+                  }}
                 />
               </div>
               <div className="col-span-2 space-y-1.5">
@@ -429,7 +538,15 @@ export function DelaysTab({ projectId }: { projectId: string }) {
                   type="date"
                   className="h-9 font-mono text-xs tabular-nums"
                   value={originalTargetDate}
-                  onChange={(e) => setOriginalTargetDate(e.target.value)}
+                  onChange={(e) => {
+                    const nextOrig = e.target.value;
+                    setOriginalTargetDate(nextOrig);
+                    const computed = addDaysToIsoDate(
+                      nextOrig,
+                      Number(delayDays),
+                    );
+                    if (computed) setRevisedTargetDate(computed);
+                  }}
                 />
               </div>
             </div>
@@ -474,8 +591,34 @@ export function DelaysTab({ projectId }: { projectId: string }) {
                 onChange={(e) => setMitigationPlan(e.target.value)}
               />
             </div>
+
+            <div className="flex items-start gap-2.5 rounded-md border bg-muted/30 p-3">
+              <Checkbox
+                id="del-eot"
+                checked={isEotRequest}
+                onCheckedChange={(checked) => setIsEotRequest(Boolean(checked))}
+              />
+              <label
+                htmlFor="del-eot"
+                className="cursor-pointer text-xs leading-snug"
+              >
+                Formal Extension of Time (EOT) request — management approval
+                updates Contractual Completion Date & LD baseline
+              </label>
+            </div>
+
+            {isEotRequest && (
+              <PrivateProjectFileInput
+                id="del-eot-file"
+                projectId={projectId}
+                category="eot_evidence"
+                label="EOT Supporting Evidence (Optional)"
+                fileId={eotEvidenceFileId}
+                onFileIdChange={setEotEvidenceFileId}
+              />
+            )}
           </div>
-          <DialogFooter className="shrink-0 border-t bg-card px-6 py-3">
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border bg-card px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -505,6 +648,8 @@ export function DelaysTab({ projectId }: { projectId: string }) {
                   revisedTargetDate,
                   impactDescription: impactDescription.trim(),
                   mitigationPlan: mitigationPlan.trim(),
+                  isEotRequest,
+                  eotEvidenceFileId: isEotRequest ? eotEvidenceFileId : null,
                 })
               }
             >
@@ -513,9 +658,9 @@ export function DelaysTab({ projectId }: { projectId: string }) {
               )}
               {createDelayMutation.isPending ? 'Logging...' : 'Log Delay Notice'}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
       {/* Dialog: Review Delay */}
       <Dialog open={reviewDialogOpen} onOpenChange={setReviewDialogOpen}>
@@ -620,6 +765,122 @@ export function DelaysTab({ projectId }: { projectId: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </motion.div>
+
+      {/* Dialog: Reverse Cascade */}
+      <Dialog
+        open={Boolean(reverseTarget)}
+        onOpenChange={(open) => !open && setReverseTarget(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">
+              Reverse Delay Schedule Cascade
+            </DialogTitle>
+            <DialogDescription className="font-mono text-xs tabular-nums">
+              {reverseTarget?.delayNumber}: Restores shifted milestone & task
+              dates.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="del-rev-reason" className="text-xs font-semibold">
+              Reversal Reason * (min 3 chars)
+            </Label>
+            <Textarea
+              id="del-rev-reason"
+              rows={3}
+              className="text-sm"
+              placeholder="Explain why schedule shift is being reversed..."
+              value={reverseReason}
+              onChange={(e) => setReverseReason(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setReverseTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              className="h-9 text-xs"
+              disabled={
+                reverseReason.trim().length < 3 ||
+                reverseCascadeMutation.isPending
+              }
+              onClick={() =>
+                reverseTarget &&
+                reverseCascadeMutation.mutate({
+                  delayId: reverseTarget.id,
+                  reason: reverseReason.trim(),
+                })
+              }
+            >
+              Confirm Reversal
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog: Cancel Delay */}
+      <Dialog
+        open={Boolean(cancelTarget)}
+        onOpenChange={(open) => !open && setCancelTarget(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">
+              Cancel Delay Notice
+            </DialogTitle>
+            <DialogDescription className="font-mono text-xs tabular-nums">
+              {cancelTarget?.delayNumber}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="del-cancel-reason" className="text-xs font-semibold">
+              Cancellation Reason * (min 3 chars)
+            </Label>
+            <Textarea
+              id="del-cancel-reason"
+              rows={3}
+              className="text-sm"
+              placeholder="Explain why this delay notice is voided..."
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setCancelTarget(null)}
+            >
+              Keep
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              className="h-9 text-xs"
+              disabled={
+                cancelReason.trim().length < 3 || cancelDelayMutation.isPending
+              }
+              onClick={() =>
+                cancelTarget &&
+                cancelDelayMutation.mutate({
+                  delayId: cancelTarget.id,
+                  cancellationReason: cancelReason.trim(),
+                })
+              }
+            >
+              Confirm Cancel
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
   );
 }

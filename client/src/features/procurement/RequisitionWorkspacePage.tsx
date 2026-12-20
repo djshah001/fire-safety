@@ -24,6 +24,7 @@ import {
   createPurchaseOrdersFromAwards,
 } from "@/api/purchaseOrders";
 import {
+  approveProcurementRequisition,
   createProcurementRfq,
   procurementWorkspaceQuery,
   recordVendorOffer,
@@ -56,13 +57,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -164,6 +159,20 @@ export function RequisitionWorkspacePage() {
     onSuccess: (po) => {
       toast.success(`Purchase Order ${po.poNumber} created.`);
       navigate(`/procurement/purchase-orders/${po.id}`);
+    },
+    onError: (error) => {
+      toast.error(getApiErrorMessage(error));
+    },
+  });
+
+  const approveRequisitionMutation = useMutation({
+    mutationFn: async () => {
+      if (!requisitionId) throw new Error("Requisition ID missing");
+      return approveProcurementRequisition(requisitionId);
+    },
+    onSuccess: async () => {
+      await invalidate();
+      toast.success("Site consumable requisition approved and opened for RFQ.");
     },
     onError: (error) => {
       toast.error(getApiErrorMessage(error));
@@ -299,7 +308,7 @@ export function RequisitionWorkspacePage() {
 
   if (workspace.isPending)
     return (
-      <main className="mx-auto max-w-7xl space-y-5 p-6">
+      <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 sm:p-6 lg:p-8">
         <Skeleton className="h-8 w-72" />
         <Skeleton className="h-36" />
         <Skeleton className="h-96" />
@@ -410,7 +419,7 @@ export function RequisitionWorkspacePage() {
   };
 
   return (
-    <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8">
+    <main className="mx-auto w-full max-w-[1800px] p-4 sm:p-6 lg:p-8">
       <Button asChild className="-ml-2 h-8 text-xs" variant="ghost" size="sm">
         <Link to="/procurement/requisitions">
           <ArrowLeft className="mr-1.5 size-3.5" />
@@ -427,6 +436,14 @@ export function RequisitionWorkspacePage() {
                 ? "Accepted Quotation demand"
                 : "Approved demand"}
             </p>
+              {requisition.requestCategory === "site_consumable" && (
+              <Badge
+                variant="outline"
+                className="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-700 dark:text-amber-300"
+              >
+                Site Consumable
+              </Badge>
+            )}
             {requisition.quotationNumber && (
               <Badge
                 variant="outline"
@@ -447,6 +464,19 @@ export function RequisitionWorkspacePage() {
         </div>
 
         <div className="flex flex-wrap gap-2">
+          {requisition.status === "pending_approval" && (
+            <Button
+              size="sm"
+              className="h-8 text-xs"
+              disabled={approveRequisitionMutation.isPending}
+              onClick={() => approveRequisitionMutation.mutate()}
+            >
+              <CheckCircle2 className="mr-1.5 size-3.5" />
+              {approveRequisitionMutation.isPending
+                ? "Approving…"
+                : "Approve Site Consumable"}
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -456,7 +486,7 @@ export function RequisitionWorkspacePage() {
             <MessageSquare className="mr-1.5 size-3.5" />
             Inquire Vendor Prices
           </Button>
-          {capabilities.canManageRfq && !rfq && (
+          {capabilities.canManageRfq && !rfq && requisition.status === "open" && (
             <Button
               size="sm"
               className="h-8 text-xs"
@@ -567,6 +597,40 @@ export function RequisitionWorkspacePage() {
           value={requisition.purchaseManagerName}
         />
       </div>
+
+      {requisition.requestCategory === "site_consumable" && (
+        <Alert
+          className="mt-5"
+          variant={
+            data.consumablesBudgetSummary?.willExceedAllowance
+              ? "destructive"
+              : "default"
+          }
+        >
+          <CircleAlert className="size-4" />
+          <AlertTitle className="text-xs font-semibold">
+            Site Consumable Request{requisition.status === "pending_approval" ? " — Pending Approval" : ""}
+          </AlertTitle>
+          <AlertDescription className="mt-1 space-y-1 text-xs">
+            {requisition.reason && (
+              <p>
+                <strong>Reason:</strong> {requisition.reason}
+              </p>
+            )}
+            {requisition.nonConsumableExceptionReason && (
+              <p>
+                <strong>Non-Consumable Exception Reason:</strong>{" "}
+                {requisition.nonConsumableExceptionReason}
+              </p>
+            )}
+            {data.consumablesBudgetSummary && (
+              <p className="font-mono">
+                Consumables Spent: INR {Number(data.consumablesBudgetSummary.spentSoFar).toLocaleString("en-IN", { minimumFractionDigits: 2 })} vs. Project Misc Allowance: INR {Number(data.consumablesBudgetSummary.allowance).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+              </p>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
 
       <Alert className="mt-5">
         <CircleAlert className="size-4" />
@@ -2188,18 +2252,14 @@ function SelectField({
   return (
     <div className="space-y-1.5">
       <Label className="text-xs font-semibold">{label}</Label>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger className="h-9 w-full text-xs">
-          <SelectValue placeholder="Select…" />
-        </SelectTrigger>
-        <SelectContent>
-          {items.map((item) => (
-            <SelectItem key={item.value} value={item.value} className="text-xs">
-              {item.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <SearchableSelect
+        value={value}
+        onValueChange={onChange}
+        options={items}
+        placeholder="Select…"
+        searchPlaceholder="Search…"
+        triggerClassName="h-9 text-xs"
+      />
     </div>
   );
 }

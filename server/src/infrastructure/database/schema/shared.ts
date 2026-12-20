@@ -50,12 +50,12 @@ export const idempotencyRecords = pgTable('idempotency_records', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
 }, (table) => [
-  uniqueIndex('idempotency_actor_action_key_uidx').on(
+  uniqueIndex('idempotency_company_action_key_uidx').on(
     table.companyId,
-    table.actorUserId,
     table.action,
     table.idempotencyKey,
   ),
+  index('idempotency_actor_action_idx').on(table.companyId, table.actorUserId, table.action),
   index('idempotency_expiry_idx').on(table.expiresAt),
   check('idempotency_response_status_valid', sql`${table.responseStatus} is null or (${table.responseStatus} >= 200 and ${table.responseStatus} <= 599)`),
 ]);

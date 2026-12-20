@@ -68,6 +68,14 @@ export const permissionCatalog = {
     "Start one project from an exact customer-approved design in assigned scope.",
   "project.member.manage":
     "Add, update, or remove assigned team members on a project.",
+  "project.status.manage":
+    "Manage project operational lifecycle status transitions (hold, resume, cancel).",
+  "project.reopen":
+    "Reopen commercially closed projects for Defect Liability Period (DLP) warranty work and close DLP cycles.",
+  "project.closure.exception":
+    "Approve commercial closure exceptions when minor non-blocking items remain.",
+  "project.template.manage":
+    "Clone, edit, and manage company project system packs and execution templates.",
   "procurement.vendor.read":
     "View operational vendor identity and contact fields.",
   "procurement.vendor.manage":
@@ -470,12 +478,16 @@ export const managementPermissionCodes: PermissionCode[] = [
   "inventory.opening_stock.export",
   "inventory.opening_stock.import",
   "project.execution.read",
+  "project.status.manage",
+  "project.reopen",
   "project.delay.review",
   "project.variation.approve",
   "project.expense.review",
   "project.quality.read",
   "project.handover.certify",
   "project.closure.execute",
+  "project.closure.exception",
+  "project.template.manage",
   "finance.invoice.read",
   "finance.invoice.approve",
   "finance.receipt.read",

@@ -7,6 +7,7 @@ import { getPrincipal } from '../auth/auth.types.js';
 import { designJobParamsSchema } from './engineering.schemas.js';
 import {
   createQuotationRevisionSchema,
+  parseOptionalPdfTemplateParam,
   paymentPlanSchema,
   quotationBulkMarkupSchema,
   quotationCustomerDecisionSchema,
@@ -19,6 +20,8 @@ import {
   quotationListQuerySchema,
   quotationParamsSchema,
   quotationReviewSchema,
+  quotationSectionOrderSchema,
+  quotationMiscVisibilitySchema,
   quotationVersionSchema,
 } from './quotation.schemas.js';
 import { quotationService } from './quotation.service.js';
@@ -38,9 +41,10 @@ export function createQuotationRouter() {
 
   router.get('/design-jobs/:jobId/quotations/:revisionId/preview.pdf', requirePermission('engineering.quotation.read'), async (request, response) => {
     const { jobId, revisionId } = quotationParamsSchema.parse(request.params);
+    const template = parseOptionalPdfTemplateParam(request.query.template);
     response.setHeader('Cache-Control', 'private, no-store');
     response.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'self'; sandbox");
-    response.type('application/pdf').send(await quotationService.previewPdf(getPrincipal(request), jobId, revisionId));
+    response.type('application/pdf').send(await quotationService.previewPdf(getPrincipal(request), jobId, revisionId, template));
   });
 
   router.get('/design-jobs/:jobId/quotations', requirePermission('engineering.quotation.read'), async (request, response) => {
@@ -57,6 +61,18 @@ export function createQuotationRouter() {
   router.patch('/design-jobs/:jobId/quotations/:revisionId', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {
     const { jobId, revisionId } = quotationParamsSchema.parse(request.params);
     const revision = await quotationService.updateHeader(getPrincipal(request), jobId, revisionId, quotationHeaderSchema.parse(request.body), getRequestId(request));
+    sendData(request, response, { revision });
+  });
+
+  router.patch('/design-jobs/:jobId/quotations/:revisionId/section-order', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {
+    const { jobId, revisionId } = quotationParamsSchema.parse(request.params);
+    const revision = await quotationService.updateSectionOrder(getPrincipal(request), jobId, revisionId, quotationSectionOrderSchema.parse(request.body), getRequestId(request));
+    sendData(request, response, { revision });
+  });
+
+  router.patch('/design-jobs/:jobId/quotations/:revisionId/miscellaneous-visibility', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {
+    const { jobId, revisionId } = quotationParamsSchema.parse(request.params);
+    const revision = await quotationService.updateMiscVisibility(getPrincipal(request), jobId, revisionId, quotationMiscVisibilitySchema.parse(request.body), getRequestId(request));
     sendData(request, response, { revision });
   });
 
@@ -111,7 +127,19 @@ export function createQuotationRouter() {
 
   router.post('/design-jobs/:jobId/quotations/:revisionId/issue', requireCsrf, requirePermission('engineering.quotation.issue'), async (request, response) => {
     const { jobId, revisionId } = quotationParamsSchema.parse(request.params);
-    const result = await quotationService.issue(getPrincipal(request), jobId, revisionId, quotationVersionSchema.parse(request.body).expectedVersion, getRequestId(request));
+    const bodyTemplate =
+      request.body && typeof request.body === 'object'
+        ? (request.body as Record<string, unknown>).template
+        : undefined;
+    const template = parseOptionalPdfTemplateParam(bodyTemplate ?? request.query.template);
+    const result = await quotationService.issue(
+      getPrincipal(request),
+      jobId,
+      revisionId,
+      quotationVersionSchema.parse(request.body).expectedVersion,
+      getRequestId(request),
+      template,
+    );
     sendData(request, response, result);
   });
 
@@ -129,8 +157,17 @@ export function createQuotationRouter() {
     response.send(result.buffer);
   });
 
+  router.get('/design-jobs/:jobId/quotations/:revisionId/export/customer-excel', requirePermission('engineering.quotation.read'), async (request, response) => {
+    const { jobId, revisionId } = quotationParamsSchema.parse(request.params);
+    const result = await quotationService.exportCustomerExcel(getPrincipal(request), jobId, revisionId);
+    response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    response.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(result.filename)}"`);
+    response.send(result.buffer);
+  });
+
   router.get('/design-jobs/:jobId/quotations/:revisionId/documents/:documentId', requirePermission('engineering.quotation.read'), async (request, response) => {
     const { jobId, revisionId, documentId } = quotationDocumentParamsSchema.parse(request.params);
+    parseOptionalPdfTemplateParam(request.query.template);
     const document = await quotationService.getDocument(getPrincipal(request), jobId, revisionId, documentId);
     await sendPrivateFile(request, response, {
       storageName: document.storageName,
@@ -151,6 +188,16 @@ export function createQuotationAliasRouter() {
   router.get('/:revisionId', requirePermission('engineering.quotation.read'), async (request, response) => {
     const { revisionId } = quotationParamsSchema.pick({ revisionId: true }).parse(request.params);
     sendData(request, response, await quotationService.getRevisionDetail(getPrincipal(request), revisionId));
+  });
+
+  router.get('/:revisionId/export/customer-excel', requirePermission('engineering.quotation.read'), async (request, response) => {
+    const principal = getPrincipal(request);
+    const { revisionId } = quotationParamsSchema.pick({ revisionId: true }).parse(request.params);
+    const jobId = await quotationService.resolveJobIdForRevision(principal, revisionId, 'engineering.quotation.read');
+    const result = await quotationService.exportCustomerExcel(principal, jobId, revisionId);
+    response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    response.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(result.filename)}"`);
+    response.send(result.buffer);
   });
 
   router.patch('/:revisionId/bulk-markup', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {

@@ -5,7 +5,8 @@ export type WarehouseType = 'central_warehouse' | 'regional_depot' | 'project_si
 export type StockTransferStatus = 'draft' | 'dispatched' | 'received' | 'cancelled';
 export type StockReservationStatus = 'active' | 'fulfilled' | 'released';
 export type StockDocumentType = 'opening_balance' | 'site_issue' | 'site_return' | 'adjustment';
-export type MirStatus = 'open' | 'partially_dispatched' | 'dispatched' | 'completed' | 'short_closed' | 'cancelled';
+export type MirStatus = 'pending_approval' | 'open' | 'partially_dispatched' | 'dispatched' | 'completed' | 'short_closed' | 'cancelled';
+export type MirCategory = 'boq_scope' | 'site_consumable';
 export type DcStatus = 'dispatched' | 'verified' | 'discrepancy_pending' | 'resolved' | 'cancelled';
 export type SrrStatus = 'open' | 'ordered' | 'dismissed';
 export type SiteReturnStatus = 'submitted' | 'accepted' | 'rejected' | 'cancelled';
@@ -37,7 +38,7 @@ export type StockBalance = {
   locationId: string;
   locationCode: string;
   locationName: string;
-  locationType: 'main' | 'in_transit' | 'site' | 'staging';
+  locationType: 'main' | 'in_transit' | 'in_transit_return' | 'site' | 'staging' | 'discrepancy_quarantine';
   projectId: string | null;
   itemId: string;
   itemCode: string;
@@ -187,6 +188,8 @@ export const inventoryQueryKeys = {
     ['inventory', 'delivery-challans', filters] as const,
   siteReturns: (filters?: { projectId?: string; status?: string }) =>
     ['inventory', 'site-returns', filters] as const,
+  projectSiteBalances: (projectId?: string) =>
+    ['inventory', 'projects', projectId ?? 'none', 'site-balances'] as const,
 };
 
 export const warehousesQuery = (includeInactive = false) =>
@@ -203,7 +206,7 @@ export const warehousesQuery = (includeInactive = false) =>
 
 export const stockBalancesQuery = (filters?: {
   warehouseId?: string;
-  locationType?: 'main' | 'in_transit' | 'site' | 'staging';
+  locationType?: 'main' | 'in_transit' | 'in_transit_return' | 'site' | 'staging' | 'discrepancy_quarantine';
   projectId?: string;
   search?: string;
   categoryId?: string;
@@ -371,8 +374,15 @@ export async function createStockDocument(input: {
   projectId?: string | null;
   referenceNumber?: string | null;
   documentDate: string;
-  notes: string;
-  lines: Array<{ itemId: string; quantity: string; unitRate?: string | null; notes?: string }>;
+  reason?: string | null;
+  notes?: string | null;
+  lines: Array<{
+    itemId: string;
+    brandOfferingId?: string | null;
+    quantity: string;
+    unitRate?: string | null;
+    notes?: string;
+  }>;
 }) {
   return (await apiClient.post<ApiEnvelope<{ document: StockDocument }>>('/inventory/documents', input)).data.data
     .document;
@@ -485,10 +495,11 @@ export async function createReplenishmentRequest(input: {
 export type MirLine = {
   id: string;
   lineNumber: number;
-  quotationLineId: string;
+  quotationLineId: string | null;
   itemId: string;
   itemCode: string;
   itemName: string;
+  itemType?: 'standard' | 'consumable';
   brandOfferingId: string | null;
   brandName: string | null;
   manufacturerModel?: string | null;
@@ -507,16 +518,29 @@ export type MaterialIssueRequest = {
   projectId: string;
   projectNumber: string;
   projectTitle: string;
-  quotationRevisionId: string;
+  quotationRevisionId: string | null;
   warehouseId: string;
   warehouseCode: string;
   warehouseName: string;
   status: MirStatus;
+  requestCategory?: MirCategory;
+  reason?: string | null;
+  nonConsumableExceptionBy?: string | null;
+  nonConsumableExceptionReason?: string | null;
+  approvedByUserId?: string | null;
+  approvedByUserName?: string | null;
+  approvedAt?: string | null;
+  requestedByUserId?: string;
   requestedByUserName: string;
   notes: string | null;
   rowVersion: number;
   createdAt: string;
   lines: MirLine[];
+  consumablesBudgetSummary?: {
+    spentSoFar: string;
+    allowance: string;
+    willExceedAllowance: boolean;
+  } | null;
 };
 
 export const mirQuery = (filters?: { warehouseId?: string; projectId?: string; status?: string }) =>
@@ -531,13 +555,50 @@ export const mirQuery = (filters?: { warehouseId?: string; projectId?: string; s
       ).data.data.requests,
   });
 
+export const consumablesBudgetQuery = (projectId?: string, additionalEstimatedSpend?: string) =>
+  queryOptions({
+    queryKey: ['inventory', 'consumables-budget', projectId ?? '', additionalEstimatedSpend ?? '0'] as const,
+    enabled: Boolean(projectId),
+    queryFn: async ({ signal }) =>
+      (
+        await apiClient.get<
+          ApiEnvelope<{
+            projectId: string;
+            consumablesBudgetSummary: {
+              spentSoFar: string;
+              allowance: string;
+              willExceedAllowance: boolean;
+            };
+            catalogItems?: Array<{
+              id: string;
+              code: string;
+              name: string;
+              itemType: 'standard' | 'consumable';
+              unitId: string;
+              unitSymbol: string;
+              allowFractional: boolean;
+            }>;
+          }>
+        >('/inventory/consumables-budget', {
+          params: {
+            projectId,
+            ...(additionalEstimatedSpend ? { additionalEstimatedSpend } : {}),
+          },
+          signal,
+        })
+      ).data.data,
+  });
+
 export async function createMir(input: {
-  quotationRevisionId: string;
+  requestCategory?: MirCategory;
+  quotationRevisionId?: string | null;
   projectId: string;
   warehouseId: string;
+  reason?: string | null;
+  nonConsumableExceptionReason?: string | null;
   notes?: string;
   lines: Array<{
-    quotationLineId: string;
+    quotationLineId?: string | null;
     itemId: string;
     brandOfferingId?: string | null;
     unitId: string;
@@ -548,6 +609,18 @@ export async function createMir(input: {
     await apiClient.post<ApiEnvelope<{ request: MaterialIssueRequest }>>(
       '/inventory/material-issue-requests',
       input
+    )
+  ).data.data.request;
+}
+
+export async function approveMir(
+  mirId: string,
+  input: { decision?: 'approved' | 'rejected'; reason?: string } = {},
+) {
+  return (
+    await apiClient.post<ApiEnvelope<{ request: MaterialIssueRequest }>>(
+      `/inventory/material-issue-requests/${mirId}/approve`,
+      input,
     )
   ).data.data.request;
 }
@@ -682,6 +755,10 @@ export type SiteReturn = {
   submittedByUserName: string;
   submittedAt: string;
   acceptedAt: string | null;
+  rejectedByUserId?: string | null;
+  rejectedAt?: string | null;
+  rejectionReason?: string | null;
+  rowVersion?: number;
   reason: string;
   notes: string | null;
   lines: SiteReturnLine[];
@@ -704,6 +781,7 @@ export async function createSiteReturn(input: {
   warehouseId: string;
   reason: string;
   notes?: string;
+  idempotencyKey?: string;
   lines: Array<{
     itemId: string;
     brandOfferingId?: string | null;
@@ -721,6 +799,43 @@ export async function acceptSiteReturn(returnId: string) {
     await apiClient.post<ApiEnvelope<{ siteReturn: SiteReturn }>>(`/inventory/site-returns/${returnId}/accept`)
   ).data.data.siteReturn;
 }
+
+export async function rejectSiteReturn(returnId: string, reason: string) {
+  return (
+    await apiClient.post<ApiEnvelope<{ siteReturn: SiteReturn }>>(
+      `/inventory/site-returns/${returnId}/reject`,
+      { reason },
+    )
+  ).data.data.siteReturn;
+}
+
+export type ProjectSiteBalanceItem = {
+  warehouseId: string;
+  warehouseName: string;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  brandOfferingId: string | null;
+  brandName: string | null;
+  unitSymbol: string;
+  siteOnHand: string;
+  pendingDprReserved: string;
+  returnableQty: string;
+  inTransitReturnQty: string;
+};
+
+export const projectSiteBalancesQuery = (projectId?: string) =>
+  queryOptions({
+    queryKey: inventoryQueryKeys.projectSiteBalances(projectId),
+    enabled: Boolean(projectId),
+    queryFn: async ({ signal }) =>
+      (
+        await apiClient.get<ApiEnvelope<{ balances: ProjectSiteBalanceItem[] }>>(
+          `/inventory/projects/${projectId}/site-balances`,
+          { signal },
+        )
+      ).data.data.balances,
+  });
 
 // ─── Fulfillment Plan ──────────────────────────────────────────────────────
 
@@ -835,4 +950,58 @@ export async function createRequisitionFromSrr(input: { srrIds: string[]; notes?
       input
     )
   ).data.data;
+}
+
+export type DiscrepancyReport = {
+  id: string;
+  dcId: string;
+  dcNumber: string;
+  projectId: string;
+  projectNumber: string;
+  projectTitle: string;
+  warehouseId: string;
+  warehouseName: string;
+  ownerUserId: string;
+  ownerName: string;
+  status: 'open' | 'resolved';
+  resolutionType: 'vendor_claim_rtv' | 'write_off' | 'replacement_dc' | null;
+  replacementDcId: string | null;
+  discrepantItemsJsonb: Array<{
+    dcLineId: string;
+    itemId: string;
+    brandOfferingId?: string | null;
+    damagedOrShortQty: string;
+  }>;
+  resolutionNotes: string | null;
+  resolvedByUserId: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+};
+
+export const inventoryDiscrepanciesQuery = (filters?: { projectId?: string; status?: string }) =>
+  queryOptions({
+    queryKey: ['inventory', 'discrepancies', filters] as const,
+    queryFn: async ({ signal }) =>
+      (
+        await apiClient.get<ApiEnvelope<{ discrepancies: DiscrepancyReport[] }>>(
+          '/inventory/discrepancies',
+          { params: filters, signal },
+        )
+      ).data.data.discrepancies,
+  });
+
+export async function resolveDiscrepancyReport(
+  discrepancyId: string,
+  input: {
+    resolutionType: 'vendor_claim_rtv' | 'write_off' | 'replacement_dc';
+    resolutionNotes: string;
+    rowVersion?: number;
+  },
+) {
+  return (
+    await apiClient.post<ApiEnvelope<{ discrepancy: DiscrepancyReport }>>(
+      `/inventory/discrepancies/${discrepancyId}/resolve`,
+      input,
+    )
+  ).data.data.discrepancy;
 }

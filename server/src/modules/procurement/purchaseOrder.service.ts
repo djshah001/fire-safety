@@ -23,6 +23,7 @@ import { InventoryService } from '../inventory/inventory.service.js';
 import { createProcurementRepository } from './procurement.repository.js';
 import { createPurchaseOrderRepository, purchaseOrderAccess } from './purchaseOrder.repository.js';
 import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
+import { assertProjectWritable } from '../projects/projectWriteLock.js';
 import { procurementService } from './procurement.service.js';
 import {
   companies,
@@ -287,6 +288,17 @@ export class PurchaseOrderService {
     return this.database.transaction(async (tx) => {
       const repo = createPurchaseOrderRepository(tx);
 
+      if (workspace.requisition.projectId) {
+        const [proj] = await tx
+          .select({ status: projects.status })
+          .from(projects)
+          .where(and(eq(projects.companyId, principal.companyId), eq(projects.id, workspace.requisition.projectId)))
+          .limit(1);
+        if (proj?.status) {
+          assertProjectWritable(proj.status, 'procurement_project_create');
+        }
+      }
+
       // Check if a PO already exists for this requisition
       const [existingPo] = await tx
         .select({ id: purchaseOrders.id, poNumber: purchaseOrders.poNumber })
@@ -438,6 +450,17 @@ export class PurchaseOrderService {
     return this.database.transaction(async (tx) => {
       const repo = createPurchaseOrderRepository(tx);
       const procRepo = createProcurementRepository(tx);
+
+      if (workspace.requisition.projectId) {
+        const [proj] = await tx
+          .select({ status: projects.status })
+          .from(projects)
+          .where(and(eq(projects.companyId, principal.companyId), eq(projects.id, workspace.requisition.projectId)))
+          .limit(1);
+        if (proj?.status) {
+          assertProjectWritable(proj.status, 'procurement_project_create');
+        }
+      }
       const createdPos: Array<{ id: string; poNumber: string; vendorId: string; vendorName: string }> = [];
       const now = new Date();
 
@@ -637,12 +660,13 @@ export class PurchaseOrderService {
     return this.database.transaction(async (tx) => {
       const repo = createPurchaseOrderRepository(tx);
 
-      // Verify project exists
+      // Verify project exists and is writable
       const [project] = await tx
-        .select({ id: projects.id, companyId: projects.companyId })
+        .select({ id: projects.id, companyId: projects.companyId, status: projects.status })
         .from(projects)
         .where(and(eq(projects.companyId, principal.companyId), eq(projects.id, input.projectId)));
       if (!project) throw new NotFoundError('Project not found.');
+      assertProjectWritable(project.status, 'procurement_project_create');
 
       // Verify vendor exists
       const [vendor] = await tx
@@ -2156,31 +2180,34 @@ export class PurchaseOrderService {
         .where(and(eq(supplierReturnLines.companyId, principal.companyId), eq(supplierReturnLines.supplierReturnId, rtvId))),
     ]);
 
-    const pdfBytes = await getPdfTemplates().supplierReturnPdf({
-      rtvNumber: rtvRow.rtvNumber,
-      poNumber: poRow?.poNumber ?? 'PO',
-      grnNumber: grnRow?.grnNumber ?? 'GRN',
-      resolutionType: rtvRow.resolutionType,
-      dispatchDate: input.dispatchDate,
-      companyName: companyRow?.name ?? activeCompanyProfile.defaults.defaultOperationsName,
-      vendor: {
-        name: vendorRow?.displayName ?? 'Vendor',
-        code: vendorRow?.code ?? '',
+    const pdfBytes = await getPdfTemplates().supplierReturnPdf(
+      {
+        rtvNumber: rtvRow.rtvNumber,
+        poNumber: poRow?.poNumber ?? 'PO',
+        grnNumber: grnRow?.grnNumber ?? 'GRN',
+        resolutionType: rtvRow.resolutionType,
+        dispatchDate: input.dispatchDate,
+        companyName: companyRow?.name ?? activeCompanyProfile.defaults.defaultOperationsName,
+        vendor: {
+          name: vendorRow?.displayName ?? 'Vendor',
+          code: vendorRow?.code ?? '',
+        },
+        project: projectRow ? { number: projectRow.projectNumber, title: projectRow.title } : null,
+        transporterName: input.transporterName?.trim() || null,
+        vehicleNumber: input.vehicleNumber?.trim() || null,
+        reason: rtvRow.reason,
+        lines: rtvLines.map((l, idx) => ({
+          lineNumber: idx + 1,
+          itemCode: l.itemCode,
+          itemName: l.itemName,
+          brandOffered: l.brandOffered,
+          unitSymbol: l.unitSymbol,
+          returnQuantity: l.returnQuantity,
+          remarks: l.remarks,
+        })),
       },
-      project: projectRow ? { number: projectRow.projectNumber, title: projectRow.title } : null,
-      transporterName: input.transporterName?.trim() || null,
-      vehicleNumber: input.vehicleNumber?.trim() || null,
-      reason: rtvRow.reason,
-      lines: rtvLines.map((l, idx) => ({
-        lineNumber: idx + 1,
-        itemCode: l.itemCode,
-        itemName: l.itemName,
-        brandOffered: l.brandOffered,
-        unitSymbol: l.unitSymbol,
-        returnQuantity: l.returnQuantity,
-        remarks: l.remarks,
-      })),
-    });
+      principal.companyId,
+    );
 
     const { storageName, absolutePath } = await resolvePrivateDocumentPath({
       entityName: projectRow?.title || vendorRow?.displayName || 'Procurement',

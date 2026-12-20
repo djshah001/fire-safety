@@ -1,5 +1,7 @@
+import { pdfTemplateStyleEnum, type PdfTemplateStyle } from '@fire-safety/shared/pdf-templates';
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
+import { AppError } from '../../core/errors/appError.js';
 
 const uuid = z.uuid();
 const version = z.coerce.number().int().positive();
@@ -62,6 +64,8 @@ export const quotationHeaderSchema = z.object({
   taxLabel: z.string().trim().max(120).optional(),
   taxAmount: money,
   roundingAdjustment: signedMoney,
+  sectionOrder: z.array(z.string().trim().min(1).max(120)).max(200).nullable().optional(),
+  hideMiscellaneous: z.boolean().optional(),
   expectedVersion: version,
 }).superRefine((value, context) => {
   if (new Decimal(value.taxAmount).gt(0) && !value.taxLabel) {
@@ -71,6 +75,7 @@ export const quotationHeaderSchema = z.object({
 
 export const quotationLineSchema = z.object({
   offeringId: uuid,
+  bundlePricingMode: z.enum(['rollup_children', 'lump_sum_parent']).optional(),
   supplyRate: nonNegativeDecimal.optional(),
   labourRate: nonNegativeDecimal.optional(),
   miscellaneousRate: nonNegativeDecimal.optional(),
@@ -86,6 +91,7 @@ export const quotationLinesBatchPricingSchema = z.object({
     lineId: uuid,
     expectedLineVersion: version.optional(),
     offeringId: uuid.optional(),
+    bundlePricingMode: z.enum(['rollup_children', 'lump_sum_parent']).optional(),
     supplyRate: nonNegativeDecimal.optional(),
     labourRate: nonNegativeDecimal.optional(),
     miscellaneousRate: nonNegativeDecimal.optional(),
@@ -108,6 +114,14 @@ export const paymentPlanSchema = z.object({
 });
 
 export const quotationVersionSchema = z.object({ expectedVersion: version });
+export const quotationSectionOrderSchema = z.object({
+  expectedVersion: version,
+  sectionOrder: z.array(z.string().trim().min(1).max(120)).max(200).nullable(),
+}).strict();
+export const quotationMiscVisibilitySchema = z.object({
+  expectedVersion: version,
+  hideMiscellaneous: z.boolean(),
+}).strict();
 export const quotationBulkMarkupSchema = z.object({
   expectedVersion: version,
   lineIds: z.array(uuid).min(1).max(2_000).refine(
@@ -141,3 +155,16 @@ export const quotationCustomerDecisionSchema = z.object({
     });
   }
 });
+
+export function parseOptionalPdfTemplateParam(raw: unknown): PdfTemplateStyle | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const parsed = pdfTemplateStyleEnum.safeParse(raw);
+  if (!parsed.success) {
+    throw new AppError(
+      'INVALID_PDF_TEMPLATE',
+      'Invalid PDF template. Expected "local" or "professional".',
+      400,
+    );
+  }
+  return parsed.data;
+}

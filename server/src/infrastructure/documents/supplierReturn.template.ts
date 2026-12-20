@@ -1,3 +1,11 @@
+import type { PdfHeaderMode } from '@fire-safety/shared/pdf-templates';
+import {
+  buildAuthorizedSignatoryBlock,
+  buildPdfDocumentFooterHtml,
+  buildPdfDocumentHeaderHtml,
+  hasActiveFooterBanner,
+} from './commercialBranding.js';
+
 export type PdfSupplierReturn = {
   rtvNumber: string;
   poNumber: string;
@@ -5,6 +13,15 @@ export type PdfSupplierReturn = {
   resolutionType: 'replacement' | 'credit_note' | 'deduction';
   dispatchDate: string;
   companyName: string;
+  companyAddress?: string | null;
+  companyGstin?: string | null;
+  companyContact?: string | null;
+  headerMode?: PdfHeaderMode;
+  sectionBandColor?: string | null;
+  fullLetterheadDataUrl?: string;
+  fullFooterDataUrl?: string;
+  showFooterBanner?: boolean;
+  logoDataUrl?: string;
   vendor: {
     name: string;
     code: string;
@@ -16,6 +33,9 @@ export type PdfSupplierReturn = {
   transporterName: string | null;
   vehicleNumber: string | null;
   reason: string;
+  signatureDataUrl?: string;
+  stampDataUrl?: string;
+  showSignatureAndStamp?: boolean;
   lines: Array<{
     lineNumber: number;
     itemCode: string;
@@ -49,13 +69,15 @@ function resolutionLabel(type: PdfSupplierReturn['resolutionType']) {
 }
 
 export function supplierReturnFooter(rtv: PdfSupplierReturn) {
-  return `<div style="width: 100%; font-size: 8pt; color: #64748b; display: flex; justify-content: space-between; padding: 0 14mm;">
-    <span>RTV Challan: ${escapeHtml(rtv.rtvNumber)} (Ref PO: ${escapeHtml(rtv.poNumber)})</span>
-    <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
-  </div>`;
+  return buildPdfDocumentFooterHtml({
+    leftText: `RTV Challan: ${rtv.rtvNumber} (Ref PO: ${rtv.poNumber})`,
+    fullFooterDataUrl: rtv.fullFooterDataUrl,
+    showFooterBanner: rtv.showFooterBanner,
+  });
 }
 
 export function buildSupplierReturnHtml(rtv: PdfSupplierReturn) {
+  const footerActive = hasActiveFooterBanner(rtv.fullFooterDataUrl, rtv.showFooterBanner);
   const rows = rtv.lines
     .map(
       (line) => `
@@ -87,7 +109,7 @@ export function buildSupplierReturnHtml(rtv: PdfSupplierReturn) {
   <meta charset="UTF-8">
   <title>${escapeHtml(rtv.rtvNumber)} - Return to Vendor Challan</title>
   <style>
-    @page { margin: 14mm; size: A4; }
+    @page { margin: 12mm 14mm ${footerActive ? '28mm' : '14mm'} 14mm; size: A4; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -214,19 +236,22 @@ export function buildSupplierReturnHtml(rtv: PdfSupplierReturn) {
   </style>
 </head>
 <body>
-  <div class="header">
-    <div>
-      <div class="company-name">${escapeHtml(rtv.companyName)}</div>
-      <div style="font-size: 8.5pt; color: #475569; margin-top: 3px;">
-        Purchase Order: <span class="font-mono font-semibold">${escapeHtml(rtv.poNumber)}</span> · Source GRN: <span class="font-mono font-semibold">${escapeHtml(rtv.grnNumber)}</span>
-      </div>
-    </div>
-    <div>
+  ${buildPdfDocumentHeaderHtml({
+    companyName: rtv.companyName,
+    subtitle: `Purchase Order: ${rtv.poNumber} · Source GRN: ${rtv.grnNumber}`,
+    addressLine: rtv.companyAddress,
+    gstin: rtv.companyGstin,
+    contact: rtv.companyContact,
+    accentColor: rtv.sectionBandColor || '#b91c1c',
+    headerMode: rtv.headerMode,
+    fullLetterheadDataUrl: rtv.fullLetterheadDataUrl,
+    logoDataUrl: rtv.logoDataUrl,
+    rightMetaHtml: `
       <div class="doc-badge">Return to Vendor (RTV)</div>
       <div class="font-mono font-semibold" style="margin-top: 6px; text-align: right;">${escapeHtml(rtv.rtvNumber)}</div>
       <div style="font-size: 8pt; color: #64748b; text-align: right;">Dispatched: ${escapeHtml(rtv.dispatchDate)}</div>
-    </div>
-  </div>
+    `,
+  })}
 
   <div class="meta-grid">
     <div class="box">
@@ -270,7 +295,17 @@ export function buildSupplierReturnHtml(rtv: PdfSupplierReturn) {
   <div class="signatures">
     <div class="sig-box">
       <div class="sig-title">Issued By (Store / Procurement)</div>
-      <div class="sig-sub">Authorized Signatory &amp; Stamp</div>
+      <div style="margin-top:6px;font-size:8pt;">
+        ${buildAuthorizedSignatoryBlock({
+          companyName: rtv.companyName,
+          roleLabel: 'Authorized Signatory & Stamp',
+          signatureDataUrl: rtv.signatureDataUrl,
+          stampDataUrl: rtv.stampDataUrl,
+          showSignatureAndStamp: rtv.showSignatureAndStamp,
+          align: 'left',
+          compact: true,
+        })}
+      </div>
     </div>
     <div class="sig-box">
       <div class="sig-title">Carrier / Vendor Acknowledgment</div>

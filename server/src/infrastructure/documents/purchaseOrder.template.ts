@@ -1,3 +1,11 @@
+import type { PdfHeaderMode } from '@fire-safety/shared/pdf-templates';
+import {
+  buildAuthorizedSignatoryBlock,
+  buildPdfDocumentFooterHtml,
+  buildPdfDocumentHeaderHtml,
+  hasActiveFooterBanner,
+} from './commercialBranding.js';
+
 export type PdfPurchaseOrder = {
   poNumber: string;
   revisionNumber: number;
@@ -6,6 +14,15 @@ export type PdfPurchaseOrder = {
   currency: string;
   status: string;
   companyName: string;
+  companyTagline?: string | null;
+  companyGstin?: string | null;
+  companyContact?: string | null;
+  headerMode?: PdfHeaderMode;
+  sectionBandColor?: string | null;
+  fullLetterheadDataUrl?: string;
+  fullFooterDataUrl?: string;
+  showFooterBanner?: boolean;
+  logoDataUrl?: string;
   vendor: {
     name: string;
     code: string;
@@ -26,6 +43,9 @@ export type PdfPurchaseOrder = {
   billingAddress?: string | null;
   shippingAddress?: string | null;
   notes?: string | null;
+  signatureDataUrl?: string;
+  stampDataUrl?: string;
+  showSignatureAndStamp?: boolean;
   subtotal: string;
   taxAmount: string;
   grandTotal: string;
@@ -61,13 +81,16 @@ function formatInr(val: string) {
 }
 
 export function purchaseOrderFooter(po: PdfPurchaseOrder) {
-  return `<div style="width: 100%; font-size: 8pt; color: #64748b; display: flex; justify-content: space-between; padding: 0 14mm;">
-    <span>PO: ${escapeHtml(po.poNumber)} (Rev R${po.revisionNumber})</span>
-    <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
-  </div>`;
+  return buildPdfDocumentFooterHtml({
+    leftText: `PO: ${po.poNumber} (Rev R${po.revisionNumber})`,
+    fullFooterDataUrl: po.fullFooterDataUrl,
+    showFooterBanner: po.showFooterBanner,
+  });
 }
 
 export function buildPurchaseOrderHtml(po: PdfPurchaseOrder, logoDataUrl?: string) {
+  const footerActive = hasActiveFooterBanner(po.fullFooterDataUrl, po.showFooterBanner);
+  const accent = po.sectionBandColor || '#e11d48';
   const rows = po.lines
     .map(
       (line) => `
@@ -101,13 +124,7 @@ export function buildPurchaseOrderHtml(po: PdfPurchaseOrder, logoDataUrl?: strin
   <style>
     @page {
       size: A4 portrait;
-      margin: 14mm 14mm 18mm 14mm;
-      @bottom-right {
-        content: counter(page) " of " counter(pages);
-        font-family: ui-sans-serif, system-ui, sans-serif;
-        font-size: 8pt;
-        color: #64748b;
-      }
+      margin: 12mm 14mm ${footerActive ? '28mm' : '18mm'} 14mm;
     }
     * { box-sizing: border-box; }
     body {
@@ -212,25 +229,27 @@ export function buildPurchaseOrderHtml(po: PdfPurchaseOrder, logoDataUrl?: strin
 </head>
 <body>
   <!-- Header -->
-  <table class="header-table">
-    <tr>
-      <td>
-        ${logoDataUrl ? `<img src="${logoDataUrl}" style="max-height: 48px; margin-bottom: 6px;" alt="Logo" />` : ''}
-        <h1 style="margin: 0; font-size: 16pt; font-weight: 800; color: #0f172a;">${escapeHtml(po.companyName)}</h1>
-        <div style="font-size: 8pt; color: #64748b; margin-top: 2px;">Fire Protection Engineers & Contractors</div>
-      </td>
-      <td style="text-align: right;">
-        <h2 style="margin: 0; font-size: 16pt; font-weight: 800; color: #e11d48; letter-spacing: -0.02em;">PURCHASE ORDER</h2>
-        <div style="margin-top: 4px; font-family: monospace; font-size: 11pt; font-weight: 700; color: #0f172a;">${escapeHtml(po.poNumber)}</div>
-        <div style="margin-top: 2px;">
-          <span class="badge ${po.status === 'issued' ? 'badge-issued' : 'badge-draft'}">
-            Revision R${po.revisionNumber} · ${po.status.toUpperCase()}
-          </span>
-        </div>
-        <div style="font-size: 8.5pt; color: #475569; margin-top: 4px;">Date: <strong>${escapeHtml(po.date)}</strong></div>
-      </td>
-    </tr>
-  </table>
+  ${buildPdfDocumentHeaderHtml({
+    companyName: po.companyName,
+    subtitle: po.companyTagline || 'Fire Protection Engineers & Contractors',
+    addressLine: po.billingAddress,
+    gstin: po.companyGstin,
+    contact: po.companyContact,
+    accentColor: accent,
+    headerMode: po.headerMode,
+    fullLetterheadDataUrl: po.fullLetterheadDataUrl,
+    logoDataUrl: logoDataUrl ?? po.logoDataUrl,
+    rightMetaHtml: `
+      <h2 style="margin: 0; font-size: 16pt; font-weight: 800; color: ${escapeHtml(accent)}; letter-spacing: -0.02em;">PURCHASE ORDER</h2>
+      <div style="margin-top: 4px; font-family: monospace; font-size: 11pt; font-weight: 700; color: #0f172a;">${escapeHtml(po.poNumber)}</div>
+      <div style="margin-top: 2px;">
+        <span class="badge ${po.status === 'issued' ? 'badge-issued' : 'badge-draft'}">
+          Revision R${po.revisionNumber} · ${escapeHtml(po.status.toUpperCase())}
+        </span>
+      </div>
+      <div style="font-size: 8.5pt; color: #475569; margin-top: 4px;">Date: <strong>${escapeHtml(po.date)}</strong></div>
+    `,
+  })}
 
   <!-- Vendor & Delivery Details -->
   <table class="info-grid">
@@ -305,9 +324,16 @@ export function buildPurchaseOrderHtml(po: PdfPurchaseOrder, logoDataUrl?: strin
           Vendor Acceptance & Stamp
         </div>
       </td>
-      <td style="width: 50%; text-align: right;">
-        <div style="width: 180px; margin-left: auto; border-top: 1px dashed #94a3b8; padding-top: 6px; font-size: 8pt; color: #475569; text-align: center;">
-          Authorized Signatory<br /><strong>${escapeHtml(po.companyName)}</strong>
+      <td style="width: 50%; text-align: right; vertical-align: bottom;">
+        <div style="width: 240px; margin-left: auto; border-top: 1px dashed #94a3b8; padding-top: 6px; font-size: 8pt; color: #475569;">
+          ${buildAuthorizedSignatoryBlock({
+            companyName: po.companyName,
+            signatureDataUrl: po.signatureDataUrl,
+            stampDataUrl: po.stampDataUrl,
+            showSignatureAndStamp: po.showSignatureAndStamp,
+            align: 'center',
+            compact: true,
+          })}
         </div>
       </td>
     </tr>

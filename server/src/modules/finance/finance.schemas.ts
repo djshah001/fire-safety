@@ -54,6 +54,7 @@ export const createInvoiceSchema = z.object({
 });
 
 export const createInvoiceFromMilestoneSchema = z.object({
+  idempotencyKey: z.string().trim().min(1).max(100),
   invoiceDate: isoDate.optional(),
   dueDate: isoDate.optional(),
   taxPercent: percentInput.default('0.00'),
@@ -66,6 +67,7 @@ export const createInvoiceFromMilestoneSchema = z.object({
 });
 
 export const createInvoiceFromAmcScheduleSchema = createInvoiceFromMilestoneSchema.extend({
+  idempotencyKey: z.string().trim().min(1).max(100).optional(),
   includeUnbilledSpares: z.boolean().default(true),
   spareIds: z.array(z.string().uuid()).optional(),
 });

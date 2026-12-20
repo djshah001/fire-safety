@@ -46,6 +46,18 @@ export const itemExchangeSchema = z
     costingBrandCode: optionalUppercaseText(40),
     model: optionalTrimmedText(120),
     specification: optionalTrimmedText(2000),
+    itemType: z
+      .string()
+      .trim()
+      .nullish()
+      .transform((v) => (v ? v.toLowerCase() : 'standard'))
+      .pipe(z.enum(['standard', 'consumable'])),
+    defaultBoqVisibility: z
+      .string()
+      .trim()
+      .nullish()
+      .transform((v) => (v ? v.toLowerCase() : 'customer'))
+      .pipe(z.enum(['customer', 'internal_bundled'])),
     status: z
       .string()
       .trim()
@@ -191,6 +203,20 @@ const itemColumns: ReadonlyArray<ColumnDef<Extract<keyof ItemExchangeInput, stri
     exportType: 'date',
     exampleValue: '2026-12-01',
   },
+  {
+    field: 'itemType',
+    header: 'Item Type',
+    width: 16,
+    dropdownKey: 'itemTypes',
+    exampleValue: 'standard',
+  },
+  {
+    field: 'defaultBoqVisibility',
+    header: 'Default BOQ Visibility',
+    width: 22,
+    dropdownKey: 'boqVisibilities',
+    exampleValue: 'customer',
+  },
 ];
 
 const columnByField = new Map(itemColumns.map((c) => [c.field, c]));
@@ -230,6 +256,8 @@ export const itemsDataExchangeModule: DataExchangeModuleDefinition<
       units: data.units.map((u) => u.code),
       families: data.families.map((f) => f.code),
       brands: data.brands.map((b) => b.code),
+      itemTypes: ['standard', 'consumable'],
+      boqVisibilities: ['customer', 'internal_bundled'],
       statuses: ['active', 'inactive'],
     };
   },
@@ -417,6 +445,8 @@ export const itemsDataExchangeModule: DataExchangeModuleDefinition<
       model: d.model,
       specification: d.specification,
       specificationValues: {},
+      itemType: d.itemType,
+      defaultBoqVisibility: d.defaultBoqVisibility,
       brandIds: brand ? [brand.id] : [],
       status: d.status,
     };
@@ -477,7 +507,7 @@ export const itemsDataExchangeModule: DataExchangeModuleDefinition<
       {
         status: filters.status,
         search: filters.search,
-        sort: filters.sort ?? 'name',
+        sort: filters.sort && filters.sort !== 'displayOrder' ? filters.sort : 'name',
         direction: filters.direction ?? 'asc',
       },
       includePricing,

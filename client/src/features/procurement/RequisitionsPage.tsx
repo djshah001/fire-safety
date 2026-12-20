@@ -85,7 +85,7 @@ type Sort =
   | "status"
   | "requiredBy"
   | "updatedAt";
-const statuses: RequisitionStatus[] = ["open", "sourcing", "selected"];
+const statuses: RequisitionStatus[] = ["pending_approval", "open", "sourcing", "selected"];
 type ProcurementTab = "requisitions" | "replenishment" | "inquiries";
 
 export function RequisitionsPage() {
@@ -203,9 +203,16 @@ export function RequisitionsPage() {
         className: "min-w-64",
         cell: (item) => (
           <div>
-            <p className="font-mono text-xs font-semibold text-foreground">
-              {item.requisitionNumber}
-            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <p className="font-mono text-xs font-semibold text-foreground">
+                {item.requisitionNumber}
+              </p>
+              {item.requestCategory === "site_consumable" && (
+                <Badge variant="secondary" className="h-4 px-1 text-[9px]">
+                  Site Consumable
+                </Badge>
+              )}
+            </div>
             <p className="text-xs text-muted-foreground">{item.title}</p>
           </div>
         ),
@@ -265,7 +272,7 @@ export function RequisitionsPage() {
   );
 
   return (
-    <main className="mx-auto max-w-7xl p-4 pb-24 sm:p-6 lg:p-8">
+    <main className="mx-auto w-full max-w-[1800px] p-4 pb-24 sm:p-6 lg:p-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-primary">

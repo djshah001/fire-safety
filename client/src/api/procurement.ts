@@ -1,11 +1,25 @@
 import { queryOptions } from '@tanstack/react-query';
 import { apiClient, type ApiEnvelope } from '@/api/client';
 
-export type RequisitionStatus = 'open' | 'sourcing' | 'selected';
+export type RequisitionStatus = 'pending_approval' | 'open' | 'sourcing' | 'selected';
+export type RequisitionCategory = 'boq_scope' | 'site_consumable';
 export type Equivalence = 'equivalent' | 'deviation' | 'unknown';
+
+export type ConsumablesBudgetSummary = {
+  spentSoFar: string;
+  allowance: string;
+  willExceedAllowance: boolean;
+};
 
 export type ProcurementRequisition = {
   id: string; requisitionNumber: string; title: string; status: RequisitionStatus;
+  requestCategory?: RequisitionCategory;
+  reason?: string | null;
+  nonConsumableExceptionBy?: string | null;
+  nonConsumableExceptionReason?: string | null;
+  approvedByUserId?: string | null;
+  approvedByName?: string | null;
+  approvedAt?: string | null;
   projectId: string; projectNumber: string; projectTitle: string;
   quotationRevisionId?: string | null; quotationNumber?: string | null; quotationRevisionNumber?: number | null;
   buyerUserId: string; purchaseManagerUserId: string; requiredBy: string;
@@ -78,6 +92,7 @@ export type ProcurementWorkspace = {
     buyerName: string;
     purchaseManagerName: string;
   };
+  consumablesBudgetSummary?: ConsumablesBudgetSummary | null;
   lines: DemandLine[];
   activeVendors: Array<{ id: string; code: string; name: string }>;
   priceInquiries?: Array<{ id: string; inquiryCode: string; title: string; status: string; createdAt: string }>;
@@ -130,6 +145,17 @@ export type RequisitionOptionLine = {
   suggestedOrderQty: string;
 };
 
+export type RequisitionCatalogItem = {
+  id: string;
+  code: string;
+  name: string;
+  itemType: 'standard' | 'consumable';
+  specification: string | null;
+  unitId: string;
+  unitSymbol: string;
+  allowFractional: boolean;
+};
+
 export type ProcurementCreateOptions = {
   projects: Array<{
     id: string;
@@ -148,6 +174,8 @@ export type ProcurementCreateOptions = {
   selectedWarehouseId: string | null;
   selectedProjectId: string | null;
   acceptedQuotation: RequisitionOptionQuotation | null;
+  consumablesBudgetSummary?: ConsumablesBudgetSummary | null;
+  activeCatalogItems?: RequisitionCatalogItem[];
   lines: RequisitionOptionLine[];
 };
 
@@ -182,21 +210,36 @@ export const procurementWorkspaceQuery = (requisitionId?: string) => queryOption
 
 export async function createProcurementRequisition(input: {
   projectId: string;
-  quotationRevisionId: string;
+  requestCategory?: RequisitionCategory;
+  quotationRevisionId?: string | null;
   warehouseId?: string;
   title: string;
   purchaseManagerUserId: string;
   requiredBy: string;
   deliveryLocation: string;
+  reason?: string | null;
+  nonConsumableExceptionReason?: string | null;
   notes?: string;
   lines: Array<{
-    quotationLineId: string;
+    quotationLineId?: string | null;
+    itemId?: string | null;
+    brandOfferingId?: string | null;
+    unitId?: string | null;
     quantity: string;
     projectAllocationQty?: string;
     storeReplenishmentQty?: string;
   }>;
 }) {
-  return (await apiClient.post<ApiEnvelope<{ requisition: { id: string } }>>('/procurement/requisitions', input)).data.data.requisition;
+  return (await apiClient.post<ApiEnvelope<{ requisition: { id: string }; consumablesBudgetSummary?: ConsumablesBudgetSummary | null }>>('/procurement/requisitions', input)).data.data.requisition;
+}
+
+export async function approveProcurementRequisition(requisitionId: string, reason?: string) {
+  return (
+    await apiClient.post<ApiEnvelope<{ requisition: ProcurementRequisition }>>(
+      `/procurement/requisitions/${requisitionId}/approve`,
+      reason ? { reason } : {},
+    )
+  ).data.data.requisition;
 }
 
 export async function createProcurementRfq(requisitionId: string, input: { vendorIds: string[]; responseDueDate: string; commercialTerms: string; expectedVersion: number }) {

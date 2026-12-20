@@ -82,8 +82,8 @@ export const companyProfileSchema = z
         .default('500000.00'),
     }),
     templates: z.object({
-      boqPdf: z.enum(['boq-reference-v6-customer']),
-      quotationPdf: z.enum(['boq-reference-v6-customer']),
+      boqPdf: z.enum(['boq-reference-v6-customer', 'local', 'professional']),
+      quotationPdf: z.enum(['boq-reference-v6-customer', 'local', 'professional']),
       purchaseOrderPdf: z.enum(['po-commercial-v1']),
       deliveryChallanPdf: z.enum(['dc-dispatch-v1']),
       invoicePdf: z.enum(['finance-invoice-v2']),

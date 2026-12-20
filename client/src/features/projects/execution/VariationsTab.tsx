@@ -1,12 +1,9 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { motion } from 'framer-motion';
 import {
-  Check,
+  Ban,
   CheckCheck,
-  ChevronsUpDown,
   FileCheck,
-  GitPullRequest,
   Loader2,
   Plus,
   ShieldCheck,
@@ -15,26 +12,22 @@ import {
 import { toast } from 'sonner';
 import { getApiErrorMessage } from '@/api/client';
 import {
+  cancelExecutionEntity,
   createProjectVariation,
   projectVariationsQuery,
   recordProjectVariationCustomerApproval,
   reviewProjectVariationInternal,
+  revokeProjectVariation,
+  submitVariationToCustomer,
   triggerVariationMaterialPlan,
+  withdrawProjectVariation,
   type ProjectVariation,
   type VariationStatus,
 } from '@/api/execution';
+import { PrivateProjectFileInput } from '../components/PrivateProjectFileInput';
 import { masterLookupsQuery, type Item } from '@/api/masters';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from '@/components/ui/command';
 import {
   Dialog,
   DialogContent,
@@ -45,11 +38,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/popover';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import {
   Select,
   SelectContent,
@@ -57,6 +46,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
 import {
   Table,
   TableBody,
@@ -71,7 +68,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { TRANSITION_FAST } from '@/lib/motion';
 import { cn } from '@/lib/utils';
 import {
   SEMANTIC_BADGE_CLASSES,
@@ -88,6 +84,9 @@ const variationStatusBadges: Record<
   submitted_to_customer: { label: 'Sent to Client', tone: 'progress' },
   customer_approved: { label: 'Client Accepted', tone: 'success' },
   rejected: { label: 'Rejected', tone: 'danger' },
+  withdrawn: { label: 'Withdrawn', tone: 'neutral' },
+  revoked: { label: 'Revoked', tone: 'danger' },
+  cancelled: { label: 'Cancelled', tone: 'neutral' },
   superseded: { label: 'Superseded', tone: 'neutral' },
 };
 
@@ -108,9 +107,18 @@ export function VariationsTab({ projectId }: { projectId: string }) {
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [reviewDialogOpen, setReviewDialogOpen] = useState(false);
   const [customerDialogOpen, setCustomerDialogOpen] = useState(false);
+  const [revokeDialogOpen, setRevokeDialogOpen] = useState(false);
+  const [revokeReason, setRevokeReason] = useState('');
+  const [withdrawTarget, setWithdrawTarget] = useState<ProjectVariation | null>(null);
+  const [withdrawReason, setWithdrawReason] = useState('');
+  const [cancelTarget, setCancelTarget] = useState<ProjectVariation | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [customerEvidenceFileId, setCustomerEvidenceFileId] = useState<string | null>(null);
+  const [variationAttemptKey, setVariationAttemptKey] = useState(() =>
+    crypto.randomUUID(),
+  );
   const [selectedVariation, setSelectedVariation] =
     useState<ProjectVariation | null>(null);
-  const [itemComboboxOpen, setItemComboboxOpen] = useState(false);
 
   // Form states - Create
   const [title, setTitle] = useState('');
@@ -137,7 +145,6 @@ export function VariationsTab({ projectId }: { projectId: string }) {
     enabled: createDialogOpen,
   });
   const availableItems = (itemsQuery.data?.items ?? []) as Item[];
-  const selectedCatalogItem = availableItems.find((i) => i.id === extraItemId);
 
   // Form states - Technical Review
   const [reviewAction, setReviewAction] = useState<
@@ -163,6 +170,7 @@ export function VariationsTab({ projectId }: { projectId: string }) {
       setExtraItemId('none');
       setExtraQty('1');
       setExtraNotes('');
+      setVariationAttemptKey(crypto.randomUUID());
       queryClient.invalidateQueries({
         queryKey: ['projects', projectId, 'variations'],
       });
@@ -196,7 +204,10 @@ export function VariationsTab({ projectId }: { projectId: string }) {
   });
 
   const customerApprovalMutation = useMutation({
-    mutationFn: (input: { customerEvidenceSnapshot: string }) =>
+    mutationFn: (input: {
+      customerEvidenceSnapshot: string;
+      customerEvidenceFileId?: string | null;
+    }) =>
       recordProjectVariationCustomerApproval(
         projectId,
         selectedVariation!.id,
@@ -206,6 +217,7 @@ export function VariationsTab({ projectId }: { projectId: string }) {
       toast.success('Customer variation approval recorded & baseline updated');
       setCustomerDialogOpen(false);
       setCustomerEvidenceSnapshot('');
+      setCustomerEvidenceFileId(null);
       queryClient.invalidateQueries({
         queryKey: ['projects', projectId, 'variations'],
       });
@@ -252,15 +264,72 @@ export function VariationsTab({ projectId }: { projectId: string }) {
     },
   });
 
+  const revokeVariationMutation = useMutation({
+    mutationFn: (reason: string) =>
+      revokeProjectVariation(projectId, selectedVariation!.id, { reason }),
+    onSuccess: () => {
+      toast.success('Variation revoked and commercial baseline recalculated');
+      setRevokeDialogOpen(false);
+      setRevokeReason('');
+      queryClient.invalidateQueries({
+        queryKey: ['projects', projectId, 'variations'],
+      });
+      queryClient.invalidateQueries({ queryKey: ['projects', projectId] });
+      queryClient.invalidateQueries({
+        queryKey: ['projects', projectId, 'milestones'],
+      });
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, 'Failed to revoke variation'));
+    },
+  });
+
+  const submitCustomerMutation = useMutation({
+    mutationFn: (variationId: string) =>
+      submitVariationToCustomer(projectId, variationId),
+    onSuccess: () => {
+      toast.success('Variation marked as submitted to customer');
+      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'variations'] });
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, 'Failed to submit to customer'));
+    },
+  });
+
+  const withdrawMutation = useMutation({
+    mutationFn: (input: { variationId: string; reason: string }) =>
+      withdrawProjectVariation(projectId, input.variationId, { reason: input.reason }),
+    onSuccess: () => {
+      toast.success('Variation withdrawn');
+      setWithdrawTarget(null);
+      setWithdrawReason('');
+      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'variations'] });
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, 'Failed to withdraw variation'));
+    },
+  });
+
+  const cancelVariationMutation = useMutation({
+    mutationFn: (input: { variationId: string; cancellationReason: string }) =>
+      cancelExecutionEntity(projectId, 'variations', input.variationId, {
+        cancellationReason: input.cancellationReason,
+      }),
+    onSuccess: () => {
+      toast.success('Variation cancelled');
+      setCancelTarget(null);
+      setCancelReason('');
+      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'variations'] });
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, 'Failed to cancel variation'));
+    },
+  });
+
   const variations = variationsQuery.data || [];
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={TRANSITION_FAST}
-      className="space-y-6"
-    >
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold">
@@ -282,8 +351,7 @@ export function VariationsTab({ projectId }: { projectId: string }) {
       </div>
 
       {variations.length === 0 ? (
-        <div className="rounded-xl border-2 border-dashed p-8 text-center">
-          <GitPullRequest className="mx-auto mb-2.5 size-8 text-muted-foreground/50" />
+        <div className="rounded-md border border-border bg-card px-6 py-10 text-center">
           <p className="text-sm font-semibold text-foreground">
             No site variations or scope changes initiated
           </p>
@@ -301,73 +369,72 @@ export function VariationsTab({ projectId }: { projectId: string }) {
           </Button>
         </div>
       ) : (
-        <Card className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader className="bg-muted/40">
-                <TableRow>
-                  <TableHead className="text-xs">Variation #</TableHead>
-                  <TableHead className="text-xs">Title & Reason</TableHead>
-                  <TableHead className="text-xs">Scope Delta</TableHead>
-                  <TableHead className="text-xs">Schedule Delta</TableHead>
-                  <TableHead className="text-xs">Cost Delta</TableHead>
-                  <TableHead className="text-xs">Status</TableHead>
-                  <TableHead className="text-xs">Initiator</TableHead>
-                  <TableHead className="text-right text-xs">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {variations.map((v) => {
-                  const badge = variationStatusBadges[v.status] || {
-                    label: v.status,
-                    tone: 'neutral' as SemanticTone,
-                  };
-                  return (
-                    <TableRow
-                      key={v.id}
-                      className="transition-colors duration-150 hover:bg-muted/30"
-                    >
-                      <TableCell className="py-2.5 font-mono text-xs font-semibold text-primary tabular-nums">
-                        {v.variationNumber}
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <div>
-                          <p className="text-xs font-medium">{v.title}</p>
-                          <p className="text-[11px] text-muted-foreground">
-                            {reasonCategoryLabels[v.reasonCategory] ||
-                              v.reasonCategory}
-                          </p>
-                        </div>
-                      </TableCell>
-                      <TableCell className="max-w-[200px] truncate py-2.5 text-xs">
-                        {v.scopeDeltaSummary}
-                      </TableCell>
-                      <TableCell className="py-2.5 font-mono text-xs tabular-nums">
-                        {v.scheduleImpactDays > 0
-                          ? `+${v.scheduleImpactDays} days`
-                          : '0 days'}
-                      </TableCell>
-                      <TableCell className="py-2.5 font-mono text-xs font-semibold tabular-nums">
-                        ₹
-                        {Number(v.costImpactAmount).toLocaleString('en-IN', {
-                          minimumFractionDigits: 2,
-                        })}
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            'px-2 py-0.5 text-[11px] font-medium',
-                            SEMANTIC_BADGE_CLASSES[badge.tone],
-                          )}
-                        >
-                          {badge.label}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="py-2.5 text-xs text-muted-foreground">
-                        {v.initiatorName}
-                      </TableCell>
-                      <TableCell className="py-2.5 text-right">
+        <div className="overflow-x-auto rounded-md border border-border bg-card">
+          <Table>
+            <TableHeader className="sticky top-0 z-10 border-b border-border bg-background">
+              <TableRow>
+                <TableHead className="px-3 py-2 text-xs">Variation #</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Title & Reason</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Scope Delta</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Schedule Delta</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Cost Delta</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Status</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Initiator</TableHead>
+                <TableHead className="px-3 py-2 text-right text-xs">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {variations.map((v) => {
+                const badge = variationStatusBadges[v.status] || {
+                  label: v.status,
+                  tone: 'neutral' as SemanticTone,
+                };
+                return (
+                  <TableRow
+                    key={v.id}
+                    className="transition-colors duration-150 hover:bg-muted/40"
+                  >
+                    <TableCell className="px-3 py-2 font-mono text-xs font-semibold text-primary tabular-nums">
+                      {v.variationNumber}
+                    </TableCell>
+                    <TableCell className="px-3 py-2">
+                      <div>
+                        <p className="text-xs font-medium">{v.title}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {reasonCategoryLabels[v.reasonCategory] ||
+                            v.reasonCategory}
+                        </p>
+                      </div>
+                    </TableCell>
+                    <TableCell className="max-w-[200px] truncate px-3 py-2 text-xs">
+                      {v.scopeDeltaSummary}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 font-mono text-xs tabular-nums">
+                      {v.scheduleImpactDays > 0
+                        ? `+${v.scheduleImpactDays} days`
+                        : '0 days'}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 font-mono text-xs font-semibold tabular-nums">
+                      ₹
+                      {Number(v.costImpactAmount).toLocaleString('en-IN', {
+                        minimumFractionDigits: 2,
+                      })}
+                    </TableCell>
+                    <TableCell className="px-3 py-2">
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'rounded-md px-2 py-0.5 text-xs font-medium',
+                          SEMANTIC_BADGE_CLASSES[badge.tone],
+                        )}
+                      >
+                        {badge.label}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-xs text-muted-foreground">
+                      {v.initiatorName}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-right">
                         <div className="flex justify-end gap-1.5">
                           {(v.status === 'draft' ||
                             v.status === 'under_review') && (
@@ -382,6 +449,17 @@ export function VariationsTab({ projectId }: { projectId: string }) {
                             >
                               <ShieldCheck className="mr-1 size-3.5" />
                               Review
+                            </Button>
+                          )}
+                          {v.status === 'approved_internal' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs"
+                              disabled={submitCustomerMutation.isPending}
+                              onClick={() => submitCustomerMutation.mutate(v.id)}
+                            >
+                              Send to Client
                             </Button>
                           )}
                           {(v.status === 'approved_internal' ||
@@ -399,6 +477,38 @@ export function VariationsTab({ projectId }: { projectId: string }) {
                               Record Client Order
                             </Button>
                           )}
+                          {(v.status === 'draft' ||
+                            v.status === 'under_review' ||
+                            v.status === 'approved_internal' ||
+                            v.status === 'submitted_to_customer') && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 text-xs"
+                              onClick={() => {
+                                setWithdrawTarget(v);
+                                setWithdrawReason('');
+                              }}
+                            >
+                              Withdraw
+                            </Button>
+                          )}
+                          {(v.status === 'draft' ||
+                            v.status === 'under_review' ||
+                            v.status === 'rejected' ||
+                            v.status === 'withdrawn') && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 text-xs text-destructive hover:text-destructive"
+                              onClick={() => {
+                                setCancelTarget(v);
+                                setCancelReason('');
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                          )}
                           {v.status === 'customer_approved' && (
                             <div className="flex flex-col items-end gap-1">
                               <span className="flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
@@ -406,7 +516,10 @@ export function VariationsTab({ projectId }: { projectId: string }) {
                                 Updated
                               </span>
                               {(v.extraMaterialItems?.length ?? 0) > 0 &&
-                                !v.materialPlanTriggeredAt && (
+                                (!v.materialPlanTriggeredAt ||
+                                  (v.materialPlanStatusJsonb ?? []).some(
+                                    (s) => s.status === 'failed',
+                                  )) && (
                                   <Button
                                     size="sm"
                                     variant="outline"
@@ -419,20 +532,52 @@ export function VariationsTab({ projectId }: { projectId: string }) {
                                     {triggerMaterialMutation.isPending && (
                                       <Loader2 className="mr-1 size-3 animate-spin" />
                                     )}
-                                    Send Extra Material to Purchase/Store
+                                    {(v.materialPlanStatusJsonb ?? []).some(
+                                      (s) => s.status === 'failed',
+                                    )
+                                      ? 'Retry Failed Material Lines'
+                                      : 'Send Extra Material to Purchase/Store'}
                                   </Button>
                                 )}
                               {v.materialPlanTriggeredAt && (
-                                <Badge
-                                  variant="outline"
-                                  className={cn(
-                                    'px-1.5 py-0 text-[10px]',
-                                    SEMANTIC_BADGE_CLASSES.progress,
+                                <div className="flex flex-wrap justify-end gap-1">
+                                  <Badge
+                                    variant="outline"
+                                    className={cn(
+                                      'rounded-md px-1.5 py-0 text-xs',
+                                      SEMANTIC_BADGE_CLASSES.progress,
+                                    )}
+                                  >
+                                    Material Plan Sent
+                                  </Badge>
+                                  {(v.materialPlanStatusJsonb ?? []).some(
+                                    (s) => Number(s.deltaQty) < 0,
+                                  ) && (
+                                    <Badge
+                                      variant="outline"
+                                      className={cn(
+                                        'rounded-md px-1.5 py-0 text-xs',
+                                        SEMANTIC_BADGE_CLASSES.attention,
+                                      )}
+                                    >
+                                      Return/Deduct Included
+                                    </Badge>
                                   )}
-                                >
-                                  Material Plan Sent
-                                </Badge>
+                                </div>
                               )}
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 text-xs text-destructive hover:text-destructive"
+                                onClick={() => {
+                                  setSelectedVariation(v);
+                                  setRevokeReason('');
+                                  setRevokeDialogOpen(true);
+                                }}
+                              >
+                                <Ban className="mr-1 size-3" />
+                                Revoke
+                              </Button>
                             </div>
                           )}
                         </div>
@@ -442,22 +587,24 @@ export function VariationsTab({ projectId }: { projectId: string }) {
                 })}
               </TableBody>
             </Table>
-          </div>
-        </Card>
+        </div>
       )}
 
-      {/* Dialog: Initiate Variation */}
-      <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
-        <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
-          <DialogHeader className="shrink-0 border-b px-6 py-4 pr-12">
-            <DialogTitle className="text-base font-semibold">
+      {/* Sheet: Initiate Variation */}
+      <Sheet open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-3xl"
+        >
+          <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
               Initiate Project Variation
-            </DialogTitle>
-            <DialogDescription className="text-xs">
+            </SheetTitle>
+            <SheetDescription className="text-xs">
               Draft a scope deviation or client addition with schedule,
               commercial, and extra material impact.
-            </DialogDescription>
-          </DialogHeader>
+            </SheetDescription>
+          </SheetHeader>
           <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
               <Label htmlFor="var-title" className="text-xs font-semibold">
@@ -560,85 +707,35 @@ export function VariationsTab({ projectId }: { projectId: string }) {
             </div>
 
             <div className="space-y-2.5 rounded-md border bg-muted/20 p-3">
-              <Label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Extra Material Items (Optional)
               </Label>
               <div className="grid grid-cols-12 items-end gap-2">
                 <div className="col-span-6">
-                  <Popover
-                    open={itemComboboxOpen}
-                    onOpenChange={setItemComboboxOpen}
-                  >
-                    <PopoverTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        role="combobox"
-                        aria-expanded={itemComboboxOpen}
-                        className="h-8 w-full justify-between px-2.5 text-xs font-normal"
-                      >
-                        <span className="truncate">
-                          {selectedCatalogItem
-                            ? `${selectedCatalogItem.code} - ${selectedCatalogItem.name}`
-                            : 'Search catalogue item...'}
-                        </span>
-                        <ChevronsUpDown className="ml-1 size-3.5 shrink-0 opacity-50" />
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent className="w-[320px] p-0" align="start">
-                      <Command>
-                        <CommandInput
-                          placeholder="Search by code or name..."
-                          className="h-8 text-xs"
-                        />
-                        <CommandList>
-                          <CommandEmpty className="py-4 text-center text-xs text-muted-foreground">
-                            {itemsQuery.isPending
-                              ? 'Loading items...'
-                              : 'No catalogue items found.'}
-                          </CommandEmpty>
-                          <CommandGroup>
-                            {availableItems.map((it) => (
-                              <CommandItem
-                                key={it.id}
-                                value={`${it.code} ${it.name} ${it.specification ?? ''}`}
-                                className="text-xs"
-                                onSelect={() => {
-                                  setExtraItemId(it.id);
-                                  setItemComboboxOpen(false);
-                                }}
-                              >
-                                <Check
-                                  className={cn(
-                                    'mr-1.5 size-3.5 shrink-0',
-                                    extraItemId === it.id
-                                      ? 'opacity-100'
-                                      : 'opacity-0',
-                                  )}
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <span className="font-mono font-semibold">
-                                    {it.code}
-                                  </span>{' '}
-                                  <span className="truncate">{it.name}</span>
-                                </div>
-                                <span className="font-mono text-[10px] text-muted-foreground">
-                                  {it.unitSymbol}
-                                </span>
-                              </CommandItem>
-                            ))}
-                          </CommandGroup>
-                        </CommandList>
-                      </Command>
-                    </PopoverContent>
-                  </Popover>
+                  <SearchableSelect
+                    value={extraItemId === 'none' ? '' : extraItemId}
+                    onValueChange={(val) => setExtraItemId(val || 'none')}
+                    placeholder="Search catalogue item..."
+                    searchPlaceholder="Search by code or name..."
+                    emptyText={
+                      itemsQuery.isPending
+                        ? 'Loading items...'
+                        : 'No catalogue items found.'
+                    }
+                    options={availableItems.map((it) => ({
+                      value: it.id,
+                      label: `${it.code} - ${it.name}`,
+                      meta: it.unitSymbol,
+                      keywords: [it.specification ?? ''],
+                    }))}
+                    triggerClassName="h-8 text-xs"
+                  />
                 </div>
                 <div className="col-span-3">
                   <Input
                     type="number"
-                    min="0.01"
                     step="0.01"
-                    placeholder="Qty"
+                    placeholder="+/- Qty"
                     className="h-8 font-mono text-xs tabular-nums"
                     value={extraQty}
                     onChange={(e) => setExtraQty(e.target.value)}
@@ -650,7 +747,11 @@ export function VariationsTab({ projectId }: { projectId: string }) {
                     size="sm"
                     variant="secondary"
                     className="h-8 w-full text-xs"
-                    disabled={extraItemId === 'none' || Number(extraQty) <= 0}
+                    disabled={
+                      extraItemId === 'none' ||
+                      !Number.isFinite(Number(extraQty)) ||
+                      Number(extraQty) === 0
+                    }
                     onClick={() => {
                       const chosen = availableItems.find(
                         (i) => i.id === extraItemId,
@@ -713,7 +814,7 @@ export function VariationsTab({ projectId }: { projectId: string }) {
               )}
             </div>
           </div>
-          <DialogFooter className="shrink-0 border-t bg-card px-6 py-3">
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border bg-card px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -747,6 +848,7 @@ export function VariationsTab({ projectId }: { projectId: string }) {
                           notes: m.notes || undefined,
                         }))
                       : undefined,
+                  idempotencyKey: variationAttemptKey,
                 })
               }
             >
@@ -757,9 +859,9 @@ export function VariationsTab({ projectId }: { projectId: string }) {
                 ? 'Initiating...'
                 : 'Submit Variation'}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
       {/* Dialog: Technical Review */}
       <Dialog open={reviewDialogOpen} onOpenChange={setReviewDialogOpen}>
@@ -873,6 +975,15 @@ export function VariationsTab({ projectId }: { projectId: string }) {
                 onChange={(e) => setCustomerEvidenceSnapshot(e.target.value)}
               />
             </div>
+
+            <PrivateProjectFileInput
+              id="var-cust-evidence-file"
+              projectId={projectId}
+              category="variation_evidence"
+              label="Client Change Order File (Optional)"
+              fileId={customerEvidenceFileId}
+              onFileIdChange={setCustomerEvidenceFileId}
+            />
           </div>
           <DialogFooter>
             <Button
@@ -893,6 +1004,7 @@ export function VariationsTab({ projectId }: { projectId: string }) {
               onClick={() =>
                 customerApprovalMutation.mutate({
                   customerEvidenceSnapshot: customerEvidenceSnapshot.trim(),
+                  customerEvidenceFileId: customerEvidenceFileId || null,
                 })
               }
             >
@@ -906,6 +1018,177 @@ export function VariationsTab({ projectId }: { projectId: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </motion.div>
+
+      {/* Dialog: Revoke Variation */}
+      <Dialog open={revokeDialogOpen} onOpenChange={setRevokeDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">
+              Revoke Project Variation
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              <span className="font-mono">
+                {selectedVariation?.variationNumber}
+              </span>
+              : Reverse commercial impact and remove un-invoiced variation
+              milestone. Blocked if its variation milestone is already invoiced.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <Label htmlFor="var-revoke-reason" className="text-xs font-semibold">
+              Revocation Reason *
+            </Label>
+            <Textarea
+              id="var-revoke-reason"
+              rows={3}
+              className="text-sm"
+              placeholder="Explain why this variation is being revoked..."
+              value={revokeReason}
+              onChange={(e) => setRevokeReason(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setRevokeDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              className="h-9 text-xs"
+              disabled={
+                revokeReason.trim().length < 3 ||
+                revokeVariationMutation.isPending
+              }
+              onClick={() => revokeVariationMutation.mutate(revokeReason.trim())}
+            >
+              {revokeVariationMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
+              Confirm Revoke
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog: Withdraw Variation */}
+      <Dialog
+        open={Boolean(withdrawTarget)}
+        onOpenChange={(open) => !open && setWithdrawTarget(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">
+              Withdraw Project Variation
+            </DialogTitle>
+            <DialogDescription className="font-mono text-xs tabular-nums">
+              {withdrawTarget?.variationNumber}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="var-withdraw-reason" className="text-xs font-semibold">
+              Withdrawal Reason * (min 3 chars)
+            </Label>
+            <Textarea
+              id="var-withdraw-reason"
+              rows={3}
+              className="text-sm"
+              placeholder="Explain why this variation is withdrawn before client acceptance..."
+              value={withdrawReason}
+              onChange={(e) => setWithdrawReason(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setWithdrawTarget(null)}
+            >
+              Keep
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              className="h-9 text-xs"
+              disabled={
+                withdrawReason.trim().length < 3 || withdrawMutation.isPending
+              }
+              onClick={() =>
+                withdrawTarget &&
+                withdrawMutation.mutate({
+                  variationId: withdrawTarget.id,
+                  reason: withdrawReason.trim(),
+                })
+              }
+            >
+              Confirm Withdraw
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog: Cancel Variation */}
+      <Dialog
+        open={Boolean(cancelTarget)}
+        onOpenChange={(open) => !open && setCancelTarget(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">
+              Cancel Project Variation
+            </DialogTitle>
+            <DialogDescription className="font-mono text-xs tabular-nums">
+              {cancelTarget?.variationNumber}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="var-cancel-reason" className="text-xs font-semibold">
+              Cancellation Reason * (min 3 chars)
+            </Label>
+            <Textarea
+              id="var-cancel-reason"
+              rows={3}
+              className="text-sm"
+              placeholder="Explain why this variation is cancelled..."
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setCancelTarget(null)}
+            >
+              Keep
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              className="h-9 text-xs"
+              disabled={
+                cancelReason.trim().length < 3 ||
+                cancelVariationMutation.isPending
+              }
+              onClick={() =>
+                cancelTarget &&
+                cancelVariationMutation.mutate({
+                  variationId: cancelTarget.id,
+                  cancellationReason: cancelReason.trim(),
+                })
+              }
+            >
+              Confirm Cancel
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
   );
 }

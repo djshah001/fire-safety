@@ -121,7 +121,7 @@ export function CustomerDetailPage() {
 
   if (customer.isPending) {
     return (
-      <main className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8">
+      <main className="mx-auto w-full max-w-[1800px] space-y-6 p-4 sm:p-6 lg:p-8">
         <Skeleton className="h-8 w-48" />
         <Skeleton className="h-32 w-full" />
         <div className="grid gap-6 lg:grid-cols-2">
@@ -158,7 +158,7 @@ export function CustomerDetailPage() {
 
   return (
     <TooltipProvider delayDuration={150}>
-      <main className="mx-auto max-w-5xl p-4 sm:p-6 lg:p-8">
+      <main className="mx-auto w-full max-w-[1800px] p-4 sm:p-6 lg:p-8">
         {/* Navigation Breadcrumb */}
         <Button asChild className="-ml-2 mb-2" variant="ghost">
           <Link to="/crm/customers">

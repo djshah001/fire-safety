@@ -10,7 +10,6 @@ import {
   Loader2,
   PackageCheck,
   ShoppingCart,
-  Warehouse as WarehouseIcon,
 } from "lucide-react";
 
 import { currentUserQuery } from "@/api/auth";
@@ -37,6 +36,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Select,
   SelectContent,
@@ -291,7 +291,7 @@ export function QuotationFulfillmentPage() {
   }
 
   return (
-    <main className="mx-auto max-w-[1440px] space-y-6 p-6">
+    <main className="mx-auto w-full max-w-[1800px] space-y-6 p-4 sm:p-6 lg:p-8">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-primary">
@@ -328,7 +328,7 @@ export function QuotationFulfillmentPage() {
         <CardContent className="grid gap-4 p-4 md:grid-cols-2">
           <div className="space-y-1.5">
             <Label className="text-xs font-semibold">Accepted Quotation Revision *</Label>
-            <Select
+            <SearchableSelect
               value={quotationRevisionId}
               onValueChange={(value) => {
                 setQuotationRevisionId(value);
@@ -338,29 +338,19 @@ export function QuotationFulfillmentPage() {
                   return next;
                 }, { replace: true });
               }}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="Choose an accepted quotation & started project..." />
-              </SelectTrigger>
-              <SelectContent>
-                {(acceptedQuery.data ?? []).length === 0 ? (
-                  <SelectItem value="none" disabled>
-                    No accepted quotations with started projects found
-                  </SelectItem>
-                ) : (
-                  (acceptedQuery.data ?? []).map((q) => (
-                    <SelectItem key={q.quotationRevisionId} value={q.quotationRevisionId}>
-                      {q.quotationNumber} R{q.revisionNumber} · {q.projectNumber} ({q.projectTitle})
-                    </SelectItem>
-                  ))
-                )}
-              </SelectContent>
-            </Select>
+              options={(acceptedQuery.data ?? []).map((q) => ({
+                value: q.quotationRevisionId,
+                label: `${q.quotationNumber} R${q.revisionNumber} · ${q.projectNumber} (${q.projectTitle})`,
+              }))}
+              placeholder="Choose an accepted quotation & started project..."
+              searchPlaceholder="Search quotation or project..."
+              emptyText="No accepted quotations with started projects found."
+            />
           </div>
 
           <div className="space-y-1.5">
             <Label className="text-xs font-semibold">Source Warehouse *</Label>
-            <Select
+            <SearchableSelect
               value={selectedWarehouseId}
               onValueChange={(value) => {
                 setSelectedWarehouseId(value);
@@ -370,19 +360,13 @@ export function QuotationFulfillmentPage() {
                   return next;
                 }, { replace: true });
               }}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="Select store warehouse..." />
-              </SelectTrigger>
-              <SelectContent>
-                {(warehouses.data ?? []).map((wh) => (
-                  <SelectItem key={wh.id} value={wh.id}>
-                    <WarehouseIcon className="h-3.5 w-3.5 inline mr-1.5" />
-                    {wh.code} - {wh.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              options={(warehouses.data ?? []).map((wh) => ({
+                value: wh.id,
+                label: `${wh.code} - ${wh.name}`,
+              }))}
+              placeholder="Select store warehouse..."
+              searchPlaceholder="Search warehouses..."
+            />
           </div>
         </CardContent>
       </Card>

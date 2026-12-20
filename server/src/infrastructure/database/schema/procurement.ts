@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, date, index, integer, jsonb, numeric, pgEnum, pgTable, primaryKey, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
+import { check, date, index, integer, jsonb, numeric, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 import { boqLines, boqRevisions, quotationLines, quotationRevisions } from './engineering.js';
 import { itemBrandOfferings, items, units, vendorPriceInquiryResponses, vendors } from './masters.js';
 import { users } from './identity.js';
@@ -7,7 +7,7 @@ import { storeReplenishmentRequests } from './inventory.js';
 import { companies } from './organizations.js';
 import { projects } from './projects.js';
 
-export const procurementRequisitionStatusEnum = pgEnum('procurement_requisition_status', ['open', 'sourcing', 'selected']);
+export const procurementRequisitionStatusEnum = pgEnum('procurement_requisition_status', ['pending_approval', 'open', 'sourcing', 'selected']);
 export const procurementRfqStatusEnum = pgEnum('procurement_rfq_status', ['open', 'selected', 'cancelled']);
 export const vendorOfferStatusEnum = pgEnum('vendor_offer_status', ['submitted']);
 export const purchaseComparisonStatusEnum = pgEnum('purchase_comparison_status', ['open', 'selected']);
@@ -76,6 +76,12 @@ export const procurementRequisitions = pgTable('procurement_requisitions', {
   quotationRevisionId: uuid('quotation_revision_id').references(() => quotationRevisions.id, { onDelete: 'set null' }),
   requisitionNumber: varchar('requisition_number', { length: 40 }).notNull(),
   title: varchar('title', { length: 200 }).notNull(),
+  requestCategory: varchar('request_category', { length: 30 }).notNull().default('boq_scope'),
+  reason: text('reason'),
+  nonConsumableExceptionBy: uuid('non_consumable_exception_by').references(() => users.id, { onDelete: 'restrict' }),
+  nonConsumableExceptionReason: text('non_consumable_exception_reason'),
+  approvedByUserId: uuid('approved_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
+  approvedAt: timestamp('approved_at', { withTimezone: true }),
   status: procurementRequisitionStatusEnum('status').notNull().default('open'),
   buyerUserId: uuid('buyer_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
   purchaseManagerUserId: uuid('purchase_manager_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
@@ -94,6 +100,11 @@ export const procurementRequisitions = pgTable('procurement_requisitions', {
   check('procurement_requisitions_title_required', sql`length(trim(${table.title})) > 0`),
   check('procurement_requisitions_location_required', sql`length(trim(${table.deliveryLocation})) > 0`),
   check('procurement_requisitions_row_version_positive', sql`${table.rowVersion} > 0`),
+  check('procurement_requisitions_category_valid', sql`${table.requestCategory} in ('boq_scope', 'site_consumable')`),
+  check(
+    'procurement_requisitions_category_consistent',
+    sql`${table.requestCategory} = 'boq_scope' or (${table.projectId} is not null and ${table.reason} is not null and length(trim(${table.reason})) > 0)`,
+  ),
 ]);
 
 export const procurementRequisitionLines = pgTable('procurement_requisition_lines', {
@@ -102,6 +113,7 @@ export const procurementRequisitionLines = pgTable('procurement_requisition_line
   requisitionId: uuid('requisition_id').notNull().references(() => procurementRequisitions.id, { onDelete: 'restrict' }),
   boqLineId: uuid('boq_line_id').references(() => boqLines.id, { onDelete: 'restrict' }),
   lineNumber: integer('line_number').notNull(),
+  requestCategory: varchar('request_category', { length: 30 }).notNull().default('boq_scope'),
   itemId: uuid('item_id').notNull().references(() => items.id, { onDelete: 'restrict' }),
   brandOfferingId: uuid('brand_offering_id').references(() => itemBrandOfferings.id, { onDelete: 'restrict' }),
   quotationLineId: uuid('quotation_line_id').references(() => quotationLines.id, { onDelete: 'set null' }),
@@ -132,6 +144,14 @@ export const procurementRequisitionLines = pgTable('procurement_requisition_line
   check(
     'procurement_requisition_lines_split_valid',
     sql`${table.projectAllocationQty} >= 0 and ${table.storeReplenishmentQty} >= 0 and ${table.projectAllocationQty} + ${table.storeReplenishmentQty} = ${table.quantity}`,
+  ),
+  check(
+    'procurement_requisition_lines_category_valid',
+    sql`${table.requestCategory} in ('boq_scope', 'site_consumable')`,
+  ),
+  check(
+    'procurement_requisition_lines_scope_line_required',
+    sql`${table.requestCategory} = 'site_consumable' or ${table.quotationLineId} is not null or ${table.boqLineId} is not null or ${table.srrId} is not null`,
   ),
 ]);
 

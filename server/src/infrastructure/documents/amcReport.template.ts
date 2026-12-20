@@ -1,4 +1,11 @@
+import type { PdfHeaderMode } from '@fire-safety/shared/pdf-templates';
 import { activeCompanyProfile } from '../../config/profiles/index.js';
+import {
+  buildAuthorizedSignatoryBlock,
+  buildPdfDocumentFooterHtml,
+  buildPdfDocumentHeaderHtml,
+  hasActiveFooterBanner,
+} from './commercialBranding.js';
 import { escapeHtml } from './purchaseOrder.template.js';
 
 export type PdfAmcVisitReport = {
@@ -11,7 +18,16 @@ export type PdfAmcVisitReport = {
   companyName: string;
   companyGstin?: string | null;
   companyAddress?: string | null;
+  companyContact?: string | null;
+  headerMode?: PdfHeaderMode;
+  sectionBandColor?: string | null;
+  fullLetterheadDataUrl?: string;
+  fullFooterDataUrl?: string;
+  showFooterBanner?: boolean;
   logoDataUrl?: string;
+  signatureDataUrl?: string;
+  stampDataUrl?: string;
+  showSignatureAndStamp?: boolean;
   isProductionCommercialEnabled?: boolean;
   customer: {
     displayName: string;
@@ -45,15 +61,17 @@ export type PdfAmcVisitReport = {
 
 export function amcReportFooter(report: PdfAmcVisitReport) {
   const rightTag = report.isProductionCommercialEnabled
-    ? escapeHtml(report.companyName)
+    ? report.companyName
     : 'PROVISIONAL DEMO SERVICE REPORT';
-  return `<div style="width: 100%; font-size: 8pt; color: #64748b; display: flex; justify-content: space-between; padding: 0 14mm;">
-    <span>${escapeHtml(report.visitNumber)} (${escapeHtml(report.amcNumber)}) · ${rightTag}</span>
-    <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
-  </div>`;
+  return buildPdfDocumentFooterHtml({
+    leftText: `${report.visitNumber} (${report.amcNumber}) · ${rightTag}`,
+    fullFooterDataUrl: report.fullFooterDataUrl,
+    showFooterBanner: report.showFooterBanner,
+  });
 }
 
 export function buildAmcReportHtml(report: PdfAmcVisitReport) {
+  const footerActive = hasActiveFooterBanner(report.fullFooterDataUrl, report.showFooterBanner);
   const checklistRows =
     report.checklistResults.length > 0
       ? report.checklistResults
@@ -97,6 +115,7 @@ export function buildAmcReportHtml(report: PdfAmcVisitReport) {
 <meta charset="utf-8" />
 <title>${escapeHtml(report.visitNumber)}</title>
 <style>
+  @page { size: A4 portrait; margin: 12mm 14mm ${footerActive ? '28mm' : '16mm'} 14mm; }
   * { box-sizing: border-box; }
   body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; font-size: 11px; line-height: 1.45; }
   .banner { background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; padding: 6px 10px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 12px; border-radius: 4px; }
@@ -119,21 +138,22 @@ export function buildAmcReportHtml(report: PdfAmcVisitReport) {
 </head>
 <body>
   ${report.isProductionCommercialEnabled ? '' : '<div class="banner">Demonstration / Local Development Output — AMC Service Report</div>'}
-  <div class="header">
-    <div style="display:flex;align-items:flex-start;gap:10px;">
-      ${report.logoDataUrl ? `<img src="${report.logoDataUrl}" alt="Logo" style="max-height:48px;max-width:120px;object-fit:contain;" />` : ''}
-      <div>
-        <div class="brand">${escapeHtml(report.companyName)}</div>
-        <div class="sub">${escapeHtml(activeCompanyProfile.defaults.defaultReportSubtitle)}</div>
-        ${report.companyAddress ? `<div class="sub">${escapeHtml(report.companyAddress)}</div>` : ''}
-      </div>
-    </div>
-    <div class="doc-meta">
+  ${buildPdfDocumentHeaderHtml({
+    companyName: report.companyName,
+    subtitle: activeCompanyProfile.defaults.defaultReportSubtitle,
+    addressLine: report.companyAddress,
+    gstin: report.companyGstin,
+    contact: report.companyContact,
+    accentColor: report.sectionBandColor || '#0f172a',
+    headerMode: report.headerMode,
+    fullLetterheadDataUrl: report.fullLetterheadDataUrl,
+    logoDataUrl: report.logoDataUrl,
+    rightMetaHtml: `
       <div class="doc-title">PM Service Report</div>
       <div class="mono" style="font-weight:700;">${escapeHtml(report.visitNumber)}</div>
       <div class="sub">Contract: <span class="mono">${escapeHtml(report.amcNumber)}</span> (${report.contractType === 'comprehensive' ? 'Comprehensive' : 'Non-Comprehensive'})</div>
-    </div>
-  </div>
+    `,
+  })}
 
   <div class="grid">
     <div class="box">
@@ -196,8 +216,16 @@ export function buildAmcReportHtml(report: PdfAmcVisitReport) {
       Signed off at site
     </div>
     <div class="sig-box">
-      <strong>Service Manager Verification:</strong> ${report.verifiedByName ? escapeHtml(report.verifiedByName) : '—'}<br/>
-      Digitally verified in ERP (${escapeHtml(report.status)})
+      ${buildAuthorizedSignatoryBlock({
+        companyName: report.companyName,
+        signatoryName: report.verifiedByName,
+        roleLabel: `Service Manager Verification (${report.status})`,
+        signatureDataUrl: report.signatureDataUrl,
+        stampDataUrl: report.stampDataUrl,
+        showSignatureAndStamp: report.showSignatureAndStamp,
+        align: 'right',
+        compact: true,
+      })}
     </div>
   </div>
 </body>

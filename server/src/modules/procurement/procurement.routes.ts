@@ -85,8 +85,15 @@ export function createProcurementRouter() {
   });
 
   router.post('/requisitions', requireCsrf, requirePermission('procurement.requisition.create'), async (request, response) => {
-    const requisition = await procurementService.create(getPrincipal(request), createRequisitionSchema.parse(request.body), getRequestId(request));
-    sendData(request, response, { requisition }, 201);
+    const result = await procurementService.create(getPrincipal(request), createRequisitionSchema.parse(request.body), getRequestId(request));
+    const { consumablesBudgetSummary, ...requisition } = result;
+    sendData(request, response, { requisition, consumablesBudgetSummary }, 201);
+  });
+
+  router.post('/requisitions/:requisitionId/approve', requireCsrf, async (request, response) => {
+    const { requisitionId } = requisitionParamsSchema.parse(request.params);
+    const requisition = await procurementService.approveRequisition(getPrincipal(request), requisitionId, request.body, getRequestId(request));
+    sendData(request, response, { requisition });
   });
 
   router.get('/requisitions/:requisitionId', requirePermission('procurement.sourcing.read'), async (request, response) => {

@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import {
   Select,
   SelectContent,
@@ -284,7 +285,7 @@ export function FinanceVendorBillsPage() {
   ];
 
   return (
-    <main className="mx-auto max-w-6xl space-y-5 p-6">
+    <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 sm:p-6 lg:p-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Vendor Bills (3-Way Match)</h1>
@@ -484,20 +485,19 @@ export function FinanceVendorBillsPage() {
           <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Purchase Order *</Label>
-              <Select value={selectedPoId} onValueChange={setSelectedPoId}>
-                <SelectTrigger className="h-9 text-xs">
-                  <SelectValue placeholder="Select issued/delivered Purchase Order…" />
-                </SelectTrigger>
-                <SelectContent>
-                  {(posListQuery.data?.items ?? [])
-                    .filter((po) => !['draft', 'pending_approval', 'cancelled'].includes(po.status))
-                    .map((po) => (
-                      <SelectItem key={po.id} value={po.id} className="text-xs">
-                        {po.poNumber} — {po.vendorName} ({formatInr(po.grandTotal)})
-                      </SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={selectedPoId}
+                onValueChange={setSelectedPoId}
+                options={(posListQuery.data?.items ?? [])
+                  .filter((po) => !['draft', 'pending_approval', 'cancelled'].includes(po.status))
+                  .map((po) => ({
+                    value: po.id,
+                    label: `${po.poNumber} — ${po.vendorName} (${formatInr(po.grandTotal)})`,
+                  }))}
+                placeholder="Select issued/delivered Purchase Order…"
+                searchPlaceholder="Search PO number or vendor…"
+                triggerClassName="h-9 text-xs"
+              />
             </div>
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

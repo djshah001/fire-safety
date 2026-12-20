@@ -1,4 +1,16 @@
 import { queryOptions } from '@tanstack/react-query';
+import type {
+  BrochurePlacement,
+  CompanyQuotationSettings,
+  PdfDocumentLabelsConfig,
+  PdfDocumentTitlesConfig,
+  PdfHeaderMode,
+  PdfRepeatMode,
+  PdfTemplateStyle,
+  PdfTermsPlacement,
+  QuotationPdfColumnsConfig,
+  QuotationPricingMode,
+} from '@fire-safety/shared/pdf-templates';
 import { apiClient, type ApiEnvelope } from '@/api/client';
 import type { WeekdayCode } from '@/api/platform';
 
@@ -447,7 +459,13 @@ export type CompanyCommercialSettings = {
     branchName?: string;
     upiId?: string;
   };
+  fullLetterheadStorageName?: string | null;
+  fullFooterStorageName?: string | null;
+  brochureStorageName?: string | null;
   logoStorageName: string | null;
+  signatureStorageName: string | null;
+  stampStorageName: string | null;
+  quotationSettingsJsonb?: CompanyQuotationSettings;
   isProductionCommercialEnabled: boolean;
   documentNumberPrefix: string;
   defaultSupervisorUserId: string | null;
@@ -491,6 +509,44 @@ export async function updateCompanySettings(input: {
   return response.data.data.settings;
 }
 
+export type BrandingSlot =
+  | 'full_letterhead'
+  | 'full_footer'
+  | 'brochure_page'
+  | 'logo'
+  | 'signature'
+  | 'stamp';
+
+export type QuotationParentPricingMode = QuotationPricingMode;
+export type {
+  BrochurePlacement,
+  CompanyQuotationSettings,
+  PdfDocumentLabelsConfig,
+  PdfDocumentTitlesConfig,
+  PdfHeaderMode,
+  PdfRepeatMode,
+  PdfTemplateStyle,
+  PdfTermsPlacement,
+  QuotationPdfColumnsConfig,
+};
+
+export type CompanyDocumentBranding = {
+  expectedVersion: number;
+  hasFullLetterhead: boolean;
+  hasFullFooter?: boolean;
+  hasBrochurePage?: boolean;
+  hasLogo: boolean;
+  hasSignature: boolean;
+  hasStamp: boolean;
+  fullLetterheadStorageName: string | null;
+  fullFooterStorageName?: string | null;
+  brochureStorageName?: string | null;
+  logoStorageName: string | null;
+  signatureStorageName: string | null;
+  stampStorageName: string | null;
+  quotationSettings: CompanyQuotationSettings;
+};
+
 export async function uploadCompanyLogo(file: File) {
   const form = new FormData();
   form.append('logo', file);
@@ -499,6 +555,44 @@ export async function uploadCompanyLogo(file: File) {
     form,
   );
   return response.data.data.settings;
+}
+
+export const companyDocumentBrandingQuery = () =>
+  queryOptions({
+    queryKey: ['admin', 'company-settings', 'document-branding'] as const,
+    queryFn: async ({ signal }) => {
+      const response = await apiClient.get<ApiEnvelope<{ branding: CompanyDocumentBranding }>>(
+        '/admin/company-settings/document-branding',
+        { signal },
+      );
+      return response.data.data.branding;
+    },
+  });
+
+export async function updateDocumentBranding(
+  input: CompanyQuotationSettings & { expectedVersion?: number },
+) {
+  const response = await apiClient.put<ApiEnvelope<{ branding: CompanyDocumentBranding }>>(
+    '/admin/company-settings/document-branding',
+    input,
+  );
+  return response.data.data.branding;
+}
+
+export async function uploadCompanyBrandingImage(slot: BrandingSlot, file: File) {
+  const form = new FormData();
+  form.append('file', file);
+  const response = await apiClient.post<
+    ApiEnvelope<{ settings: CompanyCommercialSettings; branding: CompanyDocumentBranding }>
+  >(`/admin/company-settings/branding/${slot}`, form);
+  return response.data.data;
+}
+
+export async function removeCompanyBrandingImage(slot: BrandingSlot) {
+  const response = await apiClient.delete<ApiEnvelope<{ branding: CompanyDocumentBranding }>>(
+    `/admin/company-settings/branding/${slot}`,
+  );
+  return response.data.data.branding;
 }
 
 export type HolidayType = 'national' | 'regional' | 'company';

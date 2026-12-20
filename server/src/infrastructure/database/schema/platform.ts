@@ -17,6 +17,7 @@ import {
 import { users } from './identity.js';
 import { companies } from './organizations.js';
 import { outboxJobs } from './shared.js';
+import type { CompanyQuotationSettings } from '../../../core/documents/quotationSettings.js';
 
 export type CompanyBankDetails = {
   bankName?: string;
@@ -46,7 +47,16 @@ export const companyCommercialSettings = pgTable(
       .$type<CompanyBankDetails>()
       .notNull()
       .default({}),
+    fullLetterheadStorageName: varchar('full_letterhead_storage_name', { length: 255 }),
+    fullFooterStorageName: varchar('full_footer_storage_name', { length: 255 }),
+    brochureStorageName: varchar('brochure_storage_name', { length: 255 }),
     logoStorageName: varchar('logo_storage_name', { length: 255 }),
+    signatureStorageName: varchar('signature_storage_name', { length: 255 }),
+    stampStorageName: varchar('stamp_storage_name', { length: 255 }),
+    quotationSettingsJsonb: jsonb('quotation_settings_jsonb')
+      .$type<CompanyQuotationSettings>()
+      .notNull()
+      .default({} as CompanyQuotationSettings),
     isProductionCommercialEnabled: boolean('is_production_commercial_enabled')
       .notNull()
       .default(false),
@@ -61,6 +71,15 @@ export const companyCommercialSettings = pgTable(
       'admin_override_dual_approval_threshold',
       { precision: 18, scale: 2 },
     ).default('500000.00'),
+    projectStartBackdateLimitDays: integer('project_start_backdate_limit_days')
+      .notNull()
+      .default(30),
+    expenseReceiptThreshold: numeric('expense_receipt_threshold', {
+      precision: 18,
+      scale: 2,
+    })
+      .notNull()
+      .default('500.00'),
     rowVersion: integer('row_version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
@@ -90,6 +109,14 @@ export const companyCommercialSettings = pgTable(
     check(
       'company_commercial_settings_dual_threshold_nonneg',
       sql`${table.adminOverrideDualApprovalThreshold} is null or ${table.adminOverrideDualApprovalThreshold} >= 0`,
+    ),
+    check(
+      'company_commercial_settings_backdate_limit_nonneg',
+      sql`${table.projectStartBackdateLimitDays} >= 0`,
+    ),
+    check(
+      'company_commercial_settings_expense_receipt_nonneg',
+      sql`${table.expenseReceiptThreshold} >= 0`,
     ),
   ],
 );

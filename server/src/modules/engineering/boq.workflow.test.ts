@@ -400,4 +400,94 @@ describe('BOQ inline quantity, template switch, reorder, bulk actions & stale-ra
       metadata: expect.objectContaining({ administratorOverride: true }),
     }));
   });
+
+  it('syncBoqLines enforces depth-1 nesting, whole-unit quantities, 409 stale rowVersion, and 2-pass upsert', async () => {
+    const service = makeService();
+    const childId = 'e0000000-0000-4000-8000-000000000009';
+    const childClientId = 'child-cid-1';
+    const parentClientId = 'parent-cid-1';
+
+    vi.spyOn(await import('./engineering.repository.js'), 'createEngineeringRepository').mockReturnValue({
+      findJob: vi.fn().mockResolvedValue(mockJob()),
+    } as never);
+
+    // Depth-2 nesting rejected with 422
+    await expect(
+      service.syncBoqLines(designerPrincipal, boqId, {
+        rowVersion: 1,
+        lines: [
+          { clientId: parentClientId, parentClientId: null, lineVisibility: 'customer', itemId: item1Id, unitId: unitNosId, sectionName: 'Hydrant', quantity: '2', sortOrder: 1 },
+          { clientId: childClientId, parentClientId, lineVisibility: 'internal_bundled', itemId: item2Id, unitId: unitNosId, sectionName: 'Hydrant', quantity: '4', sortOrder: 2 },
+          { clientId: 'grandchild-cid', parentClientId: childClientId, lineVisibility: 'internal_bundled', itemId: item1Id, unitId: unitNosId, sectionName: 'Hydrant', quantity: '1', sortOrder: 3 },
+        ],
+      }, 'req-depth2'),
+    ).rejects.toMatchObject({ statusCode: 422 });
+
+    // Stale rowVersion -> 409 Conflict
+    vi.spyOn(await import('./boq.repository.js'), 'createBoqRepository').mockReturnValue({
+      findRevisionById: vi.fn().mockResolvedValue({ id: boqId, designJobId: jobId, status: 'draft', rowVersion: 2 }),
+      findActiveItemsByIds: vi.fn().mockResolvedValue([
+        { id: item1Id, code: 'HYD-01', name: 'Hydrant Valve', specification: 'IS 5290', unitId: unitNosId, unitSymbol: 'Nos', allowFractional: false },
+        { id: item2Id, code: 'ACC-01', name: 'Flange Nut Bolt Kit', specification: 'SS304', unitId: unitNosId, unitSymbol: 'Nos', allowFractional: true },
+      ]),
+      bumpRevisionForSync: vi.fn().mockResolvedValue(undefined),
+    } as never);
+
+    await expect(
+      service.syncBoqLines(designerPrincipal, boqId, {
+        rowVersion: 1,
+        lines: [
+          { clientId: parentClientId, parentClientId: null, lineVisibility: 'customer', itemId: item1Id, unitId: unitNosId, sectionName: 'Hydrant', quantity: '2', sortOrder: 1 },
+        ],
+      }, 'req-stale-sync'),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    // Successful 2-pass atomic sync (parent created first, child mapped to parent's persisted id)
+    const offsetBoqLineOrders = vi.fn().mockResolvedValue(undefined);
+    const createLine = vi.fn()
+      .mockResolvedValueOnce({ id: line1Id, rowVersion: 1 })
+      .mockResolvedValueOnce({ id: childId, rowVersion: 1 });
+    const deleteBoqLinesNotIn = vi.fn().mockResolvedValue(undefined);
+    const listLines = vi.fn().mockResolvedValue([
+      { ...makeLine(line1Id, 1, item1Id, '2.0000', 'Hydrant'), parentLineId: null, lineVisibility: 'customer' },
+      { ...makeLine(childId, 2, item2Id, '8.0000', 'Hydrant'), parentLineId: line1Id, lineVisibility: 'internal_bundled' },
+    ]);
+    vi.spyOn(await import('./boq.repository.js'), 'createBoqRepository').mockReturnValue({
+      findRevisionById: vi.fn().mockResolvedValue({ id: boqId, designJobId: jobId, status: 'returned', rowVersion: 2 }),
+      findActiveItemsByIds: vi.fn().mockResolvedValue([
+        { id: item1Id, code: 'HYD-01', name: 'Hydrant Valve', specification: 'IS 5290', unitId: unitNosId, unitSymbol: 'Nos', allowFractional: false },
+        { id: item2Id, code: 'ACC-01', name: 'Flange Nut Bolt Kit', specification: 'SS304', unitId: unitNosId, unitSymbol: 'Nos', allowFractional: true },
+      ]),
+      bumpRevisionForSync: vi.fn().mockResolvedValue({ id: boqId, rowVersion: 3 }),
+      listLineIds: vi.fn().mockResolvedValue([]),
+      offsetBoqLineOrders,
+      createLine,
+      updateLineRow: vi.fn().mockResolvedValue(undefined),
+      deleteBoqLinesNotIn,
+      addContributor: vi.fn().mockResolvedValue(undefined),
+      listLines,
+      listLineMeta: vi.fn().mockResolvedValue([]),
+    } as never);
+    vi.spyOn(await import('../auth/auth.repository.js'), 'createAuthRepository').mockReturnValue({
+      appendAuditEvent: vi.fn().mockResolvedValue({}),
+    } as never);
+
+    const synced = await service.syncBoqLines(designerPrincipal, boqId, {
+      rowVersion: 2,
+      lines: [
+        { clientId: parentClientId, parentClientId: null, lineVisibility: 'customer', itemId: item1Id, unitId: unitNosId, sectionName: 'Hydrant', quantity: '2', sortOrder: 1 },
+        { clientId: childClientId, parentClientId, lineVisibility: 'internal_bundled', itemId: item2Id, unitId: unitNosId, sectionName: 'Hydrant', quantity: '8', sortOrder: 2 },
+      ],
+    }, 'req-sync-ok');
+
+    expect(synced.rowVersion).toBe(3);
+    expect(offsetBoqLineOrders).toHaveBeenCalledTimes(1);
+    expect(createLine).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      parentLineId: line1Id,
+      lineVisibility: 'internal_bundled',
+      lineNumber: 2,
+    }));
+    expect(deleteBoqLinesNotIn).toHaveBeenCalledWith(companyId, boqId, [line1Id, childId]);
+    expect(synced.technicalLines).toHaveLength(2);
+  });
 });

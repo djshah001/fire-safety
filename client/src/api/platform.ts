@@ -25,6 +25,7 @@ export type PlatformBootstrapData = {
   profileKey: CompanyProfileKey;
   themeKey?: BrandThemeKey;
   hasLogo: boolean;
+  logoUrl?: string | null;
   csrfCookieName: string;
   enabledModules?: Record<ModuleKey, boolean>;
   workWeekDays?: WeekdayCode[];
@@ -175,6 +176,9 @@ export type DocumentTreeEntry = {
   createdAt: string;
   uploadedBy: string | null;
   downloadUrl: string;
+  subfolder?: string;
+  folderLabel?: string;
+  documentScope?: 'quality' | 'handover';
 };
 
 export type DocumentTreeFolder = {
@@ -190,16 +194,39 @@ export type DocumentTreeResponse = {
   entityName: string;
   entitySlug: string;
   folders: DocumentTreeFolder[];
+  activeFolder?: string | null;
+  items?: DocumentTreeEntry[];
+  totalCount?: number;
+  page?: number;
+  pageSize?: number;
 };
 
-export const projectDocumentsTreeQuery = (projectId?: string, enabled = true) =>
+export const projectDocumentsTreeQuery = (
+  projectId?: string,
+  enabled = true,
+  options?: { folder?: string; page?: number; pageSize?: number },
+) =>
   queryOptions({
-    queryKey: ['projects', projectId ?? '', 'documents-tree'] as const,
+    queryKey: [
+      'projects',
+      projectId ?? '',
+      'documents-tree',
+      options?.folder ?? 'all',
+      options?.page ?? 1,
+      options?.pageSize ?? 50,
+    ] as const,
     enabled: Boolean(projectId) && enabled,
     queryFn: async ({ signal }) => {
       const response = await apiClient.get<ApiEnvelope<DocumentTreeResponse>>(
         `/projects/${projectId}/documents-tree`,
-        { signal },
+        {
+          params: {
+            ...(options?.folder ? { folder: options.folder } : {}),
+            ...(options?.page ? { page: options.page } : {}),
+            ...(options?.pageSize ? { pageSize: options.pageSize } : {}),
+          },
+          signal,
+        },
       );
       return response.data.data;
     },
@@ -219,7 +246,12 @@ export const customerDocumentsTreeQuery = (customerId?: string, enabled = true) 
   });
 
 export type UploadPolicyKey =
+  | 'companyFullLetterhead'
+  | 'companyFullFooter'
+  | 'companyBrochurePage'
   | 'companyLogo'
+  | 'companySignature'
+  | 'companyStamp'
   | 'crmAttachment'
   | 'crmImport'
   | 'masterImport'
@@ -227,6 +259,7 @@ export type UploadPolicyKey =
   | 'engineeringCad'
   | 'engineeringPdf'
   | 'engineeringSurvey'
+  | 'projectEvidence'
   | 'vendorDocument'
   | 'publicOnboardingDocument'
   | 'financeProof'

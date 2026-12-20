@@ -1,11 +1,12 @@
 import path from 'node:path';
-import type { Router } from 'express';
+import type { RequestHandler, Router } from 'express';
 import { AppError } from '../../core/errors/appError.js';
 import { getRequestId } from '../../core/http/requestContext.js';
 import { sendData } from '../../core/http/response.js';
 import {
   createPrivateUpload,
   removePrivateFile,
+  removeStagedFile,
   sendPrivateFile,
 } from '../../infrastructure/storage/localFileStorage.js';
 import {
@@ -19,6 +20,7 @@ import {
   auditLogsQuerySchema,
   branchListQuerySchema,
   branchParamsSchema,
+  brandingSlotParamsSchema,
   createBranchInputSchema,
   createHolidayInputSchema,
   deactivateUserInputSchema,
@@ -30,6 +32,7 @@ import {
   seedDefaultHolidaysInputSchema,
   updateBranchInputSchema,
   updateCompanySettingsInputSchema,
+  updateDocumentBrandingInputSchema,
   updateHolidayInputSchema,
 } from './adminOps.schemas.js';
 import {
@@ -38,9 +41,60 @@ import {
 } from '../platform/overrideReport.js';
 import { adminOpsService } from './adminOps.service.js';
 
-const logoUpload = createPrivateUpload({
-  policy: 'companyLogo',
-});
+const brandingUploaders = {
+  full_letterhead: createPrivateUpload({ policy: 'companyFullLetterhead' }),
+  full_footer: createPrivateUpload({ policy: 'companyFullFooter' }),
+  brochure_page: createPrivateUpload({ policy: 'companyBrochurePage' }),
+  logo: createPrivateUpload({ policy: 'companyLogo' }),
+  signature: createPrivateUpload({ policy: 'companySignature' }),
+  stamp: createPrivateUpload({ policy: 'companyStamp' }),
+} as const;
+
+type BrandingSlot = keyof typeof brandingUploaders;
+
+function handleBrandingUpload(
+  getSlot: (req: Parameters<RequestHandler>[0]) => BrandingSlot,
+): RequestHandler {
+  return (request, response, next) => {
+    let slot: BrandingSlot;
+    try {
+      slot = getSlot(request);
+    } catch (err) {
+      next(err);
+      return;
+    }
+    const mw = brandingUploaders[slot].any();
+    mw(request, response, (err?: unknown) => {
+      if (!err) {
+        next();
+        return;
+      }
+      if (
+        err instanceof AppError &&
+        ['UPLOAD_CONTENT_MISMATCH', 'UPLOAD_TYPE_NOT_ALLOWED', 'UPLOAD_FILE_TOO_LARGE'].includes(
+          err.code,
+        )
+      ) {
+        next(new AppError('INVALID_IMAGE_FILE', err.message, 422));
+        return;
+      }
+      next(err);
+    });
+  };
+}
+
+function resolveUploadedSingleFile(request: Parameters<RequestHandler>[0]) {
+  if (request.file) return request.file;
+  if (Array.isArray(request.files) && request.files.length > 0) return request.files[0];
+  return undefined;
+}
+
+function brandingMimeFromStorageName(storageName: string) {
+  const ext = path.extname(storageName).toLowerCase();
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.png') return 'image/png';
+  return 'image/jpeg';
+}
 
 export function registerAdminOpsRoutes(router: Router) {
   // Extended workload & permanent employee offboarding cascade
@@ -233,20 +287,26 @@ export function registerAdminOpsRoutes(router: Router) {
     '/company-settings/logo',
     requireCsrf,
     requirePermission('configuration.manage'),
-    logoUpload.single('logo'),
+    handleBrandingUpload(() => 'logo'),
     async (request, response) => {
-      if (!request.file) {
-        throw new AppError('VALIDATION_ERROR', 'Upload a PNG or JPEG company logo (max 256 KiB).', 422);
+      const uploaded = resolveUploadedSingleFile(request);
+      if (!uploaded) {
+        throw new AppError(
+          'INVALID_IMAGE_FILE',
+          'Upload a PNG, JPEG, or WebP company logo (max 5 MiB).',
+          422,
+        );
       }
       try {
         const settings = await adminOpsService.uploadCompanyLogo(
           getPrincipal(request),
-          request.file.filename,
+          uploaded.filename,
           getRequestId(request),
         );
         sendData(request, response, { settings });
       } catch (err) {
-        await removePrivateFile(request.file.filename);
+        await removeStagedFile(uploaded.filename).catch(() => undefined);
+        await removePrivateFile(uploaded.filename).catch(() => undefined);
         throw err;
       }
     },
@@ -261,14 +321,112 @@ export function registerAdminOpsRoutes(router: Router) {
       return;
     }
     const ext = path.extname(settings.logoStorageName).toLowerCase();
-    const mimeType = ext === '.png' ? 'image/png' : 'image/jpeg';
     await sendPrivateFile(request, response, {
       storageName: settings.logoStorageName,
-      mimeType,
-      originalName: `company-logo${ext || '.png'}`,
+      mimeType: brandingMimeFromStorageName(settings.logoStorageName),
+      originalName: `company-logo${ext || '.webp'}`,
       inline: true,
     });
   });
+
+  router.get(
+    '/company-settings/document-branding',
+    requirePermission('configuration.manage'),
+    async (request, response) => {
+      const branding = await adminOpsService.getDocumentBrandingSettings(
+        getPrincipal(request).companyId,
+      );
+      sendData(request, response, { branding });
+    },
+  );
+
+  router.put(
+    '/company-settings/document-branding',
+    requireCsrf,
+    requirePermission('configuration.manage'),
+    async (request, response) => {
+      const input = updateDocumentBrandingInputSchema.parse(request.body);
+      const branding = await adminOpsService.updateDocumentBrandingSettings(
+        getPrincipal(request),
+        input,
+        getRequestId(request),
+      );
+      sendData(request, response, { branding });
+    },
+  );
+
+  router.post(
+    '/company-settings/branding/:slot',
+    requireCsrf,
+    requirePermission('configuration.manage'),
+    handleBrandingUpload((req) => brandingSlotParamsSchema.parse(req.params).slot),
+    async (request, response) => {
+      const { slot } = brandingSlotParamsSchema.parse(request.params);
+      const uploaded = resolveUploadedSingleFile(request);
+      if (!uploaded) {
+        throw new AppError(
+          'INVALID_IMAGE_FILE',
+          'Upload a PNG, JPEG, or WebP branding image (max 5 MiB).',
+          422,
+        );
+      }
+      try {
+        const result = await adminOpsService.uploadCompanyBrandingImage(
+          getPrincipal(request),
+          slot,
+          uploaded.filename,
+          getRequestId(request),
+        );
+        sendData(request, response, result);
+      } catch (err) {
+        await removeStagedFile(uploaded.filename).catch(() => undefined);
+        await removePrivateFile(uploaded.filename).catch(() => undefined);
+        throw err;
+      }
+    },
+  );
+
+  router.get('/company-settings/branding/:slot', async (request, response) => {
+    const { slot } = brandingSlotParamsSchema.parse(request.params);
+    const settings = await adminOpsService.getCompanyCommercialSettings(
+      getPrincipal(request).companyId,
+    );
+    const slotColumnMap: Record<BrandingSlot, string | null> = {
+      full_letterhead: settings.fullLetterheadStorageName,
+      full_footer: settings.fullFooterStorageName,
+      brochure_page: settings.brochureStorageName,
+      logo: settings.logoStorageName,
+      signature: settings.signatureStorageName,
+      stamp: settings.stampStorageName,
+    };
+    const storageName = slotColumnMap[slot];
+    if (!storageName) {
+      response.status(404).end();
+      return;
+    }
+    const ext = path.extname(storageName).toLowerCase();
+    await sendPrivateFile(request, response, {
+      storageName,
+      mimeType: brandingMimeFromStorageName(storageName),
+      originalName: `company-${slot}${ext || '.webp'}`,
+      inline: true,
+    });
+  });
+
+  router.delete(
+    '/company-settings/branding/:slot',
+    requireCsrf,
+    requirePermission('configuration.manage'),
+    async (request, response) => {
+      const { slot } = brandingSlotParamsSchema.parse(request.params);
+      const branding = await adminOpsService.removeCompanyBrandingImage(
+        getPrincipal(request),
+        slot,
+        getRequestId(request),
+      );
+      sendData(request, response, { branding });
+    },
+  );
 
   // Company Holiday Calendar CRUD
   router.get(

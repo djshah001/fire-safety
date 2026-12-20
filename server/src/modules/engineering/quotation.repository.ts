@@ -17,7 +17,10 @@ import {
   documentCounters,
   estimateCostLines,
   itemBrandOfferings,
+  itemCategories,
+  itemFamilies,
   itemRateVersions,
+  items,
   leads,
   leadMembers,
   marketSectors,
@@ -496,6 +499,39 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
         eq(quotationRevisions.rowVersion, expectedVersion), eq(quotationRevisions.status, 'draft'),
       )).returning();
       return row;
+    },
+
+    async listLinePresentationMeta(companyId: string, revisionId: string) {
+      const rows = await executor
+        .select({
+          quotationLineId: quotationLines.id,
+          categoryId: itemCategories.id,
+          categoryName: itemCategories.name,
+          categoryDisplayOrder: itemCategories.displayOrder,
+          familyId: itemFamilies.id,
+          familyName: itemFamilies.name,
+          groupVariantsInPdf: itemFamilies.groupVariantsInPdf,
+          sharedBoqDescription: itemFamilies.sharedBoqDescription,
+          variantLabel: items.variantLabel,
+        })
+        .from(quotationLines)
+        .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
+        .innerJoin(items, eq(items.id, boqLines.itemId))
+        .innerJoin(itemCategories, eq(itemCategories.id, items.categoryId))
+        .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
+        .where(and(eq(quotationLines.companyId, companyId), eq(quotationLines.quotationRevisionId, revisionId)));
+      return rows.map((row) => ({ ...row, groupVariantsInPdf: Boolean(row.groupVariantsInPdf) }));
+    },
+
+    async listCategoryDisplayOrders(companyId: string) {
+      return executor
+        .select({
+          name: itemCategories.name,
+          displayOrder: itemCategories.displayOrder,
+        })
+        .from(itemCategories)
+        .where(eq(itemCategories.companyId, companyId))
+        .orderBy(asc(itemCategories.displayOrder), asc(itemCategories.name));
     },
 
     async transition(companyId: string, revisionId: string, expectedVersion: number, from: typeof quotationRevisions.$inferSelect.status, values: Partial<typeof quotationRevisions.$inferInsert>) {

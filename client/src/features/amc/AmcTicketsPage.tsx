@@ -35,6 +35,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import {
   Select,
   SelectContent,
@@ -399,18 +400,17 @@ export function AmcTicketsPage() {
           <div className="space-y-3 py-1">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">AMC Contract</Label>
-              <Select value={contractId} onValueChange={setContractId}>
-                <SelectTrigger className="h-9 text-xs">
-                  <SelectValue placeholder="Select active AMC contract..." />
-                </SelectTrigger>
-                <SelectContent>
-                  {(activeContractsQuery.data?.items ?? []).map((c) => (
-                    <SelectItem key={c.id} value={c.id} className="text-xs">
-                      {c.amcNumber} — {c.customerName} ({c.siteName})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={contractId}
+                onValueChange={setContractId}
+                options={(activeContractsQuery.data?.items ?? []).map((c) => ({
+                  value: c.id,
+                  label: `${c.amcNumber} — ${c.customerName} (${c.siteName})`,
+                }))}
+                placeholder="Select active AMC contract..."
+                searchPlaceholder="Search AMC contract or customer..."
+                triggerClassName="h-9 text-xs"
+              />
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">

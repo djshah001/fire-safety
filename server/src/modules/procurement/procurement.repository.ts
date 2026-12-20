@@ -45,6 +45,12 @@ const listFields = {
   requisitionNumber: procurementRequisitions.requisitionNumber,
   title: procurementRequisitions.title,
   status: procurementRequisitions.status,
+  requestCategory: procurementRequisitions.requestCategory,
+  reason: procurementRequisitions.reason,
+  nonConsumableExceptionBy: procurementRequisitions.nonConsumableExceptionBy,
+  nonConsumableExceptionReason: procurementRequisitions.nonConsumableExceptionReason,
+  approvedByUserId: procurementRequisitions.approvedByUserId,
+  approvedAt: procurementRequisitions.approvedAt,
   projectId: procurementRequisitions.projectId,
   projectNumber: projects.projectNumber,
   projectTitle: projects.title,
@@ -103,6 +109,7 @@ export function createProcurementRepository(executor: DatabaseExecutor) {
         createdAt: procurementRequisitions.createdAt,
         buyerName: sql<string>`buyer.name`,
         purchaseManagerName: sql<string>`purchase_manager.name`,
+        approvedByName: sql<string | null>`approver.name`,
       }).from(procurementRequisitions)
         .leftJoin(projects, eq(projects.id, procurementRequisitions.projectId))
         .leftJoin(quotationRevisions, eq(quotationRevisions.id, procurementRequisitions.quotationRevisionId))
@@ -110,6 +117,7 @@ export function createProcurementRepository(executor: DatabaseExecutor) {
         .leftJoin(procurementRfqs, eq(procurementRfqs.requisitionId, procurementRequisitions.id))
         .innerJoin(sql`${users} buyer`, sql`buyer.id = ${procurementRequisitions.buyerUserId}`)
         .innerJoin(sql`${users} purchase_manager`, sql`purchase_manager.id = ${procurementRequisitions.purchaseManagerUserId}`)
+        .leftJoin(sql`${users} approver`, sql`approver.id = ${procurementRequisitions.approvedByUserId}`)
         .where(and(access(companyId, userId), eq(procurementRequisitions.id, requisitionId))).limit(1);
       return row;
     },
@@ -262,10 +270,31 @@ export function createProcurementRepository(executor: DatabaseExecutor) {
     createRfqVendors(inputs: Array<typeof procurementRfqVendors.$inferInsert>) { return executor.insert(procurementRfqVendors).values(inputs).returning(); },
     createRfqLines(inputs: Array<typeof procurementRfqLines.$inferInsert>) { return executor.insert(procurementRfqLines).values(inputs).returning(); },
     async createComparison(input: typeof purchaseComparisons.$inferInsert) { const [row] = await executor.insert(purchaseComparisons).values(input).returning(); return row!; },
-    async transitionRequisition(companyId: string, requisitionId: string, expectedVersion: number, from: 'open' | 'sourcing', to: 'sourcing' | 'selected') {
+    async transitionRequisition(companyId: string, requisitionId: string, expectedVersion: number, from: 'pending_approval' | 'open' | 'sourcing', to: 'open' | 'sourcing' | 'selected') {
       const [row] = await executor.update(procurementRequisitions).set({ status: to, rowVersion: sql`${procurementRequisitions.rowVersion} + 1`, updatedAt: new Date() }).where(and(
         eq(procurementRequisitions.companyId, companyId), eq(procurementRequisitions.id, requisitionId), eq(procurementRequisitions.status, from), eq(procurementRequisitions.rowVersion, expectedVersion),
       )).returning();
+      return row;
+    },
+    async approvePendingRequisition(companyId: string, requisitionId: string, approverUserId: string) {
+      const now = new Date();
+      const [row] = await executor
+        .update(procurementRequisitions)
+        .set({
+          status: 'open',
+          approvedByUserId: approverUserId,
+          approvedAt: now,
+          rowVersion: sql`${procurementRequisitions.rowVersion} + 1`,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(procurementRequisitions.companyId, companyId),
+            eq(procurementRequisitions.id, requisitionId),
+            eq(procurementRequisitions.status, 'pending_approval'),
+          ),
+        )
+        .returning();
       return row;
     },
 

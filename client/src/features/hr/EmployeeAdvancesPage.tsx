@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import {
   Select,
   SelectContent,
@@ -400,20 +401,18 @@ export function EmployeeAdvancesPage() {
           <div className="space-y-3 py-2">
             <div>
               <Label>Employee</Label>
-              <Select value={employeeId} onValueChange={setEmployeeId}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Select active employee..." />
-                </SelectTrigger>
-                <SelectContent>
-                  {(employeesQuery.data?.items ?? [])
-                    .filter((e) => e.employmentStatus !== 'exited')
-                    .map((emp) => (
-                      <SelectItem key={emp.id} value={emp.id}>
-                        {emp.employeeCode} · {emp.fullName}
-                      </SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={employeeId}
+                onValueChange={setEmployeeId}
+                options={(employeesQuery.data?.items ?? [])
+                  .filter((e) => e.employmentStatus !== 'exited')
+                  .map((emp) => ({
+                    value: emp.id,
+                    label: `${emp.employeeCode} · ${emp.fullName}`,
+                  }))}
+                placeholder="Select active employee..."
+                searchPlaceholder="Search employee code or name..."
+              />
             </div>
             <div className="grid grid-cols-3 gap-2.5">
               <div>

@@ -496,6 +496,7 @@ export async function sendPrivateFile(
     mimeType: string;
     originalName: string;
     inline?: boolean;
+    cacheControl?: string;
   },
 ): Promise<void> {
   const targetPath = options.storageName
@@ -545,7 +546,7 @@ export async function sendPrivateFile(
   response.setHeader('Content-Length', String(targetStat.size));
   response.setHeader('Content-Disposition', buildContentDisposition(allowInline, options.originalName));
   response.setHeader('X-Content-Type-Options', 'nosniff');
-  response.setHeader('Cache-Control', 'private, no-store');
+  response.setHeader('Cache-Control', options.cacheControl ?? 'private, no-store');
   if (allowInline) {
     response.setHeader(
       'Content-Security-Policy',

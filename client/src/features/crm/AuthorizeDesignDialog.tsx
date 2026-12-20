@@ -10,7 +10,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import { Textarea } from '@/components/ui/textarea';
 
 export function AuthorizeDesignDialog({ lead, open, onOpenChange }: {
@@ -20,6 +20,7 @@ export function AuthorizeDesignDialog({ lead, open, onOpenChange }: {
 }) {
   const queryClient = useQueryClient();
   const [surveyRequested, setSurveyRequested] = useState(false);
+  const [designHeadUserId, setDesignHeadUserId] = useState('');
   const heads = useQuery({ ...designAssigneesQuery('design_head'), enabled: open });
   const authorization = useMutation({
     mutationFn: (form: FormData) => authorizeLeadDesign({
@@ -42,7 +43,7 @@ export function AuthorizeDesignDialog({ lead, open, onOpenChange }: {
   });
   const missingConfiguration = !heads.isPending && (heads.data?.length ?? 0) === 0;
 
-  return <Dialog open={open} onOpenChange={(next) => { if (!next) { authorization.reset(); setSurveyRequested(false); } onOpenChange(next); }}>
+  return <Dialog open={open} onOpenChange={(next) => { if (!next) { authorization.reset(); setSurveyRequested(false); setDesignHeadUserId(''); } onOpenChange(next); }}>
     <DialogContent className="sm:max-w-xl">
       <form onSubmit={(event) => { event.preventDefault(); authorization.mutate(new FormData(event.currentTarget)); }}>
         <DialogHeader>
@@ -51,7 +52,7 @@ export function AuthorizeDesignDialog({ lead, open, onOpenChange }: {
         </DialogHeader>
         <div className="mt-5 space-y-4">
           <div className="space-y-2"><Label htmlFor="design-title">Design job title</Label><Input defaultValue={lead?.inquiryName} id="design-title" maxLength={200} minLength={2} name="title" required /></div>
-          <div className="space-y-2"><Label>Design head</Label><Select name="designHeadUserId" required><SelectTrigger aria-label="Design head"><SelectValue placeholder="Choose design head" /></SelectTrigger><SelectContent>{heads.data?.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}{item.isOnLeave ? ' (On Leave)' : ''}</SelectItem>)}</SelectContent></Select></div>
+          <div className="space-y-2"><Label>Design head</Label><SearchableSelect aria-label="Design head" name="designHeadUserId" required value={designHeadUserId} onValueChange={setDesignHeadUserId} options={(heads.data ?? []).map((item) => ({ value: item.id, label: `${item.name}${item.isOnLeave ? ' (On Leave)' : ''}` }))} placeholder="Choose design head" searchPlaceholder="Search design heads…" /></div>
           <div className="space-y-2"><Label htmlFor="authorization-notes">Authorization notes</Label><Textarea id="authorization-notes" maxLength={1_000} minLength={3} name="authorizationNotes" placeholder="Scope and customer context for the free design request" required /></div>
           <Label className="flex cursor-pointer items-start gap-3 rounded-lg border p-3">
             <Checkbox checked={surveyRequested} onCheckedChange={(value) => setSurveyRequested(value === true)} />

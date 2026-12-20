@@ -213,16 +213,16 @@ describe('Phase 9 Finance Service', () => {
     const repo = createMockRepo();
     const invSvc = new InvoiceService(repo);
 
-    // 50% of 120000.00 = 60000.00 + 18% IGST = 70800.00
+    // 50% of originalContractValue (100000.00) = 50000.00 + 18% IGST = 59000.00
     const created = await invSvc.createInvoiceFromMilestone(
       acc1,
       MILESTONE_ID,
-      { taxPercent: '18', taxLabel: 'IGST 18%' },
+      { taxPercent: '18', taxLabel: 'IGST 18%', idempotencyKey: 'inv-ms-test-1' },
       'req-ms',
     );
-    expect(created.invoice.subtotal).toBe('60000.00');
-    expect(created.invoice.taxAmount).toBe('10800.00');
-    expect(created.invoice.grandTotal).toBe('70800.00');
+    expect(created.invoice.subtotal).toBe('50000.00');
+    expect(created.invoice.taxAmount).toBe('9000.00');
+    expect(created.invoice.grandTotal).toBe('59000.00');
 
     // Non-admin self-approval check
     vi.mocked(repo.findInvoiceDetail).mockResolvedValue({
@@ -641,5 +641,90 @@ describe('Phase 9 Finance Service', () => {
     expect(xmlRun.exportFormat).toBe('tally_xml');
     const savedXmlKey = vi.mocked(repo.createExportRun).mock.calls[1]![0].fileStorageName;
     await removePrivateFile(savedXmlKey).catch(() => undefined);
+  });
+
+  it('computes site_consumable PO/MIR spend vs misc allowance and rolls bundled accessory costs into bundleCostVariances', async () => {
+    const qParentId = 'q-parent-1';
+    const qChildId = 'q-child-1';
+    const whId = 'wh-1';
+    const consItemId = 'item-cons-1';
+    const accItemId = 'item-acc-1';
+
+    const repo = createMockRepo({
+      getProjectPnlInputs: vi.fn().mockResolvedValue({
+        projectInvoices: [],
+        projectCreditNotes: [],
+        projectReceipts: [],
+        projectPos: [
+          { status: 'approved', grandTotal: '10000.00', requestCategory: 'boq_scope' },
+          { status: 'issued', grandTotal: '1500.00', requestCategory: 'site_consumable' },
+        ],
+        projectVendorBills: [
+          { status: 'approved', grandTotal: '10000.00', amountPaid: '10000.00', balanceDue: '0.00' },
+        ],
+        projectPettyExpenses: [],
+        siteConsumptionEntries: [],
+        fallbackRates: [
+          { itemId: accItemId, supplyRate: '100.0000', labourRate: '0.0000', miscellaneousRate: '0.0000' },
+        ],
+        mirLedgerCosts: [
+          { warehouseId: whId, itemId: consItemId, brandOfferingId: null, unitCost: '250.00' },
+        ],
+        acceptedQuotationLines: [
+          {
+            id: qParentId,
+            parentLineId: null,
+            lineVisibility: 'customer',
+            bundlePricingMode: 'rollup_children',
+            lineNumber: 1,
+            itemCodeSnapshot: 'PUMP-01',
+            itemNameSnapshot: 'Main Jockey Pump',
+            quantity: '1.0000',
+            miscellaneousRate: '1000.0000',
+            lineTotal: '8000.00',
+          },
+          {
+            id: qChildId,
+            parentLineId: qParentId,
+            lineVisibility: 'internal_bundled',
+            bundlePricingMode: 'rollup_children',
+            lineNumber: 2,
+            itemCodeSnapshot: 'BOLT-01',
+            itemNameSnapshot: 'Anchor Bolt Kit',
+            quantity: '4.0000',
+            miscellaneousRate: '100.0000',
+            lineTotal: '600.00',
+          },
+        ],
+        projectPoLines: [
+          { poStatus: 'approved', quotationLineId: qChildId, lineTotal: '300.00', requestCategory: 'boq_scope' },
+        ],
+        projectMirLines: [
+          { mirStatus: 'open', warehouseId: whId, requestCategory: 'boq_scope', quotationLineId: qChildId, itemId: accItemId, brandOfferingId: null, requestedQty: '2.0000' },
+          { mirStatus: 'open', warehouseId: whId, requestCategory: 'site_consumable', quotationLineId: null, itemId: consItemId, brandOfferingId: null, requestedQty: '3.0000' },
+        ],
+        billableMilestones: [],
+        settledRtvs: [],
+      }),
+    });
+
+    const pnl = await new FinancePnlService(repo).getProjectPnl(acc1, PROJECT_ID);
+
+    expect(pnl.costs.siteConsumablePoCost).toBe('1500.00');
+    expect(pnl.costs.siteConsumableMirCost).toBe('750.00'); // 3 * 250
+    expect(pnl.costs.consumablesSpent).toBe('2250.00'); // 1500 + 750
+    expect(pnl.costs.projectMiscAllowance).toBe('1400.00'); // (1 * 1000) + (4 * 100)
+    expect(pnl.costs.projectMaterialCost).toBe('12250.00'); // 11500 + 750
+    expect(pnl.bundleCostVariances).toEqual([
+      expect.objectContaining({
+        parentQuotationLineId: qParentId,
+        childCount: 1,
+        quotedRevenue: '8600.00', // 8000 + 600
+        actualPoCost: '300.00',
+        actualMirCost: '200.00', // 2 * 100 fallback
+        actualBundledCost: '500.00',
+        variance: '8100.00',
+      }),
+    ]);
   });
 });

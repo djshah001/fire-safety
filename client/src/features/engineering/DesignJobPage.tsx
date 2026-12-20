@@ -81,18 +81,12 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -536,7 +530,7 @@ export function DesignJobPage() {
 
   if (query.isPending) {
     return (
-      <main className="mx-auto max-w-7xl space-y-6 p-6">
+      <main className="mx-auto w-full max-w-[1800px] space-y-6 p-4 sm:p-6 lg:p-8">
         <Skeleton className="h-9 w-64" />
         <Skeleton className="h-28" />
         <Skeleton className="h-80" />
@@ -629,7 +623,7 @@ export function DesignJobPage() {
 
   return (
     <TooltipProvider delayDuration={150}>
-      <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8">
+      <main className="mx-auto w-full max-w-[1800px] p-4 sm:p-6 lg:p-8">
         <Button asChild className="-ml-2 mb-2" variant="ghost" size="sm">
           <Link to="/engineering/design-jobs">
             <ArrowLeft className="h-4 w-4 mr-1.5" />
@@ -1168,58 +1162,63 @@ export function DesignJobPage() {
                       Design Engineer{" "}
                       <span className="text-destructive">*</span>
                     </Label>
-                    <Select value={designerId} onValueChange={setDesignerId}>
-                      <SelectTrigger className="h-9 text-sm">
-                        <SelectValue placeholder="Choose engineer…" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {designers.data?.map((designer) => (
-                          <SelectItem key={designer.id} value={designer.id}>
-                            {designer.name} ({designer.email})
-                            {designer.isAssignedDesignHead
-                              ? designer.id === user.id
-                                ? " · Design Head (Assign to myself)"
-                                : " · Design Head"
-                              : ""}
-                            {designer.isOnLeave ? " · On Leave" : ""}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect
+                      value={designerId}
+                      onValueChange={setDesignerId}
+                      options={(designers.data ?? []).map((designer) => ({
+                        value: designer.id,
+                        label: designer.name,
+                        meta: [
+                          designer.email,
+                          designer.isAssignedDesignHead
+                            ? designer.id === user.id
+                              ? "Design Head (Assign to myself)"
+                              : "Design Head"
+                            : "",
+                          designer.isOnLeave ? "On Leave" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · "),
+                      }))}
+                      placeholder="Choose engineer…"
+                      searchPlaceholder="Search engineer name or email…"
+                    />
                   </div>
                 ) : action === "reassign" ? (
                   <>
                     <div className="space-y-1.5">
                       <Label className="text-xs font-semibold">Design Head</Label>
-                      <Select value={reassignHeadId} onValueChange={setReassignHeadId}>
-                        <SelectTrigger className="h-9 text-sm">
-                          <SelectValue placeholder="Choose design head…" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {adminAssignees.data?.designHeads.map((head) => (
-                            <SelectItem key={head.id} value={head.id}>
-                              {head.name} ({head.email})
-                              {head.isOnLeave ? " · On Leave" : ""}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                      <SearchableSelect
+                        value={reassignHeadId}
+                        onValueChange={setReassignHeadId}
+                        options={(adminAssignees.data?.designHeads ?? []).map((head) => ({
+                          value: head.id,
+                          label: head.name,
+                          meta: [head.email, head.isOnLeave ? "On Leave" : ""]
+                            .filter(Boolean)
+                            .join(" · "),
+                        }))}
+                        placeholder="Choose design head…"
+                        searchPlaceholder="Search design head…"
+                      />
                     </div>
                     <div className="space-y-1.5">
                       <Label className="text-xs font-semibold">Design Engineer</Label>
-                      <Select value={reassignDesignerId} onValueChange={setReassignDesignerId}>
-                        <SelectTrigger className="h-9 text-sm">
-                          <SelectValue placeholder="Keep unassigned / choose engineer…" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {adminAssignees.data?.designers.map((designer) => (
-                            <SelectItem key={designer.id} value={designer.id}>
-                              {designer.name} ({designer.email})
-                              {designer.isOnLeave ? " · On Leave" : ""}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                      <SearchableSelect
+                        value={reassignDesignerId}
+                        onValueChange={setReassignDesignerId}
+                        options={(adminAssignees.data?.designers ?? []).map((designer) => ({
+                          value: designer.id,
+                          label: designer.name,
+                          meta: [designer.email, designer.isOnLeave ? "On Leave" : ""]
+                            .filter(Boolean)
+                            .join(" · "),
+                        }))}
+                        placeholder="Keep unassigned / choose engineer…"
+                        searchPlaceholder="Search design engineer…"
+                        allowClear
+                        clearLabel="Keep unassigned"
+                      />
                     </div>
                   </>
                 ) : action === "create" ? (

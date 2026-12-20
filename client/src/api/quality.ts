@@ -30,7 +30,7 @@ export type TestReportStatus = 'draft' | 'verified' | 'rejected';
 export type PunchSeverity = 'critical' | 'major' | 'minor';
 export type PunchStatus = 'open' | 'assigned' | 'rectified' | 'verified_closed' | 'cancelled';
 
-export type HandoverDocStatus = 'pending' | 'uploaded' | 'accepted' | 'rejected';
+export type HandoverDocStatus = 'pending' | 'uploaded' | 'pending_review' | 'accepted' | 'rejected' | 'waived';
 export type HandoverStatus =
   | 'in_progress'
   | 'ready_for_inspection'
@@ -64,6 +64,7 @@ export type InspectionResultItem = {
   title: string;
   status: 'pass' | 'fail' | 'na';
   remarks: string | null;
+  photoFileId?: string | null;
   photoUrl: string | null;
 };
 
@@ -79,6 +80,11 @@ export type QualityInspection = {
   inspectorName: string | null;
   witnessName: string | null;
   status: InspectionStatus;
+  executorOutcome?: string | null;
+  reviewerDecision?: string | null;
+  checklistSnapshotJsonb?: Array<{ itemCode?: string | null; description: string; status: string; remarks?: string | null }>;
+  isDlpItem?: boolean;
+  rowVersion?: number;
   results: InspectionResultItem[];
   summaryRemarks: string | null;
   reviewedByUserId: string | null;
@@ -94,11 +100,18 @@ export type QualityTestReport = {
   testType: TestReportType;
   testDate: string;
   testLocation: string;
+  linkedTaskId?: string | null;
+  systemPackCode?: string | null;
   parameters: Record<string, unknown>;
+  acceptanceCriteriaJsonb?: { testType: string; checks: Array<{ label: string; actual: string; expected: string; passed: boolean }> } | null;
+  computedResult?: 'pass' | 'fail' | 'pending';
   conductedByUserId: string;
   conductedByName: string | null;
   witnessedBy: string | null;
   status: TestReportStatus;
+  isDlpItem?: boolean;
+  rowVersion?: number;
+  certificateFileId?: string | null;
   certificateUrl: string | null;
   remarks: string | null;
   createdAt: string;
@@ -121,9 +134,13 @@ export type ProjectPunchItem = {
   assignedToUserId: string | null;
   assignedToName: string | null;
   dueDate: string | null;
+  isDlpItem?: boolean;
+  rowVersion?: number;
+  photoFileId?: string | null;
   photoUrl: string | null;
   rectifiedAt: string | null;
   rectificationNotes: string | null;
+  rectificationPhotoFileId?: string | null;
   rectificationPhotoUrl: string | null;
   closedByUserId: string | null;
   closedAt: string | null;
@@ -140,19 +157,42 @@ export type ProjectHandoverRecord = {
   clearanceCertificateNumber: string | null;
   clearanceCertificateIssuer: string | null;
   clearanceCertificateDate: string | null;
+  clearanceCertificateFileId?: string | null;
   clearanceCertificateFileUrl: string | null;
   clearanceCertificateStatus: HandoverDocStatus;
   nocNumber: string | null;
   nocIssuer: string | null;
   nocDate: string | null;
   nocExpiryDate: string | null;
+  nocFileId?: string | null;
   nocFileUrl: string | null;
   nocStatus: HandoverDocStatus;
   completionDocumentNumber: string | null;
   completionSignatoryName: string | null;
   completionDate: string | null;
+  completionDocumentFileId?: string | null;
   completionDocumentFileUrl: string | null;
   completionDocumentStatus: HandoverDocStatus;
+  isLocked?: boolean;
+  requiredTestTypesJsonb?: TestReportType[];
+  ldDecision?: 'pending' | 'confirmed' | 'waived';
+  ldAmount?: string | null;
+  ldNotes?: string | null;
+  suggestedLd?: {
+    applicable: boolean;
+    delayDays: number;
+    delayWeeks: number;
+    suggestedLdAmount: string;
+    cappedAmount: string;
+  };
+  qualityGate?: {
+    isClear: boolean;
+    requiredTestTypes: string[];
+    openFailedInspections: Array<{ id: string; inspectionNumber: string; title: string }>;
+    unreplacedRejectedTestReports: Array<{ id: string; reportNumber: string; testType: string; testLocation: string }>;
+    missingRequiredTestTypes: string[];
+    unresolvedCriticalMajorPunchItems: Array<{ id: string; itemNumber: string; title: string; severity: string }>;
+  } | null;
   operationalCompletionDate: string | null;
   completedByUserId: string | null;
   completionNotes: string | null;
@@ -199,6 +239,16 @@ export type ClosureReadiness = {
     status: string;
     grandTotal: string;
     balanceDue: string;
+  }>;
+  retentionReceivables?: Array<{
+    id: string;
+    invoiceNumber: string;
+    scheduledRetention: string;
+  }>;
+  overdueRetention?: Array<{
+    id: string;
+    invoiceNumber: string;
+    retentionDue: string;
   }>;
   unpaidVendorBills: Array<{
     id: string;
@@ -312,6 +362,7 @@ export async function createInspection(
     category: ChecklistCategory;
     inspectionDate: string;
     witnessName?: string | null;
+    isDlpItem?: boolean;
   },
 ) {
   const response = await apiClient.post<ApiEnvelope<{ inspection: QualityInspection }>>(
@@ -330,11 +381,13 @@ export async function executeInspection(
       title: string;
       status: 'pass' | 'fail' | 'na';
       remarks?: string | null;
+      photoFileId?: string | null;
       photoUrl?: string | null;
     }>;
     summaryRemarks?: string | null;
     witnessName?: string | null;
     status: 'in_progress' | 'passed' | 'failed_with_punch_items' | 'rejected';
+    expectedVersion?: number;
   },
 ) {
   const response = await apiClient.put<ApiEnvelope<{ inspection: QualityInspection }>>(
@@ -366,11 +419,15 @@ export async function createTestReport(
     testType: TestReportType;
     testDate: string;
     testLocation: string;
+    linkedTaskId?: string | null;
+    systemPackCode?: string | null;
     parameters: Record<string, unknown>;
     witnessedBy?: string | null;
+    certificateFileId?: string | null;
     certificateUrl?: string | null;
     remarks?: string | null;
     status: TestReportStatus;
+    isDlpItem?: boolean;
   },
 ) {
   const response = await apiClient.post<ApiEnvelope<{ testReport: QualityTestReport }>>(
@@ -390,7 +447,9 @@ export async function createPunchItem(
     severity: PunchSeverity;
     assignedToUserId?: string | null;
     dueDate?: string | null;
+    photoFileId?: string | null;
     photoUrl?: string | null;
+    isDlpItem?: boolean;
   },
 ) {
   const response = await apiClient.post<ApiEnvelope<{ punchItem: ProjectPunchItem }>>(
@@ -425,7 +484,9 @@ export async function rectifyPunchItem(
   itemId: string,
   payload: {
     rectificationNotes: string;
+    rectificationPhotoFileId?: string | null;
     rectificationPhotoUrl?: string | null;
+    expectedVersion?: number;
   },
 ) {
   const response = await apiClient.post<ApiEnvelope<{ punchItem: ProjectPunchItem }>>(
@@ -458,7 +519,8 @@ export async function updateClearanceCertificate(
     clearanceCertificateNumber: string;
     clearanceCertificateIssuer: string;
     clearanceCertificateDate: string;
-    clearanceCertificateFileUrl: string;
+    clearanceCertificateFileId?: string | null;
+    clearanceCertificateFileUrl?: string | null;
     clearanceCertificateStatus: HandoverDocStatus;
   },
 ) {
@@ -476,7 +538,8 @@ export async function updateNocCertificate(
     nocIssuer: string;
     nocDate: string;
     nocExpiryDate?: string | null;
-    nocFileUrl: string;
+    nocFileId?: string | null;
+    nocFileUrl?: string | null;
     nocStatus: HandoverDocStatus;
   },
 ) {
@@ -493,7 +556,8 @@ export async function updateCompletionDocument(
     completionDocumentNumber: string;
     completionSignatoryName: string;
     completionDate: string;
-    completionDocumentFileUrl: string;
+    completionDocumentFileId?: string | null;
+    completionDocumentFileUrl?: string | null;
     completionDocumentStatus: HandoverDocStatus;
   },
 ) {
@@ -522,6 +586,7 @@ export async function executeCommercialClosure(
   payload: {
     commercialClosureNotes?: string | null;
     closureExceptionReason?: string | null;
+    closureExceptionCategory?: string | null;
   },
 ) {
   const response = await apiClient.post<ApiEnvelope<{ handover: ProjectHandoverRecord }>>(
@@ -529,4 +594,51 @@ export async function executeCommercialClosure(
     payload,
   );
   return response.data.data.handover;
+}
+
+export async function reviewHandoverDocument(
+  projectId: string,
+  docType: 'clearance' | 'noc' | 'completion',
+  payload: { decision: 'accepted' | 'rejected'; reviewNotes?: string; expectedVersion?: number },
+) {
+  const response = await apiClient.post<ApiEnvelope<{ handover: ProjectHandoverRecord }>>(
+    `/quality/projects/${projectId}/handover/${docType}/review`,
+    payload,
+  );
+  return response.data.data.handover;
+}
+
+export async function waiveHandoverDocument(
+  projectId: string,
+  docType: 'clearance' | 'noc' | 'completion',
+  payload: { waiverReason: string; expectedVersion?: number },
+) {
+  const response = await apiClient.post<ApiEnvelope<{ handover: ProjectHandoverRecord }>>(
+    `/quality/projects/${projectId}/handover/${docType}/waive`,
+    payload,
+  );
+  return response.data.data.handover;
+}
+
+export async function decideHandoverLd(
+  projectId: string,
+  payload: { ldDecision: 'confirmed' | 'waived'; ldAmount?: string; ldNotes?: string; expectedVersion?: number },
+) {
+  const response = await apiClient.post<ApiEnvelope<{ handover: ProjectHandoverRecord }>>(
+    `/quality/projects/${projectId}/handover/ld-decision`,
+    payload,
+  );
+  return response.data.data.handover;
+}
+
+export async function cancelPunchItem(
+  projectId: string,
+  itemId: string,
+  payload: { cancellationReason: string; expectedVersion?: number },
+) {
+  const response = await apiClient.post<ApiEnvelope<{ punchItem: ProjectPunchItem }>>(
+    `/quality/projects/${projectId}/punch-items/${itemId}/cancel`,
+    payload,
+  );
+  return response.data.data.punchItem;
 }

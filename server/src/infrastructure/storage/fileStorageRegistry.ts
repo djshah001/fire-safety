@@ -20,7 +20,12 @@ export type JsonFileReference = {
 };
 
 export const FILE_REFERENCES: readonly FileReference[] = [
+  { table: 'company_commercial_settings', column: 'full_letterhead_storage_name' },
+  { table: 'company_commercial_settings', column: 'full_footer_storage_name' },
+  { table: 'company_commercial_settings', column: 'brochure_storage_name' },
   { table: 'company_commercial_settings', column: 'logo_storage_name' },
+  { table: 'company_commercial_settings', column: 'signature_storage_name' },
+  { table: 'company_commercial_settings', column: 'stamp_storage_name' },
   { table: 'lead_attachments', column: 'storage_name' },
   { table: 'opportunity_attachments', column: 'storage_name' },
   { table: 'design_revision_files', column: 'storage_name' },
@@ -46,6 +51,7 @@ export const FILE_REFERENCES: readonly FileReference[] = [
   { table: 'project_handover_records', column: 'noc_file_url' },
   { table: 'project_handover_records', column: 'completion_document_file_url' },
   { table: 'quality_test_reports', column: 'certificate_url' },
+  { table: 'project_private_files', column: 'storage_name' },
   { table: 'hr_employee_documents', column: 'storage_name' },
   { table: 'hr_attendance_punches', column: 'photo_storage_name' },
   { table: 'hr_leave_requests', column: 'attachment_storage_name' },
@@ -57,6 +63,16 @@ export const JSON_FILE_REFERENCES: readonly JsonFileReference[] = [
   { table: 'amc_visits', column: 'photo_storage_names_json', key: 'storageName' },
 ];
 
+/** JSON object columns whose keys directly hold stored-file identifiers. */
+export const JSON_OBJECT_FILE_REFERENCES: readonly JsonFileReference[] = [
+  { table: 'quotation_revisions', column: 'pdf_render_snapshot_jsonb', key: 'fullLetterheadStorageName' },
+  { table: 'quotation_revisions', column: 'pdf_render_snapshot_jsonb', key: 'fullFooterStorageName' },
+  { table: 'quotation_revisions', column: 'pdf_render_snapshot_jsonb', key: 'brochureStorageName' },
+  { table: 'quotation_revisions', column: 'pdf_render_snapshot_jsonb', key: 'logoStorageName' },
+  { table: 'quotation_revisions', column: 'pdf_render_snapshot_jsonb', key: 'signatureStorageName' },
+  { table: 'quotation_revisions', column: 'pdf_render_snapshot_jsonb', key: 'stampStorageName' },
+];
+
 /** `table.column` entries matching `FILE_COLUMN_PATTERN` that intentionally do NOT hold stored-file keys. */
 export const NOT_FILE_COLUMNS: ReadonlySet<string> = new Set<string>([]);
 
@@ -66,8 +82,8 @@ export const FILE_COLUMN_PATTERN =
 export const FILE_COLUMN_REGEX = new RegExp(FILE_COLUMN_PATTERN);
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
-for (const ref of [...FILE_REFERENCES, ...JSON_FILE_REFERENCES]) {
-  if (!IDENTIFIER.test(ref.table) || !IDENTIFIER.test(ref.column)) {
+for (const ref of [...FILE_REFERENCES, ...JSON_FILE_REFERENCES, ...JSON_OBJECT_FILE_REFERENCES]) {
+  if (!IDENTIFIER.test(ref.table) || !IDENTIFIER.test(ref.column) || ('key' in ref && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(ref.key))) {
     throw new Error(`Invalid file reference identifier: ${ref.table}.${ref.column}`);
   }
 }
@@ -83,13 +99,18 @@ export function buildReferencedFilesUnionSql(): string {
     (ref) =>
       `select elem->>'${ref.key}' as ref from ${ref.table}, jsonb_array_elements(${ref.column}) as elem where elem->>'${ref.key}' is not null`,
   );
-  return [...plain, ...json].join('\n union all ');
+  const jsonObject = JSON_OBJECT_FILE_REFERENCES.map(
+    (ref) =>
+      `select ${ref.column}->>'${ref.key}' as ref from ${ref.table} where ${ref.column} is not null and ${ref.column}->>'${ref.key}' is not null`,
+  );
+  return [...plain, ...json, ...jsonObject].join('\n union all ');
 }
 
 export function getRegisteredFileColumnsSet(): Set<string> {
   return new Set<string>([
     ...FILE_REFERENCES.map((r) => `${r.table}.${r.column}`),
     ...JSON_FILE_REFERENCES.map((r) => `${r.table}.${r.column}`),
+    ...JSON_OBJECT_FILE_REFERENCES.map((r) => `${r.table}.${r.column}`),
     ...NOT_FILE_COLUMNS,
   ]);
 }

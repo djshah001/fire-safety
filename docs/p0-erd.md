@@ -2,10 +2,10 @@
 
 > **Auto-generated** from `server/src/infrastructure/database/schema/` by `server/src/scripts/generateDocs.ts`. Do not edit manually; run `npm run docs:generate`.
 
-- **Total PostgreSQL tables:** 175
-- **Total columns:** 2658
-- **Total foreign keys:** 703
-- **Total check constraints:** 470
+- **Total PostgreSQL tables:** 185
+- **Total columns:** 2942
+- **Total foreign keys:** 788
+- **Total check constraints:** 523
 
 ## Core Identity, Organizations, RBAC & Platform
 
@@ -160,11 +160,19 @@ erDiagram
 | `contact_phone` | `varchar(40)` | NULL | — |
 | `contact_email` | `varchar(254)` | NULL | — |
 | `bank_account_details_json` | `jsonb` | NOT NULL | — |
+| `full_letterhead_storage_name` | `varchar(255)` | NULL | — |
+| `full_footer_storage_name` | `varchar(255)` | NULL | — |
+| `brochure_storage_name` | `varchar(255)` | NULL | — |
 | `logo_storage_name` | `varchar(255)` | NULL | — |
+| `signature_storage_name` | `varchar(255)` | NULL | — |
+| `stamp_storage_name` | `varchar(255)` | NULL | — |
+| `quotation_settings_jsonb` | `jsonb` | NOT NULL | — |
 | `is_production_commercial_enabled` | `boolean` | NOT NULL | — |
 | `document_number_prefix` | `varchar(12)` | NOT NULL | — |
 | `default_supervisor_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `admin_override_dual_approval_threshold` | `numeric(18, 2)` | NULL | — |
+| `project_start_backdate_limit_days` | `integer` | NOT NULL | — |
+| `expense_receipt_threshold` | `numeric(18, 2)` | NOT NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
@@ -385,6 +393,7 @@ erDiagram
   COMPANIES ||--o{ ITEM_BRANDS : "company_id"
   COMPANIES ||--o{ ITEM_BRAND_OFFERINGS : "company_id"
   COMPANIES ||--o{ ITEM_CATEGORIES : "company_id"
+  COMPANIES ||--o{ ITEM_DEFAULT_ACCESSORIES : "company_id"
   COMPANIES ||--o{ ITEM_FAMILIES : "company_id"
   COMPANIES ||--o{ ITEM_FAMILY_SPECIFICATIONS : "company_id"
   COMPANIES ||--o{ ITEM_RATE_VERSIONS : "company_id"
@@ -428,6 +437,8 @@ erDiagram
   GOODS_RECEIPT_LINES ||--o{ VENDOR_BILL_LINES : "goods_receipt_line_id"
   ITEMS ||--o{ ITEM_BRANDS : "item_id"
   ITEMS ||--o{ ITEM_BRAND_OFFERINGS : "item_id"
+  ITEMS ||--o{ ITEM_DEFAULT_ACCESSORIES : "child_item_id"
+  ITEMS ||--o{ ITEM_DEFAULT_ACCESSORIES : "parent_item_id"
   ITEMS ||--o{ ITEM_RATE_VERSIONS : "item_id"
   ITEMS ||--o{ VENDOR_BILL_LINES : "item_id"
   ITEMS ||--o{ VENDOR_PRICE_LISTS : "item_id"
@@ -694,9 +705,24 @@ erDiagram
 | `code` | `varchar(40)` | NOT NULL | — |
 | `name` | `varchar(120)` | NOT NULL | — |
 | `name_normalized` | `varchar(120)` | NOT NULL | — |
+| `display_order` | `integer` | NOT NULL | — |
 | `status` | `master_status` | NOT NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `item_default_accessories`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `parent_item_id` | `uuid` | NOT NULL | FK -> `items.id` |
+| `child_item_id` | `uuid` | NOT NULL | FK -> `items.id` |
+| `default_qty_per_unit` | `numeric(18, 4)` | NOT NULL | — |
+| `notes` | `text` | NULL | — |
+| `sort_order` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
 
@@ -712,6 +738,8 @@ erDiagram
 | `name_normalized` | `varchar(160)` | NOT NULL | — |
 | `scope_description` | `varchar(4000)` | NOT NULL | — |
 | `default_unit_id` | `uuid` | NULL | FK -> `units.id` |
+| `group_variants_in_pdf` | `boolean` | NOT NULL | — |
+| `shared_boq_description` | `text` | NULL | — |
 | `status` | `master_status` | NOT NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
@@ -760,12 +788,15 @@ erDiagram
 | `name` | `varchar(160)` | NOT NULL | — |
 | `name_normalized` | `varchar(160)` | NOT NULL | — |
 | `specification` | `varchar(2000)` | NULL | — |
+| `variant_label` | `text` | NULL | — |
 | `family_id` | `uuid` | NULL | FK -> `item_families.id` |
 | `costing_brand_id` | `uuid` | NULL | FK -> `brands.id` |
 | `model` | `varchar(120)` | NULL | — |
 | `specification_values` | `jsonb` | NOT NULL | — |
 | `category_id` | `uuid` | NOT NULL | FK -> `item_categories.id` |
 | `unit_id` | `uuid` | NOT NULL | FK -> `units.id` |
+| `item_type` | `varchar(20)` | NOT NULL | — |
+| `default_boq_visibility` | `varchar(30)` | NOT NULL | — |
 | `status` | `master_status` | NOT NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
@@ -1317,6 +1348,7 @@ erDiagram
 
 ```mermaid
 erDiagram
+  BOQ_LINES o|--o{ BOQ_LINES : "parent_line_id"
   BOQ_LINES ||--o{ QUOTATION_LINES : "boq_line_id"
   BOQ_REVISIONS ||--o{ BOQ_LINES : "boq_revision_id"
   BOQ_REVISIONS ||--o{ BOQ_REVIEW_ACTIONS : "boq_revision_id"
@@ -1325,6 +1357,7 @@ erDiagram
   BOQ_REVISIONS ||--o{ QUOTATION_REVISIONS : "boq_revision_id"
   BOQ_TEMPLATES ||--o{ BOQ_REVISIONS : "template_id"
   BOQ_TEMPLATES ||--o{ BOQ_TEMPLATE_ITEMS : "template_id"
+  BOQ_TEMPLATE_ITEMS o|--o{ BOQ_TEMPLATE_ITEMS : "parent_line_id"
   BRANDS ||--o{ QUOTATION_LINES : "brand_id"
   COMPANIES ||--o{ BOQ_LINES : "company_id"
   COMPANIES ||--o{ BOQ_REVIEW_ACTIONS : "company_id"
@@ -1380,6 +1413,7 @@ erDiagram
   PROJECTS ||--o{ PROJECT_MEMBERS : "project_id"
   QUOTATIONS ||--o{ QUOTATION_REVISIONS : "quotation_id"
   QUOTATION_CUSTOMER_DECISIONS ||--o{ PROJECT_COMMERCIAL_BASELINES : "quotation_customer_decision_id"
+  QUOTATION_LINES o|--o{ QUOTATION_LINES : "parent_line_id"
   QUOTATION_REVISIONS ||--o{ PROJECT_COMMERCIAL_BASELINES : "quotation_revision_id"
   QUOTATION_REVISIONS ||--o{ QUOTATION_CUSTOMER_DECISIONS : "quotation_revision_id"
   QUOTATION_REVISIONS ||--o{ QUOTATION_ISSUE_DOCUMENTS : "quotation_revision_id"
@@ -1436,6 +1470,8 @@ erDiagram
 | `id` | `uuid` | NOT NULL | PK |
 | `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
 | `boq_revision_id` | `uuid` | NOT NULL | FK -> `boq_revisions.id` |
+| `parent_line_id` | `uuid` | NULL | FK -> `boq_lines.id` |
+| `line_visibility` | `varchar(30)` | NOT NULL | — |
 | `line_number` | `integer` | NOT NULL | — |
 | `sort_order` | `integer` | NOT NULL | — |
 | `section` | `varchar(120)` | NOT NULL | — |
@@ -1498,6 +1534,7 @@ erDiagram
 | `costing_date` | `date` | NULL | — |
 | `calculation_version` | `varchar(40)` | NOT NULL | — |
 | `rounding_version` | `varchar(40)` | NOT NULL | — |
+| `section_order_jsonb` | `jsonb` | NULL | — |
 | `created_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `submitted_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `submitted_at` | `timestamp with time zone` | NULL | — |
@@ -1512,6 +1549,8 @@ erDiagram
 | `id` | `uuid` | NOT NULL | PK |
 | `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
 | `template_id` | `uuid` | NOT NULL | FK -> `boq_templates.id` |
+| `parent_line_id` | `uuid` | NULL | FK -> `boq_template_items.id` |
+| `line_visibility` | `varchar(30)` | NOT NULL | — |
 | `item_id` | `uuid` | NOT NULL | FK -> `items.id` |
 | `section` | `varchar(120)` | NOT NULL | — |
 | `sort_order` | `integer` | NOT NULL | — |
@@ -1530,6 +1569,7 @@ erDiagram
 | `code` | `varchar(60)` | NOT NULL | — |
 | `name` | `varchar(160)` | NOT NULL | — |
 | `description` | `text` | NULL | — |
+| `section_order_jsonb` | `jsonb` | NULL | — |
 | `costing_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `purchase_head_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `admin_approver_user_id` | `uuid` | NULL | FK -> `users.id` |
@@ -1654,8 +1694,14 @@ erDiagram
 | `original_contract_value` | `numeric(18, 2)` | NULL | — |
 | `variation_cost_delta` | `numeric(18, 2)` | NOT NULL | — |
 | `revised_contract_value` | `numeric(18, 2)` | NULL | — |
+| `contractual_completion_date` | `date` | NULL | — |
+| `ld_enabled` | `boolean` | NOT NULL | — |
+| `ld_rate_percent_per_week` | `numeric(5, 2)` | NOT NULL | — |
+| `ld_cap_percent` | `numeric(5, 2)` | NOT NULL | — |
+| `retention_percent` | `numeric(5, 2)` | NOT NULL | — |
 | `accepted_at` | `timestamp with time zone` | NOT NULL | — |
 | `created_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NULL | — |
 
@@ -1701,6 +1747,9 @@ erDiagram
 | `target_completion_date` | `date` | NOT NULL | — |
 | `start_reason` | `varchar(1000)` | NOT NULL | — |
 | `started_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `manual_fulfillment_plan` | `boolean` | NOT NULL | — |
+| `billing_mode` | `project_billing_mode` | NOT NULL | — |
+| `dlp_remediation_snapshots_jsonb` | `jsonb` | NOT NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
@@ -1744,6 +1793,9 @@ erDiagram
 | `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
 | `quotation_revision_id` | `uuid` | NOT NULL | FK -> `quotation_revisions.id` |
 | `boq_line_id` | `uuid` | NOT NULL | FK -> `boq_lines.id` |
+| `parent_line_id` | `uuid` | NULL | FK -> `quotation_lines.id` |
+| `line_visibility` | `varchar(30)` | NOT NULL | — |
+| `bundle_pricing_mode` | `varchar(30)` | NOT NULL | — |
 | `line_number` | `integer` | NOT NULL | — |
 | `sort_order` | `integer` | NOT NULL | — |
 | `section_snapshot` | `varchar(120)` | NOT NULL | — |
@@ -1825,6 +1877,10 @@ erDiagram
 | `additional_discount` | `numeric(20, 2)` | NOT NULL | — |
 | `tax_amount` | `numeric(20, 2)` | NOT NULL | — |
 | `rounding_adjustment` | `numeric(20, 2)` | NOT NULL | — |
+| `section_order_jsonb` | `jsonb` | NULL | — |
+| `hide_miscellaneous` | `boolean` | NOT NULL | — |
+| `pdf_columns_snapshot_jsonb` | `jsonb` | NULL | — |
+| `pdf_render_snapshot_jsonb` | `jsonb` | NULL | — |
 | `grand_total` | `numeric(20, 2)` | NOT NULL | — |
 | `cash_percentage` | `numeric(5, 2)` | NULL | — |
 | `non_cash_percentage` | `numeric(5, 2)` | NULL | — |
@@ -1894,6 +1950,7 @@ erDiagram
   BOQ_REVISIONS ||--o{ PROCUREMENT_REQUISITIONS : "boq_revision_id"
   COMPANIES ||--o{ DELIVERY_CHALLANS : "company_id"
   COMPANIES ||--o{ DELIVERY_CHALLAN_LINES : "company_id"
+  COMPANIES ||--o{ DISCREPANCY_REPORTS : "company_id"
   COMPANIES ||--o{ GOODS_RECEIPTS : "company_id"
   COMPANIES ||--o{ GOODS_RECEIPT_LINES : "company_id"
   COMPANIES ||--o{ MATERIAL_ISSUE_REQUESTS : "company_id"
@@ -1924,6 +1981,8 @@ erDiagram
   COMPANIES ||--o{ WAREHOUSES : "company_id"
   COMPANIES ||--o{ WAREHOUSE_ITEM_THRESHOLDS : "company_id"
   DELIVERY_CHALLANS ||--o{ DELIVERY_CHALLAN_LINES : "dc_id"
+  DELIVERY_CHALLANS ||--o{ DISCREPANCY_REPORTS : "dc_id"
+  DELIVERY_CHALLANS ||--o{ DISCREPANCY_REPORTS : "replacement_dc_id"
   GOODS_RECEIPTS ||--o{ GOODS_RECEIPT_LINES : "goods_receipt_id"
   GOODS_RECEIPTS ||--o{ SUPPLIER_RETURNS : "goods_receipt_id"
   GOODS_RECEIPT_LINES ||--o{ SUPPLIER_RETURN_LINES : "goods_receipt_line_id"
@@ -1965,6 +2024,7 @@ erDiagram
   PROCUREMENT_RFQ_LINES ||--o{ PROCUREMENT_SELECTION_LINE_AWARDS : "rfq_line_id"
   PROCUREMENT_SELECTION_DECISIONS ||--o{ PROCUREMENT_SELECTION_LINE_AWARDS : "selection_decision_id"
   PROJECTS ||--o{ DELIVERY_CHALLANS : "project_id"
+  PROJECTS ||--o{ DISCREPANCY_REPORTS : "project_id"
   PROJECTS ||--o{ MATERIAL_ISSUE_REQUESTS : "project_id"
   PROJECTS ||--o{ PROCUREMENT_REQUISITIONS : "project_id"
   PROJECTS ||--o{ PURCHASE_ORDERS : "project_id"
@@ -1974,6 +2034,7 @@ erDiagram
   PROJECTS ||--o{ STOCK_TRANSFERS : "project_id"
   PROJECTS ||--o{ SUPPLIER_RETURNS : "project_id"
   PROJECTS ||--o{ WAREHOUSES : "project_id"
+  PROJECT_PRIVATE_FILES ||--o{ DELIVERY_CHALLANS : "pod_photo_file_id"
   PURCHASE_COMPARISONS ||--o{ PROCUREMENT_SELECTION_DECISIONS : "comparison_id"
   PURCHASE_ORDERS ||--o{ GOODS_RECEIPTS : "purchase_order_id"
   PURCHASE_ORDERS ||--o{ PROCUREMENT_SELECTION_LINE_AWARDS : "generated_po_id"
@@ -2005,13 +2066,20 @@ erDiagram
   UNITS ||--o{ PROCUREMENT_RFQ_LINES : "unit_id"
   UNITS ||--o{ PURCHASE_ORDER_LINES : "unit_id"
   USERS ||--o{ DELIVERY_CHALLANS : "dispatched_by_user_id"
+  USERS ||--o{ DELIVERY_CHALLANS : "owner_user_id"
   USERS ||--o{ DELIVERY_CHALLANS : "resolved_by_user_id"
   USERS ||--o{ DELIVERY_CHALLANS : "verified_by_user_id"
+  USERS ||--o{ DISCREPANCY_REPORTS : "owner_user_id"
+  USERS ||--o{ DISCREPANCY_REPORTS : "resolved_by_user_id"
   USERS ||--o{ GOODS_RECEIPTS : "received_by_user_id"
   USERS ||--o{ GOODS_RECEIPT_LINES : "excess_approved_by_user_id"
   USERS ||--o{ GOODS_RECEIPT_LINES : "inspected_by_user_id"
+  USERS ||--o{ MATERIAL_ISSUE_REQUESTS : "approved_by_user_id"
+  USERS ||--o{ MATERIAL_ISSUE_REQUESTS : "non_consumable_exception_by"
   USERS ||--o{ MATERIAL_ISSUE_REQUESTS : "requested_by_user_id"
+  USERS ||--o{ PROCUREMENT_REQUISITIONS : "approved_by_user_id"
   USERS ||--o{ PROCUREMENT_REQUISITIONS : "buyer_user_id"
+  USERS ||--o{ PROCUREMENT_REQUISITIONS : "non_consumable_exception_by"
   USERS ||--o{ PROCUREMENT_REQUISITIONS : "purchase_manager_user_id"
   USERS ||--o{ PROCUREMENT_RFQS : "created_by_user_id"
   USERS ||--o{ PROCUREMENT_SELECTION_DECISIONS : "selected_by_user_id"
@@ -2039,6 +2107,7 @@ erDiagram
   VENDOR_OFFER_LINES ||--o{ PROCUREMENT_SELECTION_LINE_AWARDS : "winning_offer_line_id"
   VENDOR_OFFER_LINES ||--o{ PROCUREMENT_SUBSTITUTION_REVIEWS : "vendor_offer_line_id"
   WAREHOUSES ||--o{ DELIVERY_CHALLANS : "warehouse_id"
+  WAREHOUSES ||--o{ DISCREPANCY_REPORTS : "warehouse_id"
   WAREHOUSES ||--o{ MATERIAL_ISSUE_REQUESTS : "warehouse_id"
   WAREHOUSES ||--o{ STOCK_BALANCES : "warehouse_id"
   WAREHOUSES ||--o{ STOCK_DOCUMENTS : "destination_warehouse_id"
@@ -2061,6 +2130,7 @@ erDiagram
 | `dc_id` | `uuid` | NOT NULL | FK -> `delivery_challans.id` |
 | `mir_line_id` | `uuid` | NOT NULL | FK -> `material_issue_request_lines.id` |
 | `line_number` | `integer` | NOT NULL | — |
+| `system_pack_code` | `text` | NULL | — |
 | `item_id` | `uuid` | NOT NULL | FK -> `items.id` |
 | `brand_offering_id` | `uuid` | NULL | FK -> `item_brand_offerings.id` |
 | `dispatched_qty` | `numeric(18, 4)` | NOT NULL | — |
@@ -2090,13 +2160,38 @@ erDiagram
 | `pdf_checksum_sha256` | `varchar(64)` | NULL | — |
 | `verified_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `verified_at` | `timestamp with time zone` | NULL | — |
+| `is_warranty_cost` | `boolean` | NOT NULL | — |
 | `pod_photo_storage_name` | `varchar(255)` | NULL | — |
+| `pod_photo_file_id` | `uuid` | NULL | FK -> `project_private_files.id` |
 | `pod_photo_checksum_sha256` | `varchar(64)` | NULL | — |
 | `verification_notes` | `varchar(2000)` | NULL | — |
 | `discrepancy_resolution_notes` | `varchar(2000)` | NULL | — |
+| `owner_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `resolution_type` | `varchar(30)` | NULL | — |
+| `replacement_dc_id` | `uuid` | NULL | — |
 | `resolved_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `resolved_at` | `timestamp with time zone` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `discrepancy_reports`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `dc_id` | `uuid` | NOT NULL | FK -> `delivery_challans.id` |
+| `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
+| `warehouse_id` | `uuid` | NOT NULL | FK -> `warehouses.id` |
+| `owner_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `status` | `varchar(30)` | NOT NULL | — |
+| `resolution_type` | `varchar(30)` | NULL | — |
+| `replacement_dc_id` | `uuid` | NULL | FK -> `delivery_challans.id` |
+| `discrepant_items_jsonb` | `jsonb` | NOT NULL | — |
+| `resolution_notes` | `varchar(2000)` | NULL | — |
+| `resolved_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `resolved_at` | `timestamp with time zone` | NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
 
@@ -2150,7 +2245,9 @@ erDiagram
 | `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
 | `mir_id` | `uuid` | NOT NULL | FK -> `material_issue_requests.id` |
 | `line_number` | `integer` | NOT NULL | — |
+| `request_category` | `varchar(30)` | NOT NULL | — |
 | `quotation_line_id` | `uuid` | NULL | FK -> `quotation_lines.id` |
+| `system_pack_code` | `text` | NULL | — |
 | `item_id` | `uuid` | NOT NULL | FK -> `items.id` |
 | `brand_offering_id` | `uuid` | NULL | FK -> `item_brand_offerings.id` |
 | `unit_id` | `uuid` | NOT NULL | FK -> `units.id` |
@@ -2173,6 +2270,13 @@ erDiagram
 | `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
 | `quotation_revision_id` | `uuid` | NULL | FK -> `quotation_revisions.id` |
 | `warehouse_id` | `uuid` | NOT NULL | FK -> `warehouses.id` |
+| `request_category` | `varchar(30)` | NOT NULL | — |
+| `reason` | `text` | NULL | — |
+| `non_consumable_exception_by` | `uuid` | NULL | FK -> `users.id` |
+| `non_consumable_exception_reason` | `text` | NULL | — |
+| `approved_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `approved_at` | `timestamp with time zone` | NULL | — |
+| `is_warranty_cost` | `boolean` | NOT NULL | — |
 | `status` | `material_issue_request_status` | NOT NULL | — |
 | `requested_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `notes` | `varchar(2000)` | NULL | — |
@@ -2189,6 +2293,7 @@ erDiagram
 | `requisition_id` | `uuid` | NOT NULL | FK -> `procurement_requisitions.id` |
 | `boq_line_id` | `uuid` | NULL | FK -> `boq_lines.id` |
 | `line_number` | `integer` | NOT NULL | — |
+| `request_category` | `varchar(30)` | NOT NULL | — |
 | `item_id` | `uuid` | NOT NULL | FK -> `items.id` |
 | `brand_offering_id` | `uuid` | NULL | FK -> `item_brand_offerings.id` |
 | `quotation_line_id` | `uuid` | NULL | FK -> `quotation_lines.id` |
@@ -2217,6 +2322,12 @@ erDiagram
 | `quotation_revision_id` | `uuid` | NULL | FK -> `quotation_revisions.id` |
 | `requisition_number` | `varchar(40)` | NOT NULL | — |
 | `title` | `varchar(200)` | NOT NULL | — |
+| `request_category` | `varchar(30)` | NOT NULL | — |
+| `reason` | `text` | NULL | — |
+| `non_consumable_exception_by` | `uuid` | NULL | FK -> `users.id` |
+| `non_consumable_exception_reason` | `text` | NULL | — |
+| `approved_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `approved_at` | `timestamp with time zone` | NULL | — |
 | `status` | `procurement_requisition_status` | NOT NULL | — |
 | `buyer_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `purchase_manager_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
@@ -2690,38 +2801,72 @@ erDiagram
   COMPANIES ||--o{ DAILY_REPORT_MATERIAL_CONSUMPTION : "company_id"
   COMPANIES ||--o{ DAILY_REPORT_REVISIONS : "company_id"
   COMPANIES ||--o{ DAILY_REPORT_TASK_PROGRESS : "company_id"
+  COMPANIES ||--o{ PROJECT_APPLIED_PACKS : "company_id"
   COMPANIES ||--o{ PROJECT_DELAYS : "company_id"
   COMPANIES ||--o{ PROJECT_EXPENSES : "company_id"
+  COMPANIES ||--o{ PROJECT_HANDOVER_DOCUMENTS : "company_id"
   COMPANIES ||--o{ PROJECT_HANDOVER_RECORDS : "company_id"
   COMPANIES ||--o{ PROJECT_MILESTONES : "company_id"
+  COMPANIES ||--o{ PROJECT_PAYMENT_MILESTONES : "company_id"
+  COMPANIES ||--o{ PROJECT_PRIVATE_FILES : "company_id"
   COMPANIES ||--o{ PROJECT_PUNCH_ITEMS : "company_id"
+  COMPANIES ||--o{ PROJECT_REVIEW_DELEGATES : "company_id"
+  COMPANIES ||--o{ PROJECT_SYSTEM_PACKS : "company_id"
   COMPANIES ||--o{ PROJECT_TASKS : "company_id"
   COMPANIES ||--o{ PROJECT_VARIATIONS : "company_id"
   COMPANIES ||--o{ QUALITY_CHECKLIST_TEMPLATES : "company_id"
   COMPANIES ||--o{ QUALITY_INSPECTIONS : "company_id"
   COMPANIES ||--o{ QUALITY_TEST_REPORTS : "company_id"
+  CREDIT_NOTES ||--o{ PROJECT_PAYMENT_MILESTONES : "credit_note_id"
   DAILY_PROGRESS_REPORTS ||--o{ DAILY_REPORT_REVISIONS : "daily_report_id"
   DAILY_REPORT_REVISIONS ||--o{ DAILY_REPORT_MATERIAL_CONSUMPTION : "daily_report_revision_id"
   DAILY_REPORT_REVISIONS ||--o{ DAILY_REPORT_TASK_PROGRESS : "daily_report_revision_id"
   DESIGN_PACKAGE_REVISIONS ||--o{ PROJECT_VARIATIONS : "revised_design_revision_id"
+  INVOICES ||--o{ PROJECT_PAYMENT_MILESTONES : "invoice_id"
   ITEMS ||--o{ DAILY_REPORT_MATERIAL_CONSUMPTION : "item_id"
   ITEM_BRAND_OFFERINGS ||--o{ DAILY_REPORT_MATERIAL_CONSUMPTION : "brand_offering_id"
   PROJECTS ||--o{ DAILY_PROGRESS_REPORTS : "project_id"
   PROJECTS ||--o{ DAILY_REPORT_MATERIAL_CONSUMPTION : "project_id"
+  PROJECTS ||--o{ PROJECT_APPLIED_PACKS : "project_id"
   PROJECTS ||--o{ PROJECT_DELAYS : "project_id"
   PROJECTS ||--o{ PROJECT_EXPENSES : "project_id"
+  PROJECTS ||--o{ PROJECT_HANDOVER_DOCUMENTS : "project_id"
   PROJECTS ||--o{ PROJECT_HANDOVER_RECORDS : "project_id"
   PROJECTS ||--o{ PROJECT_MILESTONES : "project_id"
+  PROJECTS ||--o{ PROJECT_PAYMENT_MILESTONES : "project_id"
+  PROJECTS ||--o{ PROJECT_PRIVATE_FILES : "project_id"
   PROJECTS ||--o{ PROJECT_PUNCH_ITEMS : "project_id"
+  PROJECTS ||--o{ PROJECT_REVIEW_DELEGATES : "project_id"
   PROJECTS ||--o{ PROJECT_TASKS : "project_id"
   PROJECTS ||--o{ PROJECT_VARIATIONS : "project_id"
   PROJECTS ||--o{ QUALITY_INSPECTIONS : "project_id"
   PROJECTS ||--o{ QUALITY_TEST_REPORTS : "project_id"
+  PROJECT_DELAYS ||--o{ PROJECT_TASKS : "linked_delay_id"
+  PROJECT_HANDOVER_RECORDS ||--o{ PROJECT_HANDOVER_DOCUMENTS : "handover_record_id"
   PROJECT_MILESTONES ||--o{ PROJECT_DELAYS : "affected_milestone_id"
+  PROJECT_MILESTONES ||--o{ PROJECT_PAYMENT_MILESTONES : "linked_milestone_id"
   PROJECT_MILESTONES ||--o{ PROJECT_TASKS : "milestone_id"
+  PROJECT_PRIVATE_FILES ||--o{ PROJECT_DELAYS : "eot_evidence_file_id"
+  PROJECT_PRIVATE_FILES ||--o{ PROJECT_EXPENSES : "receipt_file_id"
+  PROJECT_PRIVATE_FILES ||--o{ PROJECT_HANDOVER_DOCUMENTS : "file_id"
+  PROJECT_PRIVATE_FILES ||--o{ PROJECT_HANDOVER_RECORDS : "clearance_certificate_file_id"
+  PROJECT_PRIVATE_FILES ||--o{ PROJECT_HANDOVER_RECORDS : "completion_document_file_id"
+  PROJECT_PRIVATE_FILES ||--o{ PROJECT_HANDOVER_RECORDS : "noc_file_id"
+  PROJECT_PRIVATE_FILES ||--o{ PROJECT_PUNCH_ITEMS : "photo_file_id"
+  PROJECT_PRIVATE_FILES ||--o{ PROJECT_PUNCH_ITEMS : "rectification_photo_file_id"
+  PROJECT_PRIVATE_FILES ||--o{ PROJECT_VARIATIONS : "customer_evidence_file_id"
+  PROJECT_PRIVATE_FILES ||--o{ QUALITY_TEST_REPORTS : "certificate_file_id"
+  PROJECT_SYSTEM_PACKS o|--o{ PROJECT_SYSTEM_PACKS : "cloned_from_pack_id"
+  PROJECT_SYSTEM_PACKS ||--o{ PROJECT_APPLIED_PACKS : "pack_id"
+  PROJECT_SYSTEM_PACKS ||--o{ PROJECT_MILESTONES : "source_pack_id"
+  PROJECT_SYSTEM_PACKS ||--o{ PROJECT_SYSTEM_PACK_TASKS : "pack_id"
+  PROJECT_SYSTEM_PACKS ||--o{ PROJECT_TASKS : "source_pack_id"
+  PROJECT_SYSTEM_PACK_TASKS ||--o{ PROJECT_TASKS : "source_pack_task_id"
   PROJECT_TASKS o|--o{ PROJECT_TASKS : "depends_on_task_id"
   PROJECT_TASKS ||--o{ DAILY_REPORT_TASK_PROGRESS : "task_id"
   PROJECT_TASKS ||--o{ PROJECT_DELAYS : "task_id"
+  PROJECT_TASKS ||--o{ QUALITY_TEST_REPORTS : "linked_task_id"
+  PROJECT_VARIATIONS ||--o{ PROJECT_PAYMENT_MILESTONES : "variation_id"
   QUALITY_CHECKLIST_TEMPLATES ||--o{ QUALITY_INSPECTIONS : "template_id"
   QUALITY_INSPECTIONS ||--o{ PROJECT_PUNCH_ITEMS : "inspection_id"
   QUALITY_INSPECTIONS ||--o{ PROJECT_PUNCH_ITEMS : "retest_inspection_id"
@@ -2730,19 +2875,43 @@ erDiagram
   QUALITY_TEST_REPORTS ||--o{ PROJECT_PUNCH_ITEMS : "retest_test_report_id"
   QUALITY_TEST_REPORTS ||--o{ PROJECT_PUNCH_ITEMS : "source_test_report_id"
   STOCK_LEDGER_ENTRIES ||--o{ DAILY_REPORT_MATERIAL_CONSUMPTION : "stock_ledger_entry_id"
+  USERS ||--o{ DAILY_PROGRESS_REPORTS : "cancelled_by"
   USERS ||--o{ DAILY_PROGRESS_REPORTS : "reviewed_by_user_id"
   USERS ||--o{ DAILY_PROGRESS_REPORTS : "site_engineer_user_id"
   USERS ||--o{ DAILY_REPORT_REVISIONS : "submitted_by_user_id"
+  USERS ||--o{ PROJECT_APPLIED_PACKS : "applied_by"
+  USERS ||--o{ PROJECT_DELAYS : "cancelled_by"
+  USERS ||--o{ PROJECT_DELAYS : "eot_approved_by"
   USERS ||--o{ PROJECT_DELAYS : "reported_by_user_id"
   USERS ||--o{ PROJECT_DELAYS : "reviewed_by_user_id"
   USERS ||--o{ PROJECT_EXPENSES : "approved_by_user_id"
+  USERS ||--o{ PROJECT_EXPENSES : "cancelled_by"
   USERS ||--o{ PROJECT_EXPENSES : "submitted_by_user_id"
+  USERS ||--o{ PROJECT_HANDOVER_DOCUMENTS : "accepted_by_user_id"
+  USERS ||--o{ PROJECT_HANDOVER_DOCUMENTS : "uploaded_by_user_id"
+  USERS ||--o{ PROJECT_HANDOVER_DOCUMENTS : "waiver_approved_by_user_id"
+  USERS ||--o{ PROJECT_HANDOVER_RECORDS : "clearance_accepted_by_user_id"
+  USERS ||--o{ PROJECT_HANDOVER_RECORDS : "clearance_uploaded_by_user_id"
   USERS ||--o{ PROJECT_HANDOVER_RECORDS : "closure_exception_approved_by_user_id"
   USERS ||--o{ PROJECT_HANDOVER_RECORDS : "completed_by_user_id"
+  USERS ||--o{ PROJECT_HANDOVER_RECORDS : "completion_accepted_by_user_id"
+  USERS ||--o{ PROJECT_HANDOVER_RECORDS : "completion_uploaded_by_user_id"
+  USERS ||--o{ PROJECT_HANDOVER_RECORDS : "ld_decided_by_user_id"
+  USERS ||--o{ PROJECT_HANDOVER_RECORDS : "noc_accepted_by_user_id"
+  USERS ||--o{ PROJECT_HANDOVER_RECORDS : "noc_uploaded_by_user_id"
+  USERS ||--o{ PROJECT_MILESTONES : "cancelled_by"
+  USERS ||--o{ PROJECT_PRIVATE_FILES : "uploaded_by_user_id"
   USERS ||--o{ PROJECT_PUNCH_ITEMS : "assigned_to_user_id"
+  USERS ||--o{ PROJECT_PUNCH_ITEMS : "cancelled_by"
   USERS ||--o{ PROJECT_PUNCH_ITEMS : "closed_by_user_id"
   USERS ||--o{ PROJECT_PUNCH_ITEMS : "reported_by_user_id"
+  USERS ||--o{ PROJECT_REVIEW_DELEGATES : "created_by_user_id"
+  USERS ||--o{ PROJECT_REVIEW_DELEGATES : "delegate_user_id"
+  USERS ||--o{ PROJECT_REVIEW_DELEGATES : "delegator_user_id"
+  USERS ||--o{ PROJECT_REVIEW_DELEGATES : "revoked_by_user_id"
   USERS ||--o{ PROJECT_TASKS : "assigned_user_id"
+  USERS ||--o{ PROJECT_TASKS : "cancelled_by"
+  USERS ||--o{ PROJECT_VARIATIONS : "cancelled_by"
   USERS ||--o{ PROJECT_VARIATIONS : "design_reviewed_by_user_id"
   USERS ||--o{ PROJECT_VARIATIONS : "initiator_user_id"
   USERS ||--o{ QUALITY_INSPECTIONS : "inspector_user_id"
@@ -2759,6 +2928,7 @@ erDiagram
 | `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
 | `report_number` | `varchar(50)` | NOT NULL | — |
 | `report_date` | `date` | NOT NULL | — |
+| `work_area_or_shift` | `varchar(80)` | NOT NULL | — |
 | `site_engineer_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `status` | `varchar(30)` | NOT NULL | — |
 | `current_revision_number` | `integer` | NOT NULL | — |
@@ -2766,6 +2936,9 @@ erDiagram
 | `reviewed_at` | `timestamp with time zone` | NULL | — |
 | `reviewed_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `review_notes` | `varchar(1000)` | NULL | — |
+| `cancelled_at` | `timestamp with time zone` | NULL | — |
+| `cancelled_by` | `uuid` | NULL | FK -> `users.id` |
+| `cancellation_reason` | `text` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
@@ -2822,6 +2995,18 @@ erDiagram
 | `unit_symbol` | `varchar(20)` | NULL | — |
 | `notes` | `varchar(500)` | NULL | — |
 
+### `project_applied_packs`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
+| `pack_id` | `uuid` | NOT NULL | FK -> `project_system_packs.id` |
+| `pack_version` | `integer` | NOT NULL | — |
+| `applied_by` | `uuid` | NOT NULL | FK -> `users.id` |
+| `applied_at` | `timestamp with time zone` | NOT NULL | — |
+
 ### `project_delays`
 
 | Column | SQL Type | Nullable | Key / Reference |
@@ -2832,6 +3017,12 @@ erDiagram
 | `task_id` | `uuid` | NULL | FK -> `project_tasks.id` |
 | `affected_milestone_id` | `uuid` | NULL | FK -> `project_milestones.id` |
 | `cascade_applied` | `boolean` | NOT NULL | — |
+| `applied_shifts_jsonb` | `jsonb` | NOT NULL | — |
+| `is_eot_request` | `boolean` | NOT NULL | — |
+| `eot_evidence_file_id` | `uuid` | NULL | FK -> `project_private_files.id` |
+| `eot_approved_by` | `uuid` | NULL | FK -> `users.id` |
+| `eot_approved_at` | `timestamp with time zone` | NULL | — |
+| `is_reversed` | `boolean` | NOT NULL | — |
 | `delay_number` | `varchar(50)` | NOT NULL | — |
 | `reason_category` | `varchar(40)` | NOT NULL | — |
 | `responsible_party` | `varchar(30)` | NOT NULL | — |
@@ -2845,6 +3036,9 @@ erDiagram
 | `reviewed_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `reviewed_at` | `timestamp with time zone` | NULL | — |
 | `review_notes` | `varchar(1000)` | NULL | — |
+| `cancelled_at` | `timestamp with time zone` | NULL | — |
+| `cancelled_by` | `uuid` | NULL | FK -> `users.id` |
+| `cancellation_reason` | `text` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
@@ -2862,12 +3056,47 @@ erDiagram
 | `expense_date` | `date` | NOT NULL | — |
 | `description` | `varchar(1000)` | NOT NULL | — |
 | `receipt_file_url` | `varchar(500)` | NULL | — |
+| `receipt_file_id` | `uuid` | NULL | FK -> `project_private_files.id` |
+| `payment_mode` | `varchar(30)` | NOT NULL | — |
+| `linked_vendor_bill_id` | `uuid` | NULL | — |
+| `approval_threshold_tier` | `varchar(30)` | NULL | — |
 | `status` | `varchar(30)` | NOT NULL | — |
 | `submitted_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `approved_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `approved_at` | `timestamp with time zone` | NULL | — |
 | `review_notes` | `varchar(1000)` | NULL | — |
+| `cancelled_at` | `timestamp with time zone` | NULL | — |
+| `cancelled_by` | `uuid` | NULL | FK -> `users.id` |
+| `cancellation_reason` | `text` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `project_handover_documents`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
+| `handover_record_id` | `uuid` | NOT NULL | FK -> `project_handover_records.id` |
+| `document_type` | `varchar(30)` | NOT NULL | — |
+| `version_number` | `integer` | NOT NULL | — |
+| `is_current` | `boolean` | NOT NULL | — |
+| `document_number` | `varchar(100)` | NULL | — |
+| `issuer_or_signatory` | `varchar(200)` | NULL | — |
+| `document_date` | `date` | NULL | — |
+| `expiry_date` | `date` | NULL | — |
+| `file_id` | `uuid` | NULL | FK -> `project_private_files.id` |
+| `review_status` | `varchar(30)` | NOT NULL | — |
+| `review_notes` | `text` | NULL | — |
+| `uploaded_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `accepted_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `accepted_at` | `timestamp with time zone` | NULL | — |
+| `waiver_reason` | `text` | NULL | — |
+| `waiver_approved_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `waiver_approved_at` | `timestamp with time zone` | NULL | — |
+| `is_locked` | `boolean` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
 
@@ -2883,23 +3112,42 @@ erDiagram
 | `clearance_certificate_issuer` | `varchar(200)` | NULL | — |
 | `clearance_certificate_date` | `date` | NULL | — |
 | `clearance_certificate_file_url` | `varchar(500)` | NULL | — |
+| `clearance_certificate_file_id` | `uuid` | NULL | FK -> `project_private_files.id` |
 | `clearance_certificate_status` | `varchar(30)` | NOT NULL | — |
+| `clearance_uploaded_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `clearance_accepted_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `clearance_accepted_at` | `timestamp with time zone` | NULL | — |
 | `noc_number` | `varchar(100)` | NULL | — |
 | `noc_issuer` | `varchar(200)` | NULL | — |
 | `noc_date` | `date` | NULL | — |
 | `noc_expiry_date` | `date` | NULL | — |
 | `noc_file_url` | `varchar(500)` | NULL | — |
+| `noc_file_id` | `uuid` | NULL | FK -> `project_private_files.id` |
 | `noc_status` | `varchar(30)` | NOT NULL | — |
+| `noc_uploaded_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `noc_accepted_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `noc_accepted_at` | `timestamp with time zone` | NULL | — |
 | `noc_expiry_alert_60d_sent_at` | `timestamp with time zone` | NULL | — |
 | `noc_expiry_alert_30d_sent_at` | `timestamp with time zone` | NULL | — |
 | `completion_document_number` | `varchar(100)` | NULL | — |
 | `completion_signatory_name` | `varchar(200)` | NULL | — |
 | `completion_date` | `date` | NULL | — |
 | `completion_document_file_url` | `varchar(500)` | NULL | — |
+| `completion_document_file_id` | `uuid` | NULL | FK -> `project_private_files.id` |
 | `completion_document_status` | `varchar(30)` | NOT NULL | — |
+| `completion_uploaded_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `completion_accepted_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `completion_accepted_at` | `timestamp with time zone` | NULL | — |
+| `is_locked` | `boolean` | NOT NULL | — |
+| `required_test_types_jsonb` | `jsonb` | NOT NULL | — |
 | `operational_completion_date` | `timestamp with time zone` | NULL | — |
 | `completed_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `completion_notes` | `varchar(2000)` | NULL | — |
+| `ld_decision` | `varchar(20)` | NOT NULL | — |
+| `ld_amount` | `numeric(18, 2)` | NULL | — |
+| `ld_notes` | `text` | NULL | — |
+| `ld_decided_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `ld_decided_at` | `timestamp with time zone` | NULL | — |
 | `commercial_closure_date` | `timestamp with time zone` | NULL | — |
 | `commercial_closure_notes` | `varchar(2000)` | NULL | — |
 | `closure_exception_reason` | `text` | NULL | — |
@@ -2916,19 +3164,67 @@ erDiagram
 | `id` | `uuid` | NOT NULL | PK |
 | `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
 | `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
+| `source_pack_id` | `uuid` | NULL | FK -> `project_system_packs.id` |
 | `milestone_number` | `varchar(40)` | NOT NULL | — |
 | `name` | `varchar(200)` | NOT NULL | — |
 | `description` | `varchar(1000)` | NULL | — |
 | `target_date` | `date` | NOT NULL | — |
 | `actual_date` | `date` | NULL | — |
 | `status` | `varchar(30)` | NOT NULL | — |
+| `progress_weight` | `numeric(5, 2)` | NOT NULL | — |
 | `billing_percentage` | `numeric(5, 2)` | NOT NULL | — |
 | `billing_status` | `varchar(30)` | NOT NULL | — |
 | `billing_ready_at` | `timestamp with time zone` | NULL | — |
 | `order_index` | `integer` | NOT NULL | — |
+| `cancelled_at` | `timestamp with time zone` | NULL | — |
+| `cancelled_by` | `uuid` | NULL | FK -> `users.id` |
+| `cancellation_reason` | `text` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `project_payment_milestones`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
+| `row_type` | `project_payment_schedule_row_type` | NOT NULL | — |
+| `title` | `text` | NOT NULL | — |
+| `order_index` | `integer` | NOT NULL | — |
+| `billing_percentage` | `numeric(5, 2)` | NOT NULL | — |
+| `amount` | `numeric(18, 2)` | NOT NULL | — |
+| `non_cash_amount` | `numeric(18, 2)` | NOT NULL | — |
+| `cash_amount` | `numeric(18, 2)` | NOT NULL | — |
+| `trigger_type` | `project_payment_schedule_trigger_type` | NOT NULL | — |
+| `linked_milestone_id` | `uuid` | NULL | FK -> `project_milestones.id` |
+| `needs_trigger_relink` | `boolean` | NOT NULL | — |
+| `required_gate_type` | `text` | NULL | — |
+| `variation_id` | `uuid` | NULL | FK -> `project_variations.id` |
+| `billing_status` | `project_payment_schedule_billing_status` | NOT NULL | — |
+| `invoice_id` | `uuid` | NULL | FK -> `invoices.id` |
+| `superseded_invoice_ids` | `uuid[]` | NOT NULL | — |
+| `credit_note_id` | `uuid` | NULL | FK -> `credit_notes.id` |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `project_private_files`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
+| `category` | `varchar(50)` | NOT NULL | — |
+| `original_name` | `varchar(255)` | NOT NULL | — |
+| `storage_name` | `varchar(255)` | NOT NULL | — |
+| `mime_type` | `varchar(120)` | NOT NULL | — |
+| `size_bytes` | `integer` | NOT NULL | — |
+| `checksum_sha256` | `varchar(64)` | NOT NULL | — |
+| `uploaded_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
 
 ### `project_punch_items`
 
@@ -2947,18 +3243,84 @@ erDiagram
 | `description` | `varchar(1000)` | NOT NULL | — |
 | `location` | `varchar(200)` | NOT NULL | — |
 | `severity` | `varchar(30)` | NOT NULL | — |
+| `is_dlp_item` | `boolean` | NOT NULL | — |
 | `status` | `varchar(30)` | NOT NULL | — |
 | `assigned_to_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `due_date` | `date` | NULL | — |
 | `photo_url` | `varchar(500)` | NULL | — |
+| `photo_file_id` | `uuid` | NULL | FK -> `project_private_files.id` |
 | `rectified_at` | `timestamp with time zone` | NULL | — |
 | `rectification_notes` | `varchar(1000)` | NULL | — |
 | `rectification_photo_url` | `varchar(500)` | NULL | — |
+| `rectification_photo_file_id` | `uuid` | NULL | FK -> `project_private_files.id` |
 | `closed_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `closed_at` | `timestamp with time zone` | NULL | — |
 | `closure_remarks` | `varchar(1000)` | NULL | — |
 | `reported_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `cancelled_at` | `timestamp with time zone` | NULL | — |
+| `cancelled_by` | `uuid` | NULL | FK -> `users.id` |
+| `cancellation_reason` | `text` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `project_review_delegates`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `project_id` | `uuid` | NULL | FK -> `projects.id` |
+| `delegator_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `delegate_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `permission_code` | `varchar(120)` | NOT NULL | — |
+| `valid_from` | `timestamp with time zone` | NOT NULL | — |
+| `valid_to` | `timestamp with time zone` | NOT NULL | — |
+| `reason` | `text` | NULL | — |
+| `is_active` | `boolean` | NOT NULL | — |
+| `created_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `revoked_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `revoked_at` | `timestamp with time zone` | NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `project_system_pack_tasks`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `pack_id` | `uuid` | NOT NULL | FK -> `project_system_packs.id` |
+| `code` | `varchar(50)` | NOT NULL | — |
+| `title` | `varchar(200)` | NOT NULL | — |
+| `task_type` | `project_pack_task_type` | NOT NULL | — |
+| `default_role` | `text` | NULL | — |
+| `duration_days` | `integer` | NOT NULL | — |
+| `order_index` | `integer` | NOT NULL | — |
+| `depends_on_task_codes` | `text[]` | NOT NULL | — |
+| `requires_pack_codes` | `text[]` | NOT NULL | — |
+| `default_weightage` | `numeric(5, 2)` | NOT NULL | — |
+| `required_test_types` | `text[]` | NOT NULL | — |
+| `auto_hook_type` | `text` | NULL | — |
+| `is_external_wait` | `boolean` | NOT NULL | — |
+| `external_wait_party` | `text` | NULL | — |
+| `is_active` | `boolean` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `project_system_packs`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NULL | FK -> `companies.id` |
+| `cloned_from_pack_id` | `uuid` | NULL | FK -> `project_system_packs.id` |
+| `code` | `varchar(50)` | NOT NULL | — |
+| `name` | `varchar(150)` | NOT NULL | — |
+| `description` | `text` | NULL | — |
+| `is_core` | `boolean` | NOT NULL | — |
+| `is_active` | `boolean` | NOT NULL | — |
+| `version` | `integer` | NOT NULL | — |
+| `order_index` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
 
@@ -2971,9 +3333,18 @@ erDiagram
 | `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
 | `milestone_id` | `uuid` | NULL | FK -> `project_milestones.id` |
 | `depends_on_task_id` | `uuid` | NULL | FK -> `project_tasks.id` |
+| `source_pack_id` | `uuid` | NULL | FK -> `project_system_packs.id` |
+| `source_pack_task_id` | `uuid` | NULL | FK -> `project_system_pack_tasks.id` |
 | `task_number` | `varchar(40)` | NOT NULL | — |
 | `title` | `varchar(200)` | NOT NULL | — |
 | `description` | `varchar(1000)` | NULL | — |
+| `task_type` | `text` | NOT NULL | — |
+| `progress_source` | `project_task_progress_source` | NOT NULL | — |
+| `required_test_types` | `text[]` | NOT NULL | — |
+| `auto_hook_type` | `text` | NULL | — |
+| `is_external_wait` | `boolean` | NOT NULL | — |
+| `external_wait_party` | `text` | NULL | — |
+| `linked_delay_id` | `uuid` | NULL | FK -> `project_delays.id` |
 | `assigned_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `planned_start_date` | `date` | NOT NULL | — |
 | `planned_end_date` | `date` | NOT NULL | — |
@@ -2986,6 +3357,9 @@ erDiagram
 | `actual_quantity` | `numeric(14, 4)` | NOT NULL | — |
 | `unit_symbol` | `varchar(20)` | NULL | — |
 | `blocked_reason` | `varchar(500)` | NULL | — |
+| `cancelled_at` | `timestamp with time zone` | NULL | — |
+| `cancelled_by` | `uuid` | NULL | FK -> `users.id` |
+| `cancellation_reason` | `text` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
@@ -3010,13 +3384,18 @@ erDiagram
 | `design_reviewed_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `design_reviewed_at` | `timestamp with time zone` | NULL | — |
 | `customer_evidence_snapshot` | `varchar(1000)` | NULL | — |
+| `customer_evidence_file_id` | `uuid` | NULL | FK -> `project_private_files.id` |
 | `customer_approved_at` | `timestamp with time zone` | NULL | — |
 | `revised_boq_revision_id` | `uuid` | NULL | FK -> `boq_revisions.id` |
 | `revised_design_revision_id` | `uuid` | NULL | FK -> `design_package_revisions.id` |
 | `baseline_updated_at` | `timestamp with time zone` | NULL | — |
 | `extra_material_items` | `jsonb` | NOT NULL | — |
 | `material_plan_triggered_at` | `timestamp with time zone` | NULL | — |
+| `material_plan_status_jsonb` | `jsonb` | NOT NULL | — |
 | `linked_requisition_id` | `uuid` | NULL | — |
+| `cancelled_at` | `timestamp with time zone` | NULL | — |
+| `cancelled_by` | `uuid` | NULL | FK -> `users.id` |
+| `cancellation_reason` | `text` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
@@ -3051,9 +3430,13 @@ erDiagram
 | `inspection_date` | `date` | NOT NULL | — |
 | `inspector_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `witness_name` | `varchar(100)` | NULL | — |
+| `is_dlp_item` | `boolean` | NOT NULL | — |
 | `status` | `varchar(30)` | NOT NULL | — |
 | `results` | `jsonb` | NOT NULL | — |
 | `summary_remarks` | `varchar(2000)` | NULL | — |
+| `checklist_snapshot_jsonb` | `jsonb` | NOT NULL | — |
+| `executor_outcome` | `varchar(30)` | NULL | — |
+| `reviewer_decision` | `varchar(30)` | NOT NULL | — |
 | `reviewed_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `reviewed_at` | `timestamp with time zone` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
@@ -3068,15 +3451,21 @@ erDiagram
 | `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
 | `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
 | `inspection_id` | `uuid` | NULL | FK -> `quality_inspections.id` |
+| `linked_task_id` | `uuid` | NULL | FK -> `project_tasks.id` |
+| `system_pack_code` | `text` | NULL | — |
 | `report_number` | `varchar(50)` | NOT NULL | — |
 | `test_type` | `varchar(50)` | NOT NULL | — |
 | `test_date` | `date` | NOT NULL | — |
 | `test_location` | `varchar(200)` | NOT NULL | — |
 | `parameters` | `jsonb` | NOT NULL | — |
+| `acceptance_criteria_jsonb` | `jsonb` | NULL | — |
+| `computed_result` | `varchar(20)` | NOT NULL | — |
 | `conducted_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `witnessed_by` | `varchar(150)` | NULL | — |
+| `is_dlp_item` | `boolean` | NOT NULL | — |
 | `status` | `varchar(30)` | NOT NULL | — |
 | `certificate_url` | `varchar(500)` | NULL | — |
+| `certificate_file_id` | `uuid` | NULL | FK -> `project_private_files.id` |
 | `remarks` | `varchar(1000)` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
@@ -3124,6 +3513,7 @@ erDiagram
   PROJECTS ||--o{ INVOICES : "project_id"
   PROJECTS ||--o{ RECEIPTS : "project_id"
   PROJECT_MILESTONES ||--o{ INVOICES : "milestone_id"
+  PROJECT_PAYMENT_MILESTONES ||--o{ INVOICES : "payment_schedule_row_id"
   QUALITY_CHECKLIST_TEMPLATES ||--o{ AMC_VISITS : "checklist_template_id"
   QUOTATION_REVISIONS ||--o{ INVOICES : "quotation_revision_id"
   RECEIPTS ||--o{ RECEIPT_ALLOCATIONS : "receipt_id"
@@ -3362,6 +3752,7 @@ erDiagram
 | `customer_id` | `uuid` | NOT NULL | FK -> `customers.id` |
 | `quotation_revision_id` | `uuid` | NULL | FK -> `quotation_revisions.id` |
 | `milestone_id` | `uuid` | NULL | FK -> `project_milestones.id` |
+| `payment_schedule_row_id` | `uuid` | NULL | FK -> `project_payment_milestones.id` |
 | `status` | `invoice_status` | NOT NULL | — |
 | `invoice_date` | `date` | NOT NULL | — |
 | `due_date` | `date` | NOT NULL | — |
@@ -4119,6 +4510,7 @@ erDiagram
   BOQ_REVISIONS ||--o{ ESTIMATE_COST_LINES : "boq_revision_id"
   BRANDS ||--o{ ESTIMATE_COST_LINES : "brand_id_snapshot"
   COMPANIES ||--o{ COMPANY_HOLIDAYS : "company_id"
+  COMPANIES ||--o{ DPR_STOCK_RESERVATIONS : "company_id"
   COMPANIES ||--o{ ESTIMATE_COST_LINES : "company_id"
   COMPANIES ||--o{ MARKET_SECTORS : "company_id"
   COMPANIES ||--o{ PURCHASE_COMPARISONS : "company_id"
@@ -4127,11 +4519,16 @@ erDiagram
   COMPANIES ||--o{ SITE_RETURNS : "company_id"
   COMPANIES ||--o{ SITE_RETURN_LINES : "company_id"
   CUSTOMERS ||--o{ SITES : "customer_id"
+  DAILY_PROGRESS_REPORTS ||--o{ DPR_STOCK_RESERVATIONS : "daily_report_id"
+  DAILY_REPORT_REVISIONS ||--o{ DPR_STOCK_RESERVATIONS : "daily_report_revision_id"
+  ITEMS ||--o{ DPR_STOCK_RESERVATIONS : "item_id"
   ITEMS ||--o{ SITE_RETURN_LINES : "item_id"
+  ITEM_BRAND_OFFERINGS ||--o{ DPR_STOCK_RESERVATIONS : "brand_offering_id"
   ITEM_BRAND_OFFERINGS ||--o{ ESTIMATE_COST_LINES : "offering_id"
   ITEM_BRAND_OFFERINGS ||--o{ SITE_RETURN_LINES : "brand_offering_id"
   ITEM_RATE_VERSIONS ||--o{ ESTIMATE_COST_LINES : "rate_version_id"
   PROCUREMENT_RFQS ||--o{ PURCHASE_COMPARISONS : "rfq_id"
+  PROJECTS ||--o{ DPR_STOCK_RESERVATIONS : "project_id"
   PROJECTS ||--o{ SITE_RETURNS : "project_id"
   SITE_RETURNS ||--o{ SITE_RETURN_LINES : "site_return_id"
   STOCK_LOCATIONS ||--o{ SITE_RETURNS : "site_location_id"
@@ -4141,6 +4538,7 @@ erDiagram
   USERS ||--o{ SERVICE_CATEGORIES : "created_by_user_id"
   USERS ||--o{ SITES : "created_by_user_id"
   USERS ||--o{ SITE_RETURNS : "accepted_by_user_id"
+  USERS ||--o{ SITE_RETURNS : "rejected_by_user_id"
   USERS ||--o{ SITE_RETURNS : "submitted_by_user_id"
   WAREHOUSES ||--o{ SITE_RETURNS : "warehouse_id"
 ```
@@ -4159,6 +4557,24 @@ erDiagram
 | `row_version` | `integer` | NOT NULL | — |
 | `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `updated_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `dpr_stock_reservations`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
+| `daily_report_id` | `uuid` | NOT NULL | FK -> `daily_progress_reports.id` |
+| `daily_report_revision_id` | `uuid` | NOT NULL | FK -> `daily_report_revisions.id` |
+| `item_id` | `uuid` | NOT NULL | FK -> `items.id` |
+| `brand_offering_id` | `uuid` | NULL | FK -> `item_brand_offerings.id` |
+| `quantity` | `numeric(14, 4)` | NOT NULL | — |
+| `status` | `dpr_stock_reservation_status` | NOT NULL | — |
+| `consumed_at` | `timestamp with time zone` | NULL | — |
+| `released_at` | `timestamp with time zone` | NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
 
@@ -4265,6 +4681,9 @@ erDiagram
 | `submitted_at` | `timestamp with time zone` | NOT NULL | — |
 | `accepted_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `accepted_at` | `timestamp with time zone` | NULL | — |
+| `rejected_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `rejected_at` | `timestamp with time zone` | NULL | — |
+| `rejection_reason` | `varchar(1000)` | NULL | — |
 | `reason` | `varchar(1000)` | NOT NULL | — |
 | `notes` | `varchar(2000)` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |

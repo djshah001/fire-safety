@@ -45,6 +45,9 @@ import {
 
 import {
   acceptSiteReturn,
+  approveMir,
+  consumablesBudgetQuery,
+  createMir,
   createReplenishmentRequest,
   createStockDocument,
   createStockTransfer,
@@ -72,12 +75,14 @@ import {
   type DeliveryChallan,
   type MaterialIssueRequest,
   type StockTransfer,
+  type Warehouse,
 } from "@/api/inventory";
+import { projectsQuery } from "@/api/projects";
 import { currentUserQuery } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
-import { masterListQuery, type Item } from "@/api/masters";
+import { itemOfferingsQuery, masterListQuery, type Item } from "@/api/masters";
 import { DataExchangeToolbar } from "@/components/data-exchange/DataExchangeToolbar";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -109,6 +114,10 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import {
+  SearchableSelect,
+  type SearchableSelectOption,
+} from "@/components/ui/searchable-select";
 import {
   Select,
   SelectContent,
@@ -222,14 +231,66 @@ const DOC_TYPE_META: Record<
     needsDest: true,
   },
   site_issue: {
-    label: "Site Issue",
-    shortDesc: "Deduct for field use",
-    hint: "Deducts available stock out of the Source Warehouse (MAIN) for field usage.",
+    label: "Site Issue (Admin Override)",
+    shortDesc: "Emergency / migration MAIN -> SITE",
+    hint: "System Administrator emergency override only. Moves stock MAIN -> SITE directly with mandatory Project + Reason audit. All normal dispatches must use MIR -> DC -> POD.",
     direction: "out",
     needsSource: true,
     needsDest: false,
   },
 };
+
+function StockLineBrandOfferingPicker({
+  itemId,
+  value,
+  onChange,
+  fallbackLabel,
+}: {
+  itemId: string;
+  value: string;
+  onChange: (offeringId: string) => void;
+  fallbackLabel?: string | null;
+}) {
+  const offeringsQuery = useQuery({
+    ...itemOfferingsQuery(itemId),
+    enabled: Boolean(itemId),
+  });
+
+  const options = useMemo<SearchableSelectOption[]>(() => {
+    const base: SearchableSelectOption[] = [
+      {
+        value: "__generic__",
+        label: "Generic / Unbranded",
+        meta: "No specific brand offering",
+      },
+    ];
+    for (const off of offeringsQuery.data ?? []) {
+      if (off.status !== "active") continue;
+      base.push({
+        value: off.id,
+        label: `${off.brandName ?? "Generic"} · ${off.manufacturerModel}`,
+        meta: off.manufacturerSku || undefined,
+        keywords: [off.brandName ?? "", off.manufacturerModel, off.manufacturerSku ?? ""],
+      });
+    }
+    if (value && value !== "__generic__" && !base.some((o) => o.value === value) && fallbackLabel) {
+      base.push({ value, label: fallbackLabel });
+    }
+    return base;
+  }, [offeringsQuery.data, value, fallbackLabel]);
+
+  return (
+    <SearchableSelect
+      value={value || "__generic__"}
+      onValueChange={(next) => onChange(next === "__generic__" ? "" : next)}
+      options={options}
+      disabled={!itemId}
+      placeholder={itemId ? "Generic / Choose brand…" : "Pick item first"}
+      searchPlaceholder="Search brand or model…"
+      emptyText="No active brand offerings."
+    />
+  );
+}
 
 function escapeCsvCell(value: unknown): string {
   let str = String(value ?? "");
@@ -266,6 +327,8 @@ function downloadCsv(
 
 function MirStatusBadge({ status }: { status: string }) {
   const map: Record<string, string> = {
+    pending_approval:
+      "bg-amber-500/10 text-amber-700 border-amber-500/30 dark:text-amber-300",
     open: "bg-blue-500/10 text-blue-600 border-blue-500/20 dark:text-blue-400",
     partially_dispatched:
       "bg-amber-500/10 text-amber-600 border-amber-500/20 dark:text-amber-400",
@@ -1125,6 +1188,7 @@ export function InventoryStockPage() {
   const [dispatchMirTarget, setDispatchMirTarget] =
     useState<MaterialIssueRequest | null>(null);
   const [isDispatchSheetOpen, setIsDispatchSheetOpen] = useState(false);
+  const [isConsumableMirOpen, setIsConsumableMirOpen] = useState(false);
   const [replenishTarget, setReplenishTarget] = useState<
     ThresholdTarget | undefined
   >();
@@ -1185,10 +1249,12 @@ export function InventoryStockPage() {
       | "adjustment",
     sourceWarehouseId: "",
     destinationWarehouseId: "",
+    projectId: "",
     documentDate: new Date().toISOString().slice(0, 10),
     referenceNumber: "",
+    reason: "",
     notes: "",
-    lines: [{ itemId: "", quantity: "1", unitRate: "", notes: "" }],
+    lines: [{ itemId: "", brandOfferingId: "", quantity: "1", unitRate: "", notes: "" }],
   });
 
   // Queries
@@ -1214,6 +1280,39 @@ export function InventoryStockPage() {
       warehouseId: undefined,
       search: undefined,
     }),
+  );
+  const { data: projectsPage } = useQuery({
+    ...projectsQuery({
+      page: 1,
+      pageSize: 200,
+      sort: "projectNumber",
+      direction: "asc",
+    }),
+    enabled: isAdmin,
+  });
+  const activeProjects = useMemo(
+    () => (projectsPage?.items ?? []).filter((proj) => proj.status !== "cancelled"),
+    [projectsPage?.items],
+  );
+  const warehouseOptions = useMemo<SearchableSelectOption[]>(
+    () =>
+      warehouses.map((wh) => ({
+        value: wh.id,
+        label: `${wh.code} · ${wh.name}`,
+        meta: wh.city ? `${wh.warehouseType.replace(/_/g, " ")} · ${wh.city}` : wh.warehouseType.replace(/_/g, " "),
+        keywords: [wh.code, wh.name, wh.city ?? ""],
+      })),
+    [warehouses],
+  );
+  const projectOptions = useMemo<SearchableSelectOption[]>(
+    () =>
+      activeProjects.map((proj) => ({
+        value: proj.id,
+        label: `${proj.projectNumber} · ${proj.title}`,
+        meta: proj.siteName || proj.customerName,
+        keywords: [proj.projectNumber, proj.title, proj.customerName, proj.siteName],
+      })),
+    [activeProjects],
   );
   const { data: thresholds = [], isLoading: isLoadingThresholds } = useQuery(
     thresholdsQuery(filterWhId),
@@ -1623,10 +1722,12 @@ export function InventoryStockPage() {
         documentType: "opening_balance",
         sourceWarehouseId: "",
         destinationWarehouseId: "",
+        projectId: "",
         documentDate: new Date().toISOString().slice(0, 10),
         referenceNumber: "",
+        reason: "",
         notes: "",
-        lines: [{ itemId: "", quantity: "1", unitRate: "", notes: "" }],
+        lines: [{ itemId: "", brandOfferingId: "", quantity: "1", unitRate: "", notes: "" }],
       });
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
     },
@@ -1676,19 +1777,36 @@ export function InventoryStockPage() {
       toast.error(getApiErrorMessage(err, "Failed to accept site return")),
   });
 
+  const approveMirMutation = useMutation({
+    mutationFn: (mirId: string) => approveMir(mirId, { decision: "approved" }),
+    onSuccess: async (updated) => {
+      toast.success(`MIR ${updated.mirNumber} approved for dispatch.`);
+      await queryClient.invalidateQueries({ queryKey: ["inventory"] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err, "Failed to approve MIR")),
+  });
+
   // Permissions
   const canManageWarehouse =
     isAdmin || p.includes("inventory.warehouse.manage");
   const canPostReceipt = isAdmin || p.includes("inventory.receipt.post");
   const canTransfer = isAdmin || p.includes("inventory.transfer.create");
   const canAdjust = isAdmin || p.includes("inventory.adjustment.manage");
-  const canSiteIssue = isAdmin || p.includes("inventory.site_issue.create");
+  // Direct site_issue is restricted strictly to system_admin (all normal dispatches use MIR -> DC -> POD)
+  const canSiteIssue = isAdmin;
   const canSiteReturn = isAdmin || p.includes("inventory.site_return.create");
   const canAnyMovement = canAdjust || canSiteIssue || canSiteReturn;
   const canManageThreshold =
     isAdmin || p.includes("inventory.threshold.manage");
   const canRequestReplenishment =
     isAdmin || p.includes("inventory.replenishment.request");
+  const canRequestMir = isAdmin || p.includes("inventory.request.create");
+  const canApproveMir =
+    isAdmin ||
+    p.includes("inventory.reservation.manage") ||
+    p.includes("inventory.discrepancy.resolve") ||
+    p.includes("project.variation.approve") ||
+    p.includes("project.expense.review");
   const canDispatch = isAdmin || p.includes("inventory.dispatch.execute");
   const canResolveDiscrepancy =
     isAdmin || p.includes("inventory.discrepancy.resolve");
@@ -1784,7 +1902,9 @@ export function InventoryStockPage() {
       | "site_return"
       | "adjustment",
   ) {
-    const resolvedType = docType ?? allowedDocTypes[0] ?? "opening_balance";
+    const resolvedType = docType === "site_issue" && !canSiteIssue
+      ? (allowedDocTypes[0] ?? "opening_balance")
+      : (docType ?? allowedDocTypes[0] ?? "opening_balance");
     const defaultWh =
       selectedWarehouseId !== "all"
         ? selectedWarehouseId
@@ -1795,10 +1915,12 @@ export function InventoryStockPage() {
       documentType: resolvedType,
       sourceWarehouseId: resolvedType === "site_issue" ? defaultWh : "",
       destinationWarehouseId: resolvedType === "site_issue" ? "" : defaultWh,
+      projectId: "",
       documentDate: new Date().toISOString().slice(0, 10),
       referenceNumber: "",
+      reason: "",
       notes: "",
-      lines: [{ itemId: "", quantity: "1", unitRate: "", notes: "" }],
+      lines: [{ itemId: "", brandOfferingId: "", quantity: "1", unitRate: "", notes: "" }],
     });
     setIsDocumentDialogOpen(true);
   }
@@ -1812,14 +1934,17 @@ export function InventoryStockPage() {
       | "site_return"
       | "adjustment" = "adjustment",
   ) {
+    const resolvedType = docType === "site_issue" && !canSiteIssue ? "adjustment" : docType;
     setDocumentForm({
-      documentType: docType,
-      sourceWarehouseId: docType === "site_issue" ? warehouseId : "",
-      destinationWarehouseId: docType === "site_issue" ? "" : warehouseId,
+      documentType: resolvedType,
+      sourceWarehouseId: resolvedType === "site_issue" ? warehouseId : "",
+      destinationWarehouseId: resolvedType === "site_issue" ? "" : warehouseId,
+      projectId: "",
       documentDate: new Date().toISOString().slice(0, 10),
       referenceNumber: "",
+      reason: "",
       notes: "",
-      lines: [{ itemId, quantity: "1", unitRate: "", notes: "" }],
+      lines: [{ itemId, brandOfferingId: "", quantity: "1", unitRate: "", notes: "" }],
     });
     setIsDocumentDialogOpen(true);
   }
@@ -2087,6 +2212,23 @@ export function InventoryStockPage() {
       Number(l.quantity) > 0 &&
       (!l.unitRate.trim() || /^\d+(\.\d{1,2})?$/.test(l.unitRate.trim())),
   );
+  const documentHasDuplicateLines = (() => {
+    const seen = new Set<string>();
+    for (const l of documentForm.lines) {
+      if (!l.itemId) continue;
+      const key = `${l.itemId}:${l.brandOfferingId || "generic"}`;
+      if (seen.has(key)) return true;
+      seen.add(key);
+    }
+    return false;
+  })();
+  const documentSiteIssueValid =
+    documentForm.documentType !== "site_issue" ||
+    (Boolean(documentForm.projectId) && documentForm.reason.trim().length >= 10);
+  const documentNotesValid =
+    documentForm.documentType === "site_issue"
+      ? documentForm.reason.trim().length >= 10
+      : documentForm.notes.trim().length >= 3;
 
   const activeDocMeta = DOC_TYPE_META[documentForm.documentType];
   const documentTargetWarehouseId =
@@ -2111,7 +2253,7 @@ export function InventoryStockPage() {
     );
 
   return (
-    <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">
+    <main className="mx-auto w-full max-w-[1800px] space-y-5 px-4 py-4 sm:px-6 sm:py-6 lg:px-8">
       {/* Compact Actionable Low-Stock Banner */}
       {lowStockAlerts.length > 0 && (
         <Alert className="border-rose-500/30 bg-rose-500/5 py-2.5">
@@ -2502,25 +2644,17 @@ export function InventoryStockPage() {
             </button>
           )}
         </div>
-        <div className="w-full sm:w-64 min-w-0">
-          <Select
+        <div className="w-full sm:w-72 min-w-0">
+          <SearchableSelect
             value={selectedWarehouseId}
-            onValueChange={(v) => updateParams({ warehouseId: v })}
-          >
-            <SelectTrigger className={SELECT_TRIGGER_CLASS}>
-              <SelectValue placeholder="All Warehouses" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all" className="text-xs">
-                All Warehouses & Sites
-              </SelectItem>
-              {warehouses.map((wh) => (
-                <SelectItem key={wh.id} value={wh.id} className="text-xs">
-                  {wh.code} · {wh.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            onValueChange={(v) => updateParams({ warehouseId: v || "all" })}
+            options={[
+              { value: "all", label: "All Warehouses & Sites" },
+              ...warehouseOptions,
+            ]}
+            placeholder="All Warehouses & Sites"
+            searchPlaceholder="Search warehouses…"
+          />
         </div>
         {(searchQuery || selectedWarehouseId !== "all") && (
           <Button
@@ -2535,6 +2669,10 @@ export function InventoryStockPage() {
             Reset Scope
           </Button>
         )}
+        <p className="ml-auto hidden xl:flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <Info className="size-3.5 text-primary shrink-0" />
+          Standard project dispatches must flow through <strong>MIR → DC → Photo POD</strong>.
+        </p>
       </div>
 
       {/* Single-Row Scrollable Underline Tabs */}
@@ -3349,25 +3487,40 @@ export function InventoryStockPage() {
 
         {/* TAB 3: MIR QUEUE (with Status Filter & Expandable Line Preview) */}
         <TabsContent value="mir" className="mt-0 space-y-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {[
-              { id: "all", label: "All MIRs" },
-              { id: "open", label: "Open" },
-              { id: "partially_dispatched", label: "Partially Dispatched" },
-              { id: "dispatched", label: "Dispatched" },
-              { id: "completed", label: "Completed" },
-            ].map((st) => (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: "all", label: "All MIRs" },
+                { id: "pending_approval", label: "Pending Approval" },
+                { id: "open", label: "Open" },
+                { id: "partially_dispatched", label: "Partially Dispatched" },
+                { id: "dispatched", label: "Dispatched" },
+                { id: "completed", label: "Completed" },
+              ].map((st) => (
+                <Button
+                  key={st.id}
+                  type="button"
+                  size="sm"
+                  variant={mirStatusFilter === st.id ? "secondary" : "ghost"}
+                  className="h-7 px-2.5 text-[11px]"
+                  onClick={() => setMirStatusFilter(st.id)}
+                >
+                  {st.label}
+                </Button>
+              ))}
+            </div>
+
+            {canRequestMir && (
               <Button
-                key={st.id}
                 type="button"
                 size="sm"
-                variant={mirStatusFilter === st.id ? "secondary" : "ghost"}
-                className="h-7 px-2.5 text-[11px]"
-                onClick={() => setMirStatusFilter(st.id)}
+                className="h-8 text-xs gap-1.5"
+                onClick={() => setIsConsumableMirOpen(true)}
               >
-                {st.label}
+                <Plus className="size-3.5" />
+                Request Site Consumables MIR
               </Button>
-            ))}
+            )}
           </div>
 
           <Card className="shadow-xs overflow-hidden">
@@ -3450,10 +3603,20 @@ export function InventoryStockPage() {
                               />
                             </TableCell>
                             <TableCell className="py-2.5">
-                              <span className="font-mono text-xs font-semibold block">
-                                {mir.mirNumber}
-                              </span>
-                              <span className="text-[10px] text-muted-foreground font-mono">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono text-xs font-semibold">
+                                  {mir.mirNumber}
+                                </span>
+                                {mir.requestCategory === "site_consumable" && (
+                                  <Badge
+                                    variant="secondary"
+                                    className="h-4 px-1 text-[9px]"
+                                  >
+                                    Site Consumable
+                                  </Badge>
+                                )}
+                              </div>
+                              <span className="text-[10px] text-muted-foreground font-mono block">
                                 {new Date(mir.createdAt).toLocaleDateString(
                                   "en-IN",
                                 )}
@@ -3496,21 +3659,42 @@ export function InventoryStockPage() {
                               className="py-2.5 text-right"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              {canDispatch &&
-                                (mir.status === "open" ||
-                                  mir.status === "partially_dispatched") && (
-                                  <Button
-                                    size="sm"
-                                    className="h-7 text-xs gap-1"
-                                    onClick={() => {
-                                      setDispatchMirTarget(mir);
-                                      setIsDispatchSheetOpen(true);
-                                    }}
-                                  >
-                                    <Truck className="size-3" />
-                                    Dispatch
-                                  </Button>
-                                )}
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                {canApproveMir &&
+                                  mir.status === "pending_approval" && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 text-xs gap-1"
+                                      disabled={
+                                        approveMirMutation.isPending ||
+                                        (!isAdmin &&
+                                          mir.requestedByUserId === user?.id)
+                                      }
+                                      onClick={() =>
+                                        approveMirMutation.mutate(mir.id)
+                                      }
+                                    >
+                                      <CheckCircle2 className="size-3" />
+                                      Approve
+                                    </Button>
+                                  )}
+                                {canDispatch &&
+                                  (mir.status === "open" ||
+                                    mir.status === "partially_dispatched") && (
+                                    <Button
+                                      size="sm"
+                                      className="h-7 text-xs gap-1"
+                                      onClick={() => {
+                                        setDispatchMirTarget(mir);
+                                        setIsDispatchSheetOpen(true);
+                                      }}
+                                    >
+                                      <Truck className="size-3" />
+                                      Dispatch
+                                    </Button>
+                                  )}
+                              </div>
                             </TableCell>
                           </TableRow>
                           {isExpanded && (
@@ -3519,7 +3703,25 @@ export function InventoryStockPage() {
                               className="bg-muted/20 hover:bg-muted/20"
                             >
                               <TableCell colSpan={8} className="px-6 py-3">
-                                <div className="space-y-1.5">
+                                <div className="space-y-2">
+                                  {mir.requestCategory === "site_consumable" && (
+                                    <div className="rounded-md border bg-card px-3 py-2 text-xs space-y-0.5">
+                                      {mir.reason && (
+                                        <p>
+                                          <strong className="text-foreground">Reason:</strong>{" "}
+                                          <span className="text-muted-foreground">{mir.reason}</span>
+                                        </p>
+                                      )}
+                                      {mir.nonConsumableExceptionReason && (
+                                        <p>
+                                          <strong className="text-destructive">Non-Consumable Exception:</strong>{" "}
+                                          <span className="text-muted-foreground">
+                                            {mir.nonConsumableExceptionReason}
+                                          </span>
+                                        </p>
+                                      )}
+                                    </div>
+                                  )}
                                   <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                                     Requested Line Items
                                   </p>
@@ -4838,6 +5040,12 @@ export function InventoryStockPage() {
         onOpenChange={setIsDispatchSheetOpen}
       />
 
+      <CreateConsumableMirSheet
+        open={isConsumableMirOpen}
+        onOpenChange={setIsConsumableMirOpen}
+        warehouses={warehouses}
+      />
+
       {/* Release Reservation Confirmation Dialog */}
       <Dialog
         open={Boolean(releaseReservationId)}
@@ -5108,23 +5316,15 @@ export function InventoryStockPage() {
           <div className="px-6 py-5 space-y-4">
             <div className="min-w-0 space-y-1.5">
               <Label className="text-xs font-semibold">Warehouse *</Label>
-              <Select
+              <SearchableSelect
                 value={grnForm.warehouseId}
                 onValueChange={(v) =>
                   setGrnForm((p) => ({ ...p, warehouseId: v }))
                 }
-              >
-                <SelectTrigger className={SELECT_TRIGGER_CLASS}>
-                  <SelectValue placeholder="Select destination warehouse…" />
-                </SelectTrigger>
-                <SelectContent>
-                  {warehouses.map((wh) => (
-                    <SelectItem key={wh.id} value={wh.id} className="text-xs">
-                      {wh.code} · {wh.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                options={warehouseOptions}
+                placeholder="Select destination warehouse…"
+                searchPlaceholder="Search warehouses…"
+              />
             </div>
             <div className="min-w-0 space-y-1.5">
               <Label className="text-xs font-semibold">
@@ -5298,33 +5498,21 @@ export function InventoryStockPage() {
                   <Label className="text-xs font-semibold">
                     Source Warehouse *
                   </Label>
-                  <Select
+                  <SearchableSelect
                     value={transferForm.sourceWarehouseId}
                     onValueChange={(v) =>
                       setTransferForm((p) => ({ ...p, sourceWarehouseId: v }))
                     }
-                  >
-                    <SelectTrigger className={SELECT_TRIGGER_CLASS}>
-                      <SelectValue placeholder="Select source warehouse…" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {warehouses.map((wh) => (
-                        <SelectItem
-                          key={wh.id}
-                          value={wh.id}
-                          className="text-xs"
-                        >
-                          {wh.code} · {wh.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    options={warehouseOptions}
+                    placeholder="Select source warehouse…"
+                    searchPlaceholder="Search warehouses…"
+                  />
                 </div>
                 <div className="min-w-0 space-y-1.5">
                   <Label className="text-xs font-semibold">
                     Destination Warehouse *
                   </Label>
-                  <Select
+                  <SearchableSelect
                     value={transferForm.destinationWarehouseId}
                     onValueChange={(v) =>
                       setTransferForm((p) => ({
@@ -5332,22 +5520,10 @@ export function InventoryStockPage() {
                         destinationWarehouseId: v,
                       }))
                     }
-                  >
-                    <SelectTrigger className={SELECT_TRIGGER_CLASS}>
-                      <SelectValue placeholder="Select destination…" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {warehouses.map((wh) => (
-                        <SelectItem
-                          key={wh.id}
-                          value={wh.id}
-                          className="text-xs"
-                        >
-                          {wh.code} · {wh.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    options={warehouseOptions}
+                    placeholder="Select destination…"
+                    searchPlaceholder="Search warehouses…"
+                  />
                 </div>
               </div>
 
@@ -5609,27 +5785,38 @@ export function InventoryStockPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Stock Movement / Document Dialog */}
-      <Dialog
+      {/* Stock Movement / Document Wide Slide-Over Sheet */}
+      <Sheet
         open={isDocumentDialogOpen}
         onOpenChange={setIsDocumentDialogOpen}
       >
-        <DialogContent className="sm:max-w-2xl max-h-[90vh] flex flex-col p-0 overflow-hidden gap-0">
-          <DialogHeader className="border-b bg-muted/20 px-6 py-4 shrink-0">
-            <DialogTitle className="text-base">
+        <SheetContent
+          side="right"
+          className="w-full sm:max-w-3xl lg:max-w-4xl flex flex-col p-0 overflow-hidden gap-0"
+        >
+          <SheetHeader className="border-b bg-muted/20 px-6 py-4 shrink-0">
+            <SheetTitle className="text-base">
               Post Stock Movement Document
-            </DialogTitle>
-            <DialogDescription className="text-xs">
-              Record an opening balance, site return/issue, or audited positive
-              inventory adjustment.
-            </DialogDescription>
-          </DialogHeader>
+            </SheetTitle>
+            <SheetDescription className="text-xs">
+              Record an opening balance, unused site return, or audited inventory
+              adjustment. Standard project dispatches must use{" "}
+              <strong>MIR → DC → Photo POD</strong>.
+            </SheetDescription>
+          </SheetHeader>
 
           <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
             {/* Document Type Cards */}
             <div className="space-y-2">
               <Label className="text-xs font-semibold">Document Type *</Label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div
+                className={cn(
+                  "grid gap-2",
+                  allowedDocTypes.length >= 4
+                    ? "grid-cols-2 sm:grid-cols-4"
+                    : "grid-cols-1 sm:grid-cols-3",
+                )}
+              >
                 {allowedDocTypes.map((docType) => {
                   const meta = DOC_TYPE_META[docType];
                   const isSelected = documentForm.documentType === docType;
@@ -5689,77 +5876,50 @@ export function InventoryStockPage() {
               </div>
             </div>
 
-            {/* Warehouse, Date & Reference */}
+            {/* Header Section: 2-3 Column Responsive Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5">
               <div className="sm:col-span-5 min-w-0 space-y-1.5">
                 {activeDocMeta.needsSource ? (
                   <>
                     <Label className="text-xs font-semibold">
-                      Source Warehouse <span className="text-destructive">*</span>
+                      Source Warehouse (MAIN){" "}
+                      <span className="text-destructive">*</span>
                     </Label>
-                    <Select
-                      value={documentForm.sourceWarehouseId || "none"}
+                    <SearchableSelect
+                      value={documentForm.sourceWarehouseId}
                       onValueChange={(v) =>
                         setDocumentForm((p) => ({
                           ...p,
-                          sourceWarehouseId: v === "none" ? "" : v,
+                          sourceWarehouseId: v,
                           destinationWarehouseId: "",
                         }))
                       }
-                    >
-                      <SelectTrigger className={SELECT_TRIGGER_CLASS}>
-                        <SelectValue placeholder="Select source warehouse…" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none" className="text-xs">
-                          Select warehouse…
-                        </SelectItem>
-                        {warehouses.map((wh) => (
-                          <SelectItem
-                            key={wh.id}
-                            value={wh.id}
-                            className="text-xs"
-                          >
-                            {wh.code} · {wh.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                      options={warehouseOptions}
+                      placeholder="Select source warehouse…"
+                      searchPlaceholder="Search warehouses…"
+                      allowClear
+                    />
                   </>
                 ) : (
                   <>
                     <Label className="text-xs font-semibold">
-                      Destination Warehouse{" "}
+                      Destination Warehouse (MAIN){" "}
                       <span className="text-destructive">*</span>
                     </Label>
-                    <Select
-                      value={documentForm.destinationWarehouseId || "none"}
+                    <SearchableSelect
+                      value={documentForm.destinationWarehouseId}
                       onValueChange={(v) =>
                         setDocumentForm((p) => ({
                           ...p,
                           sourceWarehouseId: "",
-                          destinationWarehouseId: v === "none" ? "" : v,
+                          destinationWarehouseId: v,
                         }))
                       }
-                    >
-                      <SelectTrigger className={SELECT_TRIGGER_CLASS}>
-                        <SelectValue placeholder="Select warehouse…" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none" className="text-xs">
-                          Select warehouse…
-                        </SelectItem>
-                        {warehouses.map((wh) => (
-                          <SelectItem
-                            key={wh.id}
-                            value={wh.id}
-                            className="text-xs"
-                          >
-                            {wh.code} · {wh.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                      options={warehouseOptions}
+                      placeholder="Select warehouse…"
+                      searchPlaceholder="Search warehouses…"
+                      allowClear
+                    />
                   </>
                 )}
               </div>
@@ -5799,14 +5959,77 @@ export function InventoryStockPage() {
               </div>
             </div>
 
+            {/* Admin-Only Site Issue Project & Destination Section */}
+            {documentForm.documentType === "site_issue" && canSiteIssue && (
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                    <ShieldAlert className="size-4 shrink-0" />
+                    System Administrator Emergency / Migration Override (MAIN → SITE)
+                  </div>
+                  {documentForm.projectId && (
+                    <Badge variant="outline" className="font-mono text-[11px]">
+                      Destination: SITE —{" "}
+                      {activeProjects.find((p) => p.id === documentForm.projectId)?.title ??
+                        "Project Site"}
+                    </Badge>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5">
+                  <div className="sm:col-span-6 min-w-0 space-y-1.5">
+                    <Label className="text-xs font-semibold">
+                      Project (Destination SITE) <span className="text-destructive">*</span>
+                    </Label>
+                    <SearchableSelect
+                      value={documentForm.projectId}
+                      onValueChange={(v) =>
+                        setDocumentForm((p) => ({ ...p, projectId: v }))
+                      }
+                      options={projectOptions}
+                      placeholder="Select target project…"
+                      searchPlaceholder="Search project code or title…"
+                      allowClear
+                    />
+                  </div>
+                  <div className="sm:col-span-6 min-w-0 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <Label className="text-xs font-semibold">
+                        Emergency / Migration Reason *
+                      </Label>
+                      <span className="text-[10px] font-mono text-muted-foreground">
+                        {documentForm.reason.trim().length}/10 min chars
+                      </span>
+                    </div>
+                    <Textarea
+                      rows={2}
+                      className="text-xs resize-none bg-background"
+                      placeholder="Why is a direct MAIN -> SITE override needed instead of MIR -> DC -> POD? (min 10 chars)"
+                      value={documentForm.reason}
+                      onChange={(e) =>
+                        setDocumentForm((p) => ({ ...p, reason: e.target.value }))
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
             <Separator />
 
-            {/* Multi-line Items */}
+            {/* Multi-line Inline Items Section */}
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Movement Lines ({documentForm.lines.length})
-                </p>
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Movement Lines ({documentForm.lines.length})
+                  </p>
+                  {documentHasDuplicateLines && (
+                    <p className="text-[11px] text-destructive mt-0.5">
+                      Each (Item, Brand/Offering) combination can appear only once per document.
+                    </p>
+                  )}
+                </div>
                 <Button
                   type="button"
                   size="sm"
@@ -5817,7 +6040,7 @@ export function InventoryStockPage() {
                       ...p,
                       lines: [
                         ...p.lines,
-                        { itemId: "", quantity: "1", unitRate: "", notes: "" },
+                        { itemId: "", brandOfferingId: "", quantity: "1", unitRate: "", notes: "" },
                       ],
                     }))
                   }
@@ -5832,12 +6055,22 @@ export function InventoryStockPage() {
                   const catalogMatch = catalogItems.find(
                     (c) => c.itemId === line.itemId,
                   );
-                  const whAvail =
-                    catalogMatch && documentTargetWarehouseId
-                      ? (catalogMatch.availableByWarehouse[
-                          documentTargetWarehouseId
-                        ] ?? 0)
-                      : null;
+                  const matchingMainRow = documentTargetWarehouseId && line.itemId
+                    ? allBalances.find(
+                        (b) =>
+                          b.warehouseId === documentTargetWarehouseId &&
+                          b.locationType === "main" &&
+                          b.itemId === line.itemId &&
+                          (b.brandOfferingId ?? "") === (line.brandOfferingId || ""),
+                      )
+                    : undefined;
+                  const whAvail = matchingMainRow
+                    ? Number(matchingMainRow.quantityAvailable) || 0
+                    : catalogMatch && documentTargetWarehouseId && !line.brandOfferingId
+                      ? (catalogMatch.availableByWarehouse[documentTargetWarehouseId] ?? 0)
+                      : documentTargetWarehouseId && line.itemId
+                        ? 0
+                        : null;
                   const exceedsIssueAvail =
                     documentForm.documentType === "site_issue" &&
                     whAvail !== null &&
@@ -5852,21 +6085,19 @@ export function InventoryStockPage() {
                       key={idx}
                       className="rounded-lg border bg-muted/20 p-3 space-y-2.5"
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
                           <span className="text-[11px] font-mono font-semibold text-muted-foreground">
                             Line #{idx + 1}
                           </span>
                           {whAvail !== null && (
-                            <span className="text-[11px] font-mono text-muted-foreground">
-                              · Current Avail:{" "}
-                              <strong className="text-foreground">
-                                {whAvail.toLocaleString("en-IN", {
-                                  maximumFractionDigits: 2,
-                                })}{" "}
-                                {catalogMatch?.unitSymbol ?? ""}
-                              </strong>
-                            </span>
+                            <Badge variant="outline" className="font-mono text-[10px] h-5">
+                              MainFree:{" "}
+                              {whAvail.toLocaleString("en-IN", {
+                                maximumFractionDigits: 2,
+                              })}{" "}
+                              {catalogMatch?.unitSymbol ?? ""}
+                            </Badge>
                           )}
                         </div>
                         <div className="flex items-center gap-2">
@@ -5899,7 +6130,7 @@ export function InventoryStockPage() {
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                        <div className="sm:col-span-6 min-w-0 space-y-1">
+                        <div className="sm:col-span-4 min-w-0 space-y-1">
                           <Label className="text-xs font-semibold">
                             Inventory Item *
                           </Label>
@@ -5912,14 +6143,34 @@ export function InventoryStockPage() {
                               setDocumentForm((p) => ({
                                 ...p,
                                 lines: p.lines.map((l, i) =>
-                                  i === idx ? { ...l, itemId: nextItemId } : l,
+                                  i === idx
+                                    ? { ...l, itemId: nextItemId, brandOfferingId: "" }
+                                    : l,
                                 ),
                               }))
                             }
                           />
                         </div>
 
-                        <div className="sm:col-span-3 min-w-0 space-y-1">
+                        <div className="sm:col-span-4 min-w-0 space-y-1">
+                          <Label className="text-xs font-semibold">
+                            Brand / Offering
+                          </Label>
+                          <StockLineBrandOfferingPicker
+                            itemId={line.itemId}
+                            value={line.brandOfferingId}
+                            onChange={(nextOfferingId) =>
+                              setDocumentForm((p) => ({
+                                ...p,
+                                lines: p.lines.map((l, i) =>
+                                  i === idx ? { ...l, brandOfferingId: nextOfferingId } : l,
+                                ),
+                              }))
+                            }
+                          />
+                        </div>
+
+                        <div className="sm:col-span-2 min-w-0 space-y-1">
                           <Label className="text-xs font-semibold">
                             Quantity *
                           </Label>
@@ -5952,7 +6203,7 @@ export function InventoryStockPage() {
                           </div>
                         </div>
 
-                        <div className="sm:col-span-3 min-w-0 space-y-1">
+                        <div className="sm:col-span-2 min-w-0 space-y-1">
                           <Label className="text-xs font-semibold">
                             Unit Rate (₹)
                           </Label>
@@ -5980,7 +6231,7 @@ export function InventoryStockPage() {
                       {exceedsIssueAvail && (
                         <p className="text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-1">
                           <AlertTriangle className="size-3 shrink-0" />
-                          Exceeds available stock at source ({whAvail?.toFixed(2)}{" "}
+                          Exceeds available MAIN stock at source ({whAvail?.toFixed(2)}{" "}
                           {catalogMatch?.unitSymbol ?? ""})
                         </p>
                       )}
@@ -5990,32 +6241,34 @@ export function InventoryStockPage() {
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <Label className="text-xs font-semibold">
-                  Notes / Reason *
-                </Label>
-                {documentForm.notes.trim().length > 0 &&
-                  documentForm.notes.trim().length < 3 && (
-                    <span className="text-[10px] text-amber-600 dark:text-amber-400">
-                      Enter at least 3 characters
-                    </span>
-                  )}
+            {documentForm.documentType !== "site_issue" && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs font-semibold">
+                    Notes / Count Reason *
+                  </Label>
+                  {documentForm.notes.trim().length > 0 &&
+                    documentForm.notes.trim().length < 3 && (
+                      <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                        Enter at least 3 characters
+                      </span>
+                    )}
+                </div>
+                <Textarea
+                  rows={2}
+                  className="text-sm resize-none"
+                  placeholder="Explain the opening stock count ref, physical surplus, or site return details…"
+                  value={documentForm.notes}
+                  onChange={(e) =>
+                    setDocumentForm((p) => ({ ...p, notes: e.target.value }))
+                  }
+                />
               </div>
-              <Textarea
-                rows={2}
-                className="text-sm resize-none"
-                placeholder="Explain the audit reason, opening stock count ref, or site ticket…"
-                value={documentForm.notes}
-                onChange={(e) =>
-                  setDocumentForm((p) => ({ ...p, notes: e.target.value }))
-                }
-              />
-            </div>
+            )}
           </div>
 
-          <DialogFooter className="border-t bg-muted/20 px-6 py-3 shrink-0 flex-row items-center justify-between sm:justify-between">
-            <div className="flex items-center gap-3 text-xs font-mono text-muted-foreground">
+          <SheetFooter className="border-t bg-muted/20 px-6 py-3 shrink-0 flex-row items-center justify-between sm:justify-between">
+            <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-muted-foreground">
               <span>
                 {documentForm.lines.length} line
                 {documentForm.lines.length === 1 ? "" : "s"} · Qty:{" "}
@@ -6032,9 +6285,15 @@ export function InventoryStockPage() {
                   })}
                 </span>
               )}
+              {!documentHasTargetWarehouse && (
+                <span className="text-amber-600 dark:text-amber-400 font-sans">
+                  Select warehouse
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 onClick={() => setIsDocumentDialogOpen(false)}
@@ -6042,12 +6301,15 @@ export function InventoryStockPage() {
                 Cancel
               </Button>
               <Button
+                type="button"
                 size="sm"
                 disabled={
                   createDocumentMutation.isPending ||
                   !documentHasTargetWarehouse ||
                   !documentValidLines ||
-                  documentForm.notes.trim().length < 3
+                  documentHasDuplicateLines ||
+                  !documentSiteIssueValid ||
+                  !documentNotesValid
                 }
                 onClick={() =>
                   createDocumentMutation.mutate({
@@ -6060,11 +6322,23 @@ export function InventoryStockPage() {
                       documentForm.documentType !== "site_issue"
                         ? documentForm.destinationWarehouseId || undefined
                         : undefined,
+                    projectId:
+                      documentForm.documentType === "site_issue"
+                        ? documentForm.projectId || undefined
+                        : undefined,
                     documentDate: documentForm.documentDate,
                     referenceNumber: documentForm.referenceNumber || undefined,
-                    notes: documentForm.notes.trim(),
+                    reason:
+                      documentForm.documentType === "site_issue"
+                        ? documentForm.reason.trim()
+                        : undefined,
+                    notes:
+                      documentForm.documentType === "site_issue"
+                        ? documentForm.reason.trim()
+                        : documentForm.notes.trim(),
                     lines: documentForm.lines.map((l) => ({
                       itemId: l.itemId,
+                      brandOfferingId: l.brandOfferingId || null,
                       quantity: l.quantity.trim(),
                       unitRate: l.unitRate.trim() || undefined,
                       notes: l.notes || undefined,
@@ -6078,9 +6352,9 @@ export function InventoryStockPage() {
                 Post Document
               </Button>
             </div>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
       {/* Resolve Discrepancy Dialog */}
       <Dialog
@@ -6168,5 +6442,333 @@ export function InventoryStockPage() {
         </DialogContent>
       </Dialog>
     </main>
+  );
+}
+
+function CreateConsumableMirSheet({
+  open,
+  onOpenChange,
+  warehouses,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  warehouses: Warehouse[];
+}) {
+  const queryClient = useQueryClient();
+  const [projectId, setProjectId] = useState("");
+  const [warehouseId, setWarehouseId] = useState("");
+  const [reason, setReason] = useState("");
+  const [nonConsumableExceptionReason, setNonConsumableExceptionReason] = useState("");
+  const [selectedItemId, setSelectedItemId] = useState("");
+  const [lines, setLines] = useState<
+    Array<{
+      itemId: string;
+      code: string;
+      name: string;
+      itemType: "standard" | "consumable";
+      unitId: string;
+      unitSymbol: string;
+      requestedQty: string;
+    }>
+  >([]);
+
+  const projectsList = useQuery({
+    ...projectsQuery({
+      status: "started",
+      page: 1,
+      pageSize: 100,
+      sort: "projectNumber",
+      direction: "asc",
+    }),
+    enabled: open,
+  });
+
+  const budgetData = useQuery({
+    ...consumablesBudgetQuery(projectId || undefined),
+    enabled: open && Boolean(projectId),
+  });
+
+  const activeCatalogItems = budgetData.data?.catalogItems ?? [];
+  const consumablesBudgetSummary = budgetData.data?.consumablesBudgetSummary ?? null;
+  const activeWhId = warehouseId || warehouses.find((w) => w.warehouseType === "central_warehouse")?.id || warehouses[0]?.id || "";
+  const hasNonConsumable = lines.some((l) => l.itemType !== "consumable");
+
+  const reset = () => {
+    setProjectId("");
+    setWarehouseId("");
+    setReason("");
+    setNonConsumableExceptionReason("");
+    setSelectedItemId("");
+    setLines([]);
+  };
+
+  const mutation = useMutation({
+    mutationFn: () =>
+      createMir({
+        requestCategory: "site_consumable",
+        projectId,
+        warehouseId: activeWhId,
+        reason: reason.trim(),
+        nonConsumableExceptionReason: hasNonConsumable
+          ? nonConsumableExceptionReason.trim() || undefined
+          : undefined,
+        lines: lines.map((l) => ({
+          itemId: l.itemId,
+          unitId: l.unitId,
+          requestedQty: Number(l.requestedQty).toFixed(4),
+        })),
+      }),
+    onSuccess: async (mir) => {
+      await queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      toast.success(`Site consumable MIR ${mir.mirNumber} submitted for approval.`);
+      reset();
+      onOpenChange(false);
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, "Failed to submit site consumable MIR."));
+    },
+  });
+
+  return (
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) reset();
+        onOpenChange(next);
+      }}
+    >
+      <SheetContent side="right" className="w-full sm:max-w-2xl flex flex-col p-0">
+        <SheetHeader className="border-b px-6 py-4">
+          <SheetTitle className="text-base">Request Site Consumables (MIR)</SheetTitle>
+          <SheetDescription className="text-xs">
+            Create an unquoted site consumable Material Issue Request against a started project. Non-consumable items require PM/Management approval &amp; exception reason.
+          </SheetDescription>
+        </SheetHeader>
+
+        <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Started Project *</Label>
+              <SearchableSelect
+                value={projectId}
+                onValueChange={setProjectId}
+                options={(projectsList.data?.items ?? []).map((proj) => ({
+                  value: proj.id,
+                  label: `${proj.projectNumber} · ${proj.title}`,
+                  meta: proj.siteName || proj.customerName,
+                  keywords: [proj.projectNumber, proj.title, proj.customerName, proj.siteName],
+                }))}
+                placeholder="Choose project…"
+                searchPlaceholder="Search project…"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Source Warehouse *</Label>
+              <SearchableSelect
+                value={activeWhId}
+                onValueChange={setWarehouseId}
+                options={warehouses
+                  .filter((w) => w.isActive === 1)
+                  .map((wh) => ({
+                    value: wh.id,
+                    label: `${wh.name} (${wh.code})`,
+                    meta: wh.city || undefined,
+                    keywords: [wh.code, wh.name, wh.city ?? ""],
+                  }))}
+                placeholder="Choose warehouse…"
+                searchPlaceholder="Search warehouses…"
+              />
+            </div>
+          </div>
+
+          {projectId && consumablesBudgetSummary && (
+            <Alert variant={consumablesBudgetSummary.willExceedAllowance ? "destructive" : "default"}>
+              <AlertCircle className="size-4" />
+              <AlertTitle className="text-xs font-semibold">
+                Consumables Spent: INR {Number(consumablesBudgetSummary.spentSoFar).toLocaleString("en-IN", { minimumFractionDigits: 2 })} vs. Project Misc Allowance: INR {Number(consumablesBudgetSummary.allowance).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+              </AlertTitle>
+              <AlertDescription className="text-xs">
+                {consumablesBudgetSummary.willExceedAllowance
+                  ? "Warning: project consumables spend exceeds quoted miscellaneous allowance."
+                  : "Site consumable MIR starts in Pending Approval until reviewed by an eligible approver."}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          <div className="space-y-1.5">
+            <Label className="text-xs font-semibold">Reason *</Label>
+            <Textarea
+              rows={2}
+              className="text-xs"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="Explain why these consumables are required at site (min 5 characters)…"
+            />
+          </div>
+
+          <div className="space-y-2 rounded-lg border p-3">
+            <Label className="text-xs font-semibold">Consumable Items</Label>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex-1 min-w-[220px]">
+                <SearchableSelect
+                  value={selectedItemId}
+                  onValueChange={setSelectedItemId}
+                  disabled={!projectId}
+                  options={[...activeCatalogItems]
+                    .sort((a, b) =>
+                      a.itemType === b.itemType
+                        ? a.code.localeCompare(b.code)
+                        : a.itemType === "consumable"
+                          ? -1
+                          : 1,
+                    )
+                    .filter((item) => !lines.some((l) => l.itemId === item.id))
+                    .map((item) => ({
+                      value: item.id,
+                      label: `${item.code} · ${item.name} (${item.unitSymbol})`,
+                      meta: item.itemType === "consumable" ? "Consumable" : "Standard (Requires Exception)",
+                      keywords: [item.code, item.name, item.unitSymbol, item.itemType],
+                    }))}
+                  placeholder={
+                    projectId
+                      ? "Search item (consumables prioritized)…"
+                      : "Select a project first…"
+                  }
+                  searchPlaceholder="Search item code or name…"
+                  emptyText="No eligible catalog items match."
+                />
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-9 text-xs"
+                disabled={!selectedItemId}
+                onClick={() => {
+                  const found = activeCatalogItems.find((i) => i.id === selectedItemId);
+                  if (!found) return;
+                  setLines((prev) => [
+                    ...prev,
+                    {
+                      itemId: found.id,
+                      code: found.code,
+                      name: found.name,
+                      itemType: found.itemType,
+                      unitId: found.unitId,
+                      unitSymbol: found.unitSymbol,
+                      requestedQty: "1",
+                    },
+                  ]);
+                  setSelectedItemId("");
+                }}
+              >
+                <Plus className="mr-1 size-3.5" />
+                Add
+              </Button>
+            </div>
+
+            {lines.length > 0 && (
+              <div className="space-y-2 pt-2">
+                {lines.map((line, idx) => (
+                  <div
+                    key={line.itemId}
+                    className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-semibold">{line.code}</span>
+                        <Badge
+                          variant={line.itemType === "consumable" ? "secondary" : "destructive"}
+                          className="h-4 px-1 text-[9px]"
+                        >
+                          {line.itemType === "consumable" ? "Consumable" : "Standard"}
+                        </Badge>
+                      </div>
+                      <p className="truncate text-muted-foreground">{line.name}</p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        inputMode="decimal"
+                        className="h-8 w-24 text-right font-mono text-xs"
+                        value={line.requestedQty}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setLines((prev) =>
+                            prev.map((l, i) => (i === idx ? { ...l, requestedQty: val } : l)),
+                          );
+                        }}
+                      />
+                      <span className="w-10 text-muted-foreground">{line.unitSymbol}</span>
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {hasNonConsumable && (
+            <Alert variant="destructive">
+              <AlertTriangle className="size-4" />
+              <AlertTitle className="text-xs font-semibold">
+                Non-Consumable Exception Required
+              </AlertTitle>
+              <AlertDescription className="mt-1 space-y-2 text-xs">
+                <p>
+                  Standard items require Project Manager or Management override with a written exception reason.
+                </p>
+                <Textarea
+                  rows={2}
+                  className="bg-background text-xs"
+                  value={nonConsumableExceptionReason}
+                  onChange={(e) => setNonConsumableExceptionReason(e.target.value)}
+                  placeholder="PM / Management exception justification (min 5 chars)…"
+                />
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {mutation.isError && (
+            <Alert variant="destructive">
+              <AlertDescription className="text-xs">
+                {getApiErrorMessage(mutation.error)}
+              </AlertDescription>
+            </Alert>
+          )}
+        </div>
+
+        <SheetFooter className="border-t bg-card px-6 py-3">
+          <div className="flex w-full items-center justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={
+                mutation.isPending ||
+                !projectId ||
+                !activeWhId ||
+                reason.trim().length < 5 ||
+                lines.length === 0 ||
+                lines.some((l) => !(Number(l.requestedQty) > 0)) ||
+                (hasNonConsumable && nonConsumableExceptionReason.trim().length < 5)
+              }
+              onClick={() => mutation.mutate()}
+            >
+              {mutation.isPending ? "Submitting…" : "Submit Site Consumable MIR"}
+            </Button>
+          </div>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
   );
 }

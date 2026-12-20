@@ -1,0 +1,27 @@
+{
+  "name": "@fire-safety/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./pdf-templates": {
+      "types": "./dist/pdf-templates/index.d.ts",
+      "import": "./dist/pdf-templates/index.js",
+      "default": "./dist/pdf-templates/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit --pretty false",
+    "lint": "oxlint pdf-templates"
+  },
+  "dependencies": {
+    "decimal.js": "10.6.0",
+    "react": "19.3.0",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "typescript": "6.0.3"
+  }
+}

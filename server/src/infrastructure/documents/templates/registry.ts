@@ -3,7 +3,11 @@ import {
   type CompanyProfile,
   type TemplateMap,
 } from '../../../config/profiles/index.js';
-import { renderDemoQuotationPdf } from '../../../modules/engineering/quotation.pdf.js';
+import {
+  renderDemoQuotationPdf,
+  renderLocalQuotationPdf,
+  renderProfessionalQuotationPdf,
+} from '../../../modules/engineering/quotation.pdf.js';
 import { renderAmcServiceReportPdf } from '../amcReport.pdf.js';
 import { renderDeliveryChallanPdf } from '../deliveryChallan.pdf.js';
 import { renderCreditNotePdf, renderInvoicePdf } from '../invoice.pdf.js';
@@ -13,10 +17,14 @@ import { renderSupplierReturnPdf } from '../supplierReturn.pdf.js';
 
 const boqPdfRenderers: Record<TemplateMap['boqPdf'], typeof renderDemoQuotationPdf> = {
   'boq-reference-v6-customer': renderDemoQuotationPdf,
+  local: renderLocalQuotationPdf,
+  professional: renderProfessionalQuotationPdf,
 };
 
 const quotationPdfRenderers: Record<TemplateMap['quotationPdf'], typeof renderDemoQuotationPdf> = {
   'boq-reference-v6-customer': renderDemoQuotationPdf,
+  local: renderLocalQuotationPdf,
+  professional: renderProfessionalQuotationPdf,
 };
 
 const purchaseOrderPdfRenderers: Record<TemplateMap['purchaseOrderPdf'], typeof renderPurchaseOrderPdf> = {
@@ -59,10 +67,24 @@ function resolveTemplate<TKey extends string, TRenderer>(
   return renderer;
 }
 
-export function getPdfTemplates(profile: CompanyProfile = activeCompanyProfile) {
+export function getPdfTemplates(
+  profile: CompanyProfile = activeCompanyProfile,
+  overrides?: {
+    boqPdf?: TemplateMap['boqPdf'];
+    quotationPdf?: TemplateMap['quotationPdf'];
+  },
+) {
   return {
-    boqPdf: resolveTemplate(boqPdfRenderers, profile.templates.boqPdf, 'boqPdf'),
-    quotationPdf: resolveTemplate(quotationPdfRenderers, profile.templates.quotationPdf, 'quotationPdf'),
+    boqPdf: resolveTemplate(
+      boqPdfRenderers,
+      overrides?.boqPdf ?? profile.templates.boqPdf,
+      'boqPdf',
+    ),
+    quotationPdf: resolveTemplate(
+      quotationPdfRenderers,
+      overrides?.quotationPdf ?? profile.templates.quotationPdf,
+      'quotationPdf',
+    ),
     purchaseOrderPdf: resolveTemplate(purchaseOrderPdfRenderers, profile.templates.purchaseOrderPdf, 'purchaseOrderPdf'),
     deliveryChallanPdf: resolveTemplate(deliveryChallanPdfRenderers, profile.templates.deliveryChallanPdf, 'deliveryChallanPdf'),
     invoicePdf: resolveTemplate(invoicePdfRenderers, profile.templates.invoicePdf, 'invoicePdf'),

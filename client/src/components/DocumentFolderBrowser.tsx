@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useQuery, type UseQueryOptions } from "@tanstack/react-query";
 import {
+  ChevronLeft,
+  ChevronRight,
   Download,
   Eye,
   File as FileIcon,
@@ -76,6 +78,11 @@ export function DocumentFolderBrowser({
   isError,
   error,
   onRetry,
+  selectedFolderKey,
+  onSelectFolderKey,
+  page,
+  pageSize = 50,
+  onPageChange,
 }: {
   title?: string;
   description?: string;
@@ -84,19 +91,43 @@ export function DocumentFolderBrowser({
   isError: boolean;
   error?: unknown;
   onRetry?: () => void;
+  selectedFolderKey?: string;
+  onSelectFolderKey?: (folder: string) => void;
+  page?: number;
+  pageSize?: number;
+  onPageChange?: (nextPage: number) => void;
 }) {
   const folders = data?.folders ?? [];
-  const defaultFolder =
-    folders.find((f) => f.count > 0)?.subfolder ?? folders[0]?.subfolder ?? "";
-  const [activeSubfolder, setActiveSubfolder] = useState<string>("");
+  const isServerPaginated = Boolean(onSelectFolderKey || onPageChange || Array.isArray(data?.items));
+  const defaultFolder = isServerPaginated
+    ? "all"
+    : (folders.find((f) => f.count > 0)?.subfolder ?? folders[0]?.subfolder ?? "");
+  const [internalSubfolder, setInternalSubfolder] = useState<string>("");
   const [previewFile, setPreviewFile] = useState<DocumentTreeEntry | null>(null);
 
+  const activeKey = selectedFolderKey ?? (internalSubfolder || defaultFolder);
   const selectedFolder =
-    folders.find((f) => f.subfolder === activeSubfolder) ??
-    folders.find((f) => f.subfolder === defaultFolder) ??
-    folders[0];
+    activeKey === "all"
+      ? null
+      : (folders.find((f) => f.subfolder === activeKey) ??
+        (!isServerPaginated ? folders[0] : null));
 
+  const displayedFiles: DocumentTreeEntry[] = isServerPaginated && Array.isArray(data?.items)
+    ? data.items
+    : (selectedFolder?.files ?? []);
   const totalFiles = folders.reduce((sum, f) => sum + f.count, 0);
+  const totalItemCount = isServerPaginated ? (data?.totalCount ?? displayedFiles.length) : displayedFiles.length;
+  const currentPage = data?.page ?? page ?? 1;
+  const currentSize = data?.pageSize ?? pageSize;
+  const totalPages = Math.max(1, Math.ceil(totalItemCount / Math.max(1, currentSize)));
+
+  const handleFolderClick = (key: string) => {
+    if (onSelectFolderKey) {
+      onSelectFolderKey(key);
+    } else {
+      setInternalSubfolder(key);
+    }
+  };
 
   if (isLoading) {
     return (
@@ -146,61 +177,72 @@ export function DocumentFolderBrowser({
             <CardDescription className="text-xs mt-0.5">
               {description}{" "}
               {data?.entitySlug ? (
-                <span className="font-mono text-[11px] text-muted-foreground">
+                <span className="font-mono text-xs text-muted-foreground">
                   Root: /{data.entitySlug}/
                 </span>
               ) : null}
             </CardDescription>
           </div>
-          <Badge variant="secondary" className="font-mono text-xs">
+          <Badge variant="secondary" className="rounded-md font-mono text-xs">
             {totalFiles} file{totalFiles === 1 ? "" : "s"}
           </Badge>
         </CardHeader>
 
         <CardContent className="p-0">
           {folders.length === 0 ? (
-            <div className="py-12 text-center text-muted-foreground">
-              <Folder className="mx-auto mb-2 size-8 opacity-40" />
-              <p className="text-sm font-medium text-foreground">
-                No accessible document folders
-              </p>
-              <p className="mt-1 text-xs">
-                Documents will appear here as lifecycle files and PDFs are uploaded or issued.
-              </p>
+            <div className="py-10 text-center text-xs text-muted-foreground">
+              No accessible document folders yet. Lifecycle files and PDFs will appear here once uploaded or issued.
             </div>
           ) : (
             <div className="grid md:grid-cols-[260px_minmax(0,1fr)]">
               {/* Folder Sidebar */}
               <div className="border-b bg-muted/20 p-3 md:border-r md:border-b-0">
-                <p className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <p className="mb-2 px-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
                   Folders ({folders.length})
                 </p>
                 <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 md:grid-cols-1">
+                  {isServerPaginated && (
+                    <button
+                      type="button"
+                      onClick={() => handleFolderClick("all")}
+                      className={cn(
+                        "flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors",
+                        activeKey === "all"
+                          ? "bg-muted font-medium text-foreground border-l-2 border-primary"
+                          : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <FolderOpen className="size-3.5 shrink-0" />
+                        <span className="truncate">All Permitted Folders</span>
+                      </span>
+                      <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                        {totalFiles}
+                      </span>
+                    </button>
+                  )}
                   {folders.map((folder) => {
-                    const isSelected = selectedFolder?.subfolder === folder.subfolder;
+                    const isSelected = activeKey === folder.subfolder || (!isServerPaginated && selectedFolder?.subfolder === folder.subfolder);
                     const Icon = isSelected ? FolderOpen : Folder;
                     return (
                       <button
                         key={folder.subfolder}
                         type="button"
-                        onClick={() => setActiveSubfolder(folder.subfolder)}
+                        onClick={() => handleFolderClick(folder.subfolder)}
                         className={cn(
-                          "flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                          "flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors",
                           isSelected
-                            ? "bg-primary/10 font-semibold text-primary"
-                            : "text-foreground hover:bg-muted/60",
+                            ? "bg-muted font-medium text-foreground border-l-2 border-primary"
+                            : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                         )}
                       >
                         <span className="flex min-w-0 items-center gap-2">
                           <Icon className="size-3.5 shrink-0" />
                           <span className="truncate">{folder.label}</span>
                         </span>
-                        <Badge
-                          variant={folder.count > 0 ? "secondary" : "outline"}
-                          className="h-5 min-w-6 justify-center px-1.5 font-mono text-[10px]"
-                        >
+                        <span className="font-mono text-xs tabular-nums text-muted-foreground">
                           {folder.count}
-                        </Badge>
+                        </span>
                       </button>
                     );
                   })}
@@ -209,46 +251,41 @@ export function DocumentFolderBrowser({
 
               {/* Files List */}
               <div className="min-w-0 p-4">
-                {selectedFolder ? (
+                {(selectedFolder || isServerPaginated) ? (
                   <>
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 className="text-sm font-semibold text-foreground">
-                          {selectedFolder.label}
+                          {selectedFolder ? selectedFolder.label : "All Permitted Documents"}
                         </h3>
-                        <p className="font-mono text-[11px] text-muted-foreground">
-                          /{data?.entitySlug}/{selectedFolder.subfolder}/
+                        <p className="font-mono text-xs text-muted-foreground">
+                          /{data?.entitySlug}/{selectedFolder ? `${selectedFolder.subfolder}/` : ""}
                         </p>
                       </div>
-                      <Badge variant="outline" className="font-mono text-xs">
-                        {selectedFolder.count} item{selectedFolder.count === 1 ? "" : "s"}
+                      <Badge variant="outline" className="rounded-md font-mono text-xs">
+                        {totalItemCount} item{totalItemCount === 1 ? "" : "s"}
                       </Badge>
                     </div>
 
-                    {selectedFolder.files.length === 0 ? (
-                      <div className="rounded-lg border border-dashed py-10 text-center text-muted-foreground">
-                        <FileIcon className="mx-auto mb-2 size-6 opacity-40" />
-                        <p className="text-xs font-medium text-foreground">
-                          This folder is empty
-                        </p>
-                        <p className="mt-1 text-[11px]">
-                          Files uploaded or generated for {selectedFolder.label} will appear here.
-                        </p>
+                    {displayedFiles.length === 0 ? (
+                      <div className="rounded-md border py-8 text-center text-xs text-muted-foreground">
+                        No files recorded in {selectedFolder ? selectedFolder.label : "this project"} yet.
                       </div>
                     ) : (
-                      <div className="overflow-x-auto rounded-lg border">
-                        <Table>
-                          <TableHeader>
-                            <TableRow>
-                              <TableHead className="text-xs">Document</TableHead>
-                              <TableHead className="text-xs">Uploaded by</TableHead>
-                              <TableHead className="text-xs">Date</TableHead>
-                              <TableHead className="text-xs text-right">Size</TableHead>
-                              <TableHead className="text-xs text-right">Actions</TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {selectedFolder.files.map((file) => {
+                      <div className="space-y-3">
+                        <div className="overflow-x-auto rounded-md border">
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead className="text-xs">Document</TableHead>
+                                <TableHead className="text-xs">Uploaded by</TableHead>
+                                <TableHead className="text-xs">Date</TableHead>
+                                <TableHead className="text-xs text-right">Size</TableHead>
+                                <TableHead className="text-xs text-right">Actions</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {displayedFiles.map((file) => {
                               const Icon = fileIconFor(file);
                               const previewable = canPreviewFile(file);
                               return (
@@ -309,6 +346,36 @@ export function DocumentFolderBrowser({
                             })}
                           </TableBody>
                         </Table>
+                        </div>
+                        {onPageChange && totalPages > 1 && (
+                          <div className="flex items-center justify-between text-xs text-muted-foreground">
+                            <span className="font-mono tabular-nums">
+                              Page {currentPage} of {totalPages} ({totalItemCount} total)
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={currentPage <= 1}
+                                onClick={() => onPageChange(currentPage - 1)}
+                              >
+                                <ChevronLeft className="mr-1 size-3" />
+                                Previous
+                              </Button>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={currentPage >= totalPages}
+                                onClick={() => onPageChange(currentPage + 1)}
+                              >
+                                Next
+                                <ChevronRight className="ml-1 size-3" />
+                              </Button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </>
@@ -339,6 +406,11 @@ export function ConnectedDocumentFolderBrowser<
   queryOptionsFn,
   title,
   description,
+  selectedFolderKey,
+  onSelectFolderKey,
+  page,
+  pageSize,
+  onPageChange,
 }: {
   queryOptionsFn: UseQueryOptions<
     DocumentTreeResponse,
@@ -348,6 +420,11 @@ export function ConnectedDocumentFolderBrowser<
   >;
   title?: string;
   description?: string;
+  selectedFolderKey?: string;
+  onSelectFolderKey?: (folder: string) => void;
+  page?: number;
+  pageSize?: number;
+  onPageChange?: (nextPage: number) => void;
 }) {
   const query = useQuery(queryOptionsFn);
   return (
@@ -359,6 +436,11 @@ export function ConnectedDocumentFolderBrowser<
       isError={query.isError}
       error={query.error}
       onRetry={() => query.refetch()}
+      selectedFolderKey={selectedFolderKey}
+      onSelectFolderKey={onSelectFolderKey}
+      page={page}
+      pageSize={pageSize}
+      onPageChange={onPageChange}
     />
   );
 }

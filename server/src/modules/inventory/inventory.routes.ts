@@ -218,7 +218,7 @@ export function createInventoryRouter() {
 
   router.post('/documents', requireCsrf, async (req, res, next) => {
     try {
-      const document = await inventoryService.createAndPostStockDocument(getPrincipal(req), req.body);
+      const document = await inventoryService.createAndPostStockDocument(getPrincipal(req), req.body, getRequestId(req));
       sendData(req, res, { document }, 201);
     } catch (err) {
       next(err);
@@ -266,6 +266,15 @@ export function createInventoryRouter() {
   });
 
   // MIR and Delivery Challans (store/POD workflows)
+  router.get('/consumables-budget', requirePermission('inventory.stock.read'), async (req, res, next) => {
+    try {
+      const data = await inventoryService.getConsumablesBudget(getPrincipal(req), req.query);
+      sendData(req, res, data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/material-issue-requests', requirePermission('inventory.stock.read'), async (req, res, next) => {
     try {
       const requests = await inventoryService.listMirRequests(getPrincipal(req), {
@@ -283,6 +292,15 @@ export function createInventoryRouter() {
     try {
       const request = await inventoryService.createMir(getPrincipal(req), req.body, getRequestId(req));
       sendData(req, res, { request }, 201);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/material-issue-requests/:mirId/approve', requireCsrf, async (req, res, next) => {
+    try {
+      const request = await inventoryService.approveMir(getPrincipal(req), req.params.mirId as string, req.body, getRequestId(req));
+      sendData(req, res, { request });
     } catch (err) {
       next(err);
     }
@@ -345,17 +363,29 @@ export function createInventoryRouter() {
     async (req, res, next) => {
       const uploadedFile = req.file;
       try {
-        let uploadedPhoto: { storageName: string; checksumSha256: string } | undefined;
+        let uploadedPhoto:
+          | {
+              storageName: string;
+              checksumSha256: string;
+              originalName?: string;
+              mimeType?: string;
+              sizeBytes?: number;
+            }
+          | undefined;
         if (uploadedFile) {
           uploadedPhoto = {
             storageName: uploadedFile.filename,
             checksumSha256: await computeFileSha256(uploadedFile.path),
+            originalName: uploadedFile.originalname,
+            mimeType: uploadedFile.mimetype,
+            sizeBytes: uploadedFile.size,
           };
         }
         const rawBody = (req.body ?? {}) as Record<string, unknown>;
         const parsedLines =
           typeof rawBody.lines === 'string' ? JSON.parse(rawBody.lines) : rawBody.lines;
         const payload = {
+          idempotencyKey: rawBody.idempotencyKey ?? req.header('idempotency-key'),
           rowVersion: rawBody.rowVersion !== undefined ? Number(rawBody.rowVersion) : undefined,
           verificationNotes: rawBody.verificationNotes,
           lines: parsedLines,
@@ -386,6 +416,32 @@ export function createInventoryRouter() {
     }
   });
 
+  router.get('/discrepancies', requirePermission('inventory.stock.read'), async (req, res, next) => {
+    try {
+      const discrepancies = await inventoryService.listDiscrepancies(getPrincipal(req), {
+        projectId: req.query.projectId as string | undefined,
+        status: req.query.status as string | undefined,
+      });
+      sendData(req, res, { discrepancies });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/discrepancies/:id/resolve', requireCsrf, requirePermission('inventory.discrepancy.resolve'), async (req, res, next) => {
+    try {
+      const discrepancy = await inventoryService.resolveDiscrepancyReport(
+        getPrincipal(req),
+        req.params.id as string,
+        req.body,
+        getRequestId(req),
+      );
+      sendData(req, res, { discrepancy });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/site-returns', requirePermission('inventory.stock.read'), async (req, res, next) => {
     try {
       const returns = await inventoryService.listSiteReturns(getPrincipal(req), {
@@ -411,6 +467,24 @@ export function createInventoryRouter() {
     try {
       const siteReturn = await inventoryService.acceptSiteReturn(getPrincipal(req), req.params.id as string, getRequestId(req));
       sendData(req, res, { siteReturn });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/site-returns/:id/reject', requireCsrf, requirePermission('inventory.dispatch.execute'), async (req, res, next) => {
+    try {
+      const siteReturn = await inventoryService.rejectSiteReturn(getPrincipal(req), req.params.id as string, req.body, getRequestId(req));
+      sendData(req, res, { siteReturn });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/projects/:projectId/site-balances', requirePermission('inventory.stock.read'), async (req, res, next) => {
+    try {
+      const balances = await inventoryService.getProjectSiteBalances(getPrincipal(req), req.params.projectId as string);
+      sendData(req, res, { balances });
     } catch (err) {
       next(err);
     }

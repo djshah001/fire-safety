@@ -15,8 +15,13 @@ import {
   uniqueIndex,
   uuid,
   varchar,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import type { CommercialDocumentDetails } from "../../../core/documents/commercialDocument.js";
+import type {
+  QuotationPdfColumnsConfig,
+  QuotationPdfRenderSnapshot,
+} from "../../../core/documents/quotationSettings.js";
 import { leadPurposes, leads, marketSectors, opportunities } from "./crm.js";
 import {
   brands,
@@ -474,6 +479,7 @@ export const boqTemplates = pgTable(
       ),
     name: varchar("name", { length: 160 }).notNull(),
     description: text("description"),
+    sectionOrderJsonb: jsonb("section_order_jsonb").$type<string[]>(),
     costingUserId: uuid("costing_user_id")
       .references(() => users.id, { onDelete: "restrict" }),
     purchaseHeadUserId: uuid("purchase_head_user_id")
@@ -520,6 +526,13 @@ export const boqTemplateItems = pgTable(
     templateId: uuid("template_id")
       .notNull()
       .references(() => boqTemplates.id, { onDelete: "cascade" }),
+    parentLineId: uuid("parent_line_id").references(
+      (): AnyPgColumn => boqTemplateItems.id,
+      { onDelete: "cascade" },
+    ),
+    lineVisibility: varchar("line_visibility", { length: 30 })
+      .notNull()
+      .default("customer"),
     itemId: uuid("item_id")
       .notNull()
       .references(() => items.id, { onDelete: "restrict" }),
@@ -542,10 +555,22 @@ export const boqTemplateItems = pgTable(
       table.companyId,
       table.itemId,
     ),
+    index("boq_template_items_template_parent_idx").on(
+      table.templateId,
+      table.parentLineId,
+    ),
     check("boq_template_items_sort_positive", sql`${table.sortOrder} > 0`),
     check(
       "boq_template_items_default_quantity_positive",
       sql`${table.defaultQuantity} > 0`,
+    ),
+    check(
+      "boq_template_items_visibility_valid",
+      sql`${table.lineVisibility} in ('customer', 'internal_bundled')`,
+    ),
+    check(
+      "boq_template_items_parent_visibility_consistent",
+      sql`(${table.lineVisibility} = 'internal_bundled' and ${table.parentLineId} is not null) or (${table.lineVisibility} = 'customer' and ${table.parentLineId} is null)`,
     ),
   ],
 );
@@ -612,6 +637,7 @@ export const boqRevisions = pgTable(
     roundingVersion: varchar("rounding_version", { length: 40 })
       .notNull()
       .default("half-up-line-2-v1"),
+    sectionOrderJsonb: jsonb("section_order_jsonb").$type<string[]>(),
     createdByUserId: uuid("created_by_user_id")
       .notNull()
       .references(() => users.id, { onDelete: "restrict" }),
@@ -681,6 +707,13 @@ export const boqLines = pgTable(
     boqRevisionId: uuid("boq_revision_id")
       .notNull()
       .references(() => boqRevisions.id, { onDelete: "restrict" }),
+    parentLineId: uuid("parent_line_id").references(
+      (): AnyPgColumn => boqLines.id,
+      { onDelete: "cascade" },
+    ),
+    lineVisibility: varchar("line_visibility", { length: 30 })
+      .notNull()
+      .default("customer"),
     lineNumber: integer("line_number").notNull(),
     sortOrder: integer("sort_order").notNull().default(1),
     section: varchar("section", { length: 120 }).notNull(),
@@ -722,10 +755,22 @@ export const boqLines = pgTable(
       table.sortOrder,
     ),
     index("boq_lines_item_idx").on(table.companyId, table.itemId),
+    index("boq_lines_revision_parent_idx").on(
+      table.boqRevisionId,
+      table.parentLineId,
+    ),
     check("boq_lines_number_positive", sql`${table.lineNumber} > 0`),
     check("boq_lines_sort_positive", sql`${table.sortOrder} > 0`),
     check("boq_lines_quantity_nonnegative", sql`${table.quantity} >= 0`),
     check("boq_lines_row_version_positive", sql`${table.rowVersion} > 0`),
+    check(
+      "boq_lines_visibility_valid",
+      sql`${table.lineVisibility} in ('customer', 'internal_bundled')`,
+    ),
+    check(
+      "boq_lines_parent_visibility_consistent",
+      sql`(${table.lineVisibility} = 'internal_bundled' and ${table.parentLineId} is not null) or (${table.lineVisibility} = 'customer' and ${table.parentLineId} is null)`,
+    ),
   ],
 );
 
@@ -985,6 +1030,10 @@ export const quotationRevisions = pgTable(
     })
       .notNull()
       .default("0"),
+    sectionOrderJsonb: jsonb("section_order_jsonb").$type<string[]>(),
+    hideMiscellaneous: boolean("hide_miscellaneous").notNull().default(false),
+    pdfColumnsSnapshotJsonb: jsonb("pdf_columns_snapshot_jsonb").$type<QuotationPdfColumnsConfig>(),
+    pdfRenderSnapshotJsonb: jsonb("pdf_render_snapshot_jsonb").$type<QuotationPdfRenderSnapshot>(),
     grandTotal: numeric("grand_total", { precision: 20, scale: 2 })
       .notNull()
       .default("0"),
@@ -1089,6 +1138,16 @@ export const quotationLines = pgTable(
     boqLineId: uuid("boq_line_id")
       .notNull()
       .references(() => boqLines.id, { onDelete: "restrict" }),
+    parentLineId: uuid("parent_line_id").references(
+      (): AnyPgColumn => quotationLines.id,
+      { onDelete: "cascade" },
+    ),
+    lineVisibility: varchar("line_visibility", { length: 30 })
+      .notNull()
+      .default("customer"),
+    bundlePricingMode: varchar("bundle_pricing_mode", { length: 30 })
+      .notNull()
+      .default("rollup_children"),
     lineNumber: integer("line_number").notNull(),
     sortOrder: integer("sort_order").notNull().default(1),
     sectionSnapshot: varchar("section_snapshot", { length: 120 }).notNull(),
@@ -1212,6 +1271,22 @@ export const quotationLines = pgTable(
       table.companyId,
       table.quotationRevisionId,
       table.sortOrder,
+    ),
+    index("quotation_lines_revision_parent_idx").on(
+      table.quotationRevisionId,
+      table.parentLineId,
+    ),
+    check(
+      "quotation_lines_visibility_valid",
+      sql`${table.lineVisibility} in ('customer', 'internal_bundled')`,
+    ),
+    check(
+      "quotation_lines_parent_visibility_consistent",
+      sql`(${table.lineVisibility} = 'internal_bundled' and ${table.parentLineId} is not null) or (${table.lineVisibility} = 'customer' and ${table.parentLineId} is null)`,
+    ),
+    check(
+      "quotation_lines_bundle_pricing_mode_valid",
+      sql`${table.bundlePricingMode} in ('rollup_children', 'lump_sum_parent')`,
     ),
   ],
 );

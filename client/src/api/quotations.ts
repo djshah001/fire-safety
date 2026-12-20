@@ -1,6 +1,10 @@
 import { queryOptions } from "@tanstack/react-query";
+import type {
+  PdfTemplateStyle,
+  QuotationPdfRenderSnapshot,
+} from "@fire-safety/shared/pdf-templates";
 import { apiClient, type ApiEnvelope } from "@/api/client";
-import type { DesignJob } from "@/api/engineering";
+import type { DesignJob, DocumentBrandingPreviewConfig } from "@/api/engineering";
 
 export type QuotationStatus =
   | "draft"
@@ -103,9 +107,18 @@ export type QuotationNextStepReadiness = {
 export type QuotationLine = {
   id: string;
   boqLineId: string;
+  parentLineId?: string | null;
+  lineVisibility?: "customer" | "internal_bundled";
+  bundlePricingMode?: "rollup_children" | "lump_sum_parent";
   lineNumber: number;
   sortOrder?: number;
   section: string;
+  categoryDisplayOrder?: number;
+  familyId?: string | null;
+  familyName?: string | null;
+  familyGroupVariantsInPdf?: boolean;
+  sharedBoqDescription?: string | null;
+  variantLabel?: string | null;
   itemCode: string;
   itemName: string;
   specification: string;
@@ -155,6 +168,8 @@ export type QuotationLine = {
 
 export type QuotationRevision = {
   documentDetails: QuotationDocumentDetails;
+  sectionOrder?: string[] | null;
+  hideMiscellaneous?: boolean;
   id: string;
   quotationId: string;
   boqRevisionId: string;
@@ -251,6 +266,11 @@ export type QuotationWorkspace = {
     canWritePaymentPlan: boolean;
   };
   documentMode: "demo";
+  quotationPolicy?: {
+    allowedParentPricingModes: Array<"rollup_children" | "lump_sum_parent">;
+    defaultParentPricingMode: "rollup_children" | "lump_sum_parent";
+  };
+  documentBranding?: DocumentBrandingPreviewConfig;
 };
 
 export const quotationWorkspaceQuery = (jobId?: string) =>
@@ -293,6 +313,7 @@ export async function updateQuotationHeader(
     taxLabel?: string;
     taxAmount: string;
     roundingAdjustment: string;
+    sectionOrder?: string[] | null;
     expectedVersion: number;
   },
 ) {
@@ -302,9 +323,36 @@ export async function updateQuotationHeader(
   );
 }
 
-export const quotationPreviewUrl = (jobId: string, revisionId: string) =>
+export async function updateQuotationSectionOrder(
+  jobId: string,
+  revisionId: string,
+  input: { expectedVersion: number; sectionOrder: string[] | null },
+) {
+  await apiClient.patch(
+    `/engineering/design-jobs/${jobId}/quotations/${revisionId}/section-order`,
+    input,
+  );
+}
+
+export async function updateQuotationMiscVisibility(
+  jobId: string,
+  revisionId: string,
+  input: { expectedVersion: number; hideMiscellaneous: boolean },
+) {
+  await apiClient.patch(
+    `/engineering/design-jobs/${jobId}/quotations/${revisionId}/miscellaneous-visibility`,
+    input,
+  );
+}
+
+export const quotationPreviewUrl = (
+  jobId: string,
+  revisionId: string,
+  template?: PdfTemplateStyle,
+) =>
   apiClient.getUri({
     url: `/engineering/design-jobs/${jobId}/quotations/${revisionId}/preview.pdf`,
+    params: template ? { template } : undefined,
   });
 
 export async function updateQuotationDocumentDetails(
@@ -344,6 +392,7 @@ export type QuotationLinePricingUpdate = {
   lineId: string;
   expectedLineVersion?: number;
   offeringId?: string;
+  bundlePricingMode?: "rollup_children" | "lump_sum_parent";
   supplyRate?: string;
   labourRate?: string;
   miscellaneousRate?: string;
@@ -487,12 +536,15 @@ export async function issueQuotation(
   jobId: string,
   revisionId: string,
   expectedVersion: number,
+  template?: PdfTemplateStyle,
 ) {
   await apiClient.post(
     `/engineering/design-jobs/${jobId}/quotations/${revisionId}/issue`,
-    { expectedVersion },
+    template ? { expectedVersion, template } : { expectedVersion },
   );
 }
+
+export type QuotationPdfRenderSnapshotRef = QuotationPdfRenderSnapshot;
 
 export type QuotationDeclineOutcome =
   | "keep_negotiating"
@@ -530,5 +582,11 @@ export function quotationDocumentUrl(
 export function quotationExcelUrl(jobId: string, revisionId: string) {
   return apiClient.getUri({
     url: `/engineering/design-jobs/${jobId}/quotations/${revisionId}/export.xlsx`,
+  });
+}
+
+export function quotationCustomerExcelUrl(jobId: string, revisionId: string) {
+  return apiClient.getUri({
+    url: `/engineering/design-jobs/${jobId}/quotations/${revisionId}/export/customer-excel`,
   });
 }

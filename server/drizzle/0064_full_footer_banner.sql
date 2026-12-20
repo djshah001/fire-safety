@@ -1,0 +1,1 @@
+ALTER TABLE "company_commercial_settings" ADD COLUMN "full_footer_storage_name" varchar(255);

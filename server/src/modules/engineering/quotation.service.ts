@@ -4,8 +4,16 @@ import type { CommercialDocumentDetails } from '../../core/documents/commercialD
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { Decimal } from 'decimal.js';
+import { eq } from 'drizzle-orm';
+import {
+  resolveCompanyQuotationSettings,
+  type CompanyQuotationSettings,
+  type PdfTemplateStyle,
+  type QuotationPdfRenderSnapshot,
+} from '../../core/documents/quotationSettings.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
 import { db, type Database } from '../../infrastructure/database/db.js';
+import { companyCommercialSettings } from '../../infrastructure/database/schema/platform.js';
 import { getPdfTemplates } from '../../infrastructure/documents/templates/registry.js';
 import { resolvePrivateDocumentPath } from '../../infrastructure/storage/folderResolver.js';
 import { removePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
@@ -17,6 +25,7 @@ import { createProjectRepository } from '../projects/project.repository.js';
 import { calculateQuotedLine } from './boq.calculation.js';
 import { createEngineeringRepository } from './engineering.repository.js';
 import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
+import { renderCustomerBoqOrQuotationExcel } from './customerExcel.js';
 import { renderQuotationExcel } from './quotation.excel.js';
 import { quotationDefaults } from './quotation.defaults.js';
 import type { PdfQuotation } from './quotation.template.js';
@@ -24,8 +33,27 @@ import { createQuotationRepository } from './quotation.repository.js';
 
 type HeaderInput = {
   title: string; validityDays: number; exclusions: string; deliveryTerms: string; paymentTerms: string;
-  additionalDiscount: string; taxLabel?: string; taxAmount: string; roundingAdjustment: string; expectedVersion: number;
+  additionalDiscount: string; taxLabel?: string; taxAmount: string; roundingAdjustment: string;
+  sectionOrder?: string[] | null;
+  hideMiscellaneous?: boolean;
+  expectedVersion: number;
 };
+
+function normalizeQuotationSectionOrder(sectionOrder?: string[] | null): string[] | null | undefined {
+  if (sectionOrder === undefined) return undefined;
+  if (sectionOrder === null) return null;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of sectionOrder) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
 
 function validationError(message: string) { return new AppError('VALIDATION_ERROR', message, 422); }
 
@@ -156,7 +184,17 @@ export function computeQuotationReadiness(params: {
       actionTarget: 'lines',
     });
 
-    const zeroRateLines = lines.filter((l) => new Decimal(l.quotedUnitRate).lte(0)).length;
+    const lumpSumParentIds = new Set(
+      lines
+        .filter((l) => l.lineVisibility === 'customer' && l.bundlePricingMode === 'lump_sum_parent')
+        .map((l) => l.id),
+    );
+    const zeroRateLines = lines.filter((l) => {
+      if (l.lineVisibility === 'internal_bundled' && l.parentLineId && lumpSumParentIds.has(l.parentLineId)) {
+        return false;
+      }
+      return new Decimal(l.quotedUnitRate).lte(0);
+    }).length;
     const validTotal = new Decimal(revision.grandTotal).gt(0);
     items.push({
       key: 'rates_configured',
@@ -356,8 +394,21 @@ export function computeQuotationReadiness(params: {
   };
 }
 
+type LinePresentationMeta = {
+  quotationLineId: string;
+  categoryId: string;
+  categoryName: string;
+  categoryDisplayOrder: number;
+  familyId: string | null;
+  familyName: string | null;
+  groupVariantsInPdf: boolean;
+  sharedBoqDescription: string | null;
+  variantLabel: string | null;
+};
+
 function revisionDto(revision: RevisionRow, options: {
   lines: QuotationLineRow[];
+  lineMeta?: LinePresentationMeta[];
   review: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['findReview']>> | null;
   document: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['findIssueDocument']>> | null;
   decision: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['findCustomerDecision']>> | null;
@@ -367,10 +418,14 @@ function revisionDto(revision: RevisionRow, options: {
   canViewCosts: boolean;
   isContributor: boolean;
 }) {
+  const metaMap = new Map((options.lineMeta ?? []).map((m) => [m.quotationLineId, m]));
   const base = {
     id: revision.id, quotationId: revision.quotationId, boqRevisionId: revision.boqRevisionId,
     revisionNumber: revision.revisionNumber, status: revision.status, title: revision.title,
     documentDetails: revision.documentDetails,
+    sectionOrder: revision.sectionOrderJsonb ?? null,
+    hideMiscellaneous: Boolean(revision.hideMiscellaneous),
+    pdfRenderSnapshot: revision.pdfRenderSnapshotJsonb ?? null,
     customerName: revision.customerNameSnapshot, currency: revision.currency, validityDays: revision.validityDays,
     exclusions: revision.exclusions, deliveryTerms: revision.deliveryTerms, paymentTerms: revision.paymentTerms,
     taxLabel: revision.taxLabel, subtotal: revision.subtotal, lineDiscountTotal: revision.lineDiscountTotal,
@@ -381,7 +436,17 @@ function revisionDto(revision: RevisionRow, options: {
     issuedByUserId: revision.issuedByUserId, issuedAt: revision.issuedAt, rowVersion: revision.rowVersion,
     createdAt: revision.createdAt, updatedAt: revision.updatedAt,
     lines: options.lines.map((line) => ({
-      id: line.id, boqLineId: line.boqLineId, lineNumber: line.lineNumber, sortOrder: line.sortOrder, section: line.sectionSnapshot,
+      id: line.id,
+      parentLineId: line.parentLineId ?? null,
+      lineVisibility: (line.lineVisibility as 'customer' | 'internal_bundled') ?? 'customer',
+      bundlePricingMode: (line.bundlePricingMode as 'rollup_children' | 'lump_sum_parent') ?? 'rollup_children',
+      boqLineId: line.boqLineId, lineNumber: line.lineNumber, sortOrder: line.sortOrder, section: line.sectionSnapshot,
+      categoryDisplayOrder: metaMap.get(line.id)?.categoryDisplayOrder ?? 0,
+      familyId: metaMap.get(line.id)?.familyId ?? null,
+      familyName: metaMap.get(line.id)?.familyName ?? null,
+      familyGroupVariantsInPdf: metaMap.get(line.id)?.groupVariantsInPdf ?? false,
+      sharedBoqDescription: metaMap.get(line.id)?.sharedBoqDescription ?? null,
+      variantLabel: metaMap.get(line.id)?.variantLabel ?? null,
       itemCode: line.itemCodeSnapshot, itemName: line.itemNameSnapshot, specification: line.specificationSnapshot,
       offeringId: line.offeringId, boqCostOptionId: line.boqCostOptionId,
       brandId: line.brandId, brandName: line.brandNameSnapshot,
@@ -426,14 +491,19 @@ function revisionDto(revision: RevisionRow, options: {
 
 function redactRevisionHeader<T extends RevisionRow>(revision: T, canViewPaymentPlan: boolean) {
   const { cashPercentage, nonCashPercentage, ...safe } = revision;
+  const base = {
+    ...safe,
+    sectionOrder: revision.sectionOrderJsonb ?? null,
+    hideMiscellaneous: Boolean(revision.hideMiscellaneous),
+  };
   return canViewPaymentPlan
     ? {
-        ...safe,
+        ...base,
         cashPercentage,
         nonCashPercentage,
         paymentPlan: cashPercentage === null ? null : { cashPercentage, nonCashPercentage: nonCashPercentage! },
       }
-    : safe;
+    : base;
 }
 
 export class QuotationService {
@@ -494,20 +564,91 @@ export class QuotationService {
     return approvers.some((a) => a.isSystemAdmin || !contributorSet.has(a.userId));
   }
 
+  private async getCompanyBrandingSnapshotSource(companyId: string) {
+    if (typeof (this.database as { select?: unknown })?.select !== 'function') {
+      return {
+        settings: resolveCompanyQuotationSettings(),
+        fullLetterheadStorageName: null as string | null,
+        fullFooterStorageName: null as string | null,
+        brochureStorageName: null as string | null,
+        logoStorageName: null as string | null,
+        signatureStorageName: null as string | null,
+        stampStorageName: null as string | null,
+        senderName: activeCompanyProfile.defaults.defaultTradeName,
+        senderTagline: null as string | null,
+        senderAddress: null as string | null,
+        senderContact: null as string | null,
+        senderGstin: null as string | null,
+        brandingVersion: 1,
+      };
+    }
+    try {
+      const row = await this.database
+        .select()
+        .from(companyCommercialSettings)
+        .where(eq(companyCommercialSettings.companyId, companyId))
+        .limit(1)
+        .then((rows) => rows[0]);
+      const settings = resolveCompanyQuotationSettings(row?.quotationSettingsJsonb, {
+        hasFullLetterhead: Boolean(row?.fullLetterheadStorageName),
+        hasBrochure: Boolean(row?.brochureStorageName),
+      });
+      const senderContact = [row?.contactPhone, row?.contactEmail].filter(Boolean).join(' | ') || null;
+      return {
+        settings,
+        fullLetterheadStorageName: row?.fullLetterheadStorageName ?? null,
+        fullFooterStorageName: row?.fullFooterStorageName ?? null,
+        brochureStorageName: row?.brochureStorageName ?? null,
+        logoStorageName: row?.logoStorageName ?? null,
+        signatureStorageName: row?.signatureStorageName ?? null,
+        stampStorageName: row?.stampStorageName ?? null,
+        senderName: row?.tradeName || row?.legalName || activeCompanyProfile.defaults.defaultTradeName,
+        senderTagline: row?.tagline ?? null,
+        senderAddress: row?.addressLine ?? null,
+        senderContact,
+        senderGstin: row?.gstin ?? null,
+        brandingVersion: row?.rowVersion ?? 1,
+      };
+    } catch {
+      return {
+        settings: resolveCompanyQuotationSettings(),
+        fullLetterheadStorageName: null as string | null,
+        fullFooterStorageName: null as string | null,
+        brochureStorageName: null as string | null,
+        logoStorageName: null as string | null,
+        signatureStorageName: null as string | null,
+        stampStorageName: null as string | null,
+        senderName: activeCompanyProfile.defaults.defaultTradeName,
+        senderTagline: null as string | null,
+        senderAddress: null as string | null,
+        senderContact: null as string | null,
+        senderGstin: null as string | null,
+        brandingVersion: 1,
+      };
+    }
+  }
+
+  private async getCompanyQuotationSettings(companyId: string): Promise<CompanyQuotationSettings> {
+    const source = await this.getCompanyBrandingSnapshotSource(companyId);
+    return source.settings;
+  }
+
   async getWorkspace(principal: AuthenticatedPrincipal, jobId: string) {
     const job = await this.job(principal, jobId);
     const repository = createQuotationRepository(this.database);
     const quotation = await repository.findQuotation(principal.companyId, jobId);
     const canViewPaymentPlan = hasPermission(principal, 'engineering.payment_plan.read');
     const canViewCosts = hasPermission(principal, 'engineering.estimate.read') || hasPermission(principal, 'engineering.quotation.write');
-    const [context, revisions, eligibleBoqs, hasApprovedCad] = await Promise.all([
+    const [context, revisions, eligibleBoqs, hasApprovedCad, brandingSource] = await Promise.all([
       repository.findContext(principal.companyId, jobId),
       quotation ? repository.listRevisions(principal.companyId, quotation.id) : Promise.resolve([]),
       repository.listApprovedBoqs(principal.companyId, jobId),
       typeof repository.hasCustomerApprovedDesignRevision === 'function'
         ? repository.hasCustomerApprovedDesignRevision(principal.companyId, jobId)
         : Promise.resolve(false),
+      this.getCompanyBrandingSnapshotSource(principal.companyId),
     ]);
+    const companySettings = brandingSource.settings;
     const projectStarted =
       context && typeof repository.hasStartedProjectForOpportunity === 'function'
         ? await repository.hasStartedProjectForOpportunity(principal.companyId, context.opportunityId)
@@ -521,13 +662,16 @@ export class QuotationService {
       eligibleBoqs,
       revisions: await Promise.all(revisions.map(async (revision) => {
         const lines = await repository.listLines(principal.companyId, revision.id);
-        const [offeringOptions, review, document, decision, isContributor, hasEligibleReviewer] = await Promise.all([
+        const [offeringOptions, lineMeta, review, document, decision, isContributor, hasEligibleReviewer] = await Promise.all([
           this.buildOfferingOptionsForLines(
             repository,
             principal.companyId,
             lines.map((line) => line.boqLineId),
             revision.currency,
           ),
+          typeof repository.listLinePresentationMeta === 'function'
+            ? repository.listLinePresentationMeta(principal.companyId, revision.id)
+            : Promise.resolve([]),
           repository.findReview(principal.companyId, revision.id).then((r) => r ?? null),
           repository.findIssueDocument(principal.companyId, revision.id).then((d) => d ?? null),
           repository.findCustomerDecision(principal.companyId, revision.id).then((c) => c ?? null),
@@ -544,6 +688,7 @@ export class QuotationService {
         });
         return revisionDto(revision, {
           lines,
+          lineMeta,
           offeringOptions,
           nextStepReadiness,
           review,
@@ -565,6 +710,37 @@ export class QuotationService {
       },
       documentMode: 'demo' as const,
       defaults: quotationDefaults,
+      quotationPolicy: {
+        allowedParentPricingModes: companySettings.allowedParentPricingModes,
+        defaultParentPricingMode: companySettings.defaultParentPricingMode,
+      },
+      documentBranding: {
+        defaultPdfTemplate: companySettings.defaultPdfTemplate,
+        sectionBandColor: companySettings.sectionBandColor,
+        headerMode: companySettings.headerMode,
+        showFooterBanner: companySettings.showFooterBanner !== false,
+        showSummaryCover: companySettings.showSummaryCover ?? (companySettings.defaultPdfTemplate === 'professional'),
+        showBrochurePage: Boolean(companySettings.showBrochurePage && brandingSource.brochureStorageName),
+        brochurePlacement: companySettings.brochurePlacement ?? 'front_cover',
+        repeatLetterheadMode: companySettings.repeatLetterheadMode ?? 'every_page',
+        repeatMetaBoxMode: companySettings.repeatMetaBoxMode ?? 'first_page_only',
+        termsPlacement: companySettings.termsPlacement ?? 'after_summary',
+        titles: companySettings.titles,
+        labels: companySettings.labels,
+        pdfColumns: companySettings.pdfColumns,
+        hasFullLetterhead: Boolean(brandingSource.fullLetterheadStorageName),
+        hasFullFooter: Boolean(brandingSource.fullFooterStorageName),
+        hasBrochurePage: Boolean(brandingSource.brochureStorageName),
+        hasLogo: Boolean(brandingSource.logoStorageName),
+        hasSignature: Boolean(brandingSource.signatureStorageName),
+        hasStamp: Boolean(brandingSource.stampStorageName),
+        brandingVersion: brandingSource.brandingVersion,
+        senderName: brandingSource.senderName,
+        senderTagline: brandingSource.senderTagline,
+        senderAddress: brandingSource.senderAddress,
+        senderContact: brandingSource.senderContact,
+        senderGstin: brandingSource.senderGstin,
+      },
     };
   }
 
@@ -589,9 +765,12 @@ export class QuotationService {
     await this.job(principal, jobId);
     const canViewPaymentPlan = hasPermission(principal, 'engineering.payment_plan.read');
     const canViewCosts = hasPermission(principal, 'engineering.estimate.read') || hasPermission(principal, 'engineering.quotation.write');
-    const [context, lines, hasApprovedCad, review, document, decision, isContributor, hasEligibleReviewer] = await Promise.all([
+    const [context, lines, lineMeta, hasApprovedCad, review, document, decision, isContributor, hasEligibleReviewer] = await Promise.all([
       repository.findContext(principal.companyId, jobId),
       repository.listLines(principal.companyId, revisionId),
+      typeof repository.listLinePresentationMeta === 'function'
+        ? repository.listLinePresentationMeta(principal.companyId, revisionId)
+        : Promise.resolve([]),
       repository.hasCustomerApprovedDesignRevision(principal.companyId, jobId),
       repository.findReview(principal.companyId, revisionId).then((r) => r ?? null),
       repository.findIssueDocument(principal.companyId, revisionId).then((d) => d ?? null),
@@ -625,6 +804,7 @@ export class QuotationService {
       context,
       revision: revisionDto(found.revision, {
         lines,
+        lineMeta,
         offeringOptions,
         nextStepReadiness,
         review,
@@ -662,9 +842,10 @@ export class QuotationService {
 
     const todayDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     const boqLineIds = boqScope.map((line) => line.id);
-    const [masterOfferings, legacyCostOptions] = await Promise.all([
+    const [masterOfferings, legacyCostOptions, companySettings] = await Promise.all([
       repository.listMasterOfferingOptionsForBoqLines(principal.companyId, boqLineIds, boq.estimateCurrency, todayDate),
       repository.listCostOptionsForBoqLines(principal.companyId, boqLineIds),
+      this.getCompanyQuotationSettings(principal.companyId),
     ]);
     const offeringOptions = mergeOfferingOptions(masterOfferings, legacyCostOptions);
 
@@ -684,11 +865,22 @@ export class QuotationService {
         roundingVersion: boq.roundingVersion,
         validityDays: source?.revision.validityDays ?? quotationDefaults.validityDays,
         currency: boq.estimateCurrency,
+        sectionOrderJsonb: source?.revision.sectionOrderJsonb ?? boq.sectionOrderJsonb ?? null,
+        hideMiscellaneous: Boolean(source?.revision.hideMiscellaneous),
         documentDetails: source?.revision.documentDetails ?? { senderName: context.companyName, documentDate: todayDate },
       });
       const sourceLines = source ? await tx.listLines(principal.companyId, source.revision.id) : [];
       const sourceByBoqLine = new Map(sourceLines.map((line) => [line.boqLineId, line]));
-      for (const [index, line] of boqScope.entries()) {
+      const boqLineToQuotationLineId = new Map<string, string>();
+      const parentModeByQuotationLineId = new Map<string, 'rollup_children' | 'lump_sum_parent'>();
+
+      const buildLinePayload = (
+        line: typeof boqScope[number],
+        index: number,
+        parentQuotationLineId: string | null,
+        visibility: 'customer' | 'internal_bundled',
+        forceZeroPricing: boolean,
+      ) => {
         const copied = sourceByBoqLine.get(line.id);
         const options = offeringOptions.filter((option) => option.boqLineId === line.id);
         const selected = copied?.offeringId
@@ -699,45 +891,110 @@ export class QuotationService {
         const defaultLabour = new Decimal(selected?.labourRate ?? '0').toFixed(4);
         const defaultMisc = new Decimal(selected?.miscellaneousRate ?? '0').toFixed(4);
         const useCopiedRates = Boolean(copied && copied.offeringId === selected?.id);
-        const supplyRate = useCopiedRates ? new Decimal(copied!.supplyRate).toFixed(4) : defaultSupply;
-        const labourRate = useCopiedRates ? new Decimal(copied!.labourRate).toFixed(4) : defaultLabour;
-        const miscellaneousRate = useCopiedRates ? new Decimal(copied!.miscellaneousRate).toFixed(4) : defaultMisc;
-        const markupPercent = useCopiedRates
+        const rawSupplyRate = useCopiedRates ? new Decimal(copied!.supplyRate).toFixed(4) : defaultSupply;
+        const rawLabourRate = useCopiedRates ? new Decimal(copied!.labourRate).toFixed(4) : defaultLabour;
+        const rawMiscRate = (revision.hideMiscellaneous || forceZeroPricing)
+          ? '0.0000'
+          : useCopiedRates
+            ? new Decimal(copied!.miscellaneousRate).toFixed(4)
+            : defaultMisc;
+        const rawMarkupPercent = useCopiedRates
           ? new Decimal(copied!.markupPercent).toFixed(4)
           : new Decimal(selected?.markupPercent ?? '0').toFixed(4);
 
-        const isRateOverridden =
-          !new Decimal(supplyRate).eq(defaultSupply) ||
-          !new Decimal(labourRate).eq(defaultLabour) ||
-          !new Decimal(miscellaneousRate).eq(defaultMisc);
+        const supplyRate = forceZeroPricing ? '0.0000' : rawSupplyRate;
+        const labourRate = forceZeroPricing ? '0.0000' : rawLabourRate;
+        const miscellaneousRate = forceZeroPricing ? '0.0000' : rawMiscRate;
+        const markupPercent = forceZeroPricing ? '0.0000' : rawMarkupPercent;
 
-        const calc = calculateQuotedLine({
-          quantity: line.quantity,
-          supplyRate,
-          labourRate,
-          miscellaneousRate,
-          markupPercent,
-        });
+        const isRateOverridden = forceZeroPricing
+          ? false
+          : (
+              !new Decimal(supplyRate).eq(defaultSupply) ||
+              !new Decimal(labourRate).eq(defaultLabour) ||
+              (!revision.hideMiscellaneous && !new Decimal(miscellaneousRate).eq(defaultMisc))
+            );
+
+        const calc = forceZeroPricing
+          ? { markupAmount: '0.0000', quotedUnitRate: '0.0000', lineAmount: '0.00' }
+          : calculateQuotedLine({
+              quantity: line.quantity,
+              supplyRate,
+              labourRate,
+              miscellaneousRate,
+              markupPercent,
+            });
         const unitRate = new Decimal(calc.quotedUnitRate).toFixed(2);
+        const copiedMode = copied?.bundlePricingMode as
+          | 'rollup_children'
+          | 'lump_sum_parent'
+          | undefined;
+        const bundlePricingMode: 'rollup_children' | 'lump_sum_parent' =
+          visibility === 'customer'
+            ? copiedMode && companySettings.allowedParentPricingModes.includes(copiedMode)
+              ? copiedMode
+              : companySettings.defaultParentPricingMode
+            : 'rollup_children';
 
-        await tx.createLine({
-          companyId: principal.companyId, quotationRevisionId: revision.id, boqLineId: line.id,
-          lineNumber: index + 1, sortOrder: line.sortOrder ?? index + 1, sectionSnapshot: line.section, itemCodeSnapshot: line.itemCodeSnapshot,
-          itemNameSnapshot: line.itemNameSnapshot, specificationSnapshot: line.specificationSnapshot,
-          offeringId: selected?.id ?? null, boqCostOptionId: selected?.costOptionId ?? null,
-          brandId: selected?.brandId ?? null, brandNameSnapshot: selected?.brandName ?? null,
-          manufacturerModelSnapshot: selected?.manufacturerModel ?? null, manufacturerSkuSnapshot: selected?.manufacturerSku ?? null,
+        return {
+          companyId: principal.companyId,
+          quotationRevisionId: revision.id,
+          boqLineId: line.id,
+          parentLineId: parentQuotationLineId,
+          lineVisibility: visibility,
+          bundlePricingMode,
+          lineNumber: index + 1,
+          sortOrder: line.sortOrder ?? index + 1,
+          sectionSnapshot: line.section,
+          itemCodeSnapshot: line.itemCodeSnapshot,
+          itemNameSnapshot: line.itemNameSnapshot,
+          specificationSnapshot: line.specificationSnapshot,
+          offeringId: selected?.id ?? null,
+          boqCostOptionId: selected?.costOptionId ?? null,
+          brandId: selected?.brandId ?? null,
+          brandNameSnapshot: selected?.brandName ?? null,
+          manufacturerModelSnapshot: selected?.manufacturerModel ?? null,
+          manufacturerSkuSnapshot: selected?.manufacturerSku ?? null,
           defaultRateVersionId: selected?.rateVersionId ?? null,
           defaultSupplyRate: defaultSupply,
           defaultLabourRate: defaultLabour,
           defaultMiscRate: defaultMisc,
           isRateOverridden,
-          unitSymbolSnapshot: line.unitSymbolSnapshot, quantity: line.quantity, unitRate,
-          supplyRate, labourRate, miscellaneousRate,
-          markupPercent, markupAmount: calc.markupAmount, quotedUnitRate: calc.quotedUnitRate,
-          discountAmount: '0', lineSubtotal: calc.lineAmount, lineTotal: calc.lineAmount,
+          unitSymbolSnapshot: line.unitSymbolSnapshot,
+          quantity: line.quantity,
+          unitRate,
+          supplyRate,
+          labourRate,
+          miscellaneousRate,
+          markupPercent,
+          markupAmount: calc.markupAmount,
+          quotedUnitRate: calc.quotedUnitRate,
+          discountAmount: '0',
+          lineSubtotal: calc.lineAmount,
+          lineTotal: calc.lineAmount,
           notes: copied?.notes ?? null,
-        });
+        };
+      };
+
+      // Pass 1: Customer (parent) lines
+      for (const [index, line] of boqScope.entries()) {
+        if ((line.lineVisibility ?? 'customer') !== 'customer') continue;
+        const payload = buildLinePayload(line, index, null, 'customer', false);
+        const createdLine = await tx.createLine(payload);
+        boqLineToQuotationLineId.set(line.id, createdLine.id);
+        parentModeByQuotationLineId.set(createdLine.id, payload.bundlePricingMode);
+      }
+
+      // Pass 2: Internal bundled (child) lines
+      for (const [index, line] of boqScope.entries()) {
+        if (line.lineVisibility !== 'internal_bundled') continue;
+        const parentQuotationLineId = line.parentLineId ? boqLineToQuotationLineId.get(line.parentLineId) ?? null : null;
+        const visibility: 'customer' | 'internal_bundled' = parentQuotationLineId ? 'internal_bundled' : 'customer';
+        const forceZeroPricing = Boolean(
+          parentQuotationLineId && parentModeByQuotationLineId.get(parentQuotationLineId) === 'lump_sum_parent',
+        );
+        const payload = buildLinePayload(line, index, parentQuotationLineId, visibility, forceZeroPricing);
+        await tx.createLine(payload);
       }
       const copiedLines = await tx.listLines(principal.companyId, revision.id);
       const initialized = await tx.updateDraft(principal.companyId, revision.id, revision.rowVersion, totals(copiedLines, '0', '0', '0'));
@@ -765,6 +1022,8 @@ export class QuotationService {
       const updated = await tx.updateDraft(principal.companyId, revisionId, input.expectedVersion, {
         title: input.title, validityDays: input.validityDays, exclusions: input.exclusions,
         deliveryTerms: input.deliveryTerms, paymentTerms: input.paymentTerms, taxLabel: input.taxLabel,
+        ...(input.sectionOrder !== undefined ? { sectionOrderJsonb: normalizeQuotationSectionOrder(input.sectionOrder) ?? null } : {}),
+        ...(input.hideMiscellaneous !== undefined ? { hideMiscellaneous: input.hideMiscellaneous } : {}),
         ...calculated,
       });
       if (!updated) throw new ConflictError('The quotation changed. Refresh and try again.');
@@ -774,18 +1033,157 @@ export class QuotationService {
     });
   }
 
+  async updateSectionOrder(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    revisionId: string,
+    input: { expectedVersion: number; sectionOrder: string[] | null },
+    requestId: string,
+  ) {
+    const found = await this.draft(principal, jobId, revisionId);
+    const normalized = normalizeQuotationSectionOrder(input.sectionOrder) ?? null;
+    return this.database.transaction(async (transaction) => {
+      const tx = createQuotationRepository(transaction);
+      const updated = await tx.updateDraft(principal.companyId, revisionId, input.expectedVersion, {
+        sectionOrderJsonb: normalized,
+      });
+      if (!updated) throw new ConflictError('The quotation changed. Refresh and try again.');
+      await tx.addContributor(principal.companyId, revisionId, principal.userId);
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'engineering.quotation_section_order_updated',
+        targetType: 'quotation_revision',
+        targetId: revisionId,
+        requestId,
+        metadata: { designJobId: jobId, sectionOrder: normalized, previousVersion: found.revision.rowVersion },
+      });
+      return redactRevisionHeader(updated, hasPermission(principal, 'engineering.payment_plan.read'));
+    });
+  }
+
+  async updateMiscVisibility(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    revisionId: string,
+    input: { expectedVersion: number; hideMiscellaneous: boolean },
+    requestId: string,
+  ) {
+    const found = await this.draft(principal, jobId, revisionId);
+    const repository = createQuotationRepository(this.database);
+    const currentLines = await repository.listLines(principal.companyId, revisionId);
+
+    const lineUpdates: Array<{
+      lineId: string;
+      expectedLineVersion: number;
+      values: {
+        isRateOverridden: boolean;
+        unitRate: string;
+        miscellaneousRate: string;
+        markupAmount: string;
+        quotedUnitRate: string;
+        lineSubtotal: string;
+        lineTotal: string;
+      };
+    }> = [];
+
+    if (input.hideMiscellaneous) {
+      for (const line of currentLines) {
+        if (new Decimal(line.miscellaneousRate).eq(0)) continue;
+        const calc = calculateQuotedLine({
+          quantity: line.quantity,
+          supplyRate: line.supplyRate,
+          labourRate: line.labourRate,
+          miscellaneousRate: '0.0000',
+          markupPercent: line.markupPercent,
+        });
+        const isRateOverridden =
+          !new Decimal(line.supplyRate).eq(line.defaultSupplyRate ?? line.supplyRate) ||
+          !new Decimal(line.labourRate).eq(line.defaultLabourRate ?? line.labourRate);
+        lineUpdates.push({
+          lineId: line.id,
+          expectedLineVersion: line.rowVersion,
+          values: {
+            isRateOverridden,
+            unitRate: new Decimal(calc.quotedUnitRate).toFixed(2),
+            miscellaneousRate: '0.0000',
+            markupAmount: calc.markupAmount,
+            quotedUnitRate: calc.quotedUnitRate,
+            lineSubtotal: calc.lineAmount,
+            lineTotal: calc.lineAmount,
+          },
+        });
+      }
+    }
+
+    const patchMap = new Map(lineUpdates.map((u) => [u.lineId, u.values]));
+    const prospective = currentLines.map((entry) => {
+      const patched = patchMap.get(entry.id);
+      return patched ? { ...entry, lineSubtotal: patched.lineSubtotal, discountAmount: entry.discountAmount } : entry;
+    });
+    const calculated = totals(
+      prospective,
+      found.revision.additionalDiscount,
+      found.revision.taxAmount,
+      found.revision.roundingAdjustment,
+    );
+
+    return this.database.transaction(async (transaction) => {
+      const tx = createQuotationRepository(transaction);
+      const updatedRevision = await tx.updateDraft(principal.companyId, revisionId, input.expectedVersion, {
+        hideMiscellaneous: input.hideMiscellaneous,
+        ...(input.hideMiscellaneous ? calculated : {}),
+      });
+      if (!updatedRevision) throw new ConflictError('The quotation changed. Refresh and try again.');
+
+      for (const patch of lineUpdates) {
+        const updatedLine = await tx.updateLine(
+          principal.companyId,
+          revisionId,
+          patch.lineId,
+          patch.expectedLineVersion,
+          patch.values,
+        );
+        if (!updatedLine) throw new ConflictError('A quotation line changed concurrently. Refresh and try again.');
+      }
+
+      await tx.addContributor(principal.companyId, revisionId, principal.userId);
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'engineering.quotation_misc_visibility_updated',
+        targetType: 'quotation_revision',
+        targetId: revisionId,
+        requestId,
+        metadata: {
+          designJobId: jobId,
+          hideMiscellaneous: input.hideMiscellaneous,
+          zeroedLineCount: lineUpdates.length,
+          grandTotal: updatedRevision.grandTotal,
+        },
+      });
+      return redactRevisionHeader(updatedRevision, hasPermission(principal, 'engineering.payment_plan.read'));
+    });
+  }
+
   private resolveLinePricing(
     line: QuotationLineRow,
     offeringOptions: UnifiedOfferingOption[],
     input: {
       offeringId?: string;
+      bundlePricingMode?: 'rollup_children' | 'lump_sum_parent';
       supplyRate?: string;
       labourRate?: string;
       miscellaneousRate?: string;
       markupPercent?: string;
       notes?: string | null;
     },
+    options: { lockZeroForBundled?: boolean; restoreFromDefaultsIfZeroed?: boolean; hideMiscellaneous?: boolean } = {},
   ) {
+    if (input.bundlePricingMode && line.lineVisibility === 'internal_bundled') {
+      throw validationError('Bundle pricing mode can only be set on parent customer lines.');
+    }
+
     let selected: UnifiedOfferingOption | undefined;
     if (input.offeringId) {
       selected = offeringOptions.find((option) => option.id === input.offeringId && option.boqLineId === line.boqLineId);
@@ -808,9 +1206,53 @@ export class QuotationService {
       ? new Decimal(selected!.miscellaneousRate).toFixed(4)
       : new Decimal(line.defaultMiscRate ?? line.miscellaneousRate).toFixed(4);
 
-    const supplyRate = input.supplyRate ?? (switchingOffering ? selected!.supplyRate : line.supplyRate);
-    const labourRate = input.labourRate ?? (switchingOffering ? selected!.labourRate : line.labourRate);
-    const miscellaneousRate = input.miscellaneousRate ?? (switchingOffering ? selected!.miscellaneousRate : line.miscellaneousRate);
+    const bundlePricingMode =
+      line.lineVisibility === 'customer'
+        ? (input.bundlePricingMode ?? (line.bundlePricingMode as 'rollup_children' | 'lump_sum_parent') ?? 'rollup_children')
+        : 'rollup_children';
+
+    const resolvedNotes = input.notes === undefined ? line.notes : (input.notes || null);
+
+    if (options.lockZeroForBundled) {
+      return {
+        offeringId: selected ? selected.id : line.offeringId,
+        boqCostOptionId: selected ? (selected.costOptionId ?? line.boqCostOptionId) : line.boqCostOptionId,
+        brandId: selected ? selected.brandId : line.brandId,
+        brandNameSnapshot: selected ? selected.brandName : line.brandNameSnapshot,
+        manufacturerModelSnapshot: selected ? selected.manufacturerModel : line.manufacturerModelSnapshot,
+        manufacturerSkuSnapshot: selected ? selected.manufacturerSku : line.manufacturerSkuSnapshot,
+        defaultRateVersionId,
+        defaultSupplyRate,
+        defaultLabourRate,
+        defaultMiscRate,
+        bundlePricingMode,
+        isRateOverridden: false,
+        unitRate: '0.00',
+        supplyRate: '0.0000',
+        labourRate: '0.0000',
+        miscellaneousRate: '0.0000',
+        markupPercent: '0.0000',
+        markupAmount: '0.0000',
+        quotedUnitRate: '0.0000',
+        discountAmount: '0.00',
+        lineSubtotal: '0.00',
+        lineTotal: '0.00',
+        notes: resolvedNotes,
+      };
+    }
+
+    const wasLockedZero =
+      options.restoreFromDefaultsIfZeroed &&
+      new Decimal(line.supplyRate).eq(0) &&
+      new Decimal(line.labourRate).eq(0) &&
+      new Decimal(line.miscellaneousRate).eq(0) &&
+      new Decimal(line.quotedUnitRate).eq(0);
+
+    const supplyRate = input.supplyRate ?? (switchingOffering ? selected!.supplyRate : wasLockedZero ? defaultSupplyRate : line.supplyRate);
+    const labourRate = input.labourRate ?? (switchingOffering ? selected!.labourRate : wasLockedZero ? defaultLabourRate : line.labourRate);
+    const miscellaneousRate = options.hideMiscellaneous
+      ? '0.0000'
+      : (input.miscellaneousRate ?? (switchingOffering ? selected!.miscellaneousRate : wasLockedZero ? defaultMiscRate : line.miscellaneousRate));
     const markupPercent =
       input.markupPercent ??
       (switchingOffering ? (selected!.markupPercent ?? line.markupPercent) : line.markupPercent);
@@ -818,7 +1260,7 @@ export class QuotationService {
     const isRateOverridden =
       !new Decimal(supplyRate).eq(defaultSupplyRate) ||
       !new Decimal(labourRate).eq(defaultLabourRate) ||
-      !new Decimal(miscellaneousRate).eq(defaultMiscRate);
+      (!options.hideMiscellaneous && !new Decimal(miscellaneousRate).eq(defaultMiscRate));
 
     const calc = calculateQuotedLine({
       quantity: line.quantity,
@@ -828,7 +1270,6 @@ export class QuotationService {
       markupPercent,
     });
     const unitRate = new Decimal(calc.quotedUnitRate).toFixed(2);
-    const resolvedNotes = input.notes === undefined ? line.notes : (input.notes || null);
 
     return {
       offeringId: selected ? selected.id : line.offeringId,
@@ -841,6 +1282,7 @@ export class QuotationService {
       defaultSupplyRate,
       defaultLabourRate,
       defaultMiscRate,
+      bundlePricingMode,
       isRateOverridden,
       unitRate,
       supplyRate: new Decimal(supplyRate).toFixed(4),
@@ -863,6 +1305,7 @@ export class QuotationService {
     lineId: string,
     input: {
       offeringId: string;
+      bundlePricingMode?: 'rollup_children' | 'lump_sum_parent';
       supplyRate?: string;
       labourRate?: string;
       miscellaneousRate?: string;
@@ -875,33 +1318,91 @@ export class QuotationService {
   ) {
     const found = await this.draft(principal, jobId, revisionId);
     const repository = createQuotationRepository(this.database);
-    const line = await repository.findLine(principal.companyId, revisionId, lineId);
+    const currentLines = await repository.listLines(principal.companyId, revisionId);
+    const line = currentLines.find((entry) => entry.id === lineId);
     if (!line) throw new NotFoundError('Quotation line not found.');
+    if (input.bundlePricingMode) {
+      if (line.lineVisibility === 'internal_bundled') {
+        throw validationError('Bundle pricing mode can only be set on parent customer lines.');
+      }
+      const companySettings = await this.getCompanyQuotationSettings(principal.companyId);
+      if (!companySettings.allowedParentPricingModes.includes(input.bundlePricingMode)) {
+        throw new AppError(
+          'PRICING_MODE_NOT_ALLOWED',
+          'The selected parent pricing mode is disabled by company quotation settings.',
+          422,
+        );
+      }
+    }
+    const parentLine = line.parentLineId ? currentLines.find((entry) => entry.id === line.parentLineId) : undefined;
+    const isParentLumpSum = Boolean(
+      line.lineVisibility === 'internal_bundled' && parentLine?.bundlePricingMode === 'lump_sum_parent',
+    );
+    const affectedLines = [
+      line,
+      ...(line.lineVisibility === 'customer'
+        ? currentLines.filter((entry) => entry.parentLineId === line.id)
+        : []),
+    ];
     const offeringOptions = await this.buildOfferingOptionsForLines(
       repository,
       principal.companyId,
-      [line.boqLineId],
+      affectedLines.map((entry) => entry.boqLineId),
       found.revision.currency,
     );
-    const nextValues = this.resolveLinePricing(line, offeringOptions, {
-      offeringId: input.offeringId,
-      supplyRate: input.supplyRate,
-      labourRate: input.labourRate,
-      miscellaneousRate: input.miscellaneousRate,
-      markupPercent: input.markupPercent,
-      notes: input.notes === undefined ? null : input.notes,
+    const nextValues = this.resolveLinePricing(
+      line,
+      offeringOptions,
+      {
+        offeringId: input.offeringId,
+        bundlePricingMode: input.bundlePricingMode,
+        supplyRate: input.supplyRate,
+        labourRate: input.labourRate,
+        miscellaneousRate: input.miscellaneousRate,
+        markupPercent: input.markupPercent,
+        notes: input.notes === undefined ? null : input.notes,
+      },
+      { lockZeroForBundled: isParentLumpSum, hideMiscellaneous: Boolean(found.revision.hideMiscellaneous) },
+    );
+
+    const childPatches = new Map<string, { expectedLineVersion: number; values: ReturnType<QuotationService['resolveLinePricing']> }>();
+    if (line.lineVisibility === 'customer' && input.bundlePricingMode && input.bundlePricingMode !== line.bundlePricingMode) {
+      const children = currentLines.filter((entry) => entry.parentLineId === line.id);
+      for (const child of children) {
+        childPatches.set(child.id, {
+          expectedLineVersion: child.rowVersion,
+          values: this.resolveLinePricing(
+            child,
+            offeringOptions,
+            {},
+            {
+              lockZeroForBundled: input.bundlePricingMode === 'lump_sum_parent',
+              restoreFromDefaultsIfZeroed: input.bundlePricingMode === 'rollup_children',
+              hideMiscellaneous: Boolean(found.revision.hideMiscellaneous),
+            },
+          ),
+        });
+      }
+    }
+
+    const prospective = currentLines.map((entry) => {
+      if (entry.id === lineId) return { ...entry, lineSubtotal: nextValues.lineSubtotal, discountAmount: nextValues.discountAmount };
+      const cp = childPatches.get(entry.id);
+      return cp ? { ...entry, lineSubtotal: cp.values.lineSubtotal, discountAmount: cp.values.discountAmount } : entry;
     });
-    const currentLines = await repository.listLines(principal.companyId, revisionId);
-    const prospective = currentLines.map((entry) => entry.id === lineId ? { ...entry, lineSubtotal: nextValues.lineSubtotal, discountAmount: nextValues.discountAmount } : entry);
     const calculated = totals(prospective, found.revision.additionalDiscount, found.revision.taxAmount, found.revision.roundingAdjustment);
     return this.database.transaction(async (transaction) => {
       const tx = createQuotationRepository(transaction);
       const updatedLine = await tx.updateLine(principal.companyId, revisionId, lineId, input.expectedLineVersion, nextValues);
       if (!updatedLine) throw new ConflictError('The quotation line changed. Refresh and try again.');
+      for (const [childId, patch] of childPatches.entries()) {
+        const updatedChild = await tx.updateLine(principal.companyId, revisionId, childId, patch.expectedLineVersion, patch.values);
+        if (!updatedChild) throw new ConflictError('A bundled quotation line changed concurrently. Refresh and try again.');
+      }
       const updatedRevision = await tx.updateDraft(principal.companyId, revisionId, input.expectedRevisionVersion, calculated);
       if (!updatedRevision) throw new ConflictError('The quotation changed. Refresh and try again.');
       await tx.addContributor(principal.companyId, revisionId, principal.userId);
-      await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: 'engineering.quotation_line_configured', targetType: 'quotation_line', targetId: lineId, requestId, metadata: { designJobId: jobId, quotationRevisionId: revisionId, offeringId: nextValues.offeringId, brandId: nextValues.brandId, brandName: nextValues.brandNameSnapshot, manufacturerModel: nextValues.manufacturerModelSnapshot, quotedUnitRate: nextValues.quotedUnitRate, isRateOverridden: nextValues.isRateOverridden, lineTotal: updatedLine.lineTotal } });
+      await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: 'engineering.quotation_line_configured', targetType: 'quotation_line', targetId: lineId, requestId, metadata: { designJobId: jobId, quotationRevisionId: revisionId, offeringId: nextValues.offeringId, brandId: nextValues.brandId, brandName: nextValues.brandNameSnapshot, manufacturerModel: nextValues.manufacturerModelSnapshot, quotedUnitRate: nextValues.quotedUnitRate, bundlePricingMode: nextValues.bundlePricingMode, isRateOverridden: nextValues.isRateOverridden, lineTotal: updatedLine.lineTotal } });
       return updatedLine;
     });
   }
@@ -916,6 +1417,7 @@ export class QuotationService {
         lineId: string;
         expectedLineVersion?: number;
         offeringId?: string;
+        bundlePricingMode?: 'rollup_children' | 'lump_sum_parent';
         supplyRate?: string;
         labourRate?: string;
         miscellaneousRate?: string;
@@ -929,6 +1431,45 @@ export class QuotationService {
     const repository = createQuotationRepository(this.database);
     const currentLines = await repository.listLines(principal.companyId, revisionId);
     const byId = new Map(currentLines.map((entry) => [entry.id, entry]));
+    const updateMap = new Map(input.updates.map((u) => [u.lineId, u]));
+    const requestedModes = input.updates
+      .map((u) => u.bundlePricingMode)
+      .filter((m): m is 'rollup_children' | 'lump_sum_parent' => Boolean(m));
+    const companySettings =
+      requestedModes.length > 0
+        ? await this.getCompanyQuotationSettings(principal.companyId)
+        : null;
+    for (const update of input.updates) {
+      const existing = byId.get(update.lineId);
+      if (!existing) throw new NotFoundError('Quotation line not found.');
+      if (update.bundlePricingMode && existing.lineVisibility === 'internal_bundled') {
+        throw validationError('Bundle pricing mode can only be set on parent customer lines.');
+      }
+      if (
+        update.bundlePricingMode &&
+        companySettings &&
+        !companySettings.allowedParentPricingModes.includes(update.bundlePricingMode)
+      ) {
+        throw new AppError(
+          'PRICING_MODE_NOT_ALLOWED',
+          'The selected parent pricing mode is disabled by company quotation settings.',
+          422,
+        );
+      }
+    }
+
+    const effectiveParentMode = new Map<string, 'rollup_children' | 'lump_sum_parent'>();
+    const switchedToRollupParents = new Set<string>();
+    for (const line of currentLines) {
+      if (line.lineVisibility !== 'customer') continue;
+      const update = updateMap.get(line.id);
+      const nextMode = update?.bundlePricingMode ?? (line.bundlePricingMode as 'rollup_children' | 'lump_sum_parent') ?? 'rollup_children';
+      effectiveParentMode.set(line.id, nextMode);
+      if (update?.bundlePricingMode === 'rollup_children' && line.bundlePricingMode === 'lump_sum_parent') {
+        switchedToRollupParents.add(line.id);
+      }
+    }
+
     const offeringOptions = await this.buildOfferingOptionsForLines(
       repository,
       principal.companyId,
@@ -938,13 +1479,40 @@ export class QuotationService {
 
     const patches = new Map<string, { expectedLineVersion: number; values: ReturnType<QuotationService['resolveLinePricing']> }>();
     for (const update of input.updates) {
-      const existing = byId.get(update.lineId);
-      if (!existing) throw new NotFoundError('Quotation line not found.');
-      const values = this.resolveLinePricing(existing, offeringOptions, update);
+      const existing = byId.get(update.lineId)!;
+      const parentMode = existing.parentLineId ? effectiveParentMode.get(existing.parentLineId) : undefined;
+      const lockZeroForBundled = existing.lineVisibility === 'internal_bundled' && parentMode === 'lump_sum_parent';
+      const restoreFromDefaultsIfZeroed = Boolean(
+        existing.lineVisibility === 'internal_bundled' && existing.parentLineId && switchedToRollupParents.has(existing.parentLineId),
+      );
+      const values = this.resolveLinePricing(existing, offeringOptions, update, {
+        lockZeroForBundled,
+        restoreFromDefaultsIfZeroed,
+        hideMiscellaneous: Boolean(found.revision.hideMiscellaneous),
+      });
       patches.set(update.lineId, {
         expectedLineVersion: update.expectedLineVersion ?? existing.rowVersion,
         values,
       });
+    }
+
+    // Cascade bundlePricingMode lock/restore to any child lines not explicitly included in updates
+    for (const line of currentLines) {
+      if (line.lineVisibility !== 'internal_bundled' || !line.parentLineId) continue;
+      if (patches.has(line.id)) continue;
+      const parentMode = effectiveParentMode.get(line.parentLineId);
+      const parentWasUpdated = updateMap.get(line.parentLineId)?.bundlePricingMode !== undefined;
+      if (parentMode === 'lump_sum_parent' && (parentWasUpdated || !new Decimal(line.lineTotal).eq(0))) {
+        patches.set(line.id, {
+          expectedLineVersion: line.rowVersion,
+          values: this.resolveLinePricing(line, offeringOptions, {}, { lockZeroForBundled: true }),
+        });
+      } else if (parentMode === 'rollup_children' && switchedToRollupParents.has(line.parentLineId)) {
+        patches.set(line.id, {
+          expectedLineVersion: line.rowVersion,
+          values: this.resolveLinePricing(line, offeringOptions, {}, { restoreFromDefaultsIfZeroed: true }),
+        });
+      }
     }
 
     const prospective = currentLines.map((entry) => {
@@ -971,7 +1539,7 @@ export class QuotationService {
         targetType: 'quotation_revision',
         targetId: revisionId,
         requestId,
-        metadata: { designJobId: jobId, count: input.updates.length, grandTotal: calculated.grandTotal },
+        metadata: { designJobId: jobId, count: patches.size, grandTotal: calculated.grandTotal },
       });
 
       const lines = await tx.listLines(principal.companyId, revisionId);
@@ -992,8 +1560,16 @@ export class QuotationService {
     const found = await this.draft(principal, jobId, revisionId);
     const repository = createQuotationRepository(this.database);
     const currentLines = await repository.listLines(principal.companyId, revisionId);
+    const lumpSumParentIds = new Set(
+      currentLines
+        .filter((l) => l.lineVisibility === 'customer' && l.bundlePricingMode === 'lump_sum_parent')
+        .map((l) => l.id),
+    );
     const requestedSet = input.lineIds?.length ? new Set(input.lineIds) : null;
     const targets = currentLines.filter((line) => {
+      if (line.lineVisibility === 'internal_bundled' && line.parentLineId && lumpSumParentIds.has(line.parentLineId)) {
+        return false;
+      }
       if (requestedSet) return requestedSet.has(line.id);
       if (input.sectionName) return line.sectionSnapshot === input.sectionName;
       return true;
@@ -1009,7 +1585,7 @@ export class QuotationService {
     for (const line of targets) {
       const values = this.resolveLinePricing(line, offeringOptions, {
         markupPercent: input.markupPercent,
-      });
+      }, { hideMiscellaneous: Boolean(found.revision.hideMiscellaneous) });
       patches.set(line.id, { expectedLineVersion: line.rowVersion, values });
     }
     const prospective = currentLines.map((entry) => {
@@ -1130,9 +1706,135 @@ export class QuotationService {
     });
   }
 
-  private document(revision: RevisionRow, quotationNumber: string, lines: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listLines']>>, preview = false): PdfQuotation {
+  private document(
+    revision: RevisionRow,
+    quotationNumber: string,
+    lines: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listLines']>>,
+    preview = false,
+    options: { includeBundledChildren?: boolean; lineMeta?: LinePresentationMeta[] } = {},
+  ): PdfQuotation {
+    const metaMap = new Map((options.lineMeta ?? []).map((m) => [m.quotationLineId, m]));
+    const childrenByParent = new Map<string, typeof lines>();
+    for (const line of lines) {
+      if (line.lineVisibility === 'internal_bundled' && line.parentLineId) {
+        const list = childrenByParent.get(line.parentLineId) ?? [];
+        list.push(line);
+        childrenByParent.set(line.parentLineId, list);
+      }
+    }
+
+    const mappedLines = options.includeBundledChildren
+      ? lines.map((line) => {
+          const meta = metaMap.get(line.id);
+          return {
+            section: line.sectionSnapshot,
+            categoryName: meta?.categoryName ?? null,
+            categoryDisplayOrder: meta?.categoryDisplayOrder ?? null,
+            familyId: meta?.familyId ?? null,
+            familyName: meta?.familyName ?? null,
+            groupVariantsInPdf: meta?.groupVariantsInPdf ?? false,
+            sharedBoqDescription: meta?.sharedBoqDescription ?? null,
+            variantLabel: meta?.variantLabel ?? null,
+            sortOrder: line.sortOrder ?? line.lineNumber,
+            lineNumber: line.lineNumber,
+            itemCode: line.itemCodeSnapshot,
+            itemName: line.lineVisibility === 'internal_bundled' ? `↳ [Bundled] ${line.itemNameSnapshot}` : line.itemNameSnapshot,
+            specification: line.specificationSnapshot,
+            brandName: line.manufacturerModelSnapshot ? `${line.brandNameSnapshot ?? 'Unbranded'} · ${line.manufacturerModelSnapshot}${line.manufacturerSkuSnapshot ? ` · ${line.manufacturerSkuSnapshot}` : ''}` : line.brandNameSnapshot,
+            quantity: line.quantity,
+            unitSymbol: line.unitSymbolSnapshot,
+            unitRate: line.unitRate,
+            supplyRate: line.supplyRate,
+            labourRate: line.labourRate,
+            miscellaneousRate: line.miscellaneousRate,
+            markupPercent: line.markupPercent,
+            markupAmount: line.markupAmount,
+            quotedUnitRate: line.quotedUnitRate,
+            discountAmount: line.discountAmount,
+            lineTotal: line.lineTotal,
+          };
+        })
+      : lines
+          .filter((line) => (line.lineVisibility ?? 'customer') !== 'internal_bundled')
+          .map((line, visibleIdx) => {
+            const meta = metaMap.get(line.id);
+            const children = childrenByParent.get(line.id) ?? [];
+            let displayedLineTotal = new Decimal(line.lineTotal);
+            let displayedQuotedUnitRate = new Decimal(line.quotedUnitRate);
+            let displayedUnitRate = new Decimal(line.unitRate);
+            let displayedDiscount = new Decimal(line.discountAmount);
+            let displayedSupplyRate = new Decimal(line.supplyRate);
+            let displayedLabourRate = new Decimal(line.labourRate);
+
+            if ((line.bundlePricingMode ?? 'rollup_children') === 'rollup_children' && children.length > 0) {
+              const parentQty = new Decimal(line.quantity);
+              let totalSupply = displayedSupplyRate.times(parentQty);
+              let totalLabour = displayedLabourRate.times(parentQty);
+              for (const child of children) {
+                displayedLineTotal = displayedLineTotal.plus(child.lineTotal);
+                displayedDiscount = displayedDiscount.plus(child.discountAmount);
+                totalSupply = totalSupply.plus(new Decimal(child.supplyRate).times(child.quantity));
+                totalLabour = totalLabour.plus(new Decimal(child.labourRate).times(child.quantity));
+              }
+              displayedLineTotal = displayedLineTotal.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+              displayedDiscount = displayedDiscount.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+              displayedQuotedUnitRate = parentQty.gt(0)
+                ? displayedLineTotal.div(parentQty).toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
+                : new Decimal(0);
+              displayedUnitRate = displayedQuotedUnitRate.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+              if (parentQty.gt(0)) {
+                displayedSupplyRate = totalSupply.div(parentQty).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+                displayedLabourRate = totalLabour.div(parentQty).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+              }
+            }
+
+            return {
+              section: line.sectionSnapshot,
+              categoryName: meta?.categoryName ?? null,
+              categoryDisplayOrder: meta?.categoryDisplayOrder ?? null,
+              familyId: meta?.familyId ?? null,
+              familyName: meta?.familyName ?? null,
+              groupVariantsInPdf: meta?.groupVariantsInPdf ?? false,
+              sharedBoqDescription: meta?.sharedBoqDescription ?? null,
+              variantLabel: meta?.variantLabel ?? null,
+              sortOrder: line.sortOrder ?? line.lineNumber,
+              lineNumber: visibleIdx + 1,
+              itemCode: line.itemCodeSnapshot,
+              itemName: line.itemNameSnapshot,
+              specification: line.specificationSnapshot,
+              brandName: line.manufacturerModelSnapshot ? `${line.brandNameSnapshot ?? 'Unbranded'} · ${line.manufacturerModelSnapshot}${line.manufacturerSkuSnapshot ? ` · ${line.manufacturerSkuSnapshot}` : ''}` : line.brandNameSnapshot,
+              quantity: line.quantity,
+              unitSymbol: line.unitSymbolSnapshot,
+              unitRate: displayedUnitRate.toFixed(2),
+              supplyRate: displayedSupplyRate.toFixed(4),
+              labourRate: displayedLabourRate.toFixed(4),
+              miscellaneousRate: line.miscellaneousRate,
+              markupPercent: line.markupPercent,
+              markupAmount: line.markupAmount,
+              quotedUnitRate: displayedQuotedUnitRate.toFixed(4),
+              discountAmount: displayedDiscount.toFixed(2),
+              lineTotal: displayedLineTotal.toFixed(2),
+            };
+          });
+
+    const snapshot = revision.pdfRenderSnapshotJsonb ?? null;
     return {
       preview,
+      sectionOrder: revision.sectionOrderJsonb ?? null,
+      hideMiscellaneous: Boolean(revision.hideMiscellaneous),
+      template: snapshot?.template,
+      headerMode: snapshot?.headerMode,
+      sectionBandColor: snapshot?.sectionBandColor,
+      showFooterBanner: snapshot?.showFooterBanner,
+      showSummaryCover: snapshot?.showSummaryCover,
+      showBrochurePage: snapshot?.showBrochurePage,
+      brochurePlacement: snapshot?.brochurePlacement,
+      repeatLetterheadMode: snapshot?.repeatLetterheadMode,
+      repeatMetaBoxMode: snapshot?.repeatMetaBoxMode,
+      termsPlacement: snapshot?.termsPlacement,
+      titles: snapshot?.titles,
+      labels: snapshot?.labels,
+      pdfColumns: snapshot?.pdfColumns ?? revision.pdfColumnsSnapshotJsonb ?? undefined,
       details: revision.documentDetails,
       quotationNumber: quotationNumber, revisionNumber: revision.revisionNumber,
       customerName: revision.customerNameSnapshot, title: revision.title, currency: revision.currency,
@@ -1141,21 +1843,57 @@ export class QuotationService {
       lineDiscountTotal: revision.lineDiscountTotal, additionalDiscount: revision.additionalDiscount,
       taxLabel: revision.taxLabel, taxAmount: revision.taxAmount,
       roundingAdjustment: revision.roundingAdjustment, grandTotal: revision.grandTotal,
-      lines: lines.map((line) => ({ section: line.sectionSnapshot, lineNumber: line.lineNumber, itemCode: line.itemCodeSnapshot, itemName: line.itemNameSnapshot, specification: line.specificationSnapshot, brandName: line.manufacturerModelSnapshot ? `${line.brandNameSnapshot ?? 'Unbranded'} · ${line.manufacturerModelSnapshot}${line.manufacturerSkuSnapshot ? ` · ${line.manufacturerSkuSnapshot}` : ''}` : line.brandNameSnapshot, quantity: line.quantity, unitSymbol: line.unitSymbolSnapshot, unitRate: line.unitRate, supplyRate: line.supplyRate, labourRate: line.labourRate, miscellaneousRate: line.miscellaneousRate, markupPercent: line.markupPercent, markupAmount: line.markupAmount, quotedUnitRate: line.quotedUnitRate, discountAmount: line.discountAmount, lineTotal: line.lineTotal })),
+      lines: mappedLines,
     };
   }
 
-  private renderPdf(revision: RevisionRow, quotationNumber: string, lines: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listLines']>>, preview = false) {
-    return getPdfTemplates().quotationPdf(this.document(revision, quotationNumber, lines, preview), revision.companyId);
+  private async renderPdf(
+    revision: RevisionRow,
+    quotationNumber: string,
+    lines: Awaited<ReturnType<ReturnType<typeof createQuotationRepository>['listLines']>>,
+    preview = false,
+    lineMeta?: LinePresentationMeta[],
+    templateOverride?: PdfTemplateStyle,
+  ) {
+    const companySettings = await this.getCompanyQuotationSettings(revision.companyId);
+    const effectiveTemplate: PdfTemplateStyle =
+      templateOverride ??
+      revision.pdfRenderSnapshotJsonb?.template ??
+      companySettings.defaultPdfTemplate;
+    const doc = this.document(revision, quotationNumber, lines, preview, { lineMeta });
+    return getPdfTemplates(activeCompanyProfile, { quotationPdf: effectiveTemplate }).quotationPdf(
+      {
+        ...doc,
+        template: effectiveTemplate,
+      },
+      revision.companyId,
+    );
   }
 
-  async previewPdf(principal: AuthenticatedPrincipal, jobId: string, revisionId: string) {
+  async previewPdf(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    revisionId: string,
+    templateOverride?: PdfTemplateStyle,
+  ) {
     await this.job(principal, jobId);
     const repository = createQuotationRepository(this.database);
     const found = await repository.findRevision(principal.companyId, jobId, revisionId);
     if (!found) throw new NotFoundError('Quotation revision not found.');
-    const lines = await repository.listLines(principal.companyId, revisionId);
-    return this.renderPdf(found.revision, found.quotation.quotationNumber, lines, true);
+    const [lines, lineMeta] = await Promise.all([
+      repository.listLines(principal.companyId, revisionId),
+      typeof repository.listLinePresentationMeta === 'function'
+        ? repository.listLinePresentationMeta(principal.companyId, revisionId)
+        : Promise.resolve([]),
+    ]);
+    return this.renderPdf(
+      found.revision,
+      found.quotation.quotationNumber,
+      lines,
+      true,
+      lineMeta,
+      templateOverride,
+    );
   }
 
   async updateDocumentDetails(principal: AuthenticatedPrincipal, jobId: string, revisionId: string, input: { details: CommercialDocumentDetails; expectedVersion: number }, requestId: string) {
@@ -1170,7 +1908,14 @@ export class QuotationService {
     });
   }
 
-  async issue(principal: AuthenticatedPrincipal, jobId: string, revisionId: string, expectedVersion: number, requestId: string) {
+  async issue(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    revisionId: string,
+    expectedVersion: number,
+    requestId: string,
+    templateOverride?: PdfTemplateStyle,
+  ) {
     await this.job(principal, jobId, 'engineering.quotation.issue');
     const repository = createQuotationRepository(this.database);
     const [found, context] = await Promise.all([
@@ -1179,8 +1924,54 @@ export class QuotationService {
     if (!found || !context) throw new NotFoundError('Quotation revision not found.');
     if (found.revision.status !== 'approved') throw new ConflictError('Only an approved quotation can be issued.');
     if (await repository.findIssueDocument(principal.companyId, revisionId)) throw new ConflictError('This quotation revision already has an issued snapshot.');
-    const lines = await repository.listLines(principal.companyId, revisionId);
-    const pdf = await this.renderPdf(found.revision, found.quotation.quotationNumber, lines);
+    const [lines, lineMeta, brandingSource] = await Promise.all([
+      repository.listLines(principal.companyId, revisionId),
+      typeof repository.listLinePresentationMeta === 'function'
+        ? repository.listLinePresentationMeta(principal.companyId, revisionId)
+        : Promise.resolve([]),
+      this.getCompanyBrandingSnapshotSource(principal.companyId),
+    ]);
+    const companySettings = brandingSource.settings;
+    const effectiveTemplate: PdfTemplateStyle =
+      templateOverride ?? companySettings.defaultPdfTemplate;
+    const pdfRenderSnapshot: QuotationPdfRenderSnapshot = {
+      template: effectiveTemplate,
+      sectionBandColor: companySettings.sectionBandColor,
+      headerMode: companySettings.headerMode,
+      fullLetterheadStorageName: brandingSource.fullLetterheadStorageName,
+      fullFooterStorageName: brandingSource.fullFooterStorageName,
+      brochureStorageName: brandingSource.brochureStorageName,
+      logoStorageName: brandingSource.logoStorageName,
+      signatureStorageName: brandingSource.signatureStorageName,
+      stampStorageName: brandingSource.stampStorageName,
+      showFooterBanner: companySettings.showFooterBanner !== false,
+      showSummaryCover:
+        typeof companySettings.showSummaryCover === 'boolean'
+          ? companySettings.showSummaryCover
+          : effectiveTemplate === 'professional',
+      showBrochurePage: Boolean(
+        companySettings.showBrochurePage && brandingSource.brochureStorageName,
+      ),
+      brochurePlacement: companySettings.brochurePlacement,
+      repeatLetterheadMode: companySettings.repeatLetterheadMode,
+      repeatMetaBoxMode: companySettings.repeatMetaBoxMode,
+      termsPlacement: companySettings.termsPlacement,
+      titles: companySettings.titles,
+      labels: companySettings.labels,
+      pdfColumns: companySettings.pdfColumns,
+    };
+    const pdf = await this.renderPdf(
+      {
+        ...found.revision,
+        pdfColumnsSnapshotJsonb: companySettings.pdfColumns,
+        pdfRenderSnapshotJsonb: pdfRenderSnapshot,
+      },
+      found.quotation.quotationNumber,
+      lines,
+      false,
+      lineMeta,
+      effectiveTemplate,
+    );
     const { storageName, absolutePath } = await resolvePrivateDocumentPath({
       entityName: context.customerName,
       subfolder: 'quotations',
@@ -1191,7 +1982,13 @@ export class QuotationService {
     try {
       return await this.database.transaction(async (transaction) => {
         const tx = createQuotationRepository(transaction);
-        const updated = await tx.transition(principal.companyId, revisionId, expectedVersion, 'approved', { status: 'issued', issuedByUserId: principal.userId, issuedAt: now });
+        const updated = await tx.transition(principal.companyId, revisionId, expectedVersion, 'approved', {
+          status: 'issued',
+          issuedByUserId: principal.userId,
+          issuedAt: now,
+          pdfColumnsSnapshotJsonb: companySettings.pdfColumns,
+          pdfRenderSnapshotJsonb: pdfRenderSnapshot,
+        });
         if (!updated) throw new ConflictError('The quotation changed or is no longer approved.');
         const templateVersion = activeCompanyProfile.templates.quotationPdf;
         const document = await tx.createIssueDocument({
@@ -1203,7 +2000,7 @@ export class QuotationService {
         });
         await tx.setCommercialState(principal.companyId, context.opportunityId, 'quoted');
         await tx.setLeadStage(principal.companyId, context.leadId, 'commercial_negotiation', { updatedByUserId: principal.userId });
-        await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: 'engineering.quotation_issued_demo', targetType: 'quotation_revision', targetId: revisionId, requestId, metadata: { designJobId: jobId, documentId: document.id, templateVersion, grandTotal: found.revision.grandTotal } });
+        await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: 'engineering.quotation_issued_demo', targetType: 'quotation_revision', targetId: revisionId, requestId, metadata: { designJobId: jobId, documentId: document.id, templateVersion, pdfTemplate: effectiveTemplate, pdfRenderSnapshot, grandTotal: found.revision.grandTotal } });
         return { revision: updated, document: {
           id: document.id, originalName: document.originalName, mimeType: document.mimeType,
           sizeBytes: document.sizeBytes, templateVersion: document.templateVersion,
@@ -1340,9 +2137,53 @@ export class QuotationService {
     if (!['catalogue-markup-v1', 'quotation-master-defaults-v1'].includes(found.revision.calculationVersion)) {
       throw new ConflictError('Excel breakdown export is available only for catalogue-rate quotation revisions.');
     }
-    const lines = await repository.listLines(principal.companyId, revisionId);
-    const buffer = await renderQuotationExcel(this.document(found.revision, found.quotation.quotationNumber, lines));
+    const [lines, lineMeta] = await Promise.all([
+      repository.listLines(principal.companyId, revisionId),
+      typeof repository.listLinePresentationMeta === 'function'
+        ? repository.listLinePresentationMeta(principal.companyId, revisionId)
+        : Promise.resolve([]),
+    ]);
+    const buffer = await renderQuotationExcel(
+      this.document(found.revision, found.quotation.quotationNumber, lines, false, { includeBundledChildren: true, lineMeta }),
+    );
     return { buffer, filename: `${found.quotation.quotationNumber}-R${found.revision.revisionNumber}.xlsx` };
+  }
+
+  async exportCustomerExcel(principal: AuthenticatedPrincipal, jobId: string, revisionId: string) {
+    await this.job(principal, jobId, 'engineering.quotation.read');
+    const repository = createQuotationRepository(this.database);
+    const found = await repository.findRevision(principal.companyId, jobId, revisionId);
+    if (!found) throw new NotFoundError('Quotation revision not found.');
+    const [lines, lineMeta, brandingSource] = await Promise.all([
+      repository.listLines(principal.companyId, revisionId),
+      typeof repository.listLinePresentationMeta === 'function'
+        ? repository.listLinePresentationMeta(principal.companyId, revisionId)
+        : Promise.resolve([]),
+      this.getCompanyBrandingSnapshotSource(principal.companyId),
+    ]);
+    const snapshot = found.revision.pdfRenderSnapshotJsonb ?? null;
+    const doc = this.document(found.revision, found.quotation.quotationNumber, lines, false, {
+      includeBundledChildren: false,
+      lineMeta,
+    });
+    const buffer = await renderCustomerBoqOrQuotationExcel({
+      mode: 'quotation',
+      doc: {
+        ...doc,
+        sectionBandColor: snapshot?.sectionBandColor ?? brandingSource.settings.sectionBandColor,
+        pdfColumns: snapshot?.pdfColumns ?? doc.pdfColumns ?? brandingSource.settings.pdfColumns,
+        titles: snapshot?.titles ?? brandingSource.settings.titles,
+        labels: snapshot?.labels ?? brandingSource.settings.labels,
+        details: {
+          ...doc.details,
+          senderName: doc.details?.senderName || brandingSource.senderName,
+        },
+      },
+    });
+    return {
+      buffer,
+      filename: `${found.quotation.quotationNumber}-R${found.revision.revisionNumber}-Customer.xlsx`,
+    };
   }
 }
 

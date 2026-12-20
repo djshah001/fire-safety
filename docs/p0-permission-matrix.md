@@ -4,15 +4,15 @@
 
 Policy: deny by default. Every API endpoint and job enforces action permission, record scope, workflow state, field redaction, and non-admin self-approval checks.
 
-- **Total defined permissions:** 161
+- **Total defined permissions:** 165
 - **System role templates:** 15
 
 ## 1. System role templates
 
 | Role Code | Role Name | Granted Count | Default Scope & Notes |
 | --- | --- | ---: | --- |
-| `system_admin` | System Administrator | 161 | COMPANY (audited admin override; >= threshold / identity actions require dual-approval countersign) |
-| `management` | Management / Director | 61 | COMPANY / PORTFOLIO + dual-approval countersignature & override reports |
+| `system_admin` | System Administrator | 165 | COMPANY (audited admin override; >= threshold / identity actions require dual-approval countersign) |
+| `management` | Management / Director | 65 | COMPANY / PORTFOLIO + dual-approval countersignature & override reports |
 | `sales_executive` | Sales Executive | 20 | ASSIGNED leads, opportunities, customer decisions & quotation issue |
 | `sales_manager` | Sales Manager | 32 | PORTFOLIO / ASSIGNED / QUEUE (quote approval, payment plans, project start) |
 | `design_engineer` | Design Engineer | 9 | ASSIGNED design jobs & projects |
@@ -71,6 +71,10 @@ Policy: deny by default. Every API endpoint and job enforces action permission, 
 | `project.read` | View projects where the employee is an explicit project member. | `system_admin`, `management`, `sales_executive`, `sales_manager`, `design_engineer`, `design_head`, `purchase_executive`, `purchase_manager`, `receiver`, `storekeeper`, `site_engineer`, `project_manager`, `accountant` |
 | `project.start` | Start one project from an exact customer-approved design in assigned scope. | `system_admin`, `management`, `sales_manager` |
 | `project.member.manage` | Add, update, or remove assigned team members on a project. | `system_admin`, `management`, `project_manager` |
+| `project.status.manage` | Manage project operational lifecycle status transitions (hold, resume, cancel). | `system_admin`, `management` |
+| `project.reopen` | Reopen commercially closed projects for Defect Liability Period (DLP) warranty work and close DLP cycles. | `system_admin`, `management` |
+| `project.closure.exception` | Approve commercial closure exceptions when minor non-blocking items remain. | `system_admin`, `management` |
+| `project.template.manage` | Clone, edit, and manage company project system packs and execution templates. | `system_admin`, `management` |
 | `procurement.vendor.read` | View operational vendor identity and contact fields. | `system_admin`, `purchase_executive`, `purchase_manager`, `receiver`, `storekeeper`, `accountant` |
 | `procurement.vendor.manage` | Create, update, and deactivate vendor master records. | `system_admin`, `purchase_executive`, `purchase_manager` |
 | `masters.vendor.export` | Export vendor master records to Excel. | `system_admin`, `purchase_executive`, `purchase_manager`, `accountant` |

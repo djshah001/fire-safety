@@ -21,6 +21,7 @@ import {
 } from "../core/security/permissions.js";
 import { hashPassword } from "../core/security/password.js";
 import { closeDatabase, db } from "../infrastructure/database/db.js";
+import { seedProjectSystemPacks } from "../db/seeds/seedProjectSystemPacks.js";
 import { seedDefaultCompanyHolidaysInTx } from "../modules/platform/defaultHolidays.js";
 import { seedDefaultHrMastersInTx } from "../modules/hr/defaultHrMasters.js";
 import {
@@ -364,6 +365,7 @@ async function bootstrap() {
       companyId: company!.id,
       actorUserId: admin!.id,
     });
+    await seedProjectSystemPacks(transaction);
     return { companyId: company!.id, adminEmail: admin!.email };
   });
 

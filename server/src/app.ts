@@ -17,7 +17,7 @@ import { createCrmRouter } from './modules/crm/crm.routes.js';
 import { createMastersRouter } from './modules/masters/masters.routes.js';
 import { createPublicVendorOnboardingRouter } from './modules/masters/vendorOnboarding.routes.js';
 import { createEngineeringRouter } from './modules/engineering/engineering.routes.js';
-import { createBoqRouter } from './modules/engineering/boq.routes.js';
+import { createBoqRouter, createBoqAliasRouter } from './modules/engineering/boq.routes.js';
 import { createQuotationAliasRouter, createQuotationRouter } from './modules/engineering/quotation.routes.js';
 import { createNotificationRouter } from './modules/notifications/notification.routes.js';
 import { createProjectRouter } from './modules/projects/project.routes.js';
@@ -112,6 +112,7 @@ export function createApp(dependencies: AppDependencies = {}) {
   app.use('/api/v1/vendor-onboarding', requireEnabledModule('masters'), publicTokenLimiter, createPublicVendorOnboardingRouter());
   app.use('/api/v1/engineering', requireEnabledModule('engineering'), createEngineeringRouter());
   app.use('/api/v1/engineering', requireEnabledModule('engineering'), createBoqRouter());
+  app.use('/api/v1/boq', requireEnabledModule('engineering'), createBoqAliasRouter());
   app.use('/api/v1/engineering', requireEnabledModule('engineering'), createQuotationRouter());
   app.use('/api/v1/quotations', requireEnabledModule('engineering'), createQuotationAliasRouter());
   app.use('/api/v1/procurement', requireEnabledModule('procurement'), createProcurementRouter());

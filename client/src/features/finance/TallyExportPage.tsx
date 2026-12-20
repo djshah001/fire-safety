@@ -53,7 +53,7 @@ export function TallyExportPage() {
   });
 
   return (
-    <main className="mx-auto max-w-6xl space-y-5 p-6">
+    <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 sm:p-6 lg:p-8">
       <div>
         <h1 className="text-xl font-semibold tracking-tight">Tally Export Bridge</h1>
         <p className="text-xs text-muted-foreground">

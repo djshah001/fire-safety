@@ -32,6 +32,7 @@ export type CustomerInvoiceSummary = {
   customerName: string;
   milestoneId: string | null;
   milestoneName: string | null;
+  paymentScheduleRowId?: string | null;
   status: InvoiceStatus;
   invoiceDate: string;
   dueDate: string;
@@ -259,9 +260,27 @@ export type ProjectPnl = {
     vendorBillsPaid: string;
     unpaidVendorPayables: string;
     siteConsumedStockValue: string;
+    siteConsumablePoCost?: string;
+    siteConsumableMirCost?: string;
+    projectMaterialCost?: string;
+    consumablesSpent?: string;
+    projectMiscAllowance?: string;
     approvedPettyExpenses: string;
     totalActualCost: string;
   };
+  bundleCostVariances?: Array<{
+    parentQuotationLineId: string;
+    lineNumber: number;
+    itemCode: string;
+    itemName: string;
+    bundlePricingMode: string;
+    childCount: number;
+    quotedRevenue: string;
+    actualPoCost: string;
+    actualMirCost: string;
+    actualBundledCost: string;
+    variance: string;
+  }>;
   margins: {
     projectedGrossMargin: string;
     projectedMarginPercent: string;
@@ -512,10 +531,34 @@ export async function createInvoiceFromMilestone(
     taxLabel?: string | null;
     retentionAmount?: string;
     notes?: string | null;
+    idempotencyKey?: string;
   } = {},
 ) {
   const response = await apiClient.post<ApiEnvelope<{ invoice: CustomerInvoiceSummary }>>(
     `/finance/invoices/from-milestone/${milestoneId}`,
+    input,
+  );
+  return response.data.data.invoice;
+}
+
+export async function createInvoiceFromPaymentMilestone(
+  projectId: string,
+  rowId: string,
+  input: {
+    invoiceDate?: string;
+    dueDate?: string;
+    taxPercent?: string;
+    taxLabel?: string | null;
+    discountAmount?: string;
+    retentionAmount?: string;
+    roundingAdjustment?: string;
+    hsnSacCode?: string | null;
+    notes?: string | null;
+    idempotencyKey: string;
+  },
+) {
+  const response = await apiClient.post<ApiEnvelope<{ invoice: CustomerInvoiceSummary }>>(
+    `/finance/projects/${projectId}/payment-milestones/${rowId}/invoice`,
     input,
   );
   return response.data.data.invoice;

@@ -1,8 +1,24 @@
+import type { PdfHeaderMode } from '@fire-safety/shared/pdf-templates';
+import {
+  buildAuthorizedSignatoryBlock,
+  buildPdfDocumentFooterHtml,
+  buildPdfDocumentHeaderHtml,
+  hasActiveFooterBanner,
+} from './commercialBranding.js';
+
 export type PdfDeliveryChallan = {
   dcNumber: string;
   mirNumber: string;
   dispatchedAt: string;
   companyName: string;
+  companyAddress?: string | null;
+  companyGstin?: string | null;
+  companyContact?: string | null;
+  headerMode?: PdfHeaderMode;
+  sectionBandColor?: string | null;
+  fullLetterheadDataUrl?: string;
+  fullFooterDataUrl?: string;
+  showFooterBanner?: boolean;
   project: {
     number: string;
     title: string;
@@ -19,6 +35,10 @@ export type PdfDeliveryChallan = {
   vehicleNumber?: string | null;
   receiverName?: string | null;
   notes?: string | null;
+  logoDataUrl?: string;
+  signatureDataUrl?: string;
+  stampDataUrl?: string;
+  showSignatureAndStamp?: boolean;
   lines: Array<{
     lineNumber: number;
     itemCode: string;
@@ -46,13 +66,15 @@ function formatQty(val: string) {
 }
 
 export function deliveryChallanFooter(dc: PdfDeliveryChallan) {
-  return `<div style="width: 100%; font-size: 8pt; color: #64748b; display: flex; justify-content: space-between; padding: 0 14mm;">
-    <span>Delivery Challan: ${escapeHtml(dc.dcNumber)} (MIR: ${escapeHtml(dc.mirNumber)})</span>
-    <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
-  </div>`;
+  return buildPdfDocumentFooterHtml({
+    leftText: `Delivery Challan: ${dc.dcNumber} (MIR: ${dc.mirNumber})`,
+    fullFooterDataUrl: dc.fullFooterDataUrl,
+    showFooterBanner: dc.showFooterBanner,
+  });
 }
 
 export function buildDeliveryChallanHtml(dc: PdfDeliveryChallan) {
+  const footerActive = hasActiveFooterBanner(dc.fullFooterDataUrl, dc.showFooterBanner);
   const rows = dc.lines
     .map(
       (line) => `
@@ -84,7 +106,7 @@ export function buildDeliveryChallanHtml(dc: PdfDeliveryChallan) {
   <style>
     @page {
       size: A4 portrait;
-      margin: 14mm 14mm 18mm 14mm;
+      margin: 12mm 14mm ${footerActive ? '28mm' : '18mm'} 14mm;
     }
     * { box-sizing: border-box; }
     body {
@@ -221,17 +243,23 @@ export function buildDeliveryChallanHtml(dc: PdfDeliveryChallan) {
   </style>
 </head>
 <body>
-  <div class="header">
-    <div class="title-block">
-      <h1>DELIVERY CHALLAN</h1>
-      <p>${escapeHtml(dc.companyName)} · Material Dispatch & Site Transfer</p>
-    </div>
-    <div class="meta-box">
+  ${buildPdfDocumentHeaderHtml({
+    companyName: dc.companyName,
+    subtitle: 'DELIVERY CHALLAN · Material Dispatch & Site Transfer',
+    addressLine: dc.companyAddress,
+    gstin: dc.companyGstin,
+    contact: dc.companyContact,
+    accentColor: dc.sectionBandColor || '#0f172a',
+    headerMode: dc.headerMode,
+    fullLetterheadDataUrl: dc.fullLetterheadDataUrl,
+    logoDataUrl: dc.logoDataUrl,
+    rightMetaHtml: `
+      <div style="font-size:15pt;font-weight:800;letter-spacing:-0.02em;color:#0f172a;">DELIVERY CHALLAN</div>
       <div class="dc-no">${escapeHtml(dc.dcNumber)}</div>
       <div class="sub">MIR Ref: <strong>${escapeHtml(dc.mirNumber)}</strong></div>
       <div class="sub">Dispatched: ${escapeHtml(dc.dispatchedAt)}</div>
-    </div>
-  </div>
+    `,
+  })}
 
   <div class="grid">
     <div class="panel">
@@ -295,7 +323,16 @@ export function buildDeliveryChallanHtml(dc: PdfDeliveryChallan) {
     <div class="sig-box">
       <div class="sig-title">Issued By (Storekeeper)</div>
       <div class="sig-sub">Name: ${escapeHtml(dc.dispatchedByName)}</div>
-      <div class="sig-sub">Signature & Date: ________________________</div>
+      <div style="margin-top:6px;font-size:8pt;">
+        ${buildAuthorizedSignatoryBlock({
+          companyName: dc.companyName,
+          signatureDataUrl: dc.signatureDataUrl,
+          stampDataUrl: dc.stampDataUrl,
+          showSignatureAndStamp: dc.showSignatureAndStamp,
+          align: 'left',
+          compact: true,
+        })}
+      </div>
     </div>
     <div class="sig-box">
       <div class="sig-title">Received & Verified At Site (POD)</div>

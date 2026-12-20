@@ -580,7 +580,7 @@ export const vendorsDataExchangeModule: DataExchangeModuleDefinition<
         isArchived: filters.isArchived,
         vendorType: filters.vendorType,
         search: filters.search,
-        sort: filters.sort ?? 'name',
+        sort: filters.sort && filters.sort !== 'displayOrder' ? filters.sort : 'name',
         direction: filters.direction ?? 'asc',
       },
       includeBankDetails,

@@ -7,11 +7,13 @@ import {
   gte,
   inArray,
   lte,
+  ne,
   or,
   sql,
 } from 'drizzle-orm';
 import { db, type DatabaseExecutor } from '../../infrastructure/database/db.js';
 import { recordAuditEvent } from '../platform/auditWriter.js';
+import { projectAccessCondition } from '../projects/project.repository.js';
 import {
   applyCompanyDocumentPrefix,
   resolveCompanyDocumentPrefix,
@@ -32,14 +34,19 @@ import {
   invoices,
   itemRateVersions,
   items,
+  materialIssueRequestLines,
+  materialIssueRequests,
   outboxJobs,
+  procurementRequisitions,
   projectCommercialBaselines,
   projectExpenses,
-  projectMembers,
   projectMilestones,
+  projectPaymentMilestones,
   projects,
+  projectVariations,
   purchaseOrderLines,
   purchaseOrders,
+  quotationLines,
   quotationRevisions,
   receiptAllocations,
   receipts,
@@ -103,13 +110,13 @@ export class FinanceRepository {
     executor: TxOrDb = this.database,
   ): Promise<boolean> {
     const [row] = await executor
-      .select({ projectId: projectMembers.projectId })
-      .from(projectMembers)
+      .select({ projectId: projects.id })
+      .from(projects)
       .where(
         and(
-          eq(projectMembers.companyId, companyId),
-          eq(projectMembers.userId, userId),
-          eq(projectMembers.projectId, projectId),
+          eq(projects.companyId, companyId),
+          eq(projects.id, projectId),
+          projectAccessCondition(companyId, userId),
         ),
       )
       .limit(1);
@@ -122,9 +129,9 @@ export class FinanceRepository {
     executor: TxOrDb = this.database,
   ): Promise<string[]> {
     const rows = await executor
-      .select({ projectId: projectMembers.projectId })
-      .from(projectMembers)
-      .where(and(eq(projectMembers.companyId, companyId), eq(projectMembers.userId, userId)));
+      .select({ projectId: projects.id })
+      .from(projects)
+      .where(and(eq(projects.companyId, companyId), projectAccessCondition(companyId, userId)));
     return rows.map((r) => r.projectId);
   }
 
@@ -138,6 +145,8 @@ export class FinanceRepository {
         projectId: projects.id,
         projectNumber: projects.projectNumber,
         projectTitle: projects.title,
+        projectStatus: projects.status,
+        billingMode: projects.billingMode,
         customerId: projects.customerId,
         companyName: companies.name,
         customerDisplayName: customers.displayName,
@@ -161,6 +170,63 @@ export class FinanceRepository {
       .where(and(eq(projects.companyId, companyId), eq(projects.id, projectId)))
       .limit(1);
     return row ?? null;
+  }
+
+  async sumNonCancelledProjectInvoices(
+    companyId: string,
+    projectId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    const rows = await executor
+      .select({
+        subtotal: invoices.subtotal,
+        discountAmount: invoices.discountAmount,
+        grandTotal: invoices.grandTotal,
+      })
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.companyId, companyId),
+          eq(invoices.projectId, projectId),
+          ne(invoices.status, 'cancelled'),
+        ),
+      );
+    let netTotal = 0;
+    let grossTotal = 0;
+    for (const r of rows) {
+      netTotal += Number(r.subtotal ?? 0) - Number(r.discountAmount ?? 0);
+      grossTotal += Number(r.grandTotal ?? 0);
+    }
+    return {
+      netTotal: netTotal.toFixed(2),
+      grossTotal: grossTotal.toFixed(2),
+    };
+  }
+
+  async findApprovedVariationAmountForMilestone(
+    companyId: string,
+    projectId: string,
+    milestoneNumber: string,
+    executor: TxOrDb = this.database,
+  ): Promise<string | null> {
+    if (!milestoneNumber.startsWith('MS-')) return null;
+    const varNumber = milestoneNumber.slice(3);
+    const [row] = await executor
+      .select({
+        costImpactAmount: projectVariations.costImpactAmount,
+        status: projectVariations.status,
+      })
+      .from(projectVariations)
+      .where(
+        and(
+          eq(projectVariations.companyId, companyId),
+          eq(projectVariations.projectId, projectId),
+          eq(projectVariations.variationNumber, varNumber),
+          eq(projectVariations.status, 'customer_approved'),
+        ),
+      )
+      .limit(1);
+    return row?.costImpactAmount ?? null;
   }
 
   async findMilestoneForBilling(
@@ -190,6 +256,144 @@ export class FinanceRepository {
       .where(and(eq(projectMilestones.companyId, companyId), eq(projectMilestones.id, milestoneId)))
       .returning();
     return row ?? null;
+  }
+
+  async lockPaymentMilestoneForBilling(
+    companyId: string,
+    projectId: string,
+    rowId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    const query = executor
+      .select()
+      .from(projectPaymentMilestones)
+      .where(
+        and(
+          eq(projectPaymentMilestones.companyId, companyId),
+          eq(projectPaymentMilestones.projectId, projectId),
+          eq(projectPaymentMilestones.id, rowId),
+        ),
+      )
+      .limit(1);
+    const [row] = await (typeof (query as any).for === 'function' ? (query as any).for('update') : query);
+    return row ?? null;
+  }
+
+  async sumActivePaymentScheduleNonCash(
+    companyId: string,
+    projectId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    const invRows = await executor
+      .select({
+        subtotal: invoices.subtotal,
+        discountAmount: invoices.discountAmount,
+        grandTotal: invoices.grandTotal,
+        creditNoteTotal: invoices.creditNoteTotal,
+      })
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.companyId, companyId),
+          eq(invoices.projectId, projectId),
+          ne(invoices.status, 'cancelled'),
+        ),
+      );
+    let activePreGstBilled = 0;
+    for (const inv of invRows) {
+      const grand = Number(inv.grandTotal ?? 0);
+      const cn = Number(inv.creditNoteTotal ?? 0);
+      if (grand > 0 && cn >= grand - 0.0001) continue;
+      activePreGstBilled += Number(inv.subtotal ?? 0) - Number(inv.discountAmount ?? 0);
+    }
+
+    const varRows = await executor
+      .select({
+        rowType: projectPaymentMilestones.rowType,
+        nonCashAmount: projectPaymentMilestones.nonCashAmount,
+        billingStatus: projectPaymentMilestones.billingStatus,
+      })
+      .from(projectPaymentMilestones)
+      .where(
+        and(
+          eq(projectPaymentMilestones.companyId, companyId),
+          eq(projectPaymentMilestones.projectId, projectId),
+          inArray(projectPaymentMilestones.rowType, ['variation_addition', 'variation_credit']),
+        ),
+      );
+    let variationNonCashDelta = 0;
+    for (const vr of varRows) {
+      variationNonCashDelta += Number(vr.nonCashAmount ?? 0);
+    }
+
+    return {
+      activePreGstBilled: activePreGstBilled.toFixed(2),
+      variationNonCashDelta: variationNonCashDelta.toFixed(2),
+    };
+  }
+
+  async markPaymentMilestoneInvoiced(
+    companyId: string,
+    rowId: string,
+    invoiceId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    const [row] = await executor
+      .update(projectPaymentMilestones)
+      .set({
+        billingStatus: 'invoiced',
+        invoiceId,
+        updatedAt: new Date(),
+        rowVersion: sql`${projectPaymentMilestones.rowVersion} + 1`,
+      })
+      .where(
+        and(
+          eq(projectPaymentMilestones.companyId, companyId),
+          eq(projectPaymentMilestones.id, rowId),
+        ),
+      )
+      .returning();
+    return row ?? null;
+  }
+
+  async reopenPaymentMilestoneOnFullCreditNote(
+    companyId: string,
+    rowId: string,
+    supersededInvoiceId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    const query = executor
+      .select()
+      .from(projectPaymentMilestones)
+      .where(
+        and(
+          eq(projectPaymentMilestones.companyId, companyId),
+          eq(projectPaymentMilestones.id, rowId),
+        ),
+      )
+      .limit(1);
+    const [existing] = await (typeof (query as any).for === 'function' ? (query as any).for('update') : query);
+    if (!existing) return null;
+
+    const currentSuperseded = Array.isArray(existing.supersededInvoiceIds)
+      ? existing.supersededInvoiceIds
+      : [];
+    const nextSuperseded = currentSuperseded.includes(supersededInvoiceId)
+      ? currentSuperseded
+      : [...currentSuperseded, supersededInvoiceId];
+
+    const [updated] = await executor
+      .update(projectPaymentMilestones)
+      .set({
+        supersededInvoiceIds: nextSuperseded,
+        invoiceId: null,
+        billingStatus: 'ready_for_invoicing',
+        updatedAt: new Date(),
+        rowVersion: sql`${projectPaymentMilestones.rowVersion} + 1`,
+      })
+      .where(eq(projectPaymentMilestones.id, rowId))
+      .returning();
+    return updated ?? null;
   }
 
   async findAmcScheduleForBilling(
@@ -763,7 +967,7 @@ export class FinanceRepository {
 
   async findIdempotency(
     companyId: string,
-    actorUserId: string,
+    _actorUserId: string,
     action: string,
     idempotencyKey: string,
     executor: TxOrDb = this.database,
@@ -774,7 +978,6 @@ export class FinanceRepository {
       .where(
         and(
           eq(idempotencyRecords.companyId, companyId),
-          eq(idempotencyRecords.actorUserId, actorUserId),
           eq(idempotencyRecords.action, action),
           eq(idempotencyRecords.idempotencyKey, idempotencyKey),
         ),
@@ -1093,6 +1296,9 @@ export class FinanceRepository {
       siteConsumptionEntries,
       billableMilestones,
       settledRtvs,
+      acceptedBaselines,
+      projectPoLines,
+      projectMirLines,
     ] = await Promise.all([
       executor
         .select()
@@ -1118,8 +1324,16 @@ export class FinanceRepository {
           poNumber: purchaseOrders.poNumber,
           status: purchaseOrders.status,
           grandTotal: purchaseOrders.grandTotal,
+          requestCategory: procurementRequisitions.requestCategory,
         })
         .from(purchaseOrders)
+        .leftJoin(
+          procurementRequisitions,
+          and(
+            eq(procurementRequisitions.id, purchaseOrders.requisitionId),
+            eq(procurementRequisitions.companyId, companyId),
+          ),
+        )
         .where(and(eq(purchaseOrders.companyId, companyId), eq(purchaseOrders.projectId, projectId))),
       executor
         .select()
@@ -1160,13 +1374,110 @@ export class FinanceRepository {
         .select()
         .from(supplierReturns)
         .where(and(eq(supplierReturns.companyId, companyId), eq(supplierReturns.projectId, projectId))),
+      executor
+        .select({ quotationRevisionId: projectCommercialBaselines.quotationRevisionId })
+        .from(projectCommercialBaselines)
+        .innerJoin(
+          quotationRevisions,
+          and(
+            eq(quotationRevisions.id, projectCommercialBaselines.quotationRevisionId),
+            eq(quotationRevisions.companyId, companyId),
+            eq(quotationRevisions.status, 'accepted'),
+          ),
+        )
+        .where(
+          and(
+            eq(projectCommercialBaselines.companyId, companyId),
+            eq(projectCommercialBaselines.projectId, projectId),
+          ),
+        )
+        .limit(1),
+      executor
+        .select({
+          poId: purchaseOrders.id,
+          poStatus: purchaseOrders.status,
+          quotationLineId: purchaseOrderLines.quotationLineId,
+          lineTotal: purchaseOrderLines.lineTotal,
+          requestCategory: procurementRequisitions.requestCategory,
+        })
+        .from(purchaseOrderLines)
+        .innerJoin(purchaseOrders, eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId))
+        .leftJoin(
+          procurementRequisitions,
+          and(
+            eq(procurementRequisitions.id, purchaseOrders.requisitionId),
+            eq(procurementRequisitions.companyId, companyId),
+          ),
+        )
+        .where(and(eq(purchaseOrderLines.companyId, companyId), eq(purchaseOrders.projectId, projectId))),
+      executor
+        .select({
+          mirId: materialIssueRequests.id,
+          mirStatus: materialIssueRequests.status,
+          warehouseId: materialIssueRequests.warehouseId,
+          requestCategory: materialIssueRequests.requestCategory,
+          quotationLineId: materialIssueRequestLines.quotationLineId,
+          itemId: materialIssueRequestLines.itemId,
+          brandOfferingId: materialIssueRequestLines.brandOfferingId,
+          requestedQty: materialIssueRequestLines.requestedQty,
+        })
+        .from(materialIssueRequestLines)
+        .innerJoin(materialIssueRequests, eq(materialIssueRequests.id, materialIssueRequestLines.mirId))
+        .where(and(eq(materialIssueRequestLines.companyId, companyId), eq(materialIssueRequests.projectId, projectId))),
     ]);
+
+    const acceptedQuotationRevisionId = acceptedBaselines[0]?.quotationRevisionId ?? null;
+    const acceptedQuotationLines = acceptedQuotationRevisionId
+      ? await executor
+          .select({
+            id: quotationLines.id,
+            parentLineId: quotationLines.parentLineId,
+            lineVisibility: quotationLines.lineVisibility,
+            bundlePricingMode: quotationLines.bundlePricingMode,
+            lineNumber: quotationLines.lineNumber,
+            itemCodeSnapshot: quotationLines.itemCodeSnapshot,
+            itemNameSnapshot: quotationLines.itemNameSnapshot,
+            quantity: quotationLines.quantity,
+            miscellaneousRate: quotationLines.miscellaneousRate,
+            lineTotal: quotationLines.lineTotal,
+          })
+          .from(quotationLines)
+          .where(
+            and(
+              eq(quotationLines.companyId, companyId),
+              eq(quotationLines.quotationRevisionId, acceptedQuotationRevisionId),
+            ),
+          )
+          .orderBy(asc(quotationLines.sortOrder), asc(quotationLines.id))
+      : [];
+
+    const mirItemIds = projectMirLines.map((l) => l.itemId);
+    const mirLedgerCosts =
+      mirItemIds.length > 0
+        ? await executor
+            .select({
+              warehouseId: stockLedgerEntries.warehouseId,
+              itemId: stockLedgerEntries.itemId,
+              brandOfferingId: stockLedgerEntries.brandOfferingId,
+              unitCost: stockLedgerEntries.unitCost,
+            })
+            .from(stockLedgerEntries)
+            .where(
+              and(
+                eq(stockLedgerEntries.companyId, companyId),
+                inArray(stockLedgerEntries.itemId, Array.from(new Set(mirItemIds))),
+                sql`${stockLedgerEntries.unitCost} is not null`,
+              ),
+            )
+            .orderBy(desc(stockLedgerEntries.postingDate), desc(stockLedgerEntries.createdAt))
+        : [];
 
     // Fallback item unit costs from active itemRateVersions if stockLedgerEntries.unitCost is null
     const itemIdsNeedingRate = [
-      ...new Set(
-        siteConsumptionEntries.filter((e) => !e.unitCost).map((e) => e.itemId),
-      ),
+      ...new Set([
+        ...siteConsumptionEntries.filter((e) => !e.unitCost).map((e) => e.itemId),
+        ...mirItemIds,
+      ]),
     ];
     const fallbackRates =
       itemIdsNeedingRate.length > 0
@@ -1175,6 +1486,7 @@ export class FinanceRepository {
               itemId: items.id,
               supplyRate: itemRateVersions.supplyRate,
               labourRate: itemRateVersions.labourRate,
+              miscellaneousRate: itemRateVersions.miscellaneousRate,
             })
             .from(items)
             .innerJoin(itemRateVersions, eq(itemRateVersions.itemId, items.id))
@@ -1198,6 +1510,10 @@ export class FinanceRepository {
       fallbackRates,
       billableMilestones,
       settledRtvs,
+      acceptedQuotationLines,
+      projectPoLines,
+      projectMirLines,
+      mirLedgerCosts,
     };
   }
 

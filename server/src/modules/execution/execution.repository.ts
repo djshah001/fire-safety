@@ -2,17 +2,25 @@ import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, ne, sql } from 'dr
 import { Decimal } from 'decimal.js';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { AppError } from '../../core/errors/appError.js';
-import { administratorScope } from '../../core/security/administrator.js';
+import { addWorkingDays, loadActiveHolidayDatesSet } from '../../core/date/workingDays.js';
+import {
+  assertTaskProgressAllowedAndQualityGateMet,
+  syncPackMilestoneAndPaymentsInTx,
+} from './systemHooks.service.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
 import { createNotificationRepository } from '../notifications/notification.repository.js';
 import { recordAuditEvent } from '../platform/auditWriter.js';
+import { getBusinessDayString } from '../platform/platform.businessDays.js';
+import { projectAccessCondition } from '../projects/project.repository.js';
 import {
   brands,
+  companyCommercialSettings,
   dailyProgressReports,
   dailyReportMaterialConsumption,
   dailyReportRevisions,
   dailyReportTaskProgress,
   documentCounters,
+  dprStockReservations,
   itemBrandOfferings,
   items,
   materialIssueRequestLines,
@@ -24,6 +32,7 @@ import {
   projectExpenses,
   projectMembers,
   projectMilestones,
+  projectPaymentMilestones,
   projects,
   projectTasks,
   projectVariations,
@@ -36,6 +45,7 @@ import {
   units,
   userRoleAssignments,
   users,
+  vendorBills,
   warehouses,
 } from '../../infrastructure/database/schema/index.js';
 
@@ -49,6 +59,25 @@ export type TxOrDb = NodePgDatabase<Record<string, unknown>>;
 
 export class ExecutionRepository {
   constructor(private readonly db: NodePgDatabase<Record<string, unknown>>) {}
+
+  getDb() {
+    return this.db;
+  }
+
+  async appendAuditEvent(
+    data: {
+      companyId: string;
+      actorUserId: string;
+      action: string;
+      targetType: string;
+      targetId: string;
+      requestId: string;
+      metadata: Record<string, unknown>;
+    },
+    executor: TxOrDb = this.db,
+  ) {
+    await recordAuditEvent(executor, data);
+  }
 
   async withTransaction<T>(callback: (tx: TxOrDb) => Promise<T>): Promise<T> {
     return this.db.transaction(async (tx) => callback(tx as TxOrDb));
@@ -85,19 +114,11 @@ export class ExecutionRepository {
     const [row] = await this.db
       .select({ id: projects.id })
       .from(projects)
-      .leftJoin(
-        projectMembers,
-        and(
-          eq(projectMembers.projectId, projects.id),
-          eq(projectMembers.userId, userId),
-          eq(projectMembers.companyId, companyId),
-        ),
-      )
       .where(
         and(
           eq(projects.companyId, companyId),
           eq(projects.id, projectId),
-          sql`(${projectMembers.userId} is not null or ${administratorScope(companyId, userId)})`,
+          projectAccessCondition(companyId, userId),
         ),
       )
       .limit(1);
@@ -179,6 +200,7 @@ export class ExecutionRepository {
       orderIndex: number;
     }>,
     executor: TxOrDb = this.db,
+    expectedVersion?: number,
   ) {
     const [row] = await executor
       .update(projectMilestones)
@@ -187,9 +209,78 @@ export class ExecutionRepository {
         updatedAt: new Date(),
         rowVersion: sql`${projectMilestones.rowVersion} + 1`,
       })
-      .where(and(eq(projectMilestones.companyId, companyId), eq(projectMilestones.id, milestoneId)))
+      .where(
+        and(
+          eq(projectMilestones.companyId, companyId),
+          eq(projectMilestones.id, milestoneId),
+          ...(expectedVersion !== undefined ? [eq(projectMilestones.rowVersion, expectedVersion)] : []),
+        ),
+      )
       .returning();
     return row ?? null;
+  }
+
+  async reorderMilestones(
+    companyId: string,
+    projectId: string,
+    orderedIds: string[],
+    executor: TxOrDb = this.db,
+  ) {
+    const existing = await executor
+      .select({ id: projectMilestones.id, orderIndex: projectMilestones.orderIndex })
+      .from(projectMilestones)
+      .where(and(eq(projectMilestones.companyId, companyId), eq(projectMilestones.projectId, projectId)))
+      .orderBy(asc(projectMilestones.orderIndex))
+      .for('update');
+
+    const existingIds = new Set(existing.map((m) => m.id));
+    if (
+      orderedIds.length !== existingIds.size ||
+      new Set(orderedIds).size !== orderedIds.length ||
+      orderedIds.some((id) => !existingIds.has(id))
+    ) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        'orderedIds must include every project milestone exactly once without duplicates.',
+        422,
+      );
+    }
+
+    // Two-phase update avoids unique (project_id, order_index) collision while swapping
+    for (let i = 0; i < orderedIds.length; i++) {
+      await executor
+        .update(projectMilestones)
+        .set({ orderIndex: -(i + 1) })
+        .where(and(eq(projectMilestones.companyId, companyId), eq(projectMilestones.id, orderedIds[i]!)));
+    }
+    const now = new Date();
+    for (let i = 0; i < orderedIds.length; i++) {
+      await executor
+        .update(projectMilestones)
+        .set({
+          orderIndex: i + 1,
+          updatedAt: now,
+          rowVersion: sql`${projectMilestones.rowVersion} + 1`,
+        })
+        .where(and(eq(projectMilestones.companyId, companyId), eq(projectMilestones.id, orderedIds[i]!)));
+    }
+
+    return executor
+      .select()
+      .from(projectMilestones)
+      .where(and(eq(projectMilestones.companyId, companyId), eq(projectMilestones.projectId, projectId)))
+      .orderBy(asc(projectMilestones.orderIndex), asc(projectMilestones.targetDate));
+  }
+
+  async listMilestoneTasksForCompletionCheck(companyId: string, milestoneId: string, executor: TxOrDb = this.db) {
+    return executor
+      .select({
+        id: projectTasks.id,
+        status: projectTasks.status,
+        assignedUserId: projectTasks.assignedUserId,
+      })
+      .from(projectTasks)
+      .where(and(eq(projectTasks.companyId, companyId), eq(projectTasks.milestoneId, milestoneId)));
   }
 
   async syncMilestoneBillingReadiness(
@@ -280,6 +371,14 @@ export class ExecutionRepository {
       });
     }
 
+    await syncPackMilestoneAndPaymentsInTx(executor as never, {
+      companyId,
+      projectId,
+      milestoneId,
+      actorUserId,
+      requestId: `ms-sync-${milestoneId}`,
+    });
+
     return updated;
   }
 
@@ -328,11 +427,12 @@ export class ExecutionRepository {
     if (filters?.assignedUserId) conditions.push(eq(projectTasks.assignedUserId, filters.assignedUserId));
     if (filters?.status) conditions.push(eq(projectTasks.status, filters.status));
 
-    return this.db
+    const rows = await this.db
       .select({
         id: projectTasks.id,
         projectId: projectTasks.projectId,
         milestoneId: projectTasks.milestoneId,
+        milestoneNumber: projectMilestones.milestoneNumber,
         milestoneName: projectMilestones.name,
         dependsOnTaskId: projectTasks.dependsOnTaskId,
         taskNumber: projectTasks.taskNumber,
@@ -360,6 +460,46 @@ export class ExecutionRepository {
       .leftJoin(users, eq(users.id, projectTasks.assignedUserId))
       .where(and(...conditions))
       .orderBy(asc(projectTasks.plannedStartDate), asc(projectTasks.taskNumber));
+
+    const dependencyIds = [
+      ...new Set(rows.map((r) => r.dependsOnTaskId).filter((id): id is string => Boolean(id))),
+    ];
+    const predecessorMap = new Map<string, { taskNumber: string; title: string }>();
+    for (const r of rows) {
+      predecessorMap.set(r.id, { taskNumber: r.taskNumber, title: r.title });
+    }
+    const missingPredecessors = dependencyIds.filter((id) => !predecessorMap.has(id));
+    if (missingPredecessors.length > 0) {
+      const extraRows = await this.db
+        .select({
+          id: projectTasks.id,
+          taskNumber: projectTasks.taskNumber,
+          title: projectTasks.title,
+        })
+        .from(projectTasks)
+        .where(
+          and(
+            eq(projectTasks.companyId, companyId),
+            eq(projectTasks.projectId, projectId),
+            inArray(projectTasks.id, missingPredecessors),
+          ),
+        );
+      for (const extra of extraRows) {
+        predecessorMap.set(extra.id, { taskNumber: extra.taskNumber, title: extra.title });
+      }
+    }
+
+    return rows.map((row) => {
+      const predecessor = row.dependsOnTaskId
+        ? predecessorMap.get(row.dependsOnTaskId) ?? null
+        : null;
+      return {
+        ...row,
+        milestoneCode: row.milestoneNumber ?? null,
+        dependsOnTaskNumber: predecessor?.taskNumber ?? null,
+        dependsOnTaskTitle: predecessor?.title ?? null,
+      };
+    });
   }
 
   async findTask(companyId: string, taskId: string) {
@@ -368,6 +508,7 @@ export class ExecutionRepository {
         id: projectTasks.id,
         projectId: projectTasks.projectId,
         milestoneId: projectTasks.milestoneId,
+        milestoneNumber: projectMilestones.milestoneNumber,
         milestoneName: projectMilestones.name,
         dependsOnTaskId: projectTasks.dependsOnTaskId,
         taskNumber: projectTasks.taskNumber,
@@ -396,7 +537,22 @@ export class ExecutionRepository {
       .where(and(eq(projectTasks.companyId, companyId), eq(projectTasks.id, taskId)))
       .limit(1);
 
-    return row ?? null;
+    if (!row) return null;
+    let predecessor: { taskNumber: string; title: string } | null = null;
+    if (row.dependsOnTaskId) {
+      const [dep] = await this.db
+        .select({ taskNumber: projectTasks.taskNumber, title: projectTasks.title })
+        .from(projectTasks)
+        .where(and(eq(projectTasks.companyId, companyId), eq(projectTasks.id, row.dependsOnTaskId)))
+        .limit(1);
+      predecessor = dep ?? null;
+    }
+    return {
+      ...row,
+      milestoneCode: row.milestoneNumber ?? null,
+      dependsOnTaskNumber: predecessor?.taskNumber ?? null,
+      dependsOnTaskTitle: predecessor?.title ?? null,
+    };
   }
 
   async createTask(
@@ -446,6 +602,7 @@ export class ExecutionRepository {
       blockedReason: string | null;
     }>,
     executor: TxOrDb = this.db,
+    expectedVersion?: number,
   ) {
     const [row] = await executor
       .update(projectTasks)
@@ -454,19 +611,77 @@ export class ExecutionRepository {
         updatedAt: new Date(),
         rowVersion: sql`${projectTasks.rowVersion} + 1`,
       })
-      .where(and(eq(projectTasks.companyId, companyId), eq(projectTasks.id, taskId)))
+      .where(
+        and(
+          eq(projectTasks.companyId, companyId),
+          eq(projectTasks.id, taskId),
+          ...(expectedVersion !== undefined ? [eq(projectTasks.rowVersion, expectedVersion)] : []),
+        ),
+      )
       .returning();
     return row ?? null;
   }
 
   async getOverallProgress(companyId: string, projectId: string) {
-    const tasks = await this.db
-      .select({
-        progress: projectTasks.progressPercentage,
-        weight: projectTasks.weightage,
-      })
-      .from(projectTasks)
-      .where(and(eq(projectTasks.companyId, companyId), eq(projectTasks.projectId, projectId)));
+    const [milestones, tasks] = await Promise.all([
+      this.db
+        .select({
+          id: projectMilestones.id,
+          progressWeight: projectMilestones.progressWeight,
+          status: projectMilestones.status,
+        })
+        .from(projectMilestones)
+        .where(
+          and(
+            eq(projectMilestones.companyId, companyId),
+            eq(projectMilestones.projectId, projectId),
+            ne(projectMilestones.status, 'cancelled'),
+          ),
+        ),
+      this.db
+        .select({
+          milestoneId: projectTasks.milestoneId,
+          progress: projectTasks.progressPercentage,
+          weight: projectTasks.weightage,
+        })
+        .from(projectTasks)
+        .where(
+          and(
+            eq(projectTasks.companyId, companyId),
+            eq(projectTasks.projectId, projectId),
+            ne(projectTasks.status, 'cancelled'),
+          ),
+        ),
+    ]);
+
+    const packMilestones = milestones.filter((m) => Number(m.progressWeight) > 0);
+    const totalPackWeight = packMilestones.reduce(
+      (sum, m) => sum.plus(new Decimal(m.progressWeight)),
+      new Decimal(0),
+    );
+
+    if (totalPackWeight.gt(0)) {
+      let weightedSum = new Decimal(0);
+      for (const ms of packMilestones) {
+        const msTasks = tasks.filter((t) => t.milestoneId === ms.id);
+        let msProgress = new Decimal(ms.status === 'completed' ? 100 : 0);
+        if (msTasks.length > 0) {
+          const msTaskWeightSum = msTasks.reduce(
+            (sum, t) => sum.plus(new Decimal(t.weight)),
+            new Decimal(0),
+          );
+          if (msTaskWeightSum.gt(0)) {
+            const msWeighted = msTasks.reduce(
+              (sum, t) => sum.plus(new Decimal(t.progress).mul(new Decimal(t.weight))),
+              new Decimal(0),
+            );
+            msProgress = msWeighted.div(msTaskWeightSum);
+          }
+        }
+        weightedSum = weightedSum.plus(msProgress.mul(new Decimal(ms.progressWeight)));
+      }
+      return weightedSum.div(totalPackWeight).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber();
+    }
 
     if (tasks.length === 0) return 0;
 
@@ -491,6 +706,7 @@ export class ExecutionRepository {
         projectId: dailyProgressReports.projectId,
         reportNumber: dailyProgressReports.reportNumber,
         reportDate: dailyProgressReports.reportDate,
+        workAreaOrShift: dailyProgressReports.workAreaOrShift,
         status: dailyProgressReports.status,
         currentRevisionNumber: dailyProgressReports.currentRevisionNumber,
         siteEngineerUserId: dailyProgressReports.siteEngineerUserId,
@@ -498,6 +714,7 @@ export class ExecutionRepository {
         submittedAt: dailyProgressReports.submittedAt,
         reviewedAt: dailyProgressReports.reviewedAt,
         reviewNotes: dailyProgressReports.reviewNotes,
+        rowVersion: dailyProgressReports.rowVersion,
         createdAt: dailyProgressReports.createdAt,
       })
       .from(dailyProgressReports)
@@ -508,7 +725,12 @@ export class ExecutionRepository {
       .offset(offset);
   }
 
-  async findDailyReportByDate(companyId: string, projectId: string, reportDate: string) {
+  async findDailyReportByDate(
+    companyId: string,
+    projectId: string,
+    reportDate: string,
+    workAreaOrShift = 'general',
+  ) {
     const [row] = await this.db
       .select()
       .from(dailyProgressReports)
@@ -517,6 +739,7 @@ export class ExecutionRepository {
           eq(dailyProgressReports.companyId, companyId),
           eq(dailyProgressReports.projectId, projectId),
           eq(dailyProgressReports.reportDate, reportDate),
+          eq(dailyProgressReports.workAreaOrShift, workAreaOrShift),
         ),
       )
       .limit(1);
@@ -530,6 +753,7 @@ export class ExecutionRepository {
         projectId: dailyProgressReports.projectId,
         reportNumber: dailyProgressReports.reportNumber,
         reportDate: dailyProgressReports.reportDate,
+        workAreaOrShift: dailyProgressReports.workAreaOrShift,
         status: dailyProgressReports.status,
         currentRevisionNumber: dailyProgressReports.currentRevisionNumber,
         siteEngineerUserId: dailyProgressReports.siteEngineerUserId,
@@ -662,6 +886,7 @@ export class ExecutionRepository {
       projectId: string;
       reportNumber: string;
       reportDate: string;
+      workAreaOrShift?: string;
       siteEngineerUserId: string;
       status: string;
       submittedAt?: Date | null;
@@ -742,7 +967,7 @@ export class ExecutionRepository {
       );
     }
 
-    return report!;
+    return { ...report!, latestRevisionId: revision!.id };
   }
 
   async addDailyReportRevision(
@@ -833,7 +1058,397 @@ export class ExecutionRepository {
       );
     }
 
-    return report!;
+    return { ...report!, latestRevisionId: revision!.id };
+  }
+
+  async reserveDprSiteStock(
+    companyId: string,
+    projectId: string,
+    dailyReportId: string,
+    revisionId: string,
+    reportNumber: string,
+    materialData: Array<{
+      itemId: string;
+      brandOfferingId?: string | null;
+      quantityConsumed: string;
+    }>,
+    executor: TxOrDb,
+  ) {
+    // Release any prior active reservations on this DPR (e.g., revising a returned report)
+    await executor
+      .update(dprStockReservations)
+      .set({ status: 'released', releasedAt: new Date(), updatedAt: new Date() })
+      .where(
+        and(
+          eq(dprStockReservations.companyId, companyId),
+          eq(dprStockReservations.dailyReportId, dailyReportId),
+          eq(dprStockReservations.status, 'active'),
+        ),
+      );
+
+    if (materialData.length === 0) return;
+
+    const siteLocations = await executor
+      .select({ id: stockLocations.id })
+      .from(stockLocations)
+      .where(
+        and(
+          eq(stockLocations.companyId, companyId),
+          eq(stockLocations.projectId, projectId),
+          eq(stockLocations.locationType, 'site'),
+        ),
+      );
+    if (siteLocations.length === 0) {
+      throw new AppError(
+        'INSUFFICIENT_SITE_STOCK',
+        `Insufficient verified site stock for ${reportNumber}. Verify pending Delivery Challans on the Materials tab first.`,
+        422,
+      );
+    }
+
+    const siteLocationIds = siteLocations.map((l) => l.id);
+    const itemIds = Array.from(new Set(materialData.map((m) => m.itemId)));
+    const lockedBalances = await executor
+      .select()
+      .from(stockBalances)
+      .where(
+        and(
+          eq(stockBalances.companyId, companyId),
+          inArray(stockBalances.locationId, siteLocationIds),
+          inArray(stockBalances.itemId, itemIds),
+        ),
+      )
+      .orderBy(asc(stockBalances.warehouseId), asc(stockBalances.locationId), asc(stockBalances.itemId))
+      .for('update');
+
+    const activeReservations = await executor
+      .select({
+        itemId: dprStockReservations.itemId,
+        brandOfferingId: dprStockReservations.brandOfferingId,
+        quantity: dprStockReservations.quantity,
+      })
+      .from(dprStockReservations)
+      .where(
+        and(
+          eq(dprStockReservations.companyId, companyId),
+          eq(dprStockReservations.projectId, projectId),
+          eq(dprStockReservations.status, 'active'),
+          inArray(dprStockReservations.itemId, itemIds),
+        ),
+      );
+
+    const keyOf = (itemId: string, brandOfferingId: string | null | undefined) =>
+      `${itemId}::${brandOfferingId ?? 'unbranded'}`;
+
+    const reservedByKey = new Map<string, Decimal>();
+    for (const r of activeReservations) {
+      const k = keyOf(r.itemId, r.brandOfferingId);
+      reservedByKey.set(k, (reservedByKey.get(k) ?? new Decimal(0)).plus(r.quantity));
+    }
+
+    const requestedByKey = new Map<string, { itemId: string; brandOfferingId: string | null; qty: Decimal }>();
+    for (const m of materialData) {
+      const k = keyOf(m.itemId, m.brandOfferingId);
+      const prev = requestedByKey.get(k);
+      if (prev) {
+        prev.qty = prev.qty.plus(m.quantityConsumed);
+      } else {
+        requestedByKey.set(k, {
+          itemId: m.itemId,
+          brandOfferingId: m.brandOfferingId ?? null,
+          qty: new Decimal(m.quantityConsumed),
+        });
+      }
+    }
+
+    for (const reqLine of requestedByKey.values()) {
+      const matchingBalances = lockedBalances.filter((b) => {
+        if (b.itemId !== reqLine.itemId) return false;
+        if (reqLine.brandOfferingId) return b.brandOfferingId === reqLine.brandOfferingId;
+        return b.brandOfferingId === null || lockedBalances.filter((x) => x.itemId === reqLine.itemId).length === 1;
+      });
+      const onHand = matchingBalances.reduce((s, b) => s.plus(b.quantityOnHand), new Decimal(0));
+      const reservedElsewhere = reqLine.brandOfferingId
+        ? (reservedByKey.get(keyOf(reqLine.itemId, reqLine.brandOfferingId)) ?? new Decimal(0))
+        : Array.from(reservedByKey.entries())
+            .filter(([k]) => k.startsWith(`${reqLine.itemId}::`))
+            .reduce((s, [, v]) => s.plus(v), new Decimal(0));
+      const available = onHand.minus(reservedElsewhere);
+      if (available.lt(reqLine.qty)) {
+        throw new AppError(
+          'INSUFFICIENT_SITE_STOCK',
+          `Insufficient returnable/unreserved site stock to submit ${reportNumber}: required ${reqLine.qty.toFixed(4)}, available ${Decimal.max(0, available).toFixed(4)}.`,
+          422,
+        );
+      }
+    }
+
+    await executor.insert(dprStockReservations).values(
+      Array.from(requestedByKey.values()).map((r) => ({
+        companyId,
+        projectId,
+        dailyReportId,
+        dailyReportRevisionId: revisionId,
+        itemId: r.itemId,
+        brandOfferingId: r.brandOfferingId,
+        quantity: r.qty.toFixed(4),
+        status: 'active' as const,
+      })),
+    );
+  }
+
+  async consumeDprStockReservations(
+    companyId: string,
+    dailyReportId: string,
+    revisionId: string,
+    executor: TxOrDb,
+  ) {
+    const now = new Date();
+    await executor
+      .update(dprStockReservations)
+      .set({ status: 'consumed', consumedAt: now, updatedAt: now })
+      .where(
+        and(
+          eq(dprStockReservations.companyId, companyId),
+          eq(dprStockReservations.dailyReportId, dailyReportId),
+          eq(dprStockReservations.dailyReportRevisionId, revisionId),
+          eq(dprStockReservations.status, 'active'),
+        ),
+      );
+  }
+
+  async releaseDprStockReservations(
+    companyId: string,
+    dailyReportId: string,
+    executor: TxOrDb,
+  ) {
+    const now = new Date();
+    await executor
+      .update(dprStockReservations)
+      .set({ status: 'released', releasedAt: now, updatedAt: now })
+      .where(
+        and(
+          eq(dprStockReservations.companyId, companyId),
+          eq(dprStockReservations.dailyReportId, dailyReportId),
+          eq(dprStockReservations.status, 'active'),
+        ),
+      );
+  }
+
+  async hasInvoicedMilestoneForRevisionTasks(
+    companyId: string,
+    projectId: string,
+    revisionId: string,
+    executor: TxOrDb,
+  ): Promise<boolean> {
+    const progressRows = await executor
+      .select({ taskId: dailyReportTaskProgress.taskId })
+      .from(dailyReportTaskProgress)
+      .where(
+        and(
+          eq(dailyReportTaskProgress.companyId, companyId),
+          eq(dailyReportTaskProgress.dailyReportRevisionId, revisionId),
+        ),
+      );
+    const taskIds = Array.from(new Set(progressRows.map((p) => p.taskId)));
+    if (taskIds.length === 0) return false;
+
+    const invoiced = await executor
+      .select({ milestoneId: projectMilestones.id })
+      .from(projectTasks)
+      .innerJoin(projectMilestones, eq(projectMilestones.id, projectTasks.milestoneId))
+      .where(
+        and(
+          eq(projectTasks.companyId, companyId),
+          eq(projectTasks.projectId, projectId),
+          inArray(projectTasks.id, taskIds),
+          eq(projectMilestones.billingStatus, 'invoiced'),
+        ),
+      )
+      .limit(1);
+
+    return invoiced.length > 0;
+  }
+
+  async applyApprovedDprTaskProgress(
+    companyId: string,
+    projectId: string,
+    revisionId: string,
+    actorUserId: string,
+    executor: TxOrDb,
+  ) {
+    const rows = await executor
+      .select()
+      .from(dailyReportTaskProgress)
+      .where(
+        and(
+          eq(dailyReportTaskProgress.companyId, companyId),
+          eq(dailyReportTaskProgress.dailyReportRevisionId, revisionId),
+        ),
+      );
+    if (rows.length === 0) return;
+
+    const completedMilestoneIds = new Set<string>();
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    for (const tp of rows) {
+      const [task] = await executor
+        .select()
+        .from(projectTasks)
+        .where(and(eq(projectTasks.companyId, companyId), eq(projectTasks.id, tp.taskId)))
+        .limit(1);
+      if (!task) continue;
+
+      await assertTaskProgressAllowedAndQualityGateMet(executor as never, companyId, projectId, task.id, {
+        modifyingProgressOrStatus: true,
+        targetProgress: tp.progressPercentage,
+      });
+
+      if (tp.progressPercentage > 0 && task.dependsOnTaskId) {
+        const [pred] = await executor
+          .select({ id: projectTasks.id, status: projectTasks.status })
+          .from(projectTasks)
+          .where(and(eq(projectTasks.companyId, companyId), eq(projectTasks.id, task.dependsOnTaskId)))
+          .limit(1);
+        if (pred && pred.status !== 'completed') {
+          throw new AppError(
+            'PREDECESSOR_NOT_COMPLETED',
+            `Cannot progress task ${task.taskNumber} until its predecessor task is completed.`,
+            422,
+          );
+        }
+      }
+
+      const nextStatus =
+        tp.progressPercentage === 100
+          ? 'completed'
+          : tp.progressPercentage > 0
+            ? 'in_progress'
+            : task.status;
+
+      const updatedTask = await this.updateTask(
+        companyId,
+        tp.taskId,
+        {
+          progressPercentage: tp.progressPercentage,
+          status: nextStatus,
+          ...(nextStatus !== 'not_started' && !task.actualStartDate ? { actualStartDate: todayIso } : {}),
+          ...(nextStatus === 'completed' && !task.actualEndDate ? { actualEndDate: todayIso } : {}),
+        },
+        executor,
+      );
+      if (tp.progressPercentage === 100 && updatedTask?.milestoneId) {
+        completedMilestoneIds.add(updatedTask.milestoneId);
+      }
+    }
+
+    for (const msId of completedMilestoneIds) {
+      await this.syncMilestoneBillingReadiness(companyId, projectId, msId, actorUserId, executor);
+      await syncPackMilestoneAndPaymentsInTx(executor as never, {
+        companyId,
+        projectId,
+        milestoneId: msId,
+        actorUserId,
+        requestId: `ms-sync-${msId}`,
+      });
+    }
+  }
+
+  async recomputeTasksProgressAfterDprReturn(
+    companyId: string,
+    projectId: string,
+    returnedReportId: string,
+    returnedRevisionId: string,
+    executor: TxOrDb,
+  ) {
+    const returnedProgressRows = await executor
+      .select({ taskId: dailyReportTaskProgress.taskId })
+      .from(dailyReportTaskProgress)
+      .where(
+        and(
+          eq(dailyReportTaskProgress.companyId, companyId),
+          eq(dailyReportTaskProgress.dailyReportRevisionId, returnedRevisionId),
+        ),
+      );
+    const affectedTaskIds = Array.from(new Set(returnedProgressRows.map((r) => r.taskId)));
+    if (affectedTaskIds.length === 0) return;
+
+    const affectedMilestoneIds = new Set<string>();
+    for (const taskId of affectedTaskIds) {
+      const [task] = await executor
+        .select()
+        .from(projectTasks)
+        .where(and(eq(projectTasks.companyId, companyId), eq(projectTasks.id, taskId)))
+        .limit(1);
+      if (!task) continue;
+      if (task.milestoneId) affectedMilestoneIds.add(task.milestoneId);
+
+      // Find latest remaining approved DPR entry for this task
+      const [latestApproved] = await executor
+        .select({
+          progressPercentage: dailyReportTaskProgress.progressPercentage,
+        })
+        .from(dailyReportTaskProgress)
+        .innerJoin(dailyReportRevisions, eq(dailyReportRevisions.id, dailyReportTaskProgress.dailyReportRevisionId))
+        .innerJoin(dailyProgressReports, eq(dailyProgressReports.id, dailyReportRevisions.dailyReportId))
+        .where(
+          and(
+            eq(dailyReportTaskProgress.companyId, companyId),
+            eq(dailyReportTaskProgress.taskId, taskId),
+            eq(dailyProgressReports.projectId, projectId),
+            eq(dailyProgressReports.status, 'approved'),
+            ne(dailyProgressReports.id, returnedReportId),
+            sql`${dailyReportRevisions.revisionNumber} = ${dailyProgressReports.currentRevisionNumber}`,
+          ),
+        )
+        .orderBy(desc(dailyProgressReports.reportDate), desc(dailyReportRevisions.submittedAt))
+        .limit(1);
+
+      const nextPct = latestApproved?.progressPercentage ?? 0;
+      const nextStatus =
+        nextPct === 100 ? 'completed' : nextPct > 0 ? 'in_progress' : 'not_started';
+
+      await this.updateTask(
+        companyId,
+        taskId,
+        {
+          progressPercentage: nextPct,
+          status: nextStatus,
+          ...(nextPct < 100 ? { actualEndDate: null } : {}),
+          ...(nextPct === 0 ? { actualStartDate: null } : {}),
+        },
+        executor,
+      );
+    }
+
+    for (const msId of affectedMilestoneIds) {
+      const [ms] = await executor
+        .select()
+        .from(projectMilestones)
+        .where(and(eq(projectMilestones.companyId, companyId), eq(projectMilestones.id, msId)))
+        .limit(1);
+      if (!ms || ms.billingStatus === 'invoiced') continue;
+
+      const msTasks = await executor
+        .select({ status: projectTasks.status })
+        .from(projectTasks)
+        .where(and(eq(projectTasks.companyId, companyId), eq(projectTasks.milestoneId, msId)));
+
+      if (msTasks.length > 0 && !msTasks.every((t) => t.status === 'completed')) {
+        const hasBilling = new Decimal(ms.billingPercentage).gt(0);
+        await this.updateMilestone(
+          companyId,
+          msId,
+          {
+            status: 'in_progress',
+            actualDate: null,
+            billingStatus: hasBilling ? 'pending' : 'not_applicable',
+            billingReadyAt: null,
+          },
+          executor,
+        );
+      }
+    }
   }
 
   async reverseDprConsumptionRows(
@@ -1210,6 +1825,12 @@ export class ExecutionRepository {
         affectedMilestoneId: projectDelays.affectedMilestoneId,
         affectedMilestoneName: projectMilestones.name,
         cascadeApplied: projectDelays.cascadeApplied,
+        appliedShiftsJsonb: projectDelays.appliedShiftsJsonb,
+        isEotRequest: projectDelays.isEotRequest,
+        eotEvidenceFileId: projectDelays.eotEvidenceFileId,
+        eotApprovedBy: projectDelays.eotApprovedBy,
+        eotApprovedAt: projectDelays.eotApprovedAt,
+        isReversed: projectDelays.isReversed,
         delayNumber: projectDelays.delayNumber,
         reasonCategory: projectDelays.reasonCategory,
         responsibleParty: projectDelays.responsibleParty,
@@ -1224,6 +1845,8 @@ export class ExecutionRepository {
         reviewedByUserId: projectDelays.reviewedByUserId,
         reviewedAt: projectDelays.reviewedAt,
         reviewNotes: projectDelays.reviewNotes,
+        cancelledAt: projectDelays.cancelledAt,
+        cancellationReason: projectDelays.cancellationReason,
         createdAt: projectDelays.createdAt,
       })
       .from(projectDelays)
@@ -1244,6 +1867,12 @@ export class ExecutionRepository {
         affectedMilestoneId: projectDelays.affectedMilestoneId,
         affectedMilestoneName: projectMilestones.name,
         cascadeApplied: projectDelays.cascadeApplied,
+        appliedShiftsJsonb: projectDelays.appliedShiftsJsonb,
+        isEotRequest: projectDelays.isEotRequest,
+        eotEvidenceFileId: projectDelays.eotEvidenceFileId,
+        eotApprovedBy: projectDelays.eotApprovedBy,
+        eotApprovedAt: projectDelays.eotApprovedAt,
+        isReversed: projectDelays.isReversed,
         delayNumber: projectDelays.delayNumber,
         reasonCategory: projectDelays.reasonCategory,
         responsibleParty: projectDelays.responsibleParty,
@@ -1258,6 +1887,8 @@ export class ExecutionRepository {
         reviewedByUserId: projectDelays.reviewedByUserId,
         reviewedAt: projectDelays.reviewedAt,
         reviewNotes: projectDelays.reviewNotes,
+        cancelledAt: projectDelays.cancelledAt,
+        cancellationReason: projectDelays.cancellationReason,
         rowVersion: projectDelays.rowVersion,
         createdAt: projectDelays.createdAt,
       })
@@ -1286,6 +1917,8 @@ export class ExecutionRepository {
       impactDescription: string;
       mitigationPlan: string;
       reportedByUserId: string;
+      isEotRequest?: boolean;
+      eotEvidenceFileId?: string | null;
     },
     executor: TxOrDb = this.db,
   ) {
@@ -1304,6 +1937,11 @@ export class ExecutionRepository {
     reviewNotes: string,
     executor: TxOrDb = this.db,
     cascadeApplied = false,
+    extra: {
+      appliedShiftsJsonb?: Array<{ entityType: 'milestone' | 'task' | 'project'; entityId: string; previousStartDate?: string; previousDate: string; shiftedStartDate?: string; shiftedDate: string }>;
+      eotApprovedBy?: string | null;
+      eotApprovedAt?: Date | null;
+    } = {},
   ) {
     const [row] = await executor
       .update(projectDelays)
@@ -1313,6 +1951,10 @@ export class ExecutionRepository {
         reviewNotes,
         reviewedAt: new Date(),
         cascadeApplied,
+        isReversed: false,
+        ...(extra.appliedShiftsJsonb !== undefined ? { appliedShiftsJsonb: extra.appliedShiftsJsonb } : {}),
+        ...(extra.eotApprovedBy !== undefined ? { eotApprovedBy: extra.eotApprovedBy } : {}),
+        ...(extra.eotApprovedAt !== undefined ? { eotApprovedAt: extra.eotApprovedAt } : {}),
         updatedAt: new Date(),
         rowVersion: sql`${projectDelays.rowVersion} + 1`,
       })
@@ -1331,8 +1973,20 @@ export class ExecutionRepository {
     actorUserId: string,
     executor: TxOrDb,
   ) {
-    if (delayDays <= 0) return { shiftedMilestones: 0, shiftedTasks: 0 };
+    if (delayDays <= 0) {
+      return { shiftedMilestones: 0, shiftedTasks: 0, appliedShifts: [] };
+    }
 
+    const holidayDates = await loadActiveHolidayDatesSet(executor, companyId);
+
+    const appliedShifts: Array<{
+      entityType: 'milestone' | 'task' | 'project';
+      entityId: string;
+      previousStartDate?: string;
+      previousDate: string;
+      shiftedStartDate?: string;
+      shiftedDate: string;
+    }> = [];
     const shiftedMilestoneIds = new Set<string>();
     let shiftedMilestones = 0;
 
@@ -1359,16 +2013,24 @@ export class ExecutionRepository {
               eq(projectMilestones.projectId, projectId),
               gte(projectMilestones.orderIndex, anchor.orderIndex),
               ne(projectMilestones.status, 'completed'),
+              ne(projectMilestones.status, 'cancelled'),
             ),
           )
           .orderBy(asc(projectMilestones.orderIndex));
 
         for (const ms of subsequentMilestones) {
+          const nextTarget = addWorkingDays(ms.targetDate, delayDays, holidayDates);
           shiftedMilestoneIds.add(ms.id);
+          appliedShifts.push({
+            entityType: 'milestone',
+            entityId: ms.id,
+            previousDate: ms.targetDate,
+            shiftedDate: nextTarget,
+          });
           await executor
             .update(projectMilestones)
             .set({
-              targetDate: addDaysIso(ms.targetDate, delayDays),
+              targetDate: nextTarget,
               updatedAt: new Date(),
               rowVersion: sql`${projectMilestones.rowVersion} + 1`,
             })
@@ -1391,7 +2053,7 @@ export class ExecutionRepository {
       queue.push(taskId);
     }
     for (const t of allTasks) {
-      if (t.milestoneId && shiftedMilestoneIds.has(t.milestoneId) && t.status !== 'completed') {
+      if (t.milestoneId && shiftedMilestoneIds.has(t.milestoneId) && t.status !== 'completed' && t.status !== 'cancelled') {
         if (!tasksToShift.has(t.id)) {
           tasksToShift.add(t.id);
           queue.push(t.id);
@@ -1403,7 +2065,12 @@ export class ExecutionRepository {
     while (queue.length > 0) {
       const currentId = queue.shift()!;
       for (const child of allTasks) {
-        if (child.dependsOnTaskId === currentId && !tasksToShift.has(child.id) && child.status !== 'completed') {
+        if (
+          child.dependsOnTaskId === currentId &&
+          !tasksToShift.has(child.id) &&
+          child.status !== 'completed' &&
+          child.status !== 'cancelled'
+        ) {
           tasksToShift.add(child.id);
           queue.push(child.id);
         }
@@ -1412,10 +2079,22 @@ export class ExecutionRepository {
 
     let shiftedTasks = 0;
     for (const t of allTasks) {
-      if (!tasksToShift.has(t.id) || t.status === 'completed') continue;
-      const nextStart = t.status === 'not_started' ? addDaysIso(t.plannedStartDate, delayDays) : t.plannedStartDate;
-      const candidateEnd = addDaysIso(t.plannedEndDate, delayDays);
+      if (!tasksToShift.has(t.id) || t.status === 'completed' || t.status === 'cancelled') continue;
+      const nextStart =
+        t.status === 'not_started'
+          ? addWorkingDays(t.plannedStartDate, delayDays, holidayDates)
+          : t.plannedStartDate;
+      const candidateEnd = addWorkingDays(t.plannedEndDate, delayDays, holidayDates);
       const nextEnd = candidateEnd < nextStart ? nextStart : candidateEnd;
+
+      appliedShifts.push({
+        entityType: 'task',
+        entityId: t.id,
+        previousStartDate: t.plannedStartDate,
+        previousDate: t.plannedEndDate,
+        shiftedStartDate: nextStart,
+        shiftedDate: nextEnd,
+      });
 
       await executor
         .update(projectTasks)
@@ -1429,6 +2108,29 @@ export class ExecutionRepository {
       shiftedTasks++;
     }
 
+    const [projRow] = await executor
+      .select({ targetCompletionDate: projects.targetCompletionDate })
+      .from(projects)
+      .where(and(eq(projects.companyId, companyId), eq(projects.id, projectId)))
+      .limit(1);
+    if (projRow?.targetCompletionDate && (shiftedMilestones > 0 || shiftedTasks > 0)) {
+      const nextProjTarget = addWorkingDays(projRow.targetCompletionDate, delayDays, holidayDates);
+      appliedShifts.push({
+        entityType: 'project',
+        entityId: projectId,
+        previousDate: projRow.targetCompletionDate,
+        shiftedDate: nextProjTarget,
+      });
+      await executor
+        .update(projects)
+        .set({
+          targetCompletionDate: nextProjTarget,
+          updatedAt: new Date(),
+          rowVersion: sql`${projects.rowVersion} + 1`,
+        })
+        .where(eq(projects.id, projectId));
+    }
+
     if (shiftedMilestones > 0 || shiftedTasks > 0) {
       await recordAuditEvent(executor, {
         companyId,
@@ -1437,11 +2139,166 @@ export class ExecutionRepository {
         targetType: 'project_delay',
         targetId: delayId,
         requestId: `delay-cascade-${delayId}`,
-        metadata: { projectId, delayDays, shiftedMilestones, shiftedTasks },
+        metadata: { projectId, delayDays, shiftedMilestones, shiftedTasks, appliedShifts },
       });
     }
 
-    return { shiftedMilestones, shiftedTasks };
+    return { shiftedMilestones, shiftedTasks, appliedShifts };
+  }
+
+  async reverseDelayCascade(
+    companyId: string,
+    projectId: string,
+    delayId: string,
+    reason: string,
+    actorUserId: string,
+    executor: TxOrDb,
+    expectedVersion?: number,
+  ) {
+    const [delay] = await executor
+      .select()
+      .from(projectDelays)
+      .where(
+        and(
+          eq(projectDelays.companyId, companyId),
+          eq(projectDelays.projectId, projectId),
+          eq(projectDelays.id, delayId),
+        ),
+      )
+      .for('update')
+      .limit(1);
+    if (!delay) {
+      throw new AppError('NOT_FOUND', 'Delay record not found.', 404);
+    }
+    if (expectedVersion !== undefined && delay.rowVersion !== expectedVersion) {
+      throw new AppError('STALE_VERSION', 'Delay was modified concurrently. Refresh and retry.', 409);
+    }
+    if (!delay.cascadeApplied || delay.isReversed) {
+      throw new AppError(
+        'CONFLICT',
+        delay.isReversed
+          ? 'Delay schedule cascade has already been reversed.'
+          : 'No schedule cascade was applied on this delay.',
+        409,
+      );
+    }
+
+    const shifts = (delay.appliedShiftsJsonb ?? []) as Array<{
+      entityType: 'milestone' | 'task' | 'project';
+      entityId: string;
+      previousStartDate?: string;
+      previousDate: string;
+    }>;
+
+    const now = new Date();
+    for (const shift of shifts) {
+      if (shift.entityType === 'milestone') {
+        await executor
+          .update(projectMilestones)
+          .set({
+            targetDate: shift.previousDate,
+            updatedAt: now,
+            rowVersion: sql`${projectMilestones.rowVersion} + 1`,
+          })
+          .where(and(eq(projectMilestones.companyId, companyId), eq(projectMilestones.id, shift.entityId)));
+      } else if (shift.entityType === 'task') {
+        await executor
+          .update(projectTasks)
+          .set({
+            ...(shift.previousStartDate ? { plannedStartDate: shift.previousStartDate } : {}),
+            plannedEndDate: shift.previousDate,
+            updatedAt: now,
+            rowVersion: sql`${projectTasks.rowVersion} + 1`,
+          })
+          .where(and(eq(projectTasks.companyId, companyId), eq(projectTasks.id, shift.entityId)));
+      } else if (shift.entityType === 'project') {
+        await executor
+          .update(projects)
+          .set({
+            targetCompletionDate: shift.previousDate,
+            updatedAt: now,
+            rowVersion: sql`${projects.rowVersion} + 1`,
+          })
+          .where(and(eq(projects.companyId, companyId), eq(projects.id, shift.entityId)));
+      }
+    }
+
+    if (delay.isEotRequest && delay.eotApprovedAt) {
+      const [baseline] = await executor
+        .select()
+        .from(projectCommercialBaselines)
+        .where(
+          and(
+            eq(projectCommercialBaselines.companyId, companyId),
+            eq(projectCommercialBaselines.projectId, projectId),
+          ),
+        )
+        .limit(1);
+      if (baseline?.contractualCompletionDate) {
+        await executor
+          .update(projectCommercialBaselines)
+          .set({
+            contractualCompletionDate: addDaysIso(baseline.contractualCompletionDate, -delay.delayDays),
+            updatedAt: now,
+            rowVersion: sql`${projectCommercialBaselines.rowVersion} + 1`,
+          })
+          .where(eq(projectCommercialBaselines.id, baseline.id));
+      }
+    }
+
+    const [updated] = await executor
+      .update(projectDelays)
+      .set({
+        isReversed: true,
+        cascadeApplied: false,
+        eotApprovedBy: null,
+        eotApprovedAt: null,
+        reviewNotes: `${delay.reviewNotes ? `${delay.reviewNotes} | ` : ''}Cascade Reversed: ${reason}`.slice(0, 1000),
+        updatedAt: now,
+        rowVersion: sql`${projectDelays.rowVersion} + 1`,
+      })
+      .where(eq(projectDelays.id, delayId))
+      .returning();
+
+    await recordAuditEvent(executor, {
+      companyId,
+      actorUserId,
+      action: 'execution.delay_cascade_reversed',
+      targetType: 'project_delay',
+      targetId: delayId,
+      requestId: `delay-reverse-${delayId}`,
+      metadata: { projectId, reason, reversedShiftsCount: shifts.length },
+    });
+
+    return updated!;
+  }
+
+  async approveEotContractualDate(
+    companyId: string,
+    projectId: string,
+    delayDays: number,
+    executor: TxOrDb,
+  ) {
+    const [baseline] = await executor
+      .select()
+      .from(projectCommercialBaselines)
+      .where(
+        and(
+          eq(projectCommercialBaselines.companyId, companyId),
+          eq(projectCommercialBaselines.projectId, projectId),
+        ),
+      )
+      .limit(1);
+    if (baseline?.contractualCompletionDate) {
+      await executor
+        .update(projectCommercialBaselines)
+        .set({
+          contractualCompletionDate: addDaysIso(baseline.contractualCompletionDate, delayDays),
+          updatedAt: new Date(),
+          rowVersion: sql`${projectCommercialBaselines.rowVersion} + 1`,
+        })
+        .where(eq(projectCommercialBaselines.id, baseline.id));
+    }
   }
 
   // --- Variations ---
@@ -1464,13 +2321,17 @@ export class ExecutionRepository {
         designReviewNotes: projectVariations.designReviewNotes,
         designReviewedAt: projectVariations.designReviewedAt,
         customerEvidenceSnapshot: projectVariations.customerEvidenceSnapshot,
+        customerEvidenceFileId: projectVariations.customerEvidenceFileId,
         customerApprovedAt: projectVariations.customerApprovedAt,
         revisedBoqRevisionId: projectVariations.revisedBoqRevisionId,
         revisedDesignRevisionId: projectVariations.revisedDesignRevisionId,
         baselineUpdatedAt: projectVariations.baselineUpdatedAt,
         extraMaterialItems: projectVariations.extraMaterialItems,
         materialPlanTriggeredAt: projectVariations.materialPlanTriggeredAt,
+        materialPlanStatusJsonb: projectVariations.materialPlanStatusJsonb,
         linkedRequisitionId: projectVariations.linkedRequisitionId,
+        cancelledAt: projectVariations.cancelledAt,
+        cancellationReason: projectVariations.cancellationReason,
         createdAt: projectVariations.createdAt,
       })
       .from(projectVariations)
@@ -1498,13 +2359,17 @@ export class ExecutionRepository {
         designReviewedByUserId: projectVariations.designReviewedByUserId,
         designReviewedAt: projectVariations.designReviewedAt,
         customerEvidenceSnapshot: projectVariations.customerEvidenceSnapshot,
+        customerEvidenceFileId: projectVariations.customerEvidenceFileId,
         customerApprovedAt: projectVariations.customerApprovedAt,
         revisedBoqRevisionId: projectVariations.revisedBoqRevisionId,
         revisedDesignRevisionId: projectVariations.revisedDesignRevisionId,
         baselineUpdatedAt: projectVariations.baselineUpdatedAt,
         extraMaterialItems: projectVariations.extraMaterialItems,
         materialPlanTriggeredAt: projectVariations.materialPlanTriggeredAt,
+        materialPlanStatusJsonb: projectVariations.materialPlanStatusJsonb,
         linkedRequisitionId: projectVariations.linkedRequisitionId,
+        cancelledAt: projectVariations.cancelledAt,
+        cancellationReason: projectVariations.cancellationReason,
         rowVersion: projectVariations.rowVersion,
         createdAt: projectVariations.createdAt,
       })
@@ -1575,36 +2440,48 @@ export class ExecutionRepository {
     variationId: string,
     data: {
       customerEvidenceSnapshot: string;
+      customerEvidenceFileId?: string | null;
       customerApprovedAt: Date;
       actorUserId?: string;
     },
     executor: TxOrDb = this.db,
+    expectedVersion?: number,
   ) {
     const now = new Date();
+    const todayStr = getBusinessDayString(now);
     const [row] = await executor
       .update(projectVariations)
       .set({
         status: 'customer_approved',
         customerEvidenceSnapshot: data.customerEvidenceSnapshot,
+        ...(data.customerEvidenceFileId !== undefined ? { customerEvidenceFileId: data.customerEvidenceFileId } : {}),
         customerApprovedAt: data.customerApprovedAt,
         baselineUpdatedAt: now,
         updatedAt: now,
         rowVersion: sql`${projectVariations.rowVersion} + 1`,
       })
-      .where(and(eq(projectVariations.companyId, companyId), eq(projectVariations.id, variationId)))
+      .where(
+        and(
+          eq(projectVariations.companyId, companyId),
+          eq(projectVariations.id, variationId),
+          ...(expectedVersion !== undefined ? [eq(projectVariations.rowVersion, expectedVersion)] : []),
+        ),
+      )
       .returning();
     if (!row) return null;
 
-    // Recompute revised_contract_value on commercial baseline without altering original immutable quote snapshot
+    // Lock baseline FOR UPDATE & recompute revised_contract_value without altering original immutable quote snapshot
     const [baseline] = await executor
       .select({
         id: projectCommercialBaselines.id,
         originalContractValue: projectCommercialBaselines.originalContractValue,
+        contractualCompletionDate: projectCommercialBaselines.contractualCompletionDate,
         quotationGrandTotal: quotationRevisions.grandTotal,
       })
       .from(projectCommercialBaselines)
       .innerJoin(quotationRevisions, eq(quotationRevisions.id, projectCommercialBaselines.quotationRevisionId))
       .where(and(eq(projectCommercialBaselines.companyId, companyId), eq(projectCommercialBaselines.projectId, row.projectId)))
+      .for('update')
       .limit(1);
 
     const approvedVariations = await executor
@@ -1623,18 +2500,137 @@ export class ExecutionRepository {
       new Decimal(0),
     );
 
+    const scheduleShift = Number(row.scheduleImpactDays ?? 0);
     if (baseline) {
       const original = new Decimal(baseline.originalContractValue ?? baseline.quotationGrandTotal ?? '0.00');
       const revised = original.plus(totalDelta);
+      if (revised.lt(0)) {
+        throw new AppError(
+          'NEGATIVE_CONTRACT_VALUE',
+          `Approving variation ${row.variationNumber} would make the revised contract value negative (${revised.toFixed(2)}).`,
+          422,
+        );
+      }
       await executor
         .update(projectCommercialBaselines)
         .set({
           originalContractValue: original.toFixed(2),
           variationCostDelta: totalDelta.toFixed(2),
           revisedContractValue: revised.toFixed(2),
+          ...(scheduleShift !== 0 && baseline.contractualCompletionDate
+            ? { contractualCompletionDate: addDaysIso(baseline.contractualCompletionDate, scheduleShift) }
+            : {}),
+          rowVersion: sql`${projectCommercialBaselines.rowVersion} + 1`,
           updatedAt: now,
         })
         .where(eq(projectCommercialBaselines.id, baseline.id));
+    }
+
+    if (scheduleShift !== 0) {
+      const [projRow] = await executor
+        .select({ targetCompletionDate: projects.targetCompletionDate })
+        .from(projects)
+        .where(and(eq(projects.companyId, companyId), eq(projects.id, row.projectId)))
+        .limit(1);
+      if (projRow) {
+        await executor
+          .update(projects)
+          .set({
+            targetCompletionDate: addDaysIso(projRow.targetCompletionDate, scheduleShift),
+            updatedAt: now,
+            rowVersion: sql`${projects.rowVersion} + 1`,
+          })
+          .where(eq(projects.id, row.projectId));
+      }
+    }
+
+    // Auto-create Variation billing entry when costImpactAmount != 0
+    const impact = new Decimal(row.costImpactAmount ?? '0.00');
+    const [projMeta] = await executor
+      .select({ billingMode: projects.billingMode })
+      .from(projects)
+      .where(and(eq(projects.companyId, companyId), eq(projects.id, row.projectId)))
+      .limit(1);
+
+    if (projMeta?.billingMode === 'payment_schedule' && !impact.eq(0)) {
+      const [existingVarPm] = await executor
+        .select({ id: projectPaymentMilestones.id })
+        .from(projectPaymentMilestones)
+        .where(
+          and(
+            eq(projectPaymentMilestones.companyId, companyId),
+            eq(projectPaymentMilestones.projectId, row.projectId),
+            eq(projectPaymentMilestones.variationId, row.id),
+          ),
+        )
+        .limit(1);
+      if (!existingVarPm) {
+        const existingPmRows = await executor
+          .select({ orderIndex: projectPaymentMilestones.orderIndex })
+          .from(projectPaymentMilestones)
+          .where(
+            and(
+              eq(projectPaymentMilestones.companyId, companyId),
+              eq(projectPaymentMilestones.projectId, row.projectId),
+            ),
+          );
+        const maxPmOrder = existingPmRows.reduce((m, r) => Math.max(m, r.orderIndex ?? 0), 0);
+        await executor.insert(projectPaymentMilestones).values({
+          companyId,
+          projectId: row.projectId,
+          orderIndex: maxPmOrder + 1,
+          rowType: impact.gt(0) ? 'variation_addition' : 'variation_credit',
+          title: `${impact.gt(0) ? 'Variation' : 'Variation Credit'} ${row.variationNumber}: ${row.title}`.slice(
+            0,
+            180,
+          ),
+          billingPercentage: '0.00',
+          amount: impact.toFixed(2),
+          nonCashAmount: impact.toFixed(2),
+          cashAmount: '0.00',
+          triggerType: 'variation',
+          billingStatus: impact.gt(0) ? 'ready_for_invoicing' : 'credited',
+          variationId: row.id,
+        });
+      }
+    } else if (impact.gt(0)) {
+      const varMilestoneNumber = `MS-${row.variationNumber}`.slice(0, 40);
+      const [existingVarMs] = await executor
+        .select({ id: projectMilestones.id })
+        .from(projectMilestones)
+        .where(
+          and(
+            eq(projectMilestones.companyId, companyId),
+            eq(projectMilestones.projectId, row.projectId),
+            eq(projectMilestones.milestoneNumber, varMilestoneNumber),
+          ),
+        )
+        .limit(1);
+
+      if (!existingVarMs) {
+        const existingMsRows = await executor
+          .select({ orderIndex: projectMilestones.orderIndex })
+          .from(projectMilestones)
+          .where(and(eq(projectMilestones.companyId, companyId), eq(projectMilestones.projectId, row.projectId)));
+        const maxOrder = existingMsRows.reduce(
+          (max, m) => Math.max(max, m.orderIndex ?? 0),
+          0,
+        );
+        await executor.insert(projectMilestones).values({
+          companyId,
+          projectId: row.projectId,
+          milestoneNumber: varMilestoneNumber,
+          name: `Variation: ${row.title}`.slice(0, 200),
+          description: `Approved variation ${row.variationNumber} (${row.scopeDeltaSummary.slice(0, 400)}) [VARIATION_AMOUNT:${impact.toFixed(2)}]`,
+          targetDate: todayStr,
+          actualDate: todayStr,
+          status: 'completed',
+          billingPercentage: '0.00',
+          billingStatus: 'ready_for_invoicing',
+          billingReadyAt: now,
+          orderIndex: maxOrder + 1,
+        });
+      }
     }
 
     if (data.actorUserId) {
@@ -1654,6 +2650,201 @@ export class ExecutionRepository {
     }
 
     return row;
+  }
+
+  async revokeVariation(
+    companyId: string,
+    projectId: string,
+    variationId: string,
+    reason: string,
+    actorUserId: string,
+    executor: TxOrDb,
+    expectedVersion?: number,
+  ) {
+    const [variation] = await executor
+      .select()
+      .from(projectVariations)
+      .where(
+        and(
+          eq(projectVariations.companyId, companyId),
+          eq(projectVariations.projectId, projectId),
+          eq(projectVariations.id, variationId),
+        ),
+      )
+      .for('update')
+      .limit(1);
+
+    if (!variation) {
+      throw new AppError('NOT_FOUND', 'Variation record not found.', 404);
+    }
+    if (expectedVersion !== undefined && variation.rowVersion !== expectedVersion) {
+      throw new AppError('STALE_VERSION', 'Variation was modified concurrently. Refresh and retry.', 409);
+    }
+    if (variation.status === 'superseded' || variation.status === 'rejected' || variation.status === 'revoked') {
+      throw new AppError('CONFLICT', `Variation is already ${variation.status}.`, 409);
+    }
+
+    const wasCustomerApproved = variation.status === 'customer_approved';
+    if (wasCustomerApproved) {
+      const varMilestoneNumber = `MS-${variation.variationNumber}`.slice(0, 40);
+      const [varMs] = await executor
+        .select()
+        .from(projectMilestones)
+        .where(
+          and(
+            eq(projectMilestones.companyId, companyId),
+            eq(projectMilestones.projectId, projectId),
+            eq(projectMilestones.milestoneNumber, varMilestoneNumber),
+          ),
+        )
+        .limit(1);
+
+      if (varMs?.billingStatus === 'invoiced') {
+        throw new AppError(
+          'VARIATION_ALREADY_INVOICED',
+          `Cannot revoke variation ${variation.variationNumber} because milestone ${varMs.milestoneNumber} has already been invoiced.`,
+          409,
+        );
+      }
+
+      if (varMs) {
+        await executor
+          .update(projectMilestones)
+          .set({
+            status: 'cancelled',
+            billingStatus: 'not_applicable',
+            billingPercentage: '0.00',
+            billingReadyAt: null,
+            cancelledAt: new Date(),
+            cancelledBy: actorUserId,
+            cancellationReason: `Variation revoked: ${reason}`,
+            description: `${varMs.description ?? ''} [REVOKED: ${reason}]`.slice(0, 1000),
+            updatedAt: new Date(),
+            rowVersion: sql`${projectMilestones.rowVersion} + 1`,
+          })
+          .where(eq(projectMilestones.id, varMs.id));
+      }
+
+      const [varPm] = await executor
+        .select()
+        .from(projectPaymentMilestones)
+        .where(
+          and(
+            eq(projectPaymentMilestones.companyId, companyId),
+            eq(projectPaymentMilestones.projectId, projectId),
+            eq(projectPaymentMilestones.variationId, variationId),
+          ),
+        )
+        .limit(1);
+      if (varPm) {
+        if (varPm.billingStatus === 'invoiced' || varPm.invoiceId !== null) {
+          throw new AppError(
+            'VARIATION_ALREADY_INVOICED',
+            `Cannot revoke variation ${variation.variationNumber} because its payment schedule row has already been invoiced.`,
+            409,
+          );
+        }
+        await executor
+          .delete(projectPaymentMilestones)
+          .where(eq(projectPaymentMilestones.id, varPm.id));
+      }
+    }
+
+    const now = new Date();
+    const [updated] = await executor
+      .update(projectVariations)
+      .set({
+        status: 'revoked',
+        designReviewNotes: `${variation.designReviewNotes ? `${variation.designReviewNotes} | ` : ''}Revoked: ${reason}`.slice(0, 1000),
+        updatedAt: now,
+        rowVersion: sql`${projectVariations.rowVersion} + 1`,
+      })
+      .where(eq(projectVariations.id, variationId))
+      .returning();
+
+    // Recompute baseline delta & reverse schedule shift cleanly after revocation
+    const [baseline] = await executor
+      .select({
+        id: projectCommercialBaselines.id,
+        originalContractValue: projectCommercialBaselines.originalContractValue,
+        contractualCompletionDate: projectCommercialBaselines.contractualCompletionDate,
+        quotationGrandTotal: quotationRevisions.grandTotal,
+      })
+      .from(projectCommercialBaselines)
+      .innerJoin(quotationRevisions, eq(quotationRevisions.id, projectCommercialBaselines.quotationRevisionId))
+      .where(and(eq(projectCommercialBaselines.companyId, companyId), eq(projectCommercialBaselines.projectId, projectId)))
+      .for('update')
+      .limit(1);
+
+    const scheduleShift = wasCustomerApproved ? Number(variation.scheduleImpactDays ?? 0) : 0;
+    if (baseline) {
+      const remainingApproved = await executor
+        .select({ costImpactAmount: projectVariations.costImpactAmount })
+        .from(projectVariations)
+        .where(
+          and(
+            eq(projectVariations.companyId, companyId),
+            eq(projectVariations.projectId, projectId),
+            eq(projectVariations.status, 'customer_approved'),
+          ),
+        );
+      const totalDelta = remainingApproved.reduce(
+        (sum, v) => sum.plus(v.costImpactAmount ?? '0.00'),
+        new Decimal(0),
+      );
+      const original = new Decimal(baseline.originalContractValue ?? baseline.quotationGrandTotal ?? '0.00');
+      const revised = original.plus(totalDelta);
+      if (revised.lt(0)) {
+        throw new AppError(
+          'NEGATIVE_CONTRACT_VALUE',
+          'Revoking this variation would make the revised contract value negative.',
+          422,
+        );
+      }
+      await executor
+        .update(projectCommercialBaselines)
+        .set({
+          originalContractValue: original.toFixed(2),
+          variationCostDelta: totalDelta.toFixed(2),
+          revisedContractValue: revised.toFixed(2),
+          ...(scheduleShift !== 0 && baseline.contractualCompletionDate
+            ? { contractualCompletionDate: addDaysIso(baseline.contractualCompletionDate, -scheduleShift) }
+            : {}),
+          rowVersion: sql`${projectCommercialBaselines.rowVersion} + 1`,
+          updatedAt: now,
+        })
+        .where(eq(projectCommercialBaselines.id, baseline.id));
+    }
+
+    if (scheduleShift !== 0) {
+      const [projRow] = await executor
+        .select({ targetCompletionDate: projects.targetCompletionDate })
+        .from(projects)
+        .where(and(eq(projects.companyId, companyId), eq(projects.id, projectId)))
+        .limit(1);
+      if (projRow) {
+        await executor
+          .update(projects)
+          .set({
+            targetCompletionDate: addDaysIso(projRow.targetCompletionDate, -scheduleShift),
+            updatedAt: now,
+            rowVersion: sql`${projects.rowVersion} + 1`,
+          })
+          .where(eq(projects.id, projectId));
+      }
+    }
+
+    await recordAuditEvent(executor, {
+      companyId,
+      actorUserId,
+      action: 'execution.variation_revoked',
+      targetType: 'project_variation',
+      targetId: variationId,
+      requestId: `var-revoke-${variationId}`,
+      metadata: { projectId, variationNumber: variation.variationNumber, reason },
+    });
+
+    return updated!;
   }
 
   async triggerVariationMaterialPlan(
@@ -1690,9 +2881,6 @@ export class ExecutionRepository {
     if (variation.status !== 'customer_approved') {
       throw new AppError('CONFLICT', 'Only customer-approved variations can trigger extra material procurement/issue.', 409);
     }
-    if (variation.materialPlanTriggeredAt) {
-      throw new AppError('CONFLICT', 'Extra material plan has already been triggered for this variation.', 409);
-    }
 
     const extraItems = (variation.extraMaterialItems ?? []) as Array<{
       itemId: string;
@@ -1703,6 +2891,29 @@ export class ExecutionRepository {
     }>;
     if (extraItems.length === 0) {
       throw new AppError('VALIDATION_ERROR', 'Add at least one extra material item on this variation first.', 422);
+    }
+
+    const prevStatuses = (variation.materialPlanStatusJsonb ?? []) as Array<{
+      lineIndex: number;
+      itemId: string;
+      brandOfferingId?: string | null;
+      deltaQty: string;
+      status: string;
+      targetType?: string | null;
+      targetId?: string | null;
+      error?: string | null;
+    }>;
+    const completedSet = new Set(
+      prevStatuses
+        .filter((s) => s.status === 'fulfilled' || s.status === 'reduction_recorded')
+        .map((s) => s.lineIndex),
+    );
+    const pendingEntries = extraItems
+      .map((line, lineIndex) => ({ line, lineIndex }))
+      .filter(({ lineIndex }) => !completedSet.has(lineIndex));
+
+    if (variation.materialPlanTriggeredAt && pendingEntries.length === 0) {
+      throw new AppError('CONFLICT', 'Extra material plan has already been completed for this variation.', 409);
     }
 
     const itemIds = Array.from(new Set(extraItems.map((i) => i.itemId)));
@@ -1753,8 +2964,9 @@ export class ExecutionRepository {
           .limit(1)
       : [];
 
-    const mirItems: Array<{ itemId: string; brandOfferingId: string | null; qty: Decimal; balanceId: string; unitId: string; balanceReserved: Decimal }> = [];
-    const reqItems: Array<{ itemId: string; brandOfferingId: string | null; qty: Decimal; notes?: string }> = [];
+    const mirItems: Array<{ lineIndex: number; itemId: string; brandOfferingId: string | null; qty: Decimal; deltaQty: string; balanceId: string; unitId: string; balanceReserved: Decimal }> = [];
+    const reqItems: Array<{ lineIndex: number; itemId: string; brandOfferingId: string | null; qty: Decimal; deltaQty: string; notes?: string }> = [];
+    const nextStatusesMap = new Map(prevStatuses.map((s) => [s.lineIndex, s]));
 
     if (options.mode !== 'requisition' && warehouseRow && mainLocation) {
       const balances = await executor
@@ -1771,26 +2983,87 @@ export class ExecutionRepository {
         .orderBy(asc(stockBalances.itemId))
         .for('update');
 
-      for (const line of extraItems) {
+      for (const { line, lineIndex } of pendingEntries) {
         const needed = new Decimal(line.deltaQty);
+        const itemMaster = itemMap.get(line.itemId);
+        if (!itemMaster) {
+          throw new AppError('VALIDATION_ERROR', `Unknown item ${line.itemId} in variation material items.`, 422);
+        }
+        if (needed.lt(0)) {
+          // Scope reduction (-deltaQty): release matching unissued reservation qty where available
+          let toRelease = needed.abs();
+          const activeRes = await executor
+            .select()
+            .from(stockReservations)
+            .where(
+              and(
+                eq(stockReservations.companyId, companyId),
+                eq(stockReservations.projectId, projectId),
+                eq(stockReservations.itemId, line.itemId),
+                eq(stockReservations.status, 'active'),
+              ),
+            );
+          for (const res of activeRes) {
+            if (toRelease.lte(0)) break;
+            const availRes = Decimal.max(0, new Decimal(res.quantityReserved).minus(res.quantityIssued));
+            const rel = Decimal.min(toRelease, availRes);
+            if (rel.gt(0)) {
+              const remainingRes = new Decimal(res.quantityReserved).minus(rel);
+              await executor
+                .update(stockReservations)
+                .set({
+                  quantityReserved: remainingRes.gt(0) ? remainingRes.toFixed(4) : res.quantityIssued,
+                  status: remainingRes.lte(new Decimal(res.quantityIssued)) ? 'released' : 'active',
+                  updatedAt: new Date(),
+                })
+                .where(eq(stockReservations.id, res.id));
+              await executor
+                .update(stockBalances)
+                .set({
+                  quantityReserved: sql`GREATEST(0, ${stockBalances.quantityReserved} - ${rel.toFixed(4)})`,
+                  updatedAt: new Date(),
+                })
+                .where(
+                  and(
+                    eq(stockBalances.companyId, companyId),
+                    eq(stockBalances.warehouseId, res.warehouseId),
+                    eq(stockBalances.itemId, line.itemId),
+                  ),
+                );
+              toRelease = toRelease.minus(rel);
+            }
+          }
+          nextStatusesMap.set(lineIndex, {
+            lineIndex,
+            itemId: line.itemId,
+            brandOfferingId: line.brandOfferingId ?? null,
+            deltaQty: line.deltaQty,
+            status: 'reduction_recorded',
+            targetType: toRelease.gt(0) ? 'site_return_or_po_reduction_advisory' : 'reservation_reduced',
+            targetId: null,
+            error: toRelease.gt(0)
+              ? `Remaining ${toRelease.toFixed(4)} requires Site Return (RTN) or PO short-close.`
+              : null,
+          });
+          continue;
+        }
+
         const bal = balances.find(
           (b) =>
             b.itemId === line.itemId &&
             (line.brandOfferingId ? b.brandOfferingId === line.brandOfferingId : b.brandOfferingId === null),
         );
-        const itemMaster = itemMap.get(line.itemId);
-        if (!itemMaster) {
-          throw new AppError('VALIDATION_ERROR', `Unknown item ${line.itemId} in variation material items.`, 422);
-        }
         const free = bal ? Decimal.max(new Decimal(0), new Decimal(bal.quantityOnHand).minus(bal.quantityReserved)) : new Decimal(0);
-        const issueQty = Decimal.min(needed, free);
+        const issueQty = options.mode === 'mir' ? Decimal.min(needed, free) : Decimal.min(needed, free);
         const shortfall = needed.minus(issueQty);
 
         if (issueQty.gt(0) && bal) {
           mirItems.push({
+            lineIndex,
             itemId: line.itemId,
             brandOfferingId: line.brandOfferingId ?? null,
             qty: issueQty,
+            deltaQty: line.deltaQty,
             balanceId: bal.id,
             unitId: line.unitId ?? itemMaster.unitId,
             balanceReserved: new Decimal(bal.quantityReserved),
@@ -1798,21 +3071,39 @@ export class ExecutionRepository {
         }
         if (shortfall.gt(0)) {
           reqItems.push({
+            lineIndex,
             itemId: line.itemId,
             brandOfferingId: line.brandOfferingId ?? null,
             qty: shortfall,
+            deltaQty: line.deltaQty,
             notes: line.notes,
           });
         }
       }
     } else {
-      for (const line of extraItems) {
-        reqItems.push({
-          itemId: line.itemId,
-          brandOfferingId: line.brandOfferingId ?? null,
-          qty: new Decimal(line.deltaQty),
-          notes: line.notes,
-        });
+      for (const { line, lineIndex } of pendingEntries) {
+        const needed = new Decimal(line.deltaQty);
+        if (needed.lt(0)) {
+          nextStatusesMap.set(lineIndex, {
+            lineIndex,
+            itemId: line.itemId,
+            brandOfferingId: line.brandOfferingId ?? null,
+            deltaQty: line.deltaQty,
+            status: 'reduction_recorded',
+            targetType: 'site_return_or_po_reduction_advisory',
+            targetId: null,
+            error: 'Requires Site Return (RTN) or PO amendment.',
+          });
+        } else {
+          reqItems.push({
+            lineIndex,
+            itemId: line.itemId,
+            brandOfferingId: line.brandOfferingId ?? null,
+            qty: needed,
+            deltaQty: line.deltaQty,
+            notes: line.notes,
+          });
+        }
       }
     }
 
@@ -1875,6 +3166,17 @@ export class ExecutionRepository {
           reservedQty: m.qty.toFixed(4),
           reservationId: resRow?.id ?? null,
         });
+
+        nextStatusesMap.set(m.lineIndex, {
+          lineIndex: m.lineIndex,
+          itemId: m.itemId,
+          brandOfferingId: m.brandOfferingId,
+          deltaQty: m.deltaQty,
+          status: reqItems.some((r) => r.lineIndex === m.lineIndex) ? 'partial_shortfall' : 'fulfilled',
+          targetType: 'mir',
+          targetId: mir!.id,
+          error: null,
+        });
       }
       createdMir = { id: mir!.id, mirNumber: mir!.mirNumber };
     }
@@ -1908,7 +3210,7 @@ export class ExecutionRepository {
           title: `Variation ${variation.variationNumber} Extra Material`,
           buyerUserId: actorUserId,
           purchaseManagerUserId,
-          requiredBy: addDaysIso(new Date().toISOString().slice(0, 10), 7),
+          requiredBy: addDaysIso(getBusinessDayString(new Date()), 7),
           deliveryLocation: options.deliveryLocation ?? warehouseRow?.name ?? 'Project Site Store',
           notes: options.notes ?? `Triggered from customer-approved variation ${variation.variationNumber}`,
         })
@@ -1937,14 +3239,30 @@ export class ExecutionRepository {
         }),
       );
       createdReq = { id: reqRow!.id, requisitionNumber: reqRow!.requisitionNumber };
+      for (const reqItem of reqItems) {
+        nextStatusesMap.set(reqItem.lineIndex, {
+          lineIndex: reqItem.lineIndex,
+          itemId: reqItem.itemId,
+          brandOfferingId: reqItem.brandOfferingId,
+          deltaQty: reqItem.deltaQty,
+          status: 'fulfilled',
+          targetType: 'requisition',
+          targetId: reqRow!.id,
+          error: null,
+        });
+      }
     }
 
+    const materialPlanStatusJsonb = Array.from(nextStatusesMap.values()).sort(
+      (a, b) => a.lineIndex - b.lineIndex,
+    );
     const now = new Date();
     await executor
       .update(projectVariations)
       .set({
         materialPlanTriggeredAt: now,
-        linkedRequisitionId: createdReq?.id ?? null,
+        linkedRequisitionId: createdReq?.id ?? variation.linkedRequisitionId ?? null,
+        materialPlanStatusJsonb,
         updatedAt: now,
         rowVersion: sql`${projectVariations.rowVersion} + 1`,
       })
@@ -1964,6 +3282,7 @@ export class ExecutionRepository {
         mirNumber: createdMir?.mirNumber ?? null,
         requisitionId: createdReq?.id ?? null,
         requisitionNumber: createdReq?.requisitionNumber ?? null,
+        lineStatusesCount: materialPlanStatusJsonb.length,
       },
     });
 
@@ -1971,6 +3290,7 @@ export class ExecutionRepository {
       variationId,
       mir: createdMir,
       requisition: createdReq,
+      materialPlanStatus: materialPlanStatusJsonb,
     };
   }
 
@@ -1986,13 +3306,20 @@ export class ExecutionRepository {
         amount: projectExpenses.amount,
         expenseDate: projectExpenses.expenseDate,
         description: projectExpenses.description,
+        receiptFileId: projectExpenses.receiptFileId,
         receiptFileUrl: projectExpenses.receiptFileUrl,
+        paymentMode: projectExpenses.paymentMode,
+        linkedVendorBillId: projectExpenses.linkedVendorBillId,
+        approvalThresholdTier: projectExpenses.approvalThresholdTier,
         status: projectExpenses.status,
         submittedByUserId: projectExpenses.submittedByUserId,
         submittedByName: users.name,
         approvedByUserId: projectExpenses.approvedByUserId,
         approvedAt: projectExpenses.approvedAt,
         reviewNotes: projectExpenses.reviewNotes,
+        cancelledAt: projectExpenses.cancelledAt,
+        cancellationReason: projectExpenses.cancellationReason,
+        rowVersion: projectExpenses.rowVersion,
         createdAt: projectExpenses.createdAt,
       })
       .from(projectExpenses)
@@ -2019,6 +3346,10 @@ export class ExecutionRepository {
       amount: string;
       expenseDate: string;
       description: string;
+      paymentMode?: string;
+      linkedVendorBillId?: string | null;
+      approvalThresholdTier?: string | null;
+      receiptFileId?: string | null;
       receiptFileUrl?: string | null;
       submittedByUserId: string;
     },
@@ -2031,6 +3362,165 @@ export class ExecutionRepository {
     return row!;
   }
 
+  async getExpenseValidationContext(
+    companyId: string,
+    projectId: string,
+    submittedByUserId: string,
+    category: string,
+    amountStr: string,
+    expenseDate: string,
+    linkedVendorBillId: string | null | undefined,
+    executor: TxOrDb = this.db,
+  ) {
+    const minDate = addDaysIso(expenseDate, -7);
+    const maxDate = addDaysIso(expenseDate, 7);
+
+    const [settingsRows, dupRows] = await Promise.all([
+      executor
+        .select({ expenseReceiptThreshold: companyCommercialSettings.expenseReceiptThreshold })
+        .from(companyCommercialSettings)
+        .where(eq(companyCommercialSettings.companyId, companyId))
+        .limit(1),
+      executor
+        .select({ id: projectExpenses.id, expenseNumber: projectExpenses.expenseNumber, expenseDate: projectExpenses.expenseDate })
+        .from(projectExpenses)
+        .where(
+          and(
+            eq(projectExpenses.companyId, companyId),
+            eq(projectExpenses.projectId, projectId),
+            eq(projectExpenses.submittedByUserId, submittedByUserId),
+            eq(projectExpenses.category, category),
+            eq(projectExpenses.amount, amountStr),
+            sql`${projectExpenses.expenseDate} between ${minDate} and ${maxDate}`,
+            sql`${projectExpenses.status} not in ('rejected', 'cancelled')`,
+          ),
+        )
+        .limit(1),
+    ]);
+
+    let billValid = true;
+    let billAlreadyLinked = false;
+    if (linkedVendorBillId) {
+      const [billRow] = await executor
+        .select({ id: vendorBills.id, status: vendorBills.status })
+        .from(vendorBills)
+        .where(
+          and(
+            eq(vendorBills.companyId, companyId),
+            eq(vendorBills.projectId, projectId),
+            eq(vendorBills.id, linkedVendorBillId),
+            ne(vendorBills.status, 'cancelled'),
+          ),
+        )
+        .limit(1);
+      billValid = Boolean(billRow);
+      if (billValid) {
+        const [linkedExp] = await executor
+          .select({ id: projectExpenses.id })
+          .from(projectExpenses)
+          .where(
+            and(
+              eq(projectExpenses.companyId, companyId),
+              eq(projectExpenses.linkedVendorBillId, linkedVendorBillId),
+              sql`${projectExpenses.status} not in ('rejected', 'cancelled')`,
+            ),
+          )
+          .limit(1);
+        billAlreadyLinked = Boolean(linkedExp);
+      }
+    }
+
+    return {
+      expenseReceiptThreshold: settingsRows[0]?.expenseReceiptThreshold ?? '500.00',
+      duplicateExpense: dupRows[0] ?? null,
+      billValid,
+      billAlreadyLinked,
+    };
+  }
+
+  async transitionVariationStatus(
+    companyId: string,
+    variationId: string,
+    data: Partial<typeof projectVariations.$inferInsert>,
+    executor: TxOrDb = this.db,
+    expectedVersion?: number,
+  ) {
+    const [row] = await executor
+      .update(projectVariations)
+      .set({
+        ...data,
+        updatedAt: new Date(),
+        rowVersion: sql`${projectVariations.rowVersion} + 1`,
+      })
+      .where(
+        and(
+          eq(projectVariations.companyId, companyId),
+          eq(projectVariations.id, variationId),
+          ...(expectedVersion !== undefined ? [eq(projectVariations.rowVersion, expectedVersion)] : []),
+        ),
+      )
+      .returning();
+    return row ?? null;
+  }
+
+  async cancelDelay(
+    companyId: string,
+    delayId: string,
+    actorUserId: string,
+    reason: string,
+    executor: TxOrDb = this.db,
+    expectedVersion?: number,
+  ) {
+    const [row] = await executor
+      .update(projectDelays)
+      .set({
+        status: 'cancelled',
+        cancelledAt: new Date(),
+        cancelledBy: actorUserId,
+        cancellationReason: reason,
+        updatedAt: new Date(),
+        rowVersion: sql`${projectDelays.rowVersion} + 1`,
+      })
+      .where(
+        and(
+          eq(projectDelays.companyId, companyId),
+          eq(projectDelays.id, delayId),
+          ...(expectedVersion !== undefined ? [eq(projectDelays.rowVersion, expectedVersion)] : []),
+        ),
+      )
+      .returning();
+    return row ?? null;
+  }
+
+  async cancelExpense(
+    companyId: string,
+    expenseId: string,
+    actorUserId: string,
+    reason: string,
+    executor: TxOrDb = this.db,
+    expectedVersion?: number,
+  ) {
+    const [row] = await executor
+      .update(projectExpenses)
+      .set({
+        status: 'cancelled',
+        cancelledAt: new Date(),
+        cancelledBy: actorUserId,
+        cancellationReason: reason,
+        updatedAt: new Date(),
+        rowVersion: sql`${projectExpenses.rowVersion} + 1`,
+      })
+      .where(
+        and(
+          eq(projectExpenses.companyId, companyId),
+          eq(projectExpenses.id, expenseId),
+          ...(expectedVersion !== undefined ? [eq(projectExpenses.rowVersion, expectedVersion)] : []),
+        ),
+      )
+      .returning();
+    return row ?? null;
+  }
+
   async reviewExpense(
     companyId: string,
     expenseId: string,
@@ -2038,6 +3528,7 @@ export class ExecutionRepository {
     approvedByUserId: string,
     reviewNotes?: string | null,
     executor: TxOrDb = this.db,
+    expectedVersion?: number,
   ) {
     const [row] = await executor
       .update(projectExpenses)
@@ -2049,7 +3540,72 @@ export class ExecutionRepository {
         updatedAt: new Date(),
         rowVersion: sql`${projectExpenses.rowVersion} + 1`,
       })
-      .where(and(eq(projectExpenses.companyId, companyId), eq(projectExpenses.id, expenseId)))
+      .where(
+        and(
+          eq(projectExpenses.companyId, companyId),
+          eq(projectExpenses.id, expenseId),
+          ...(expectedVersion !== undefined ? [eq(projectExpenses.rowVersion, expectedVersion)] : []),
+        ),
+      )
+      .returning();
+    return row ?? null;
+  }
+
+  async cancelMilestone(
+    companyId: string,
+    milestoneId: string,
+    actorUserId: string,
+    reason: string,
+    executor: TxOrDb = this.db,
+    expectedVersion?: number,
+  ) {
+    const [row] = await executor
+      .update(projectMilestones)
+      .set({
+        status: 'cancelled',
+        billingStatus: 'not_applicable',
+        cancelledAt: new Date(),
+        cancelledBy: actorUserId,
+        cancellationReason: reason,
+        updatedAt: new Date(),
+        rowVersion: sql`${projectMilestones.rowVersion} + 1`,
+      })
+      .where(
+        and(
+          eq(projectMilestones.companyId, companyId),
+          eq(projectMilestones.id, milestoneId),
+          ...(expectedVersion !== undefined ? [eq(projectMilestones.rowVersion, expectedVersion)] : []),
+        ),
+      )
+      .returning();
+    return row ?? null;
+  }
+
+  async cancelTask(
+    companyId: string,
+    taskId: string,
+    actorUserId: string,
+    reason: string,
+    executor: TxOrDb = this.db,
+    expectedVersion?: number,
+  ) {
+    const [row] = await executor
+      .update(projectTasks)
+      .set({
+        status: 'cancelled',
+        cancelledAt: new Date(),
+        cancelledBy: actorUserId,
+        cancellationReason: reason,
+        updatedAt: new Date(),
+        rowVersion: sql`${projectTasks.rowVersion} + 1`,
+      })
+      .where(
+        and(
+          eq(projectTasks.companyId, companyId),
+          eq(projectTasks.id, taskId),
+          ...(expectedVersion !== undefined ? [eq(projectTasks.rowVersion, expectedVersion)] : []),
+        ),
+      )
       .returning();
     return row ?? null;
   }

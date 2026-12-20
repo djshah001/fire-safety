@@ -15,9 +15,10 @@ describe('project input validation', () => {
     expect(() => projectListQuerySchema.parse({ sort: 'customerId' })).toThrow();
   });
 
-  it('requires ordered dates, unique members, evidence reason, and an idempotency key', () => {
-    const valid = { title: 'Warehouse fire upgrade', designRevisionId: id('1'), projectManagerUserId: id('2'), memberUserIds: [id('3')], startDate: '2026-10-21', targetCompletionDate: '2026-11-21', startReason: 'Customer-approved design authorizes site work.', idempotencyKey: id('4') };
+  it('requires ordered dates, unique members, evidence reason, boq or manual plan, and an idempotency key', () => {
+    const valid = { title: 'Warehouse fire upgrade', designRevisionId: id('1'), manualFulfillmentPlan: true, projectManagerUserId: id('2'), memberUserIds: [id('3')], startDate: '2026-10-21', targetCompletionDate: '2026-11-21', startReason: 'Customer-approved design authorizes site work.', idempotencyKey: id('4') };
     expect(startProjectSchema.parse(valid)).toMatchObject({ title: valid.title, startDate: valid.startDate });
+    expect(() => startProjectSchema.parse({ ...valid, manualFulfillmentPlan: false })).toThrow();
     expect(() => startProjectSchema.parse({ ...valid, targetCompletionDate: '2026-10-20' })).toThrow();
     expect(() => startProjectSchema.parse({ ...valid, memberUserIds: [id('3'), id('3')] })).toThrow();
     expect(() => startProjectSchema.parse({ ...valid, startReason: 'x' })).toThrow();

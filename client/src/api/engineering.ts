@@ -1,4 +1,9 @@
 import { queryOptions } from '@tanstack/react-query';
+import type {
+  CompanyQuotationSettings,
+  PdfTemplateStyle,
+  QuotationPdfColumnsConfig,
+} from '@fire-safety/shared/pdf-templates';
 import { z } from 'zod';
 import { apiClient, type ApiEnvelope } from '@/api/client';
 
@@ -165,14 +170,29 @@ export function designFileUrl(jobId: string, revisionId: string, fileId: string)
   return apiClient.getUri({ url: `/engineering/design-jobs/${jobId}/revisions/${revisionId}/files/${fileId}` });
 }
 
+export type BoqLineVisibility = 'customer' | 'internal_bundled';
+
 export type BoqLine = {
-  id: string; lineNumber: number; sortOrder: number; section: string; itemId: string; itemCode: string; itemName: string;
-  specification: string; categoryName: string; familyName: string | null; allowFractional: boolean;
+  id: string; parentLineId?: string | null; lineVisibility?: BoqLineVisibility;
+  lineNumber: number; sortOrder: number; section: string; itemId: string; itemCode: string; itemName: string;
+  specification: string; variantLabel?: string | null;
+  categoryName: string; categoryDisplayOrder?: number;
+  familyId?: string | null; familyName: string | null; familyGroupVariantsInPdf?: boolean; sharedBoqDescription?: string | null;
+  allowFractional: boolean;
+  itemType?: 'standard' | 'consumable'; defaultBoqVisibility?: BoqLineVisibility;
   brand: string | null; model: string | null; unitId: string; unitSymbol: string;
   quantity: string; drawingReference: string | null; notes: string | null; rowVersion: number;
 };
 export type EstimateCategory = 'material' | 'labour' | 'transport' | 'subcontracting' | 'overhead' | 'wastage' | 'margin';
-export const boqPdfUrl = (jobId: string, boqId: string) => apiClient.getUri({ url: `/engineering/design-jobs/${jobId}/boqs/${boqId}/export.pdf` });
+export const boqPdfUrl = (jobId: string, boqId: string, template?: PdfTemplateStyle) =>
+  apiClient.getUri({
+    url: `/engineering/design-jobs/${jobId}/boqs/${boqId}/export.pdf`,
+    params: template ? { template } : undefined,
+  });
+export const boqCustomerExcelUrl = (jobId: string, boqId: string) =>
+  apiClient.getUri({
+    url: `/engineering/design-jobs/${jobId}/boqs/${boqId}/export/customer-excel`,
+  });
 export type EstimateLine = {
   id: string; boqLineId: string | null; lineNumber: number; category: EstimateCategory; description: string;
   quantity: string; unitRate: string; lineTotal: string; notes: string | null; rowVersion: number;
@@ -185,30 +205,81 @@ export type BoqRevision = {
   id: string; designRevisionId: string; revisionNumber: number; title: string; changeSummary: string;
   status: 'draft' | 'submitted' | 'design_head_review' | 'costing' | 'purchase_review' | 'admin_review' | 'returned' | 'approved'; estimateCurrency: string;
   createdByUserId: string; submittedByUserId: string | null; submittedAt: string | null; rowVersion: number;
-  templateId: string | null; templateNameSnapshot: string | null; costingUserId: string | null;
+  templateId: string | null; templateNameSnapshot: string | null;
+  sectionOrder?: string[] | null;
+  costingUserId: string | null;
   purchaseHeadUserId: string | null; adminApproverUserId: string | null;
   technicalLines: BoqLine[];
   reviews: Array<{ reviewStage: 'legacy' | 'design_head' | 'purchase' | 'admin'; decision: 'approved' | 'returned'; reason: string | null; actorUserId: string; actedAt: string }>;
   canViewEstimate: boolean; canEditQuantity: boolean; canDesignHeadReview?: boolean; canEditCosting: boolean; canPurchaseReview: boolean; canFinalReview: boolean; canReassignChain?: boolean;
 };
+export type BoqCatalogDefaultAccessory = {
+  childItemId: string;
+  childItemCode: string;
+  childItemName: string;
+  childUnitId: string;
+  childUnitSymbol: string;
+  childAllowFractional: boolean;
+  defaultQtyPerUnit: string;
+  sortOrder: number;
+  notes: string | null;
+};
+
 export type BoqCatalogItem = {
   id: string; code: string; name: string; specification: string | null;
-  categoryId: string; categoryName: string; familyId: string | null; familyName: string | null;
+  variantLabel?: string | null;
+  itemType?: 'standard' | 'consumable';
+  defaultBoqVisibility?: BoqLineVisibility;
+  defaultAccessories?: BoqCatalogDefaultAccessory[];
+  categoryId: string; categoryName: string; categoryDisplayOrder?: number;
+  familyId: string | null; familyName: string | null; familyGroupVariantsInPdf?: boolean;
   unitId: string; unitName: string; unitSymbol: string; allowFractional: boolean;
 };
 export type BoqTemplateStatus = 'draft' | 'active' | 'inactive';
+
+export type DocumentBrandingPreviewConfig = {
+  defaultPdfTemplate: PdfTemplateStyle;
+  sectionBandColor: string;
+  headerMode: CompanyQuotationSettings['headerMode'];
+  showFooterBanner?: boolean;
+  showSummaryCover?: boolean;
+  showBrochurePage?: boolean;
+  brochurePlacement?: CompanyQuotationSettings['brochurePlacement'];
+  repeatLetterheadMode?: CompanyQuotationSettings['repeatLetterheadMode'];
+  repeatMetaBoxMode?: CompanyQuotationSettings['repeatMetaBoxMode'];
+  termsPlacement?: CompanyQuotationSettings['termsPlacement'];
+  titles?: CompanyQuotationSettings['titles'];
+  labels?: CompanyQuotationSettings['labels'];
+  pdfColumns: QuotationPdfColumnsConfig;
+  hasFullLetterhead: boolean;
+  hasFullFooter?: boolean;
+  hasBrochurePage?: boolean;
+  hasLogo: boolean;
+  hasSignature: boolean;
+  hasStamp: boolean;
+  brandingVersion: number;
+  senderName: string;
+  senderTagline: string | null;
+  senderAddress: string | null;
+  senderContact: string | null;
+  senderGstin: string | null;
+};
 
 export type BoqTemplateSummary = { id: string; sectorId: string; sectorName: string; name: string; itemCount: number };
 export type BoqWorkspace = {
   job: DesignJob;
   eligibleDesignRevisions: Array<{ id: string; revisionNumber: number; title: string; status: 'customer_approved' }>;
+  documentBranding?: DocumentBrandingPreviewConfig;
   availableTemplates: BoqTemplateSummary[];
+  categories?: Array<{ id: string; code: string; name: string; displayOrder: number }>;
   canCreateBoq?: boolean;
   boqs: BoqRevision[];
 };
 
 export type BoqTemplateItem = {
   id: string;
+  parentLineId?: string | null;
+  lineVisibility?: BoqLineVisibility;
   itemId: string;
   section: string;
   sortOrder: number;
@@ -217,11 +288,16 @@ export type BoqTemplateItem = {
   itemCode: string;
   itemName: string;
   specification?: string | null;
+  variantLabel?: string | null;
   itemStatus?: 'active' | 'inactive';
+  itemType?: 'standard' | 'consumable';
+  defaultBoqVisibility?: BoqLineVisibility;
   categoryId?: string;
   categoryName?: string;
+  categoryDisplayOrder?: number;
   familyId?: string | null;
   familyName?: string | null;
+  familyGroupVariantsInPdf?: boolean;
   unitId: string;
   unitSymbol: string;
   unitStatus?: 'active' | 'inactive';
@@ -237,6 +313,7 @@ export type BoqTemplate = {
   purposeName: string | null;
   name: string;
   description: string | null;
+  sectionOrder?: string[] | null;
   costingUserId?: string | null;
   costingUserName?: string | null;
   purchaseHeadUserId?: string | null;
@@ -270,8 +347,8 @@ export type BoqTemplateListResponse = {
 export type BoqTemplateOptions = {
   sectors: Array<{ id: string; name: string; code: string; status: 'active' | 'inactive'; rowVersion: number }>;
   purposes: Array<{ id: string; code: string; name: string; status: 'active' | 'inactive' }>;
-  categories: Array<{ id: string; code: string; name: string }>;
-  families: Array<{ id: string; code: string; name: string; categoryId: string }>;
+  categories: Array<{ id: string; code: string; name: string; displayOrder?: number }>;
+  families: Array<{ id: string; code: string; name: string; categoryId: string; groupVariantsInPdf?: boolean }>;
   items: BoqCatalogItem[];
 };
 
@@ -289,12 +366,16 @@ export type BoqTemplateSaveInput = {
   code?: string;
   name: string;
   description?: string | null;
+  sectionOrder?: string[] | null;
   status?: BoqTemplateStatus;
   costingUserId?: string;
   purchaseHeadUserId?: string;
   adminApproverUserId?: string;
   expectedVersion?: number;
   items: Array<{
+    clientId?: string;
+    parentClientId?: string | null;
+    lineVisibility?: BoqLineVisibility;
     itemId: string;
     section: string;
     defaultQuantity?: string;
@@ -389,6 +470,51 @@ export async function updateBoqTemplateStatus(
 
 export async function createBoqRevision(jobId: string, input: { designRevisionId: string; sourceBoqRevisionId?: string; title: string; changeSummary: string }) { await apiClient.post(`/engineering/design-jobs/${jobId}/boqs`, input); }
 export async function saveBoqQuantity(jobId: string, boqId: string, line: BoqLine, quantity: string, expectedBoqVersion: number) { await apiClient.patch(`/engineering/design-jobs/${jobId}/boqs/${boqId}/lines/${line.id}`, { quantity, expectedBoqVersion, expectedLineVersion: line.rowVersion }); }
+export type BoqSyncLineInput = {
+  id?: string | null;
+  clientId: string;
+  parentClientId: string | null;
+  sectionName?: string;
+  itemId: string;
+  description?: string;
+  quantity: string;
+  unitId: string;
+  lineVisibility: BoqLineVisibility;
+  notes?: string | null;
+  sortOrder: number;
+};
+
+export async function syncBoqTemplateItems(
+  templateId: string,
+  input: {
+    rowVersion: number;
+    sectionOrder?: string[] | null;
+    lines: BoqSyncLineInput[];
+  },
+) {
+  const response = await apiClient.put<ApiEnvelope<{ rowVersion: number; template: BoqTemplate; items: BoqTemplateItem[] }>>(
+    `/engineering/boq-templates/${templateId}/items`,
+    input,
+  );
+  return response.data.data;
+}
+
+export async function syncBoqLines(
+  jobId: string,
+  boqId: string,
+  input: {
+    rowVersion: number;
+    sectionOrder?: string[] | null;
+    lines: BoqSyncLineInput[];
+  },
+) {
+  const response = await apiClient.put<ApiEnvelope<{ rowVersion: number; sectionOrder?: string[] | null; technicalLines: BoqLine[] }>>(
+    `/engineering/design-jobs/${jobId}/boqs/${boqId}/lines`,
+    input,
+  );
+  return response.data.data;
+}
+
 export async function saveBoqQuantitiesBatch(jobId: string, boqId: string, input: { expectedVersion: number; updates: Array<{ lineId: string; quantity: string }> }) {
   return (await apiClient.patch<ApiEnvelope<{ rowVersion: number; technicalLines: BoqLine[] }>>(`/engineering/design-jobs/${jobId}/boqs/${boqId}/lines/quantities`, input)).data.data;
 }

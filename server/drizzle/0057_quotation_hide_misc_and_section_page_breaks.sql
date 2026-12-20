@@ -1,0 +1,1 @@
+ALTER TABLE "quotation_revisions" ADD COLUMN "hide_miscellaneous" boolean DEFAULT false NOT NULL;

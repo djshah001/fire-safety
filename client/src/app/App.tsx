@@ -30,6 +30,11 @@ const HolidaysPage = lazy(() =>
     default: module.HolidaysPage,
   })),
 );
+const ProjectSystemPacksPage = lazy(() =>
+  import("@/features/admin/ProjectSystemPacksPage").then((module) => ({
+    default: module.ProjectSystemPacksPage,
+  })),
+);
 const AuditLogsPage = lazy(() =>
   import("@/features/admin/AuditLogsPage").then((module) => ({
     default: module.AuditLogsPage,
@@ -177,6 +182,7 @@ const router = createBrowserRouter([
           { path: "/admin/roles", element: <RolesPage /> },
           { path: "/admin/branches", element: <BranchesPage /> },
           { path: "/admin/holidays", element: <HolidaysPage /> },
+          { path: "/admin/system-packs", element: <ProjectSystemPacksPage /> },
           { path: "/admin/audit-logs", element: <AuditLogsPage /> },
           { path: "/admin/jobs", element: <BackgroundJobsPage /> },
           { path: "/admin/company-settings", element: <CompanySettingsPage /> },

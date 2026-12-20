@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { companyQuotationSettingsSchema } from '../../core/documents/quotationSettings.js';
 
 const optionalTrimmed = (max: number) =>
   z
@@ -206,4 +207,19 @@ export const updateHolidayInputSchema = z.object({
 
 export const seedDefaultHolidaysInputSchema = z.object({
   year: z.union([z.literal(2026), z.literal(2027)]),
+});
+
+export const brandingSlotParamsSchema = z.object({
+  slot: z.enum([
+    'full_letterhead',
+    'full_footer',
+    'brochure_page',
+    'logo',
+    'signature',
+    'stamp',
+  ]),
+});
+
+export const updateDocumentBrandingInputSchema = companyQuotationSettingsSchema.safeExtend({
+  expectedVersion: z.number().int().positive().optional(),
 });

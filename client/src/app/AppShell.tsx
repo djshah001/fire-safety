@@ -11,7 +11,7 @@ import {
   Clock,
   Cog,
   FileSearch,
-  Flame,
+  Layers,
   LayoutDashboard,
   ListTodo,
   LogOut,
@@ -46,6 +46,7 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { clearSessionCache, logout, type CurrentUser } from "@/api/auth";
 import { pendingApprovalsQuery } from "@/api/platform";
 import { Skeleton } from "@/components/ui/skeleton";
+import { CompanyLogoMark } from "@/components/shared/CompanyLogoMark";
 import { useCompanyProfile } from "@/hooks/useCompanyProfile";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Input } from "@/components/ui/input";
@@ -428,12 +429,11 @@ export function AppShell({ user }: { user: CurrentUser }) {
   const [commandOpen, setCommandOpen] = React.useState(false);
 
   const [searchQuery, setSearchQuery] = React.useState("");
-  const { tradeName, isLoaded, isModuleEnabled } = useCompanyProfile(user.id);
   const pageTitle = currentPageTitle(location.pathname);
-
-  React.useEffect(() => {
-    document.title = tradeName ? `${pageTitle} — ${tradeName}` : pageTitle;
-  }, [pageTitle, tradeName]);
+  const { companyName, tradeName, logoUrl, isLoaded, isModuleEnabled } = useCompanyProfile(
+    user.id,
+    pageTitle,
+  );
 
   const pendingApprovals = useQuery({
     ...pendingApprovalsQuery("all", 1),
@@ -504,6 +504,14 @@ export function AppShell({ user }: { user: CurrentUser }) {
       visible:
         user.permissions.includes("system.access.all") ||
         user.permissions.includes("configuration.manage"),
+    },
+    {
+      to: "/admin/system-packs",
+      label: "System packs",
+      icon: Layers,
+      visible:
+        user.permissions.includes("system.access.all") ||
+        user.permissions.includes("project.template.manage"),
     },
     {
       to: "/admin/audit-logs",
@@ -962,9 +970,21 @@ export function AppShell({ user }: { user: CurrentUser }) {
                 className="h-11 rounded-xl transition-colors hover:bg-sidebar-accent/80 group-data-[collapsible=icon]:p-0"
               >
                 <NavLink to="/" className="flex items-center gap-3">
-                  <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground shadow-xs">
-                    <Flame className="size-5" />
-                  </div>
+                  <CompanyLogoMark
+                    logoUrl={logoUrl}
+                    companyName={companyName || tradeName || "Company"}
+                    size="sm"
+                    variant="sidebar"
+                    className="group-data-[collapsible=icon]:hidden"
+                  />
+                  <CompanyLogoMark
+                    logoUrl={logoUrl}
+                    companyName={companyName || tradeName || "Company"}
+                    compact={true}
+                    size="sm"
+                    variant="sidebar"
+                    className="hidden group-data-[collapsible=icon]:grid"
+                  />
                   <div className="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
                     {isLoaded ? (
                       <span className="truncate text-sm font-semibold tracking-tight text-sidebar-foreground">
@@ -973,8 +993,8 @@ export function AppShell({ user }: { user: CurrentUser }) {
                     ) : (
                       <Skeleton className="h-4 w-24" />
                     )}
-                    <span className="truncate text-[11px] font-medium text-muted-foreground flex items-center gap-1.5 mt-0.5">
-                      <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    <span className="truncate text-xs font-medium text-muted-foreground flex items-center gap-1.5 mt-0.5">
+                      <span className="size-1.5 rounded-full bg-emerald-500" />
                       Operations Portal
                     </span>
                   </div>

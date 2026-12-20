@@ -4,8 +4,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "sonner";
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Download,
+  Eye,
+  EyeOff,
   FileText,
   Pencil,
   Plus,
@@ -36,13 +40,28 @@ import {
   Percent,
 } from "lucide-react";
 
+import type {
+  PdfTemplateStyle,
+  SharedDocumentData,
+  SharedDocumentLine,
+} from "@fire-safety/shared/pdf-templates";
 import { QuotationTermsEditor } from "./QuotationTermsEditor";
+import {
+  DocumentTemplateSwitcher,
+  ExportPdfTemplateMenu,
+  FullscreenToggleButton,
+  LiveDocumentPreview,
+  LivePreviewToggleButton,
+  useFullscreenEscapeExit,
+  useIsDesktopXl,
+} from "@/components/shared/LiveDocumentPreview";
 import { getApiErrorMessage } from "@/api/client";
 import {
   bulkMarkupQuotation,
   calculateQuotationLinePreview,
   createQuotationRevision,
   issueQuotation,
+  quotationCustomerExcelUrl,
   quotationDocumentUrl,
   quotationExcelUrl,
   quotationPreviewUrl,
@@ -53,13 +72,16 @@ import {
   updateQuotationDocumentDetails,
   updateQuotationHeader,
   updateQuotationLinesPricing,
+  updateQuotationMiscVisibility,
   updateQuotationPaymentPlan,
+  updateQuotationSectionOrder,
   type QuotationDeclineOutcome,
   type QuotationLine,
   type QuotationLinePricingUpdate,
   type QuotationRevision,
 } from "@/api/quotations";
 import { StatusBadge } from "@/components/data-table/StatusBadge";
+import { normalizeSectionKey, toSectionLetter } from "./components/InlineBoqGrid";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -87,14 +109,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Popover,
   PopoverContent,
@@ -108,6 +126,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -140,6 +165,7 @@ type Modal =
 
 type LineDraftPatch = {
   offeringId: string | null;
+  bundlePricingMode: "rollup_children" | "lump_sum_parent";
   supplyRate: string;
   labourRate: string;
   miscellaneousRate: string;
@@ -191,6 +217,7 @@ function isValidRateString(raw: string, maxValue?: number) {
 function buildLineBaseline(item: QuotationLine): LineDraftPatch {
   return {
     offeringId: item.offeringId,
+    bundlePricingMode: item.bundlePricingMode ?? "rollup_children",
     supplyRate: trimDecimalInput(item.supplyRate),
     labourRate: trimDecimalInput(item.labourRate),
     miscellaneousRate: trimDecimalInput(item.miscellaneousRate),
@@ -203,6 +230,7 @@ function isLinePatchDirty(item: QuotationLine, patch?: LineDraftPatch) {
   if (!patch) return false;
   return (
     patch.offeringId !== item.offeringId ||
+    patch.bundlePricingMode !== (item.bundlePricingMode ?? "rollup_children") ||
     !sameDecimal(patch.supplyRate, item.supplyRate) ||
     !sameDecimal(patch.labourRate, item.labourRate) ||
     !sameDecimal(patch.miscellaneousRate, item.miscellaneousRate) ||
@@ -373,6 +401,12 @@ export function QuotationWorkspacePage() {
   >("all");
   const [bulkMarkupSection, setBulkMarkupSection] = useState("__all");
   const pricingTableRef = useRef<HTMLDivElement | null>(null);
+  const [showLivePreview, setShowLivePreview] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [templateOverride, setTemplateOverride] = useState<PdfTemplateStyle | null>(null);
+  const [previewRevisionId, setPreviewRevisionId] = useState<string | null>(null);
+  const isDesktopXl = useIsDesktopXl();
+  useFullscreenEscapeExit(isFullscreen, () => setIsFullscreen(false));
 
   // Customer decision state
   const [evidenceText, setEvidenceText] = useState("");
@@ -605,13 +639,75 @@ export function QuotationWorkspacePage() {
     },
   });
 
+  const sectionOrderMutation = useMutation({
+    mutationFn: async ({
+      revisionId,
+      expectedVersion,
+      sectionOrder,
+    }: {
+      revisionId: string;
+      expectedVersion: number;
+      sectionOrder: string[];
+    }) => {
+      if (!jobId) throw new Error("Missing design job ID.");
+      return updateQuotationSectionOrder(jobId, revisionId, {
+        expectedVersion,
+        sectionOrder,
+      });
+    },
+    async onSuccess() {
+      await invalidate();
+      toast.success("Quotation PDF section order updated.");
+    },
+    onError(error) {
+      toast.error(getApiErrorMessage(error));
+    },
+  });
+
+  const miscVisibilityMutation = useMutation({
+    mutationFn: async ({
+      revisionId,
+      expectedVersion,
+      hideMiscellaneous,
+    }: {
+      revisionId: string;
+      expectedVersion: number;
+      hideMiscellaneous: boolean;
+    }) => {
+      if (!jobId) throw new Error("Missing design job ID.");
+      return updateQuotationMiscVisibility(jobId, revisionId, {
+        expectedVersion,
+        hideMiscellaneous,
+      });
+    },
+    async onSuccess(_data, variables) {
+      setLineDrafts((prev) => {
+        if (!prev[variables.revisionId]) return prev;
+        const next = { ...prev };
+        delete next[variables.revisionId];
+        return next;
+      });
+      await invalidate();
+      toast.success(
+        variables.hideMiscellaneous
+          ? "Miscellaneous column hidden and excluded from quotation totals."
+          : "Miscellaneous column is now visible for editing.",
+      );
+    },
+    onError(error) {
+      toast.error(getApiErrorMessage(error));
+    },
+  });
+
   const action = useMutation({
     mutationFn: async ({
       revision: current,
       type,
+      template,
     }: {
       revision: QuotationRevision;
       type: "submit" | "approve" | "issue";
+      template?: PdfTemplateStyle;
     }) => {
       if (!jobId) return;
       if (type === "submit") {
@@ -623,7 +719,7 @@ export function QuotationWorkspacePage() {
           expectedVersion: current.rowVersion,
         });
       }
-      return issueQuotation(jobId, current.id, current.rowVersion);
+      return issueQuotation(jobId, current.id, current.rowVersion, template);
     },
     async onSuccess(_, variables) {
       await invalidate();
@@ -642,6 +738,42 @@ export function QuotationWorkspacePage() {
     () => workspace.data?.revisions.find((r) => r.status === "draft"),
     [workspace.data?.revisions],
   );
+
+  const allowedParentModes = useMemo<Array<"rollup_children" | "lump_sum_parent">>(
+    () =>
+      workspace.data?.quotationPolicy?.allowedParentPricingModes ?? [
+        "rollup_children",
+        "lump_sum_parent",
+      ],
+    [workspace.data?.quotationPolicy?.allowedParentPricingModes],
+  );
+  const onlyLumpSumAllowed =
+    allowedParentModes.length === 1 && allowedParentModes[0] === "lump_sum_parent";
+
+  useEffect(() => {
+    if (!activeDraftRevision || allowedParentModes.length !== 1) return;
+    const enforcedMode = allowedParentModes[0];
+    if (!enforcedMode) return;
+    const mismatched = activeDraftRevision.lines.filter(
+      (line) =>
+        line.lineVisibility === "customer" &&
+        (line.bundlePricingMode ?? "rollup_children") !== enforcedMode,
+    );
+    if (mismatched.length === 0) return;
+    setLineDrafts((prev) => {
+      const revMap = prev[activeDraftRevision.id] ?? {};
+      let changed = false;
+      const nextRevMap = { ...revMap };
+      for (const line of mismatched) {
+        const existing = nextRevMap[line.id] ?? buildLineBaseline(line);
+        if (existing.bundlePricingMode !== enforcedMode) {
+          nextRevMap[line.id] = { ...existing, bundlePricingMode: enforcedMode };
+          changed = true;
+        }
+      }
+      return changed ? { ...prev, [activeDraftRevision.id]: nextRevMap } : prev;
+    });
+  }, [activeDraftRevision, allowedParentModes]);
 
   const activeDirtyState = useMemo(() => {
     if (!activeDraftRevision) {
@@ -683,6 +815,9 @@ export function QuotationWorkspacePage() {
           lineId: item.id,
           expectedLineVersion: item.rowVersion,
           ...(effective.offeringId ? { offeringId: effective.offeringId } : {}),
+          ...(effective.bundlePricingMode !== (item.bundlePricingMode ?? "rollup_children")
+            ? { bundlePricingMode: effective.bundlePricingMode }
+            : {}),
           supplyRate: effective.supplyRate.trim(),
           labourRate: effective.labourRate.trim(),
           miscellaneousRate: effective.miscellaneousRate.trim(),
@@ -706,6 +841,200 @@ export function QuotationWorkspacePage() {
     return { updates, invalidCount, projectedGrandTotal };
   }, [activeDraftRevision, lineDrafts]);
 
+  const effectivePdfTemplate: PdfTemplateStyle =
+    templateOverride ??
+    workspace.data?.documentBranding?.defaultPdfTemplate ??
+    "professional";
+
+  const activePreviewRevision = useMemo(() => {
+    const revisionsList = workspace.data?.revisions ?? [];
+    if (revisionsList.length === 0) return undefined;
+    if (previewRevisionId) {
+      const matched = revisionsList.find((r) => r.id === previewRevisionId);
+      if (matched) return matched;
+    }
+    return activeDraftRevision ?? revisionsList[0];
+  }, [workspace.data?.revisions, previewRevisionId, activeDraftRevision]);
+
+  const livePreviewDocumentData = useMemo<SharedDocumentData | null>(() => {
+    const target = activePreviewRevision;
+    const data = workspace.data;
+    if (!target || !data) return null;
+
+    const revDraftMap = lineDrafts[target.id] ?? {};
+    const branding = data.documentBranding;
+
+    type ComputedDraftRow = {
+      source: QuotationLine;
+      effectiveMode: "rollup_children" | "lump_sum_parent";
+      supplyRate: string;
+      labourRate: string;
+      quotedUnitRate: string;
+      lineTotal: string;
+      brandName: string | null;
+    };
+
+    const computedMap = new Map<string, ComputedDraftRow>();
+    const childrenByParent = new Map<string, ComputedDraftRow[]>();
+    let liveSubtotalNum = 0;
+
+    for (const item of target.lines) {
+      const patch = revDraftMap[item.id];
+      const base = buildLineBaseline(item);
+      const effective = patch ?? base;
+      const preview =
+        patch && isLinePatchDirty(item, patch)
+          ? calculateQuotationLinePreview({
+              quantity: item.quantity,
+              supplyRate: effective.supplyRate,
+              labourRate: effective.labourRate,
+              miscellaneousRate: target.hideMiscellaneous ? "0" : effective.miscellaneousRate,
+              markupPercent: effective.markupPercent,
+            })
+          : null;
+
+      const selectedOffering = effective.offeringId
+        ? item.offeringOptions.find((o) => o.id === effective.offeringId)
+        : undefined;
+      const effBrand = selectedOffering?.brandName ?? item.brandName;
+      const effModel = selectedOffering?.manufacturerModel ?? item.manufacturerModel;
+      const effSku = selectedOffering?.manufacturerSku ?? item.manufacturerSku;
+      const formattedBrand = effModel
+        ? `${effBrand ?? "Unbranded"} · ${effModel}${effSku ? ` · ${effSku}` : ""}`
+        : effBrand;
+
+      const row: ComputedDraftRow = {
+        source: item,
+        effectiveMode: effective.bundlePricingMode,
+        supplyRate: effective.supplyRate,
+        labourRate: effective.labourRate,
+        quotedUnitRate: preview?.valid ? preview.quotedUnitRate : item.quotedUnitRate,
+        lineTotal: preview?.valid ? preview.lineTotal : item.lineTotal,
+        brandName: formattedBrand,
+      };
+      computedMap.set(item.id, row);
+      liveSubtotalNum += Number(row.lineTotal) || 0;
+
+      if (item.lineVisibility === "internal_bundled" && item.parentLineId) {
+        const list = childrenByParent.get(item.parentLineId) ?? [];
+        list.push(row);
+        childrenByParent.set(item.parentLineId, list);
+      }
+    }
+
+    const previewLines: SharedDocumentLine[] = target.lines
+      .filter((item) => (item.lineVisibility ?? "customer") !== "internal_bundled")
+      .map((item) => {
+        const computed = computedMap.get(item.id)!;
+        const children = childrenByParent.get(item.id) ?? [];
+        let lineTotalNum = Number(computed.lineTotal) || 0;
+        let supplyRateStr = computed.supplyRate;
+        let labourRateStr = computed.labourRate;
+        let quotedUnitRateStr = computed.quotedUnitRate;
+        let unitRateStr = Number(quotedUnitRateStr || 0).toFixed(2);
+        const parentQtyNum = Number(item.quantity) || 0;
+
+        if (computed.effectiveMode === "rollup_children" && children.length > 0) {
+          let totalSupply = (Number(supplyRateStr) || 0) * parentQtyNum;
+          let totalLabour = (Number(labourRateStr) || 0) * parentQtyNum;
+          for (const child of children) {
+            const childQty = Number(child.source.quantity) || 0;
+            lineTotalNum += Number(child.lineTotal) || 0;
+            totalSupply += (Number(child.supplyRate) || 0) * childQty;
+            totalLabour += (Number(child.labourRate) || 0) * childQty;
+          }
+          if (parentQtyNum > 0) {
+            supplyRateStr = (totalSupply / parentQtyNum).toFixed(4);
+            labourRateStr = (totalLabour / parentQtyNum).toFixed(4);
+            quotedUnitRateStr = (lineTotalNum / parentQtyNum).toFixed(4);
+            unitRateStr = (lineTotalNum / parentQtyNum).toFixed(2);
+          } else {
+            quotedUnitRateStr = "0.0000";
+            unitRateStr = "0.00";
+          }
+        }
+
+        return {
+          section: item.section,
+          categoryName: item.section,
+          categoryDisplayOrder: item.categoryDisplayOrder ?? null,
+          familyId: item.familyId ?? null,
+          familyName: item.familyName ?? null,
+          groupVariantsInPdf: item.familyGroupVariantsInPdf ?? false,
+          sharedBoqDescription: item.sharedBoqDescription ?? null,
+          variantLabel: item.variantLabel ?? null,
+          sortOrder: item.sortOrder ?? item.lineNumber,
+          lineNumber: item.lineNumber,
+          itemCode: item.itemCode,
+          itemName: item.itemName,
+          specification: item.specification,
+          brandName: computed.brandName,
+          quantity: item.quantity,
+          unitSymbol: item.unitSymbol,
+          unitRate: unitRateStr,
+          supplyRate: supplyRateStr,
+          labourRate: labourRateStr,
+          miscellaneousRate: "0",
+          markupPercent: "0",
+          markupAmount: "0",
+          quotedUnitRate: quotedUnitRateStr,
+          discountAmount: item.discountAmount,
+          lineTotal: lineTotalNum.toFixed(2),
+        };
+      });
+
+    const hasLiveChanges = target.lines.some((item) =>
+      isLinePatchDirty(item, revDraftMap[item.id]),
+    );
+    const subtotalStr = hasLiveChanges ? liveSubtotalNum.toFixed(2) : target.subtotal;
+    const grandTotalStr = hasLiveChanges
+      ? Math.max(
+          0,
+          liveSubtotalNum -
+            Number(target.lineDiscountTotal) -
+            Number(target.additionalDiscount) +
+            Number(target.taxAmount) +
+            Number(target.roundingAdjustment),
+        ).toFixed(2)
+      : target.grandTotal;
+
+    return {
+      quotationNumber: data.quotation?.quotationNumber ?? "DRAFT",
+      revisionNumber: target.revisionNumber,
+      customerName: target.customerName,
+      title: target.title,
+      currency: target.currency,
+      validityDays: target.validityDays,
+      exclusions: target.exclusions,
+      deliveryTerms: target.deliveryTerms,
+      paymentTerms: target.paymentTerms,
+      subtotal: subtotalStr,
+      lineDiscountTotal: target.lineDiscountTotal,
+      additionalDiscount: target.additionalDiscount,
+      taxLabel: target.taxLabel,
+      taxAmount: target.taxAmount,
+      roundingAdjustment: target.roundingAdjustment,
+      grandTotal: grandTotalStr,
+      hideMiscellaneous: Boolean(target.hideMiscellaneous),
+      sectionOrder: target.sectionOrder ?? null,
+      template: effectivePdfTemplate,
+      headerMode: branding?.headerMode,
+      sectionBandColor: branding?.sectionBandColor,
+      pdfColumns: branding?.pdfColumns,
+      preview: !["issued", "accepted"].includes(target.status),
+      isProductionCommercialEnabled: data.documentMode !== "demo",
+      details: {
+        ...target.documentDetails,
+        senderName: target.documentDetails?.senderName ?? branding?.senderName,
+        senderTagline: target.documentDetails?.senderTagline ?? branding?.senderTagline ?? undefined,
+        senderAddress: target.documentDetails?.senderAddress ?? branding?.senderAddress ?? undefined,
+        senderContact: target.documentDetails?.senderContact ?? branding?.senderContact ?? undefined,
+        senderGstin: target.documentDetails?.senderGstin ?? branding?.senderGstin ?? undefined,
+      },
+      lines: previewLines,
+    };
+  }, [activePreviewRevision, workspace.data, lineDrafts, effectivePdfTemplate]);
+
   useEffect(() => {
     if (activeDirtyState.updates.length === 0) return;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -718,7 +1047,7 @@ export function QuotationWorkspacePage() {
 
   if (workspace.isPending) {
     return (
-      <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
+      <main className="mx-auto w-full max-w-[1800px] space-y-6 p-4 sm:p-6 lg:p-8">
         <Skeleton className="h-8 w-64" />
         <div className="grid gap-4 sm:grid-cols-3">
           <Skeleton className="h-24" />
@@ -818,6 +1147,9 @@ export function QuotationWorkspacePage() {
           lineId: item.id,
           expectedLineVersion: item.rowVersion,
           ...(patch.offeringId ? { offeringId: patch.offeringId } : {}),
+          ...(patch.bundlePricingMode !== (item.bundlePricingMode ?? "rollup_children")
+            ? { bundlePricingMode: patch.bundlePricingMode }
+            : {}),
           supplyRate: patch.supplyRate.trim(),
           labourRate: patch.labourRate.trim(),
           miscellaneousRate: patch.miscellaneousRate.trim(),
@@ -830,7 +1162,81 @@ export function QuotationWorkspacePage() {
 
   return (
     <TooltipProvider delayDuration={150}>
-      <main className="mx-auto max-w-7xl space-y-6 p-4 pb-24 sm:p-6">
+      <div className={isFullscreen ? "fixed inset-0 z-40 flex flex-col bg-background" : undefined}>
+        {isFullscreen && activePreviewRevision && (
+          <header className="h-12 shrink-0 border-b border-border bg-background px-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-mono text-xs font-semibold text-primary">
+                {quotation?.quotationNumber ?? "QUOTATION"} · R{activePreviewRevision.revisionNumber}
+              </span>
+              <span className="truncate text-sm font-medium text-foreground">
+                {activePreviewRevision.title}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              {activeDraftRevision &&
+                activeDraftRevision.id === activePreviewRevision.id &&
+                activeDirtyState.updates.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-8 text-xs"
+                    disabled={saveLinesPricing.isPending || activeDirtyState.invalidCount > 0}
+                    onClick={() =>
+                      saveLinesPricing.mutate({
+                        revisionId: activeDraftRevision.id,
+                        expectedVersion: activeDraftRevision.rowVersion,
+                        updates: activeDirtyState.updates,
+                      })
+                    }
+                  >
+                    <Save className="mr-1.5 size-3.5" />
+                    Save
+                  </Button>
+                )}
+              <DocumentTemplateSwitcher
+                value={effectivePdfTemplate}
+                onChange={setTemplateOverride}
+              />
+              <ExportPdfTemplateMenu
+                professionalUrl={quotationPreviewUrl(job.id, activePreviewRevision.id, "professional")}
+                localUrl={quotationPreviewUrl(job.id, activePreviewRevision.id, "local")}
+                extraItems={
+                  <>
+                    <DropdownMenuItem asChild>
+                      <a href={quotationCustomerExcelUrl(job.id, activePreviewRevision.id)}>
+                        <FileSpreadsheet className="mr-2 size-3.5" />
+                        Export Customer Excel
+                      </a>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem asChild>
+                      <a href={quotationExcelUrl(job.id, activePreviewRevision.id)}>
+                        <FileSpreadsheet className="mr-2 size-3.5" />
+                        Export Internal Costing Excel
+                      </a>
+                    </DropdownMenuItem>
+                  </>
+                }
+              />
+              <LivePreviewToggleButton
+                active={showLivePreview}
+                onToggle={() => setShowLivePreview((prev) => !prev)}
+              />
+              <FullscreenToggleButton
+                isFullscreen={isFullscreen}
+                onToggle={() => setIsFullscreen(false)}
+              />
+            </div>
+          </header>
+        )}
+        <div className={isFullscreen ? "flex-1 overflow-y-auto" : undefined}>
+          <main
+            className={
+              isFullscreen
+                ? "mx-auto w-full max-w-[1800px] space-y-6 p-4 pb-16"
+                : "mx-auto w-full max-w-[1800px] space-y-6 p-4 pb-24 sm:p-6 lg:p-8"
+            }
+          >
         {/* Compact Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
           <div className="flex flex-wrap items-center gap-3">
@@ -952,7 +1358,14 @@ export function QuotationWorkspacePage() {
           </Alert>
         )}
 
-        {/* Revisions Stack */}
+        {/* Revisions Stack + Live Preview Split Pane */}
+        <div
+          className={cn(
+            showLivePreview && isDesktopXl && livePreviewDocumentData
+              ? "grid grid-cols-[minmax(0,1.35fr)_minmax(420px,1fr)] gap-6 items-start"
+              : undefined,
+          )}
+        >
         <section className="space-y-4">
           {revisions.length === 0 ? (
             <div className="rounded-xl border-2 border-dashed p-10 text-center text-muted-foreground">
@@ -992,7 +1405,7 @@ export function QuotationWorkspacePage() {
                       quantity: item.quantity,
                       supplyRate: patch.supplyRate,
                       labourRate: patch.labourRate,
-                      miscellaneousRate: patch.miscellaneousRate,
+                      miscellaneousRate: current.hideMiscellaneous ? "0" : patch.miscellaneousRate,
                       markupPercent: patch.markupPercent,
                     });
                     subtotalNum += Number(
@@ -1074,6 +1487,101 @@ export function QuotationWorkspacePage() {
                 isEditableDraft &&
                 filteredLines.length > 0 &&
                 filteredLines.every((item) => selectedLineIds.has(item.id));
+
+              // Merge sections and preserve user-editable PDF section ordering
+              const orderedSections = (() => {
+                const displayByKey = new Map<string, string>();
+                const catOrderByKey = new Map<string, number>();
+                const firstIdxByKey = new Map<string, number>();
+                current.lines.forEach((line, idx) => {
+                  const name = line.section?.trim() || "General";
+                  const key = normalizeSectionKey(name);
+                  if (!displayByKey.has(key)) {
+                    displayByKey.set(key, name);
+                    firstIdxByKey.set(key, idx);
+                    catOrderByKey.set(
+                      key,
+                      typeof line.categoryDisplayOrder === "number"
+                        ? line.categoryDisplayOrder
+                        : Number.MAX_SAFE_INTEGER,
+                    );
+                  }
+                });
+
+                const out: string[] = [];
+                const seen = new Set<string>();
+                for (const rawName of current.sectionOrder ?? []) {
+                  const trimmed = rawName.trim();
+                  if (!trimmed) continue;
+                  const key = normalizeSectionKey(trimmed);
+                  if (seen.has(key) || !displayByKey.has(key)) continue;
+                  seen.add(key);
+                  out.push(displayByKey.get(key)!);
+                }
+
+                const remaining = [...displayByKey.entries()]
+                  .filter(([key]) => !seen.has(key))
+                  .map(([key, name]) => ({
+                    key,
+                    name,
+                    catOrder: catOrderByKey.get(key) ?? Number.MAX_SAFE_INTEGER,
+                    firstIdx: firstIdxByKey.get(key) ?? 0,
+                  }))
+                  .sort((a, b) => a.catOrder - b.catOrder || a.firstIdx - b.firstIdx);
+
+                for (const entry of remaining) {
+                  out.push(entry.name);
+                }
+                return out;
+              })();
+
+              const groupedFilteredSections = (() => {
+                const byKey = new Map<string, QuotationLine[]>();
+                for (const line of filteredLines) {
+                  const key = normalizeSectionKey(line.section);
+                  const bucket = byKey.get(key) ?? [];
+                  bucket.push(line);
+                  byKey.set(key, bucket);
+                }
+
+                return orderedSections
+                  .map((secName, secIndex) => {
+                    const key = normalizeSectionKey(secName);
+                    const rows = byKey.get(key) ?? [];
+                    if (rows.length === 0) return null;
+
+                    // Compute PDF variant grouping labels (>= 2 customer rows sharing family with groupVariantsInPdf)
+                    const byFamily = new Map<string, QuotationLine[]>();
+                    for (const row of rows) {
+                      if (
+                        row.lineVisibility !== "internal_bundled" &&
+                        row.familyId &&
+                        row.familyGroupVariantsInPdf
+                      ) {
+                        const list = byFamily.get(row.familyId) ?? [];
+                        list.push(row);
+                        byFamily.set(row.familyId, list);
+                      }
+                    }
+                    const variantSubLabelById = new Map<string, string>();
+                    for (const list of byFamily.values()) {
+                      if (list.length < 2) continue;
+                      list.forEach((row, idx) => {
+                        variantSubLabelById.set(row.id, String.fromCharCode(97 + (idx % 26)));
+                      });
+                    }
+
+                    return {
+                      sectionKey: key,
+                      sectionName: secName,
+                      sectionLetter: toSectionLetter(secIndex),
+                      sectionIndex: secIndex,
+                      rows,
+                      variantSubLabelById,
+                    };
+                  })
+                  .filter((group): group is NonNullable<typeof group> => group !== null);
+              })();
 
               return (
                 <Card key={current.id} className="overflow-hidden shadow-xs">
@@ -1249,6 +1757,7 @@ export function QuotationWorkspacePage() {
                                 action.mutate({
                                   revision: current,
                                   type: "issue",
+                                  template: effectivePdfTemplate,
                                 })
                               }
                             >
@@ -1279,54 +1788,64 @@ export function QuotationWorkspacePage() {
                             </>
                           )}
 
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="h-8 text-xs"
-                            >
-                              <Download className="mr-1.5 size-3.5" />
-                              Export / Preview
-                              <ChevronDown className="ml-1 size-3.5 opacity-60" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-48">
-                            <DropdownMenuItem asChild>
-                              <a
-                                href={quotationPreviewUrl(job.id, current.id)}
-                                target="_blank"
-                                rel="noreferrer"
-                              >
-                                <FileText className="mr-2 size-3.5" />
-                                Preview PDF
-                              </a>
-                            </DropdownMenuItem>
-                            {current.issueDocument && (
+                        <LivePreviewToggleButton
+                          active={showLivePreview && activePreviewRevision?.id === current.id}
+                          onToggle={() => {
+                            if (activePreviewRevision?.id !== current.id) {
+                              setPreviewRevisionId(current.id);
+                              setShowLivePreview(true);
+                            } else {
+                              setShowLivePreview((prev) => !prev);
+                            }
+                          }}
+                        />
+                        <DocumentTemplateSwitcher
+                          value={effectivePdfTemplate}
+                          onChange={setTemplateOverride}
+                        />
+                        <ExportPdfTemplateMenu
+                          professionalUrl={quotationPreviewUrl(job.id, current.id, "professional")}
+                          localUrl={quotationPreviewUrl(job.id, current.id, "local")}
+                          extraItems={
+                            <>
+                              {current.issueDocument && (
+                                <DropdownMenuItem asChild>
+                                  <a
+                                    href={quotationDocumentUrl(
+                                      job.id,
+                                      current.id,
+                                      current.issueDocument.id,
+                                    )}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    <Download className="mr-2 size-3.5" />
+                                    PDF Snapshot
+                                  </a>
+                                </DropdownMenuItem>
+                              )}
                               <DropdownMenuItem asChild>
-                                <a
-                                  href={quotationDocumentUrl(
-                                    job.id,
-                                    current.id,
-                                    current.issueDocument.id,
-                                  )}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  <Download className="mr-2 size-3.5" />
-                                  PDF Snapshot
+                                <a href={quotationCustomerExcelUrl(job.id, current.id)}>
+                                  <FileSpreadsheet className="mr-2 size-3.5" />
+                                  Export Customer Excel
                                 </a>
                               </DropdownMenuItem>
-                            )}
-                            <DropdownMenuItem asChild>
-                              <a href={quotationExcelUrl(job.id, current.id)}>
-                                <FileSpreadsheet className="mr-2 size-3.5" />
-                                Excel Workbook
-                              </a>
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                              <DropdownMenuItem asChild>
+                                <a href={quotationExcelUrl(job.id, current.id)}>
+                                  <FileSpreadsheet className="mr-2 size-3.5" />
+                                  Export Internal Costing Excel
+                                </a>
+                              </DropdownMenuItem>
+                            </>
+                          }
+                        />
+                        <FullscreenToggleButton
+                          isFullscreen={isFullscreen}
+                          onToggle={() => {
+                            setPreviewRevisionId(current.id);
+                            setIsFullscreen((prev) => !prev);
+                          }}
+                        />
                       </div>
                     </div>
                   </CardHeader>
@@ -1609,33 +2128,77 @@ export function QuotationWorkspacePage() {
                                 </h3>
                                 <p className="mt-0.5 text-xs text-muted-foreground">
                                   {isEditableDraft
-                                    ? "Edit Brand/Make, Supply Rate, Labour, Misc, and Markup % directly in-place — Unit Rate, Amount, and Grand Total recalculate immediately."
-                                    : "Internal Supply, Labour, Markup, and Misc breakdown shown here; customer PDFs show all-inclusive Unit Rate only."}
+                                    ? current.hideMiscellaneous
+                                      ? "Edit Brand/Make, Supply Rate, Labour, and Markup % directly in-place — Miscellaneous is hidden & zeroed."
+                                      : "Edit Brand/Make, Supply Rate, Labour, Misc, and Markup % directly in-place — Unit Rate, Amount, and Grand Total recalculate immediately."
+                                    : current.hideMiscellaneous
+                                      ? "Internal Supply, Labour, and Markup breakdown shown here (Misc hidden & zeroed); customer PDFs show all-inclusive Unit Rate only."
+                                      : "Internal Supply, Labour, Markup, and Misc breakdown shown here; customer PDFs show all-inclusive Unit Rate only."}
                                 </p>
                               </div>
                               <div className="flex flex-wrap items-center gap-2">
+                                {current.hideMiscellaneous && (
+                                  <Badge variant="secondary" className="text-[11px]">
+                                    Misc. Hidden &amp; Zeroed
+                                  </Badge>
+                                )}
                                 {isEditableDraft && (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-7 text-xs"
-                                    disabled={hasPendingEdits}
-                                    onClick={() => {
-                                      setBulkMarkupScope(
-                                        selectedLineIds.size > 0
-                                          ? "selected"
-                                          : "all",
-                                      );
-                                      setBulkMarkupSection(
-                                        sections[0] ?? "__all",
-                                      );
-                                      openModal("bulk-markup", current);
-                                    }}
-                                  >
-                                    <Percent className="mr-1 size-3" />
-                                    Apply Bulk Markup %
-                                  </Button>
+                                  <>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 text-xs"
+                                      disabled={miscVisibilityMutation.isPending || hasPendingEdits}
+                                      title={
+                                        hasPendingEdits
+                                          ? "Save or revert pending line edits before toggling Misc."
+                                          : current.hideMiscellaneous
+                                            ? "Show Miscellaneous column in UI and quotation Excel"
+                                            : "Hide Miscellaneous column and zero Misc. charges from quotation"
+                                      }
+                                      onClick={() =>
+                                        miscVisibilityMutation.mutate({
+                                          revisionId: current.id,
+                                          expectedVersion: current.rowVersion,
+                                          hideMiscellaneous: !current.hideMiscellaneous,
+                                        })
+                                      }
+                                    >
+                                      {current.hideMiscellaneous ? (
+                                        <>
+                                          <Eye className="mr-1 size-3" />
+                                          Show Misc.
+                                        </>
+                                      ) : (
+                                        <>
+                                          <EyeOff className="mr-1 size-3" />
+                                          Hide Misc.
+                                        </>
+                                      )}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 text-xs"
+                                      disabled={hasPendingEdits}
+                                      onClick={() => {
+                                        setBulkMarkupScope(
+                                          selectedLineIds.size > 0
+                                            ? "selected"
+                                            : "all",
+                                        );
+                                        setBulkMarkupSection(
+                                          sections[0] ?? "__all",
+                                        );
+                                        openModal("bulk-markup", current);
+                                      }}
+                                    >
+                                      <Percent className="mr-1 size-3" />
+                                      Apply Bulk Markup %
+                                    </Button>
+                                  </>
                                 )}
                                 {isEditableDraft && hasPendingEdits && (
                                   <Badge className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px]">
@@ -1693,27 +2256,21 @@ export function QuotationWorkspacePage() {
                                   ))}
                                 </SelectContent>
                               </Select>
-                              <Select
+                              <SearchableSelect
                                 value={brandFilter}
                                 onValueChange={setBrandFilter}
-                              >
-                                <SelectTrigger className="h-8 w-[155px] bg-background text-xs">
-                                  <SelectValue placeholder="Make / Brand" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="all">
-                                    All brands
-                                  </SelectItem>
-                                  <SelectItem value="__unselected">
-                                    Unselected make
-                                  </SelectItem>
-                                  {brands.map((b) => (
-                                    <SelectItem key={b} value={b}>
-                                      {b}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
+                                options={[
+                                  { value: "all", label: "All brands" },
+                                  { value: "__unselected", label: "Unselected make" },
+                                  ...brands.map((b) => ({
+                                    value: b,
+                                    label: b,
+                                  })),
+                                ]}
+                                placeholder="Make / Brand"
+                                searchPlaceholder="Search brands…"
+                                triggerClassName="h-8 w-[170px] bg-background text-xs"
+                              />
                               <Select
                                 value={selectionFilter}
                                 onValueChange={(v) =>
@@ -1795,9 +2352,11 @@ export function QuotationWorkspacePage() {
                                     <TableHead className="min-w-[104px] px-2 py-2 text-right text-xs font-semibold">
                                       Labour
                                     </TableHead>
-                                    <TableHead className="min-w-[96px] px-2 py-2 text-right text-xs font-semibold">
-                                      Misc.
-                                    </TableHead>
+                                    {!current.hideMiscellaneous && (
+                                      <TableHead className="min-w-[96px] px-2 py-2 text-right text-xs font-semibold">
+                                        Misc.
+                                      </TableHead>
+                                    )}
                                     <TableHead className="min-w-[116px] px-2 py-2 text-right text-xs font-semibold">
                                       Markup %
                                     </TableHead>
@@ -1819,7 +2378,7 @@ export function QuotationWorkspacePage() {
                                   {filteredLines.length === 0 ? (
                                     <TableRow>
                                       <TableCell
-                                        colSpan={isEditableDraft ? 12 : 10}
+                                        colSpan={(isEditableDraft ? 12 : 10) - (current.hideMiscellaneous ? 1 : 0)}
                                         className="h-24 text-center text-xs text-muted-foreground"
                                       >
                                         No quotation lines match the current
@@ -1827,10 +2386,129 @@ export function QuotationWorkspacePage() {
                                       </TableCell>
                                     </TableRow>
                                   ) : (
-                                    filteredLines.map((item) => {
+                                    groupedFilteredSections.flatMap((sectionGroup) => [
+                                      <TableRow
+                                        key={`sec-${sectionGroup.sectionKey}`}
+                                        className="bg-muted/60 hover:bg-muted/60"
+                                      >
+                                        <TableCell
+                                          colSpan={(isEditableDraft ? 12 : 10) - (current.hideMiscellaneous ? 1 : 0)}
+                                          className="px-3 py-2"
+                                        >
+                                          <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="flex items-center gap-2">
+                                              <Badge
+                                                variant="outline"
+                                                className="h-5 min-w-5 justify-center bg-background font-mono text-[11px] font-semibold"
+                                              >
+                                                {sectionGroup.sectionLetter}
+                                              </Badge>
+                                              <span className="text-xs font-semibold text-foreground">
+                                                {sectionGroup.sectionName}
+                                              </span>
+                                              <Badge
+                                                variant="secondary"
+                                                className="h-4 px-1.5 text-[10px]"
+                                              >
+                                                {
+                                                  sectionGroup.rows.filter(
+                                                    (r) =>
+                                                      r.lineVisibility !== "internal_bundled",
+                                                  ).length
+                                                }{" "}
+                                                item(s)
+                                              </Badge>
+                                            </div>
+                                            {isEditableDraft && orderedSections.length > 1 && (
+                                              <div className="flex items-center gap-1">
+                                                <Button
+                                                  type="button"
+                                                  variant="ghost"
+                                                  size="sm"
+                                                  className="h-6 px-1.5 text-[11px]"
+                                                  disabled={
+                                                    sectionOrderMutation.isPending ||
+                                                    sectionGroup.sectionIndex === 0
+                                                  }
+                                                  aria-label={`Move section ${sectionGroup.sectionName} up`}
+                                                  onClick={() => {
+                                                    const nextOrder = [...orderedSections];
+                                                    const idx = sectionGroup.sectionIndex;
+                                                    if (idx <= 0) return;
+                                                    const [moved] = nextOrder.splice(idx, 1);
+                                                    nextOrder.splice(idx - 1, 0, moved!);
+                                                    sectionOrderMutation.mutate({
+                                                      revisionId: current.id,
+                                                      expectedVersion: current.rowVersion,
+                                                      sectionOrder: nextOrder,
+                                                    });
+                                                  }}
+                                                >
+                                                  <ArrowUp className="mr-0.5 size-3" />
+                                                  Up
+                                                </Button>
+                                                <Button
+                                                  type="button"
+                                                  variant="ghost"
+                                                  size="sm"
+                                                  className="h-6 px-1.5 text-[11px]"
+                                                  disabled={
+                                                    sectionOrderMutation.isPending ||
+                                                    sectionGroup.sectionIndex >=
+                                                      orderedSections.length - 1
+                                                  }
+                                                  aria-label={`Move section ${sectionGroup.sectionName} down`}
+                                                  onClick={() => {
+                                                    const nextOrder = [...orderedSections];
+                                                    const idx = sectionGroup.sectionIndex;
+                                                    if (idx >= nextOrder.length - 1) return;
+                                                    const [moved] = nextOrder.splice(idx, 1);
+                                                    nextOrder.splice(idx + 1, 0, moved!);
+                                                    sectionOrderMutation.mutate({
+                                                      revisionId: current.id,
+                                                      expectedVersion: current.rowVersion,
+                                                      sectionOrder: nextOrder,
+                                                    });
+                                                  }}
+                                                >
+                                                  <ArrowDown className="mr-0.5 size-3" />
+                                                  Down
+                                                </Button>
+                                              </div>
+                                            )}
+                                          </div>
+                                        </TableCell>
+                                      </TableRow>,
+                                      ...sectionGroup.rows.map((item) => {
                                       const patch = revDraftMap[item.id];
                                       const baseline = buildLineBaseline(item);
                                       const effective = patch ?? baseline;
+                                      const isBundledChild =
+                                        item.lineVisibility === "internal_bundled";
+                                      const parentLine = item.parentLineId
+                                        ? current.lines.find((l) => l.id === item.parentLineId)
+                                        : undefined;
+                                      const parentEffective = parentLine
+                                        ? (revDraftMap[parentLine.id] ?? buildLineBaseline(parentLine))
+                                        : undefined;
+                                      const effectiveMode = onlyLumpSumAllowed
+                                        ? "lump_sum_parent"
+                                        : effective.bundlePricingMode;
+                                      const parentEffectiveMode = onlyLumpSumAllowed
+                                        ? "lump_sum_parent"
+                                        : (parentEffective?.bundlePricingMode ??
+                                          parentLine?.bundlePricingMode ??
+                                          "rollup_children");
+                                      const isLockedLumpSumChild =
+                                        isBundledChild &&
+                                        parentEffectiveMode === "lump_sum_parent";
+                                      const bundledChildrenCount = !isBundledChild
+                                        ? current.lines.filter(
+                                            (l) =>
+                                              l.parentLineId === item.id &&
+                                              l.lineVisibility === "internal_bundled",
+                                          ).length
+                                        : 0;
                                       const dirty = isLinePatchDirty(
                                         item,
                                         patch,
@@ -1846,16 +2524,32 @@ export function QuotationWorkspacePage() {
                                             )
                                           : undefined;
 
-                                      const supplyValid = isValidRateString(
+                                      const effectiveRatesForPreview = isLockedLumpSumChild
+                                        ? {
+                                            supplyRate: "0",
+                                            labourRate: "0",
+                                            miscellaneousRate: "0",
+                                            markupPercent: "0",
+                                          }
+                                        : {
+                                            supplyRate: effective.supplyRate,
+                                            labourRate: effective.labourRate,
+                                            miscellaneousRate: current.hideMiscellaneous
+                                              ? "0"
+                                              : effective.miscellaneousRate,
+                                            markupPercent: effective.markupPercent,
+                                          };
+
+                                      const supplyValid = isLockedLumpSumChild || isValidRateString(
                                         effective.supplyRate,
                                       );
-                                      const labourValid = isValidRateString(
+                                      const labourValid = isLockedLumpSumChild || isValidRateString(
                                         effective.labourRate,
                                       );
-                                      const miscValid = isValidRateString(
+                                      const miscValid = isLockedLumpSumChild || isValidRateString(
                                         effective.miscellaneousRate,
                                       );
-                                      const markupValid = isValidRateString(
+                                      const markupValid = isLockedLumpSumChild || isValidRateString(
                                         effective.markupPercent,
                                         1000,
                                       );
@@ -1865,15 +2559,10 @@ export function QuotationWorkspacePage() {
                                         miscValid &&
                                         markupValid;
 
-                                      const preview = dirty
+                                      const preview = (dirty || isLockedLumpSumChild)
                                         ? calculateQuotationLinePreview({
                                             quantity: item.quantity,
-                                            supplyRate: effective.supplyRate,
-                                            labourRate: effective.labourRate,
-                                            miscellaneousRate:
-                                              effective.miscellaneousRate,
-                                            markupPercent:
-                                              effective.markupPercent,
+                                            ...effectiveRatesForPreview,
                                           })
                                         : {
                                             valid: true,
@@ -1907,9 +2596,11 @@ export function QuotationWorkspacePage() {
                                               ? "bg-amber-500/[0.06]"
                                               : !isConfigured
                                                 ? "bg-destructive/[0.03]"
-                                                : selectedLineIds.has(item.id)
-                                                  ? "bg-primary/[0.04]"
-                                                  : "hover:bg-muted/40",
+                                                : isBundledChild
+                                                  ? "bg-muted/30 hover:bg-muted/45"
+                                                  : selectedLineIds.has(item.id)
+                                                    ? "bg-primary/[0.04]"
+                                                    : "hover:bg-muted/40",
                                           )}
                                         >
                                           {isEditableDraft && (
@@ -1937,11 +2628,71 @@ export function QuotationWorkspacePage() {
                                             {item.lineNumber}
                                           </TableCell>
 
-                                          <TableCell className="max-w-[300px] px-3 py-2.5">
+                                          <TableCell className={cn("max-w-[300px] px-3 py-2.5", isBundledChild && "pl-7")}>
                                             <div className="flex flex-wrap items-center gap-1.5">
+                                              {isBundledChild && (
+                                                <Badge variant="secondary" className="h-4 px-1.5 py-0 text-[9px]">
+                                                  ↳ Bundled
+                                                </Badge>
+                                              )}
+                                              {sectionGroup.variantSubLabelById.has(item.id) && (
+                                                <Badge
+                                                  variant="outline"
+                                                  className="h-4 px-1.5 py-0 font-mono text-[9px] text-primary"
+                                                  title="Variants in this family will group under one numbered heading in the PDF."
+                                                >
+                                                  PDF: {sectionGroup.variantSubLabelById.get(item.id)}
+                                                </Badge>
+                                              )}
                                               <p className="text-xs font-semibold text-foreground">
                                                 {item.itemName}
                                               </p>
+                                              {bundledChildrenCount > 0 && (
+                                                <div className="mt-1 w-full">
+                                                  {isEditableDraft ? (
+                                                    allowedParentModes.length === 1 ? (
+                                                      <Badge variant="outline" className="h-5 px-2 text-xs">
+                                                        {onlyLumpSumAllowed
+                                                          ? `Lump Sum on Parent (${bundledChildrenCount} locked 0)`
+                                                          : `Rollup Children (${bundledChildrenCount}) into PDF`}
+                                                      </Badge>
+                                                    ) : (
+                                                      <Select
+                                                        value={effectiveMode}
+                                                        onValueChange={(val) => {
+                                                          const mode = val as "rollup_children" | "lump_sum_parent";
+                                                          patchLineDraft(current.id, item, (prev) => ({
+                                                            ...prev,
+                                                            bundlePricingMode: mode,
+                                                          }));
+                                                        }}
+                                                      >
+                                                        <SelectTrigger className="h-7 w-48 text-xs">
+                                                          <SelectValue />
+                                                        </SelectTrigger>
+                                                        <SelectContent>
+                                                          {allowedParentModes.includes("rollup_children") && (
+                                                            <SelectItem value="rollup_children">
+                                                              Rollup Children ({bundledChildrenCount}) into PDF
+                                                            </SelectItem>
+                                                          )}
+                                                          {allowedParentModes.includes("lump_sum_parent") && (
+                                                            <SelectItem value="lump_sum_parent">
+                                                              Lump Sum on Parent ({bundledChildrenCount} locked 0)
+                                                            </SelectItem>
+                                                          )}
+                                                        </SelectContent>
+                                                      </Select>
+                                                    )
+                                                  ) : (
+                                                    <Badge variant="outline" className="h-5 px-2 text-xs">
+                                                      {item.bundlePricingMode === "lump_sum_parent"
+                                                        ? `Lump Sum (+${bundledChildrenCount} internal)`
+                                                        : `Rollup (+${bundledChildrenCount} internal)`}
+                                                    </Badge>
+                                                  )}
+                                                </div>
+                                              )}
                                               {(() => {
                                                 const refSupply =
                                                   selectedOption?.supplyRate ??
@@ -1993,11 +2744,16 @@ export function QuotationWorkspacePage() {
                                                       {money(
                                                         current.currency,
                                                         refLabour,
-                                                      )}{" "}
-                                                      · Misc{" "}
-                                                      {money(
-                                                        current.currency,
-                                                        refMisc,
+                                                      )}
+                                                      {!current.hideMiscellaneous && (
+                                                        <>
+                                                          {" "}
+                                                          · Misc{" "}
+                                                          {money(
+                                                            current.currency,
+                                                            refMisc,
+                                                          )}
+                                                        </>
                                                       )}
                                                     </TooltipContent>
                                                   </Tooltip>
@@ -2045,10 +2801,11 @@ export function QuotationWorkspacePage() {
                                                         trimDecimalInput(
                                                           option.labourRate,
                                                         ),
-                                                      miscellaneousRate:
-                                                        trimDecimalInput(
-                                                          option.miscellaneousRate,
-                                                        ),
+                                                      miscellaneousRate: current.hideMiscellaneous
+                                                        ? "0"
+                                                        : trimDecimalInput(
+                                                            option.miscellaneousRate,
+                                                          ),
                                                       markupPercent:
                                                         trimDecimalInput(
                                                           option.markupPercent,
@@ -2100,7 +2857,8 @@ export function QuotationWorkspacePage() {
                                               <Input
                                                 aria-label={`Supply rate line ${item.lineNumber}`}
                                                 inputMode="decimal"
-                                                value={effective.supplyRate}
+                                                disabled={isLockedLumpSumChild}
+                                                value={isLockedLumpSumChild ? "0.00" : effective.supplyRate}
                                                 onKeyDown={onKeyDownCell}
                                                 onChange={(e) => {
                                                   const value = e.target.value;
@@ -2141,7 +2899,8 @@ export function QuotationWorkspacePage() {
                                               <Input
                                                 aria-label={`Labour rate line ${item.lineNumber}`}
                                                 inputMode="decimal"
-                                                value={effective.labourRate}
+                                                disabled={isLockedLumpSumChild}
+                                                value={isLockedLumpSumChild ? "0.00" : effective.labourRate}
                                                 onKeyDown={onKeyDownCell}
                                                 onChange={(e) => {
                                                   const value = e.target.value;
@@ -2177,47 +2936,50 @@ export function QuotationWorkspacePage() {
                                           </TableCell>
 
                                           {/* Miscellaneous Rate */}
-                                          <TableCell className="px-2 py-2 text-right tabular-nums">
-                                            {isEditableDraft ? (
-                                              <Input
-                                                aria-label={`Miscellaneous rate line ${item.lineNumber}`}
-                                                inputMode="decimal"
-                                                value={
-                                                  effective.miscellaneousRate
-                                                }
-                                                onKeyDown={onKeyDownCell}
-                                                onChange={(e) => {
-                                                  const value = e.target.value;
-                                                  patchLineDraft(
-                                                    current.id,
-                                                    item,
-                                                    (prev) => ({
-                                                      ...prev,
-                                                      miscellaneousRate: value,
-                                                    }),
-                                                  );
-                                                }}
-                                                className={cn(
-                                                  "ml-auto h-8 w-22 text-right font-mono text-xs tabular-nums",
-                                                  !miscValid &&
-                                                    "border-destructive focus-visible:ring-destructive",
-                                                  miscValid &&
-                                                    !sameDecimal(
-                                                      effective.miscellaneousRate,
-                                                      item.miscellaneousRate,
-                                                    ) &&
-                                                    "border-amber-500/60 bg-amber-500/5",
-                                                )}
-                                              />
-                                            ) : (
-                                              <span className="text-xs tabular-nums font-mono">
-                                                {money(
-                                                  current.currency,
-                                                  item.miscellaneousRate,
-                                                )}
-                                              </span>
-                                            )}
-                                          </TableCell>
+                                          {!current.hideMiscellaneous && (
+                                            <TableCell className="px-2 py-2 text-right tabular-nums">
+                                              {isEditableDraft ? (
+                                                <Input
+                                                  aria-label={`Miscellaneous rate line ${item.lineNumber}`}
+                                                  inputMode="decimal"
+                                                  disabled={isLockedLumpSumChild}
+                                                  value={
+                                                    isLockedLumpSumChild ? "0.00" : effective.miscellaneousRate
+                                                  }
+                                                  onKeyDown={onKeyDownCell}
+                                                  onChange={(e) => {
+                                                    const value = e.target.value;
+                                                    patchLineDraft(
+                                                      current.id,
+                                                      item,
+                                                      (prev) => ({
+                                                        ...prev,
+                                                        miscellaneousRate: value,
+                                                      }),
+                                                    );
+                                                  }}
+                                                  className={cn(
+                                                    "ml-auto h-8 w-22 text-right font-mono text-xs tabular-nums",
+                                                    !miscValid &&
+                                                      "border-destructive focus-visible:ring-destructive",
+                                                    miscValid &&
+                                                      !sameDecimal(
+                                                        effective.miscellaneousRate,
+                                                        item.miscellaneousRate,
+                                                      ) &&
+                                                      "border-amber-500/60 bg-amber-500/5",
+                                                  )}
+                                                />
+                                              ) : (
+                                                <span className="text-xs tabular-nums font-mono">
+                                                  {money(
+                                                    current.currency,
+                                                    item.miscellaneousRate,
+                                                  )}
+                                                </span>
+                                              )}
+                                            </TableCell>
+                                          )}
 
                                           {/* Markup % & Computed Markup Amount */}
                                           <TableCell className="px-2 py-2 text-right tabular-nums">
@@ -2227,8 +2989,9 @@ export function QuotationWorkspacePage() {
                                                   <Input
                                                     aria-label={`Markup percent line ${item.lineNumber}`}
                                                     inputMode="decimal"
+                                                    disabled={isLockedLumpSumChild}
                                                     value={
-                                                      effective.markupPercent
+                                                      isLockedLumpSumChild ? "0" : effective.markupPercent
                                                     }
                                                     onKeyDown={onKeyDownCell}
                                                     onChange={(e) => {
@@ -2378,7 +3141,8 @@ export function QuotationWorkspacePage() {
                                           )}
                                         </TableRow>
                                       );
-                                    })
+                                    }),
+                                    ])
                                   )}
                                 </TableBody>
                               </Table>
@@ -2517,6 +3281,37 @@ export function QuotationWorkspacePage() {
             })
           )}
         </section>
+
+        {showLivePreview && isDesktopXl && livePreviewDocumentData && (
+          <aside className="sticky top-14 max-h-[calc(100vh-5rem)] overflow-y-auto rounded-md border border-border bg-muted/40 p-4">
+            <LiveDocumentPreview
+              data={livePreviewDocumentData}
+              template={effectivePdfTemplate}
+              documentBranding={workspace.data?.documentBranding}
+            />
+          </aside>
+        )}
+        </div>
+
+        {showLivePreview && !isDesktopXl && livePreviewDocumentData && (
+          <Sheet open={showLivePreview} onOpenChange={setShowLivePreview}>
+            <SheetContent side="right" className="w-full sm:max-w-3xl overflow-y-auto">
+              <SheetHeader>
+                <SheetTitle>Live Quotation Document Preview</SheetTitle>
+                <SheetDescription>
+                  Switch between Professional and Local layouts cleanly before exporting.
+                </SheetDescription>
+              </SheetHeader>
+              <div className="px-4 pb-6">
+                <LiveDocumentPreview
+                  data={livePreviewDocumentData}
+                  template={effectivePdfTemplate}
+                  documentBranding={workspace.data?.documentBranding}
+                />
+              </div>
+            </SheetContent>
+          </Sheet>
+        )}
 
         {/* Animated Floating Unsaved Pricing Bar */}
         <AnimatePresence>
@@ -2726,7 +3521,9 @@ export function QuotationWorkspacePage() {
           onClose={close}
           onSubmit={(form) => editor.mutate(form)}
         />
-      </main>
+          </main>
+        </div>
+      </div>
     </TooltipProvider>
   );
 }
@@ -3186,15 +3983,17 @@ function QuotationDialog({
                     step="0.0001"
                     placeholder="Leave blank to keep existing"
                   />
-                  <Field
-                    label="Miscellaneous Rate (optional)"
-                    name="miscellaneousRate"
-                    type="number"
-                    inputMode="decimal"
-                    min="0"
-                    step="0.0001"
-                    placeholder="Leave blank to keep existing"
-                  />
+                  {!revision.hideMiscellaneous && (
+                    <Field
+                      label="Miscellaneous Rate (optional)"
+                      name="miscellaneousRate"
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      step="0.0001"
+                      placeholder="Leave blank to keep existing"
+                    />
+                  )}
                   <Field
                     label="Markup % (optional)"
                     name="markupPercent"
@@ -3693,18 +4492,14 @@ function SelectField({
   return (
     <div className="space-y-1.5">
       <Label className="text-xs font-semibold">{label}</Label>
-      <Select value={value} onValueChange={onValueChange}>
-        <SelectTrigger className="h-9 w-full text-xs">
-          <SelectValue placeholder="Select…" />
-        </SelectTrigger>
-        <SelectContent>
-          {items.map((item) => (
-            <SelectItem key={item.value} value={item.value} className="text-xs">
-              {item.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <SearchableSelect
+        value={value}
+        onValueChange={onValueChange}
+        options={items}
+        placeholder="Select…"
+        searchPlaceholder="Search…"
+        triggerClassName="h-9 text-xs"
+      />
     </div>
   );
 }

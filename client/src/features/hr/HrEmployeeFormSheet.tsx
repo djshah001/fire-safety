@@ -28,6 +28,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import {
   Select,
   SelectContent,
@@ -761,22 +762,20 @@ export function HrEmployeeFormSheet({
                       control={form.control}
                       name="branchId"
                       render={({ field }) => (
-                        <Select
+                        <SearchableSelect
+                          id="hr-branch"
                           value={field.value || 'none'}
                           onValueChange={(v) => field.onChange(v === 'none' ? '' : v)}
-                        >
-                          <SelectTrigger id="hr-branch">
-                            <SelectValue placeholder="Select branch" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="none">Unassigned</SelectItem>
-                            {(lookups?.branches ?? []).map((b) => (
-                              <SelectItem key={b.id} value={b.id}>
-                                {b.code} · {b.name}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                          options={[
+                            { value: 'none', label: 'Unassigned' },
+                            ...(lookups?.branches ?? []).map((b) => ({
+                              value: b.id,
+                              label: `${b.code} · ${b.name}`,
+                            })),
+                          ]}
+                          placeholder="Select branch"
+                          searchPlaceholder="Search branches..."
+                        />
                       )}
                     />
                   </div>
@@ -787,22 +786,20 @@ export function HrEmployeeFormSheet({
                       control={form.control}
                       name="departmentId"
                       render={({ field }) => (
-                        <Select
+                        <SearchableSelect
+                          id="hr-department"
                           value={field.value || 'none'}
                           onValueChange={(v) => field.onChange(v === 'none' ? '' : v)}
-                        >
-                          <SelectTrigger id="hr-department">
-                            <SelectValue placeholder="Select department" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="none">Unassigned</SelectItem>
-                            {(lookups?.departments ?? []).map((d) => (
-                              <SelectItem key={d.id} value={d.id}>
-                                {d.code} · {d.name}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                          options={[
+                            { value: 'none', label: 'Unassigned' },
+                            ...(lookups?.departments ?? []).map((d) => ({
+                              value: d.id,
+                              label: `${d.code} · ${d.name}`,
+                            })),
+                          ]}
+                          placeholder="Select department"
+                          searchPlaceholder="Search departments..."
+                        />
                       )}
                     />
                   </div>
@@ -813,22 +810,20 @@ export function HrEmployeeFormSheet({
                       control={form.control}
                       name="designationId"
                       render={({ field }) => (
-                        <Select
+                        <SearchableSelect
+                          id="hr-designation"
                           value={field.value || 'none'}
                           onValueChange={(v) => field.onChange(v === 'none' ? '' : v)}
-                        >
-                          <SelectTrigger id="hr-designation">
-                            <SelectValue placeholder="Select designation" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="none">Unassigned</SelectItem>
-                            {(lookups?.designations ?? []).map((d) => (
-                              <SelectItem key={d.id} value={d.id}>
-                                {d.code} · {d.name}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                          options={[
+                            { value: 'none', label: 'Unassigned' },
+                            ...(lookups?.designations ?? []).map((d) => ({
+                              value: d.id,
+                              label: `${d.code} · ${d.name}`,
+                            })),
+                          ]}
+                          placeholder="Select designation"
+                          searchPlaceholder="Search designations..."
+                        />
                       )}
                     />
                   </div>
@@ -839,22 +834,20 @@ export function HrEmployeeFormSheet({
                       control={form.control}
                       name="defaultShiftId"
                       render={({ field }) => (
-                        <Select
+                        <SearchableSelect
+                          id="hr-shift"
                           value={field.value || 'none'}
                           onValueChange={(v) => field.onChange(v === 'none' ? '' : v)}
-                        >
-                          <SelectTrigger id="hr-shift">
-                            <SelectValue placeholder="Select shift" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="none">Unassigned</SelectItem>
-                            {(lookups?.shifts ?? []).map((s) => (
-                              <SelectItem key={s.id} value={s.id}>
-                                {s.code} · {s.name} ({s.startTime}–{s.endTime})
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                          options={[
+                            { value: 'none', label: 'Unassigned' },
+                            ...(lookups?.shifts ?? []).map((s) => ({
+                              value: s.id,
+                              label: `${s.code} · ${s.name} (${s.startTime}–${s.endTime})`,
+                            })),
+                          ]}
+                          placeholder="Select shift"
+                          searchPlaceholder="Search shifts..."
+                        />
                       )}
                     />
                   </div>
@@ -865,22 +858,20 @@ export function HrEmployeeFormSheet({
                       control={form.control}
                       name="reportingManagerEmployeeId"
                       render={({ field }) => (
-                        <Select
+                        <SearchableSelect
+                          id="hr-manager"
                           value={field.value || 'none'}
                           onValueChange={(v) => field.onChange(v === 'none' ? '' : v)}
-                        >
-                          <SelectTrigger id="hr-manager">
-                            <SelectValue placeholder="Select reporting manager" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="none">No Manager</SelectItem>
-                            {managerChoices.map((m) => (
-                              <SelectItem key={m.id} value={m.id}>
-                                {m.employeeCode} · {m.fullName}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                          options={[
+                            { value: 'none', label: 'No Manager' },
+                            ...managerChoices.map((m) => ({
+                              value: m.id,
+                              label: `${m.employeeCode} · ${m.fullName}`,
+                            })),
+                          ]}
+                          placeholder="Select reporting manager"
+                          searchPlaceholder="Search reporting manager..."
+                        />
                       )}
                     />
                   </div>
@@ -892,22 +883,21 @@ export function HrEmployeeFormSheet({
                         control={form.control}
                         name="userId"
                         render={({ field }) => (
-                          <Select
+                          <SearchableSelect
+                            id="hr-linked-user"
                             value={field.value || 'none'}
                             onValueChange={(v) => field.onChange(v === 'none' ? '' : v)}
-                          >
-                            <SelectTrigger id="hr-linked-user">
-                              <SelectValue placeholder="No ERP login (field staff)" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="none">No ERP Login (Unlinked)</SelectItem>
-                              {linkableUsers.map((u) => (
-                                <SelectItem key={u.id} value={u.id}>
-                                  {u.name} ({u.email})
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                            options={[
+                              { value: 'none', label: 'No ERP Login (Unlinked)' },
+                              ...linkableUsers.map((u) => ({
+                                value: u.id,
+                                label: u.name,
+                                meta: u.email,
+                              })),
+                            ]}
+                            placeholder="No ERP login (field staff)"
+                            searchPlaceholder="Search ERP users..."
+                          />
                         )}
                       />
                     </div>

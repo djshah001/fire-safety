@@ -8,6 +8,7 @@ import {
 } from '../auth/auth.middleware.js';
 import { getRequestId } from '../../core/http/requestContext.js';
 import { sendData } from '../../core/http/response.js';
+import { sendPrivateFile } from '../../infrastructure/storage/localFileStorage.js';
 import { getPublicUploadPolicy } from '../../infrastructure/storage/uploads.config.js';
 import {
   approvalsQuerySchema,
@@ -39,6 +40,28 @@ export function createPlatformRouter() {
       const principal = await resolveOptionalPrincipal(req, res);
       const result = await platformService.getBootstrap(principal);
       sendData(req, res, result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Public/shared cached company logo for LoginPage & AppShell (always serves current silo logo)
+  router.get('/platform/logo', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const principal = await resolveOptionalPrincipal(req, res);
+      const storageName = await platformService.getPublicLogoStorageName(principal?.companyId);
+      if (!storageName) {
+        res.status(404).end();
+        return;
+      }
+      const hasVersion = typeof req.query.v === 'string' && req.query.v.trim().length > 0;
+      await sendPrivateFile(req, res, {
+        storageName,
+        mimeType: 'image/webp',
+        originalName: 'company-logo.webp',
+        inline: true,
+        cacheControl: hasVersion ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
+      });
     } catch (err) {
       next(err);
     }

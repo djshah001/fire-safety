@@ -8,6 +8,7 @@ Each company runs on the same `main` build artifacts with strict runtime isolati
 
 - `audit_events` is protected by append-only PostgreSQL triggers (`prevent_audit_events_update_delete` and `prevent_audit_events_truncate`, raising SQLSTATE `55000` on `UPDATE`/`DELETE`/`TRUNCATE`).
 - In production, the runtime `DATABASE_URL` used by `api-<clientKey>` and `worker-<clientKey>` **must NOT** be a `SUPERUSER` or the owner of `audit_events` (run `db:migrate` under a separate schema/table owner role) so an application-level compromise cannot execute `ALTER TABLE ... DISABLE TRIGGER` or `DROP TRIGGER`.
+- **PostgreSQL `pg_trgm` Extension Prerequisite:** Migration `0060_project_search_indexes` runs `CREATE EXTENSION IF NOT EXISTS pg_trgm;` inside the transactional migration. If the schema-owner migration role lacks permission to create extensions, run `CREATE EXTENSION IF NOT EXISTS pg_trgm;` once per silo database as a PostgreSQL superuser before executing `npm run db:migrate --workspace @fire-safety/server`.
 - Configure `SECURITY_ALERT_EMAIL` in each client `.env` as a fallback security mailbox for administrator override alerts and monthly override reports if no other non-actor `management` user or `default_supervisor_user_id` is available.
 
 ## Reverse Proxy, Rate Limiting & Webhook Security Env

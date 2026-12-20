@@ -1,5 +1,9 @@
 import { and, asc, count, desc, eq, gte, ilike, inArray, lte, ne, or, sql } from 'drizzle-orm';
 import { activeCompanyProfile } from '../../config/profiles/index.js';
+import {
+  resolveCompanyQuotationSettings,
+  type CompanyQuotationSettings,
+} from '../../core/documents/quotationSettings.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
 import { isAdministrator } from '../../core/security/administrator.js';
 import { db, type DatabaseExecutor } from '../../infrastructure/database/db.js';
@@ -9,7 +13,7 @@ import {
   amcVisits,
 } from '../../infrastructure/database/schema/amc.js';
 import { customers } from '../../infrastructure/database/schema/crm.js';
-import { designJobs } from '../../infrastructure/database/schema/engineering.js';
+import { designJobs, quotationRevisions } from '../../infrastructure/database/schema/engineering.js';
 import { rolePermissions, roles, userRoleAssignments } from '../../infrastructure/database/schema/authorization.js';
 import { taskReassignmentLogs, users } from '../../infrastructure/database/schema/identity.js';
 import { branches, companies } from '../../infrastructure/database/schema/organizations.js';
@@ -24,7 +28,15 @@ import {
   type HolidayType,
 } from '../platform/defaultHolidays.js';
 import { auditEvents, outboxJobs } from '../../infrastructure/database/schema/shared.js';
-import { commitStagedFileToFlat, removePrivateFile } from '../../infrastructure/storage/localFileStorage.js';
+import {
+  processBrandingImageToWebp,
+  type BrandingImageKind,
+} from '../../infrastructure/storage/imageProcessor.js';
+import {
+  commitStagedFileToFlat,
+  removePrivateFile,
+  resolveStagedFile,
+} from '../../infrastructure/storage/localFileStorage.js';
 import { hasCompanyPermission, hasPermission } from '../auth/auth.middleware.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
@@ -1067,40 +1079,289 @@ export class AdminOpsService {
     storageName: string,
     requestId: string,
   ) {
+    const { settings } = await this.uploadCompanyBrandingImage(
+      principal,
+      'logo',
+      storageName,
+      requestId,
+    );
+    return settings;
+  }
+
+  private getSlotStorageName(
+    settings: typeof companyCommercialSettings.$inferSelect,
+    slot: BrandingImageKind,
+  ): string | null {
+    const map: Record<BrandingImageKind, string | null> = {
+      full_letterhead: settings.fullLetterheadStorageName ?? null,
+      full_footer: settings.fullFooterStorageName ?? null,
+      brochure_page: settings.brochureStorageName ?? null,
+      logo: settings.logoStorageName ?? null,
+      signature: settings.signatureStorageName ?? null,
+      stamp: settings.stampStorageName ?? null,
+    };
+    return map[slot];
+  }
+
+  private buildSlotSetPayload(
+    slot: BrandingImageKind,
+    storageName: string | null,
+  ): Partial<typeof companyCommercialSettings.$inferInsert> {
+    const map: Record<BrandingImageKind, Partial<typeof companyCommercialSettings.$inferInsert>> = {
+      full_letterhead: { fullLetterheadStorageName: storageName },
+      full_footer: { fullFooterStorageName: storageName },
+      brochure_page: { brochureStorageName: storageName },
+      logo: { logoStorageName: storageName },
+      signature: { signatureStorageName: storageName },
+      stamp: { stampStorageName: storageName },
+    };
+    return map[slot];
+  }
+
+  private toDocumentBrandingDto(settings: typeof companyCommercialSettings.$inferSelect) {
+    return {
+      expectedVersion: settings.rowVersion,
+      hasFullLetterhead: Boolean(settings.fullLetterheadStorageName),
+      hasFullFooter: Boolean(settings.fullFooterStorageName),
+      hasBrochurePage: Boolean(settings.brochureStorageName),
+      hasLogo: Boolean(settings.logoStorageName),
+      hasSignature: Boolean(settings.signatureStorageName),
+      hasStamp: Boolean(settings.stampStorageName),
+      fullLetterheadStorageName: settings.fullLetterheadStorageName ?? null,
+      fullFooterStorageName: settings.fullFooterStorageName ?? null,
+      brochureStorageName: settings.brochureStorageName ?? null,
+      logoStorageName: settings.logoStorageName ?? null,
+      signatureStorageName: settings.signatureStorageName ?? null,
+      stampStorageName: settings.stampStorageName ?? null,
+      quotationSettings: resolveCompanyQuotationSettings(settings.quotationSettingsJsonb, {
+        hasFullLetterhead: Boolean(settings.fullLetterheadStorageName),
+        hasBrochure: Boolean(settings.brochureStorageName),
+      }),
+    };
+  }
+
+  private async isBrandingFileReferencedInIssuedSnapshots(
+    companyId: string,
+    storageName: string,
+  ): Promise<boolean> {
+    const [row] = await db
+      .select({ id: quotationRevisions.id })
+      .from(quotationRevisions)
+      .where(
+        and(
+          eq(quotationRevisions.companyId, companyId),
+          sql`${quotationRevisions.pdfRenderSnapshotJsonb} is not null and (
+            ${quotationRevisions.pdfRenderSnapshotJsonb}->>'fullLetterheadStorageName' = ${storageName} or
+            ${quotationRevisions.pdfRenderSnapshotJsonb}->>'fullFooterStorageName' = ${storageName} or
+            ${quotationRevisions.pdfRenderSnapshotJsonb}->>'brochureStorageName' = ${storageName} or
+            ${quotationRevisions.pdfRenderSnapshotJsonb}->>'logoStorageName' = ${storageName} or
+            ${quotationRevisions.pdfRenderSnapshotJsonb}->>'signatureStorageName' = ${storageName} or
+            ${quotationRevisions.pdfRenderSnapshotJsonb}->>'stampStorageName' = ${storageName}
+          )`,
+        ),
+      )
+      .limit(1);
+    return Boolean(row);
+  }
+
+  async getDocumentBrandingSettings(companyId: string) {
+    const settings = await this.getCompanyCommercialSettings(companyId);
+    return this.toDocumentBrandingDto(settings);
+  }
+
+  async updateDocumentBrandingSettings(
+    principal: AuthenticatedPrincipal,
+    input: Partial<CompanyQuotationSettings> &
+      Pick<CompanyQuotationSettings, 'allowedParentPricingModes' | 'defaultParentPricingMode' | 'pdfColumns'> & {
+        expectedVersion?: number;
+      },
+    requestId: string,
+  ) {
     const current = await this.getCompanyCommercialSettings(principal.companyId);
-    const oldLogo = current.logoStorageName;
-    const now = new Date();
-    const committedName = await commitStagedFileToFlat(storageName);
+    const normalized = resolveCompanyQuotationSettings(
+      {
+        allowedParentPricingModes: input.allowedParentPricingModes,
+        defaultParentPricingMode: input.defaultParentPricingMode,
+        defaultPdfTemplate: input.defaultPdfTemplate,
+        sectionBandColor: input.sectionBandColor,
+        headerMode: input.headerMode,
+        showFooterBanner: input.showFooterBanner,
+        showSummaryCover: input.showSummaryCover,
+        showBrochurePage: input.showBrochurePage,
+        brochurePlacement: input.brochurePlacement,
+        repeatLetterheadMode: input.repeatLetterheadMode,
+        repeatMetaBoxMode: input.repeatMetaBoxMode,
+        termsPlacement: input.termsPlacement,
+        titles: input.titles,
+        labels: input.labels,
+        pdfColumns: input.pdfColumns,
+      },
+      {
+        hasFullLetterhead: Boolean(current.fullLetterheadStorageName),
+        hasBrochure: Boolean(current.brochureStorageName),
+      },
+    );
+
+    return db.transaction(async (tx) => {
+      const whereClause =
+        input.expectedVersion !== undefined
+          ? and(
+              eq(companyCommercialSettings.companyId, principal.companyId),
+              eq(companyCommercialSettings.rowVersion, input.expectedVersion),
+            )
+          : eq(companyCommercialSettings.companyId, principal.companyId);
+
+      const [updated] = await tx
+        .update(companyCommercialSettings)
+        .set({
+          quotationSettingsJsonb: normalized,
+          rowVersion: sql`${companyCommercialSettings.rowVersion} + 1`,
+          updatedAt: new Date(),
+        })
+        .where(whereClause)
+        .returning();
+
+      if (!updated) {
+        throw new ConflictError('Document branding settings changed concurrently. Refresh and retry.');
+      }
+
+      await createAuthRepository(tx).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'admin.company_document_settings_updated',
+        targetType: 'company_commercial_settings',
+        targetId: updated.id,
+        requestId,
+        metadata: {
+          allowedParentPricingModes: normalized.allowedParentPricingModes,
+          defaultParentPricingMode: normalized.defaultParentPricingMode,
+          defaultPdfTemplate: normalized.defaultPdfTemplate,
+          sectionBandColor: normalized.sectionBandColor,
+          headerMode: normalized.headerMode,
+          showFooterBanner: normalized.showFooterBanner,
+          showSummaryCover: normalized.showSummaryCover,
+          showBrochurePage: normalized.showBrochurePage,
+          brochurePlacement: normalized.brochurePlacement,
+          repeatLetterheadMode: normalized.repeatLetterheadMode,
+          repeatMetaBoxMode: normalized.repeatMetaBoxMode,
+          termsPlacement: normalized.termsPlacement,
+          titles: normalized.titles,
+          labels: normalized.labels,
+          pdfColumns: normalized.pdfColumns,
+        },
+      });
+
+      return this.toDocumentBrandingDto(updated);
+    });
+  }
+
+  async uploadCompanyBrandingImage(
+    principal: AuthenticatedPrincipal,
+    slot: BrandingImageKind,
+    rawStagedFilename: string,
+    requestId: string,
+  ) {
+    const current = await this.getCompanyCommercialSettings(principal.companyId);
+    const oldStorageName = this.getSlotStorageName(current, slot);
+
+    const rawStagedPath = resolveStagedFile(rawStagedFilename);
+    const processed = await processBrandingImageToWebp(rawStagedPath, slot);
+    const committedName = await commitStagedFileToFlat(processed.stagedFilename);
+
     try {
+      const now = new Date();
+      const setPayload = this.buildSlotSetPayload(slot, committedName);
+
       const [updated] = await db
         .update(companyCommercialSettings)
         .set({
-          logoStorageName: committedName,
+          ...setPayload,
           rowVersion: sql`${companyCommercialSettings.rowVersion} + 1`,
           updatedAt: now,
         })
         .where(eq(companyCommercialSettings.companyId, principal.companyId))
         .returning();
 
-      if (oldLogo && oldLogo !== committedName) {
-        await removePrivateFile(oldLogo).catch(() => {});
+      if (oldStorageName && oldStorageName !== committedName) {
+        const keepForSnapshot = await this.isBrandingFileReferencedInIssuedSnapshots(
+          principal.companyId,
+          oldStorageName,
+        );
+        if (!keepForSnapshot) {
+          await removePrivateFile(oldStorageName).catch(() => {});
+        }
       }
 
       await createAuthRepository(db).appendAuditEvent({
         companyId: principal.companyId,
         actorUserId: principal.userId,
-        action: 'admin.company_commercial_settings.logo_updated',
+        action:
+          slot === 'logo'
+            ? 'admin.company_commercial_settings.logo_updated'
+            : 'admin.company_document_settings_updated',
         targetType: 'company_commercial_settings',
         targetId: updated!.id,
         requestId,
-        metadata: { logoStorageName: committedName },
+        metadata: {
+          slot,
+          storageName: committedName,
+          format: 'webp',
+          width: processed.width,
+          height: processed.height,
+          sizeBytes: processed.sizeBytes,
+        },
       });
 
-      return updated!;
+      return {
+        settings: updated!,
+        branding: this.toDocumentBrandingDto(updated!),
+      };
     } catch (error) {
       await removePrivateFile(committedName).catch(() => undefined);
       throw error;
     }
+  }
+
+  async removeCompanyBrandingImage(
+    principal: AuthenticatedPrincipal,
+    slot: BrandingImageKind,
+    requestId: string,
+  ) {
+    const current = await this.getCompanyCommercialSettings(principal.companyId);
+    const oldStorageName = this.getSlotStorageName(current, slot);
+    const setPayload = this.buildSlotSetPayload(slot, null);
+
+    const [updated] = await db
+      .update(companyCommercialSettings)
+      .set({
+        ...setPayload,
+        rowVersion: sql`${companyCommercialSettings.rowVersion} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(eq(companyCommercialSettings.companyId, principal.companyId))
+      .returning();
+
+    if (oldStorageName) {
+      const keepForSnapshot = await this.isBrandingFileReferencedInIssuedSnapshots(
+        principal.companyId,
+        oldStorageName,
+      );
+      if (!keepForSnapshot) {
+        await removePrivateFile(oldStorageName).catch(() => {});
+      }
+    }
+
+    await createAuthRepository(db).appendAuditEvent({
+      companyId: principal.companyId,
+      actorUserId: principal.userId,
+      action: 'admin.company_document_settings_updated',
+      targetType: 'company_commercial_settings',
+      targetId: updated!.id,
+      requestId,
+      metadata: { slot, removed: true },
+    });
+
+    return this.toDocumentBrandingDto(updated!);
   }
 
   // ---- Company Holidays CRUD ----

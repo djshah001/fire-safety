@@ -60,6 +60,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import {
   Select,
   SelectContent,
@@ -484,31 +485,29 @@ export function AmcContractWorkspacePage() {
         </div>
 
         <div className="grid gap-2 sm:grid-cols-2">
-          <Select value={spareWarehouseId} onValueChange={setSpareWarehouseId}>
-            <SelectTrigger className="h-8 text-xs">
-              <SelectValue placeholder="Main warehouse..." />
-            </SelectTrigger>
-            <SelectContent>
-              {warehousesList.map((w) => (
-                <SelectItem key={w.id} value={w.id} className="text-xs">
-                  {w.code} — {w.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <SearchableSelect
+            value={spareWarehouseId}
+            onValueChange={setSpareWarehouseId}
+            options={warehousesList.map((w) => ({
+              value: w.id,
+              label: `${w.code} — ${w.name}`,
+            }))}
+            placeholder="Main warehouse..."
+            searchPlaceholder="Search warehouses..."
+            triggerClassName="h-8 text-xs"
+          />
 
-          <Select value={spareItemId} onValueChange={setSpareItemId}>
-            <SelectTrigger className="h-8 text-xs">
-              <SelectValue placeholder="Spare part item..." />
-            </SelectTrigger>
-            <SelectContent>
-              {itemsList.map((it) => (
-                <SelectItem key={it.id} value={it.id} className="text-xs">
-                  {it.code} — {it.name} ({it.unitSymbol})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <SearchableSelect
+            value={spareItemId}
+            onValueChange={setSpareItemId}
+            options={itemsList.map((it) => ({
+              value: it.id,
+              label: `${it.code} — ${it.name} (${it.unitSymbol})`,
+            }))}
+            placeholder="Spare part item..."
+            searchPlaceholder="Search spare part item..."
+            triggerClassName="h-8 text-xs"
+          />
 
           <Input
             className="h-8 text-xs font-mono"
@@ -1491,18 +1490,17 @@ export function AmcContractWorkspacePage() {
           </DialogHeader>
           <div className="space-y-2 py-1">
             <Label className="text-xs font-semibold">Technician</Label>
-            <Select value={assignTechId} onValueChange={setAssignTechId}>
-              <SelectTrigger className="h-9 text-xs">
-                <SelectValue placeholder="Choose technician..." />
-              </SelectTrigger>
-              <SelectContent>
-                {usersList.map((u) => (
-                  <SelectItem key={u.id} value={u.id} className="text-xs">
-                    {u.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <SearchableSelect
+              value={assignTechId}
+              onValueChange={setAssignTechId}
+              options={usersList.map((u) => ({
+                value: u.id,
+                label: u.name,
+              }))}
+              placeholder="Choose technician..."
+              searchPlaceholder="Search technician..."
+              triggerClassName="h-9 text-xs"
+            />
           </div>
           <DialogFooter>
             <Button
@@ -1762,21 +1760,20 @@ export function AmcContractWorkspacePage() {
               <Label className="text-xs font-semibold">
                 Related Asset (Optional)
               </Label>
-              <Select value={ticketAssetId} onValueChange={setTicketAssetId}>
-                <SelectTrigger className="h-9 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none" className="text-xs">
-                    General Site System
-                  </SelectItem>
-                  {contract.assets.map((a) => (
-                    <SelectItem key={a.id} value={a.id} className="text-xs">
-                      {a.assetName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={ticketAssetId}
+                onValueChange={setTicketAssetId}
+                options={[
+                  { value: 'none', label: 'General Site System' },
+                  ...contract.assets.map((a) => ({
+                    value: a.id,
+                    label: a.assetName,
+                  })),
+                ]}
+                placeholder="Select asset..."
+                searchPlaceholder="Search assets..."
+                triggerClassName="h-9 text-xs"
+              />
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Issue Description *</Label>

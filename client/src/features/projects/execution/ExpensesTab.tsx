@@ -1,19 +1,20 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { motion } from 'framer-motion';
-import { Loader2, Plus, Receipt } from 'lucide-react';
+import { AlertTriangle, Ban, Loader2, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiErrorMessage } from '@/api/client';
 import {
+  cancelExecutionEntity,
   createProjectExpense,
   projectExpensesQuery,
   reviewProjectExpense,
+  type ExpensePaymentMode,
   type ExpenseStatus,
   type ProjectExpense,
 } from '@/api/execution';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -32,6 +33,14 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
+import {
   Table,
   TableBody,
   TableCell,
@@ -40,8 +49,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import { TRANSITION_FAST } from '@/lib/motion';
 import { cn } from '@/lib/utils';
+import { PrivateProjectFileInput } from '../components/PrivateProjectFileInput';
 import {
   SEMANTIC_BADGE_CLASSES,
   type SemanticTone,
@@ -55,6 +64,7 @@ const expenseStatusBadges: Record<
   approved: { label: 'Approved', tone: 'success' },
   rejected: { label: 'Rejected', tone: 'danger' },
   reimbursed: { label: 'Reimbursed', tone: 'neutral' },
+  cancelled: { label: 'Cancelled', tone: 'neutral' },
 };
 
 const categoryLabels: Record<string, string> = {
@@ -83,12 +93,19 @@ export function ExpensesTab({ projectId }: { projectId: string }) {
 
   // Form states - Create
   const [category, setCategory] = useState('local_purchase');
+  const [paymentMode, setPaymentMode] = useState<ExpensePaymentMode>('petty_cash_advance');
+  const [linkedVendorBillId, setLinkedVendorBillId] = useState('');
   const [amount, setAmount] = useState('');
   const [expenseDate, setExpenseDate] = useState(
     new Date().toISOString().split('T')[0]!,
   );
   const [description, setDescription] = useState('');
-  const [receiptUrl, setReceiptUrl] = useState('');
+  const [receiptFileId, setReceiptFileId] = useState<string | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<ProjectExpense | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [expenseAttemptKey, setExpenseAttemptKey] = useState(() =>
+    crypto.randomUUID(),
+  );
 
   const createExpenseMutation = useMutation({
     mutationFn: (input: Parameters<typeof createProjectExpense>[1]) =>
@@ -98,7 +115,10 @@ export function ExpensesTab({ projectId }: { projectId: string }) {
       setCreateDialogOpen(false);
       setAmount('');
       setDescription('');
-      setReceiptUrl('');
+      setPaymentMode('petty_cash_advance');
+      setLinkedVendorBillId('');
+      setReceiptFileId(null);
+      setExpenseAttemptKey(crypto.randomUUID());
       queryClient.invalidateQueries({
         queryKey: ['projects', projectId, 'expenses'],
       });
@@ -128,15 +148,28 @@ export function ExpensesTab({ projectId }: { projectId: string }) {
     },
   });
 
+  const cancelExpenseMutation = useMutation({
+    mutationFn: (input: { expenseId: string; cancellationReason: string }) =>
+      cancelExecutionEntity(projectId, 'expenses', input.expenseId, {
+        cancellationReason: input.cancellationReason,
+      }),
+    onSuccess: () => {
+      toast.success('Expense cancelled');
+      setCancelTarget(null);
+      setCancelReason('');
+      queryClient.invalidateQueries({
+        queryKey: ['projects', projectId, 'expenses'],
+      });
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, 'Failed to cancel expense'));
+    },
+  });
+
   const expenses = expensesQuery.data || [];
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={TRANSITION_FAST}
-      className="space-y-6"
-    >
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold">Site Petty Expenses</h2>
@@ -156,8 +189,7 @@ export function ExpensesTab({ projectId }: { projectId: string }) {
       </div>
 
       {expenses.length === 0 ? (
-        <div className="rounded-xl border-2 border-dashed p-8 text-center">
-          <Receipt className="mx-auto mb-2.5 size-8 text-muted-foreground/50" />
+        <div className="rounded-md border border-border bg-card px-6 py-10 text-center">
           <p className="text-sm font-semibold text-foreground">
             No site expenses recorded
           </p>
@@ -175,106 +207,137 @@ export function ExpensesTab({ projectId }: { projectId: string }) {
           </Button>
         </div>
       ) : (
-        <Card className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader className="bg-muted/40">
-                <TableRow>
-                  <TableHead className="text-xs">Expense #</TableHead>
-                  <TableHead className="text-xs">Date</TableHead>
-                  <TableHead className="text-xs">Category</TableHead>
-                  <TableHead className="text-xs">Amount</TableHead>
-                  <TableHead className="text-xs">Description</TableHead>
-                  <TableHead className="text-xs">Status</TableHead>
-                  <TableHead className="text-xs">Logged By</TableHead>
-                  <TableHead className="text-right text-xs">Action</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {expenses.map((expense) => {
-                  const badge = expenseStatusBadges[expense.status] || {
-                    label: expense.status,
-                    tone: 'neutral' as SemanticTone,
-                  };
-                  return (
-                    <TableRow
-                      key={expense.id}
-                      className="transition-colors duration-150 hover:bg-muted/30"
-                    >
-                      <TableCell className="py-2.5 font-mono text-xs font-semibold text-primary tabular-nums">
-                        {expense.expenseNumber}
-                      </TableCell>
-                      <TableCell className="py-2.5 font-mono text-xs tabular-nums">
-                        {expense.expenseDate}
-                      </TableCell>
-                      <TableCell className="py-2.5 text-xs">
-                        {categoryLabels[expense.category] || expense.category}
-                      </TableCell>
-                      <TableCell className="py-2.5 font-mono text-xs font-semibold tabular-nums">
-                        ₹
-                        {Number(expense.amount).toLocaleString('en-IN', {
-                          minimumFractionDigits: 2,
-                        })}
-                      </TableCell>
-                      <TableCell className="max-w-[200px] truncate py-2.5 text-xs text-muted-foreground">
-                        {expense.description}
-                      </TableCell>
-                      <TableCell className="py-2.5">
+        <div className="overflow-x-auto rounded-md border border-border bg-card">
+          <Table>
+            <TableHeader className="sticky top-0 z-10 border-b border-border bg-background">
+              <TableRow>
+                <TableHead className="px-3 py-2 text-xs">Expense #</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Date</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Category</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Amount</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Description</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Status</TableHead>
+                <TableHead className="px-3 py-2 text-xs">Logged By</TableHead>
+                <TableHead className="px-3 py-2 text-right text-xs">Action</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {expenses.map((expense) => {
+                const badge = expenseStatusBadges[expense.status] || {
+                  label: expense.status,
+                  tone: 'neutral' as SemanticTone,
+                };
+                return (
+                  <TableRow
+                    key={expense.id}
+                    className="transition-colors duration-150 hover:bg-muted/40"
+                  >
+                    <TableCell className="px-3 py-2 font-mono text-xs font-semibold text-primary tabular-nums">
+                      {expense.expenseNumber}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 font-mono text-xs tabular-nums">
+                      {expense.expenseDate}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-xs">
+                      {categoryLabels[expense.category] || expense.category}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 font-mono text-xs font-semibold tabular-nums">
+                      ₹
+                      {Number(expense.amount).toLocaleString('en-IN', {
+                        minimumFractionDigits: 2,
+                      })}
+                    </TableCell>
+                    <TableCell className="max-w-[200px] truncate px-3 py-2 text-xs text-muted-foreground">
+                      {expense.description}
+                    </TableCell>
+                    <TableCell className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <Badge
                           variant="outline"
                           className={cn(
-                            'px-2 py-0.5 text-[11px] font-medium',
+                            'rounded-md px-2 py-0.5 text-xs font-medium',
                             SEMANTIC_BADGE_CLASSES[badge.tone],
                           )}
                         >
                           {badge.label}
                         </Badge>
-                      </TableCell>
-                      <TableCell className="py-2.5 text-xs text-muted-foreground">
-                        {expense.submittedByName}
-                      </TableCell>
-                      <TableCell className="py-2.5 text-right">
-                        {expense.status === 'submitted' && (
-                          <Button
-                            size="sm"
+                        {expense.approvalThresholdTier === 'senior_level' && (
+                          <Badge
                             variant="outline"
-                            className="h-7 text-xs"
-                            onClick={() => {
-                              setSelectedExpense(expense);
-                              setReviewDialogOpen(true);
-                            }}
+                            className={cn(
+                              'rounded-md px-1.5 py-0 text-xs',
+                              SEMANTIC_BADGE_CLASSES.attention,
+                            )}
                           >
-                            Review
-                          </Button>
+                            Mgmt/Acct Tier
+                          </Badge>
                         )}
-                        {expense.status !== 'submitted' &&
-                          expense.reviewNotes && (
-                            <span className="inline-block max-w-[150px] truncate text-xs text-muted-foreground">
-                              {expense.reviewNotes}
-                            </span>
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-xs text-muted-foreground">
+                      {expense.submittedByName}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          {expense.status === 'submitted' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs"
+                              onClick={() => {
+                                setSelectedExpense(expense);
+                                setReviewDialogOpen(true);
+                              }}
+                            >
+                              Review
+                            </Button>
                           )}
+                          {(expense.status === 'submitted' ||
+                            expense.status === 'approved') && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 text-xs text-destructive hover:text-destructive"
+                              onClick={() => {
+                                setCancelTarget(expense);
+                                setCancelReason('');
+                              }}
+                            >
+                              <Ban className="mr-1 size-3" />
+                              Cancel
+                            </Button>
+                          )}
+                          {expense.status !== 'submitted' &&
+                            expense.reviewNotes && (
+                              <span className="inline-block max-w-[150px] truncate text-xs text-muted-foreground">
+                                {expense.reviewNotes}
+                              </span>
+                            )}
+                        </div>
                       </TableCell>
                     </TableRow>
                   );
                 })}
               </TableBody>
             </Table>
-          </div>
-        </Card>
+        </div>
       )}
 
-      {/* Dialog: Log Expense */}
-      <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
+      {/* Sheet: Log Expense */}
+      <Sheet open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl"
+        >
+          <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
               Log Site Petty Expense
-            </DialogTitle>
-            <DialogDescription className="text-xs">
+            </SheetTitle>
+            <SheetDescription className="text-xs">
               Record an on-site cash or card expense with receipt details.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
+            </SheetDescription>
+          </SheetHeader>
+          <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">
                 Expense Category *
@@ -351,19 +414,68 @@ export function ExpensesTab({ projectId }: { projectId: string }) {
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="exp-receipt" className="text-xs font-semibold">
-                Receipt Image / Bill URL (Optional)
-              </Label>
-              <Input
-                id="exp-receipt"
-                className="h-9 text-sm"
-                placeholder="https://... or receipt ref #"
-                value={receiptUrl}
-                onChange={(e) => setReceiptUrl(e.target.value)}
-              />
+              <Label className="text-xs font-semibold">Payment Mode *</Label>
+              <Select
+                value={paymentMode}
+                onValueChange={(v) => setPaymentMode(v as ExpensePaymentMode)}
+              >
+                <SelectTrigger className="h-9 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="petty_cash_advance" className="text-xs">
+                    Petty Cash / Imprest Advance
+                  </SelectItem>
+                  <SelectItem value="employee_reimbursement" className="text-xs">
+                    Employee Out-of-Pocket Reimbursement
+                  </SelectItem>
+                  <SelectItem value="direct_vendor" className="text-xs">
+                    Direct Vendor Bill Payment
+                  </SelectItem>
+                </SelectContent>
+              </Select>
             </div>
+
+            {paymentMode === 'direct_vendor' && (
+              <div className="space-y-1.5">
+                <Label htmlFor="exp-bill-id" className="text-xs font-semibold">
+                  Linked Vendor Bill ID *
+                </Label>
+                <Input
+                  id="exp-bill-id"
+                  placeholder="Enter Finance Vendor Bill UUID"
+                  className="h-9 font-mono text-xs"
+                  value={linkedVendorBillId}
+                  onChange={(e) => setLinkedVendorBillId(e.target.value)}
+                />
+              </div>
+            )}
+
+            {Number(amount) > 500 && (
+              <Alert className="py-2">
+                <AlertTriangle className="size-3.5 text-amber-500" />
+                <AlertDescription className="text-xs">
+                  Receipt upload is required for expenses above ₹500.
+                  {Number(amount) > 5000 &&
+                    ' Expenses above ₹5,000 require Management or Accountant approval.'}
+                </AlertDescription>
+              </Alert>
+            )}
+
+            <PrivateProjectFileInput
+              id="exp-receipt"
+              projectId={projectId}
+              category="expense_receipt"
+              label={
+                Number(amount) > 500
+                  ? 'Receipt / Bill File *'
+                  : 'Receipt / Bill File (Optional)'
+              }
+              fileId={receiptFileId}
+              onFileIdChange={setReceiptFileId}
+            />
           </div>
-          <DialogFooter>
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border bg-card px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -379,6 +491,8 @@ export function ExpensesTab({ projectId }: { projectId: string }) {
                 !amount ||
                 Number(amount) <= 0 ||
                 !description.trim() ||
+                (Number(amount) > 500 && !receiptFileId) ||
+                (paymentMode === 'direct_vendor' && !linkedVendorBillId.trim()) ||
                 createExpenseMutation.isPending
               }
               onClick={() =>
@@ -387,7 +501,13 @@ export function ExpensesTab({ projectId }: { projectId: string }) {
                   amount: Number(amount),
                   expenseDate,
                   description: description.trim(),
-                  receiptFileUrl: receiptUrl.trim() || undefined,
+                  paymentMode,
+                  linkedVendorBillId:
+                    paymentMode === 'direct_vendor' && linkedVendorBillId.trim()
+                      ? linkedVendorBillId.trim()
+                      : null,
+                  receiptFileId: receiptFileId || null,
+                  idempotencyKey: expenseAttemptKey,
                 })
               }
             >
@@ -396,9 +516,9 @@ export function ExpensesTab({ projectId }: { projectId: string }) {
               )}
               {createExpenseMutation.isPending ? 'Saving...' : 'Record Expense'}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
       {/* Dialog: Review Expense */}
       <Dialog open={reviewDialogOpen} onOpenChange={setReviewDialogOpen}>
@@ -477,6 +597,63 @@ export function ExpensesTab({ projectId }: { projectId: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </motion.div>
+
+      {/* Dialog: Cancel Expense */}
+      <Dialog
+        open={Boolean(cancelTarget)}
+        onOpenChange={(open) => !open && setCancelTarget(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">
+              Cancel Site Expense
+            </DialogTitle>
+            <DialogDescription className="font-mono text-xs tabular-nums">
+              {cancelTarget?.expenseNumber}: ₹{cancelTarget?.amount}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="exp-cancel-reason" className="text-xs font-semibold">
+              Cancellation Reason * (min 3 chars)
+            </Label>
+            <Textarea
+              id="exp-cancel-reason"
+              rows={3}
+              className="text-sm"
+              placeholder="Explain why this expense entry is cancelled..."
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setCancelTarget(null)}
+            >
+              Keep
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              className="h-9 text-xs"
+              disabled={
+                cancelReason.trim().length < 3 || cancelExpenseMutation.isPending
+              }
+              onClick={() =>
+                cancelTarget &&
+                cancelExpenseMutation.mutate({
+                  expenseId: cancelTarget.id,
+                  cancellationReason: cancelReason.trim(),
+                })
+              }
+            >
+              Confirm Cancel
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
   );
 }

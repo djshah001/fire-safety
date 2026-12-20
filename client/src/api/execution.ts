@@ -1,10 +1,10 @@
 import { queryOptions } from '@tanstack/react-query';
 import { apiClient, type ApiEnvelope } from '@/api/client';
 
-export type MilestoneStatus = 'pending' | 'in_progress' | 'completed' | 'delayed';
-export type TaskStatus = 'not_started' | 'in_progress' | 'completed' | 'blocked';
+export type MilestoneStatus = 'pending' | 'in_progress' | 'completed' | 'delayed' | 'cancelled';
+export type TaskStatus = 'not_started' | 'in_progress' | 'completed' | 'blocked' | 'cancelled';
 export type DailyReportStatus = 'draft' | 'submitted' | 'approved' | 'returned';
-export type DelayStatus = 'reported' | 'under_review' | 'approved' | 'rejected';
+export type DelayStatus = 'reported' | 'under_review' | 'approved' | 'rejected' | 'cancelled';
 export type VariationStatus =
   | 'draft'
   | 'under_review'
@@ -12,8 +12,12 @@ export type VariationStatus =
   | 'submitted_to_customer'
   | 'customer_approved'
   | 'rejected'
-  | 'superseded';
-export type ExpenseStatus = 'submitted' | 'approved' | 'rejected' | 'reimbursed';
+  | 'superseded'
+  | 'withdrawn'
+  | 'revoked'
+  | 'cancelled';
+export type ExpenseStatus = 'submitted' | 'approved' | 'rejected' | 'reimbursed' | 'cancelled';
+export type ExpensePaymentMode = 'petty_cash_advance' | 'employee_reimbursement' | 'direct_vendor';
 
 export type ProjectMilestone = {
   id: string;
@@ -27,6 +31,8 @@ export type ProjectMilestone = {
   billingPercentage: string;
   billingStatus: 'not_applicable' | 'pending' | 'ready_for_invoicing' | 'invoiced';
   billingReadyAt: string | null;
+  sourcePackId?: string | null;
+  progressWeight?: string;
   orderIndex: number;
   rowVersion: number;
   createdAt: string;
@@ -37,8 +43,12 @@ export type ProjectTask = {
   id: string;
   projectId: string;
   milestoneId: string | null;
+  milestoneCode?: string | null;
+  milestoneNumber?: string | null;
   milestoneName: string | null;
   dependsOnTaskId: string | null;
+  dependsOnTaskNumber?: string | null;
+  dependsOnTaskTitle?: string | null;
   taskNumber: string;
   title: string;
   description: string | null;
@@ -55,6 +65,15 @@ export type ProjectTask = {
   actualQuantity: string;
   unitSymbol: string | null;
   blockedReason: string | null;
+  sourcePackId?: string | null;
+  sourcePackTaskId?: string | null;
+  taskType?: 'execution' | 'procurement' | 'quality_gate' | 'statutory' | 'closeout';
+  progressSource?: 'manual_dpr' | 'system_hook';
+  requiredTestTypes?: string[];
+  autoHookType?: string | null;
+  isExternalWait?: boolean;
+  externalWaitParty?: string | null;
+  linkedDelayId?: string | null;
   rowVersion: number;
   createdAt: string;
   updatedAt: string;
@@ -65,6 +84,7 @@ export type DailyReportListItem = {
   projectId: string;
   reportNumber: string;
   reportDate: string;
+  workAreaOrShift?: string;
   status: DailyReportStatus;
   currentRevisionNumber: number;
   siteEngineerUserId: string;
@@ -88,7 +108,7 @@ export type DailyReportDetail = {
     manpowerCount: number;
     manpowerDetails: Array<{ trade: string; count: number; contractorName?: string }>;
     equipmentDetails: Array<{ equipmentName: string; count: number; status?: string }>;
-    sitePhotos: Array<{ url: string; caption?: string; takenAt?: string }>;
+    sitePhotos: Array<{ fileId?: string | null; url?: string; caption?: string; takenAt?: string }>;
     submittedAt: string;
     submittedByUserId: string;
     submittedByName: string;
@@ -104,7 +124,7 @@ export type DailyReportDetail = {
     manpowerCount: number;
     manpowerDetails: Array<{ trade: string; count: number; contractorName?: string }>;
     equipmentDetails: Array<{ equipmentName: string; count: number; status?: string }>;
-    sitePhotos: Array<{ url: string; caption?: string; takenAt?: string }>;
+    sitePhotos: Array<{ fileId?: string | null; url?: string; caption?: string; takenAt?: string }>;
     submittedAt: string;
     submittedByUserId: string;
     submittedByName: string;
@@ -141,6 +161,11 @@ export type ProjectDelay = {
   affectedMilestoneId: string | null;
   affectedMilestoneName: string | null;
   cascadeApplied: boolean;
+  isEotRequest?: boolean;
+  eotEvidenceFileId?: string | null;
+  eotApprovedBy?: string | null;
+  eotApprovedAt?: string | null;
+  isReversed?: boolean;
   delayNumber: string;
   reasonCategory: string;
   responsibleParty: string;
@@ -182,12 +207,23 @@ export type ProjectVariation = {
   designReviewNotes: string | null;
   designReviewedAt: string | null;
   customerEvidenceSnapshot: string | null;
+  customerEvidenceFileId?: string | null;
   customerApprovedAt: string | null;
   revisedBoqRevisionId: string | null;
   revisedDesignRevisionId: string | null;
   baselineUpdatedAt: string | null;
   extraMaterialItems: VariationExtraMaterialItem[];
   materialPlanTriggeredAt: string | null;
+  materialPlanStatusJsonb?: Array<{
+    lineIndex: number;
+    itemId: string;
+    brandOfferingId?: string | null;
+    deltaQty: string;
+    status: string;
+    targetType?: string | null;
+    targetId?: string | null;
+    error?: string | null;
+  }>;
   linkedRequisitionId: string | null;
   createdAt: string;
 };
@@ -200,7 +236,12 @@ export type ProjectExpense = {
   amount: string;
   expenseDate: string;
   description: string;
+  receiptFileId?: string | null;
   receiptFileUrl: string | null;
+  paymentMode?: ExpensePaymentMode;
+  linkedVendorBillId?: string | null;
+  approvalThresholdTier?: 'pm_level' | 'senior_level' | null;
+  rowVersion?: number;
   status: ExpenseStatus;
   submittedByUserId: string;
   submittedByName: string;
@@ -336,11 +377,37 @@ export async function updateProjectMilestone(
     status: MilestoneStatus;
     billingPercentage: number;
     orderIndex: number;
+    expectedVersion?: number;
   }>,
 ) {
   return (
     await apiClient.put<ApiEnvelope<{ milestone: ProjectMilestone }>>(
       `/execution/projects/${projectId}/milestones/${milestoneId}`,
+      input,
+    )
+  ).data.data.milestone;
+}
+
+export async function reorderProjectMilestones(
+  projectId: string,
+  orderedIds: string[],
+) {
+  return (
+    await apiClient.put<ApiEnvelope<{ milestones: ProjectMilestone[] }>>(
+      `/execution/projects/${projectId}/milestones/reorder`,
+      { orderedIds },
+    )
+  ).data.data.milestones;
+}
+
+export async function reviewCompleteMilestone(
+  projectId: string,
+  milestoneId: string,
+  input: { reviewNotes?: string; expectedVersion?: number } = {},
+) {
+  return (
+    await apiClient.post<ApiEnvelope<{ milestone: ProjectMilestone }>>(
+      `/execution/projects/${projectId}/milestones/${milestoneId}/review-complete`,
       input,
     )
   ).data.data.milestone;
@@ -389,6 +456,7 @@ export async function updateProjectTask(
     actualQuantity: number | null;
     unitSymbol: string | null;
     blockedReason: string | null;
+    expectedVersion: number;
   }>,
 ) {
   return (
@@ -403,6 +471,7 @@ export async function createDailyReport(
   projectId: string,
   input: {
     reportDate: string;
+    workAreaOrShift?: string;
     weatherCondition?: string;
     workSummary: string;
     obstaclesEncountered?: string;
@@ -411,7 +480,7 @@ export async function createDailyReport(
     manpowerCount?: number;
     manpowerDetails?: Array<{ trade: string; count: number; contractorName?: string }>;
     equipmentDetails?: Array<{ equipmentName: string; count: number; status?: string }>;
-    sitePhotos?: Array<{ url: string; caption?: string }>;
+    sitePhotos?: Array<{ fileId?: string; url?: string; caption?: string }>;
     taskProgress?: Array<{
       taskId: string;
       workCompletedToday: string;
@@ -426,6 +495,7 @@ export async function createDailyReport(
       quantityConsumed: number;
       notes?: string | null;
     }>;
+    idempotencyKey?: string;
   },
 ) {
   return (
@@ -464,7 +534,7 @@ export async function submitDailyReportRevision(
     manpowerCount?: number;
     manpowerDetails?: Array<{ trade: string; count: number; contractorName?: string }>;
     equipmentDetails?: Array<{ equipmentName: string; count: number; status?: string }>;
-    sitePhotos?: Array<{ url: string; caption?: string }>;
+    sitePhotos?: Array<{ fileId?: string; url?: string; caption?: string }>;
     taskProgress?: Array<{
       taskId: string;
       workCompletedToday: string;
@@ -479,6 +549,8 @@ export async function submitDailyReportRevision(
       quantityConsumed: number;
       notes?: string | null;
     }>;
+    idempotencyKey?: string;
+    expectedVersion?: number;
   },
 ) {
   return (
@@ -501,6 +573,8 @@ export async function createProjectDelay(
     revisedTargetDate: string;
     impactDescription: string;
     mitigationPlan: string;
+    isEotRequest?: boolean;
+    eotEvidenceFileId?: string | null;
   },
 ) {
   return (
@@ -538,6 +612,7 @@ export async function createProjectVariation(
     scheduleImpactDays?: number;
     costImpactAmount?: number;
     extraMaterialItems?: VariationExtraMaterialItem[];
+    idempotencyKey?: string;
   },
 ) {
   return (
@@ -587,12 +662,79 @@ export async function recordProjectVariationCustomerApproval(
   variationId: string,
   input: {
     customerEvidenceSnapshot: string;
+    customerEvidenceFileId?: string | null;
     customerApprovedAt?: string;
   },
 ) {
   return (
     await apiClient.post<ApiEnvelope<{ variation: ProjectVariation }>>(
       `/execution/projects/${projectId}/variations/${variationId}/customer-approval`,
+      input,
+    )
+  ).data.data.variation;
+}
+
+export async function submitVariationToCustomer(
+  projectId: string,
+  variationId: string,
+  input: { submissionNotes?: string; expectedVersion?: number } = {},
+) {
+  return (
+    await apiClient.post<ApiEnvelope<{ variation: ProjectVariation }>>(
+      `/execution/projects/${projectId}/variations/${variationId}/submit-to-customer`,
+      input,
+    )
+  ).data.data.variation;
+}
+
+export async function withdrawProjectVariation(
+  projectId: string,
+  variationId: string,
+  input: { reason: string; expectedVersion?: number },
+) {
+  return (
+    await apiClient.post<ApiEnvelope<{ variation: ProjectVariation }>>(
+      `/execution/projects/${projectId}/variations/${variationId}/withdraw`,
+      input,
+    )
+  ).data.data.variation;
+}
+
+export async function reverseProjectDelayCascade(
+  projectId: string,
+  delayId: string,
+  input: { reason: string; expectedVersion?: number },
+) {
+  return (
+    await apiClient.post<ApiEnvelope<{ delay: ProjectDelay }>>(
+      `/execution/projects/${projectId}/delays/${delayId}/reverse-cascade`,
+      input,
+    )
+  ).data.data.delay;
+}
+
+export async function cancelExecutionEntity(
+  projectId: string,
+  entityType: 'milestones' | 'tasks' | 'delays' | 'variations' | 'expenses',
+  entityId: string,
+  input: { cancellationReason: string; expectedVersion?: number },
+) {
+  return (
+    await apiClient.post<ApiEnvelope<Record<string, unknown>>>(
+      `/execution/projects/${projectId}/${entityType}/${entityId}/cancel`,
+      input,
+    )
+  ).data.data;
+}
+
+export async function revokeProjectVariation(
+  projectId: string,
+  variationId: string,
+  input: { reason: string; expectedVersion?: number },
+) {
+  return (
+    await apiClient.post<ApiEnvelope<{ variation: ProjectVariation }>>(
+      `/execution/projects/${projectId}/variations/${variationId}/revoke`,
       input,
     )
   ).data.data.variation;
@@ -605,7 +747,11 @@ export async function createProjectExpense(
     amount: number;
     expenseDate: string;
     description: string;
+    paymentMode?: ExpensePaymentMode;
+    linkedVendorBillId?: string | null;
+    receiptFileId?: string | null;
     receiptFileUrl?: string | null;
+    idempotencyKey?: string;
   },
 ) {
   return (
@@ -630,5 +776,356 @@ export async function reviewProjectExpense(
       input,
     )
   ).data.data.expense;
+}
+
+// ==========================================
+// System Packs & Separate Payment Schedule
+// ==========================================
+
+export type SystemPackTask = {
+  id?: string;
+  packId?: string;
+  packCode?: string;
+  packName?: string;
+  code: string;
+  title: string;
+  taskType: 'execution' | 'procurement' | 'quality_gate' | 'statutory' | 'closeout';
+  defaultRole: string | null;
+  durationDays: number;
+  orderIndex: number;
+  dependsOnTaskCodes: string[];
+  requiresPackCodes: string[];
+  defaultWeightage: string;
+  requiredTestTypes: string[];
+  autoHookType: string | null;
+  isExternalWait: boolean;
+  externalWaitParty: string | null;
+  isActive?: boolean;
+};
+
+export type SystemPack = {
+  id: string;
+  companyId: string | null;
+  clonedFromPackId: string | null;
+  code: string;
+  name: string;
+  description: string | null;
+  isCore: boolean;
+  isActive: boolean;
+  version: number;
+  orderIndex: number;
+  tasks: SystemPackTask[];
+};
+
+export type PackSchedulePreview = {
+  snappedStartDate: string;
+  projectedEndDate: string;
+  hasPastTargetDates: boolean;
+  milestones: Array<{
+    packId: string;
+    packCode: string;
+    packName: string;
+    isCore: boolean;
+    durationDays: number;
+    targetDate: string;
+    progressWeight: string;
+  }>;
+  tasks: Array<{
+    packCode: string;
+    code: string;
+    title: string;
+    taskType: SystemPackTask['taskType'];
+    progressSource: 'manual_dpr' | 'system_hook';
+    plannedStartDate: string;
+    plannedEndDate: string;
+    primaryPredecessorCode: string | null;
+    defaultWeightage: string;
+    isExternalWait: boolean;
+    externalWaitParty: string | null;
+  }>;
+  skippedTasks: Array<{ code: string; title: string; reason: string }>;
+};
+
+export type PaymentTriggerType =
+  | 'on_project_start'
+  | 'on_milestone_complete'
+  | 'on_gate_verified'
+  | 'variation';
+
+export type PaymentTriggerGateCode = 'pod_delivery' | 'noc_accepted' | 'handover_certified';
+
+export type PaymentScheduleRow = {
+  id: string;
+  companyId: string;
+  projectId: string;
+  rowType: 'base_contract' | 'variation_addition' | 'variation_credit';
+  title: string;
+  orderIndex: number;
+  billingPercentage: string;
+  amount: string;
+  nonCashAmount: string;
+  cashAmount: string;
+  triggerType: PaymentTriggerType;
+  linkedMilestoneId: string | null;
+  linkedMilestoneNumber: string | null;
+  linkedMilestoneName: string | null;
+  needsTriggerRelink: boolean;
+  requiredGateType: string | null;
+  variationId: string | null;
+  billingStatus: 'pending' | 'ready_for_invoicing' | 'invoiced' | 'credited';
+  invoiceId: string | null;
+  invoiceNumber: string | null;
+  invoiceStatus: string | null;
+  invoiceGrandTotal: string | null;
+  invoiceCreditNoteTotal: string | null;
+  supersededInvoiceIds: string[];
+  creditNoteId: string | null;
+  rowVersion: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type PaymentScheduleSummary = {
+  originalContractValue: string;
+  variationCostDelta: string;
+  revisedContractValue: string;
+  nonCashPercentage: string;
+  cashPercentage: string;
+  confirmedNonCashTotal: string;
+  confirmedCashTotal: string;
+  nonCashCeiling: string;
+  totalInvoicedNonCash: string;
+  remainingNonCashCap: string;
+  baseContractPercentSum: string;
+  totalScheduledAmount: string;
+  totalCashScheduled: string;
+  totalCashCollected: string;
+};
+
+export type ProjectPaymentScheduleResponse = {
+  billingMode: 'payment_schedule' | 'legacy_milestone';
+  summary: PaymentScheduleSummary;
+  rows: PaymentScheduleRow[];
+};
+
+export type SystemPackDirectorySort =
+  | 'orderIndex'
+  | 'code'
+  | 'name'
+  | 'scope'
+  | 'taskCount';
+
+export type SystemPackDirectoryParams = {
+  search?: string;
+  scope?: 'all' | 'global' | 'custom';
+  coreOnly?: boolean;
+  status?: 'all' | 'active' | 'inactive';
+  sort?: SystemPackDirectorySort;
+  direction?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+};
+
+export type SystemPackDirectoryResponse = {
+  items: SystemPack[];
+  total: number;
+  page: number;
+  pageSize: number;
+  packs: SystemPack[];
+};
+
+export const systemPacksQuery = (enabled = true) =>
+  queryOptions({
+    queryKey: ['execution', 'system-packs'] as const,
+    enabled,
+    queryFn: async ({ signal }) =>
+      (await apiClient.get<ApiEnvelope<{ packs: SystemPack[] }>>('/execution/system-packs', { signal })).data.data.packs,
+  });
+
+export const systemPacksDirectoryQuery = (
+  params: SystemPackDirectoryParams = {},
+  enabled = true,
+) =>
+  queryOptions({
+    queryKey: ['execution', 'system-packs', 'directory', params] as const,
+    enabled,
+    queryFn: async ({ signal }) => {
+      const searchParams = new URLSearchParams();
+      if (params.search) searchParams.set('search', params.search);
+      if (params.scope) searchParams.set('scope', params.scope);
+      if (params.coreOnly !== undefined) searchParams.set('coreOnly', String(params.coreOnly));
+      if (params.status) searchParams.set('status', params.status);
+      if (params.sort) searchParams.set('sort', params.sort);
+      if (params.direction) searchParams.set('direction', params.direction);
+      searchParams.set('page', String(params.page ?? 1));
+      searchParams.set('pageSize', String(params.pageSize ?? 20));
+      return (
+        await apiClient.get<ApiEnvelope<SystemPackDirectoryResponse>>(
+          `/execution/system-packs?${searchParams.toString()}`,
+          { signal },
+        )
+      ).data.data;
+    },
+  });
+
+export type SystemPackTaskPayload = Omit<
+  SystemPackTask,
+  'id' | 'packId' | 'packCode' | 'packName'
+> & {
+  isActive: boolean;
+};
+
+export async function createSystemPack(input: {
+  code: string;
+  name: string;
+  description?: string | null;
+  isCore?: boolean;
+  orderIndex?: number;
+  isActive?: boolean;
+  tasks: SystemPackTaskPayload[];
+}) {
+  return (
+    await apiClient.post<ApiEnvelope<{ pack: SystemPack }>>('/execution/system-packs', input)
+  ).data.data.pack;
+}
+
+export async function previewProjectPacks(
+  projectId: string,
+  input: { packIds: string[]; anchorStartDate: string; paceFactor?: number },
+) {
+  return (
+    await apiClient.post<ApiEnvelope<{ preview: PackSchedulePreview }>>(
+      `/execution/projects/${projectId}/packs/preview`,
+      input,
+    )
+  ).data.data.preview;
+}
+
+export async function applyPacksToProject(
+  projectId: string,
+  input: { packIds: string[]; anchorStartDate: string; paceFactor?: number; idempotencyKey: string },
+) {
+  return (
+    await apiClient.post<ApiEnvelope<Record<string, unknown>>>(
+      `/execution/projects/${projectId}/packs/apply`,
+      input,
+    )
+  ).data.data;
+}
+
+export async function removePackFromProject(projectId: string, packId: string) {
+  return (
+    await apiClient.delete<ApiEnvelope<{ removedPackId: string; removedPackCode: string; removedTaskCount: number }>>(
+      `/execution/projects/${projectId}/packs/${packId}`,
+    )
+  ).data.data;
+}
+
+export async function cloneSystemPack(
+  packId: string,
+  input?: { name?: string; code?: string; description?: string | null },
+) {
+  return (
+    await apiClient.post<ApiEnvelope<{ pack: SystemPack }>>(`/execution/system-packs/${packId}/clone`, input ?? {})
+  ).data.data.pack;
+}
+
+export async function updateSystemPack(
+  packId: string,
+  input: {
+    name: string;
+    description?: string | null;
+    isCore?: boolean;
+    orderIndex?: number;
+    isActive?: boolean;
+    tasks: SystemPackTaskPayload[];
+  },
+) {
+  return (
+    await apiClient.put<ApiEnvelope<{ pack: SystemPack }>>(`/execution/system-packs/${packId}`, input)
+  ).data.data.pack;
+}
+
+export async function deleteSystemPack(packId: string) {
+  return (
+    await apiClient.delete<ApiEnvelope<{ id: string; mode: 'deleted' | 'deactivated' }>>(
+      `/execution/system-packs/${packId}`,
+    )
+  ).data.data;
+}
+
+export const projectPaymentScheduleQuery = (projectId?: string, enabled = true) =>
+  queryOptions({
+    queryKey: ['projects', projectId ?? '', 'payment-milestones'] as const,
+    enabled: Boolean(projectId) && enabled,
+    queryFn: async ({ signal }) =>
+      (
+        await apiClient.get<ApiEnvelope<ProjectPaymentScheduleResponse>>(
+          `/execution/projects/${projectId}/payment-milestones`,
+          { signal },
+        )
+      ).data.data,
+  });
+
+export async function createPaymentMilestone(
+  projectId: string,
+  input: {
+    title: string;
+    billingPercentage?: string;
+    amount?: string;
+    nonCashAmount?: string;
+    cashAmount?: string;
+    triggerType: PaymentTriggerType;
+    linkedMilestoneId?: string | null;
+    requiredGateType?: PaymentTriggerGateCode | null;
+  },
+) {
+  return (
+    await apiClient.post<ApiEnvelope<{ row: PaymentScheduleRow }>>(
+      `/execution/projects/${projectId}/payment-milestones`,
+      input,
+    )
+  ).data.data.row;
+}
+
+export async function updatePaymentMilestone(
+  projectId: string,
+  rowId: string,
+  input: {
+    expectedVersion: number;
+    title?: string;
+    billingPercentage?: string;
+    amount?: string;
+    nonCashAmount?: string;
+    cashAmount?: string;
+    triggerType?: PaymentTriggerType;
+    linkedMilestoneId?: string | null;
+    requiredGateType?: PaymentTriggerGateCode | null;
+    orderIndex?: number;
+  },
+) {
+  return (
+    await apiClient.put<ApiEnvelope<{ row: PaymentScheduleRow }>>(
+      `/execution/projects/${projectId}/payment-milestones/${rowId}`,
+      input,
+    )
+  ).data.data.row;
+}
+
+export async function deletePaymentMilestone(projectId: string, rowId: string) {
+  return (
+    await apiClient.delete<ApiEnvelope<{ deletedId: string }>>(
+      `/execution/projects/${projectId}/payment-milestones/${rowId}`,
+    )
+  ).data.data;
+}
+
+export async function normalizePaymentMilestones(projectId: string) {
+  return (
+    await apiClient.post<ApiEnvelope<ProjectPaymentScheduleResponse>>(
+      `/execution/projects/${projectId}/payment-milestones/normalize`,
+      {},
+    )
+  ).data.data;
 }
 

@@ -1,10 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { motion } from 'framer-motion';
 import {
   AlertTriangle,
   CalendarDays,
-  ClipboardCheck,
   Loader2,
   Plus,
   User,
@@ -41,6 +39,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import {
   Select,
   SelectContent,
@@ -58,7 +57,6 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { Textarea } from '@/components/ui/textarea';
-import { TRANSITION_FAST } from '@/lib/motion';
 import { cn } from '@/lib/utils';
 import {
   SEMANTIC_BADGE_CLASSES,
@@ -286,12 +284,7 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
   const checkedCount = passCount + failCount + checklistResults.filter((r) => r.status === 'na').length;
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={TRANSITION_FAST}
-      className="space-y-6"
-    >
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold tracking-tight">
@@ -313,8 +306,7 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
       </div>
 
       {inspections.length === 0 ? (
-        <div className="rounded-xl border-2 border-dashed p-8 text-center">
-          <ClipboardCheck className="mx-auto mb-2.5 size-8 text-muted-foreground/50" />
+        <div className="rounded-md border border-border bg-card px-6 py-10 text-center">
           <p className="text-sm font-semibold text-foreground">
             No inspections recorded
           </p>
@@ -357,15 +349,23 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
                         {ins.title}
                       </CardTitle>
                     </div>
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        'px-2 py-0.5 text-[11px] font-medium',
-                        SEMANTIC_BADGE_CLASSES[badge.tone],
+                    <div className="flex flex-col items-end gap-1">
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'rounded-md px-2 py-0.5 text-xs font-medium',
+                          SEMANTIC_BADGE_CLASSES[badge.tone],
+                        )}
+                      >
+                        {badge.label}
+                      </Badge>
+                      {(ins.executorOutcome || ins.reviewerDecision) && (
+                        <span className="text-xs text-muted-foreground">
+                          Exec: {ins.executorOutcome ?? '-'} · Rev:{' '}
+                          {ins.reviewerDecision ?? 'pending'}
+                        </span>
                       )}
-                    >
-                      {badge.label}
-                    </Badge>
+                    </div>
                   </div>
                   <CardDescription className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs">
                     <span className="flex items-center gap-1 font-mono tabular-nums">
@@ -470,19 +470,22 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
         </div>
       )}
 
-      {/* Schedule Dialog */}
-      <Dialog open={isScheduleOpen} onOpenChange={setIsScheduleOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
+      {/* Schedule Sheet */}
+      <Sheet open={isScheduleOpen} onOpenChange={setIsScheduleOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl"
+        >
+          <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
               Schedule Inspection
-            </DialogTitle>
-            <DialogDescription className="text-xs">
+            </SheetTitle>
+            <SheetDescription className="text-xs">
               Assign category and checklist template for site verification.
-            </DialogDescription>
-          </DialogHeader>
+            </SheetDescription>
+          </SheetHeader>
 
-          <div className="space-y-3.5 py-2">
+          <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Category</Label>
               <Select
@@ -521,28 +524,23 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
               <Label className="text-xs font-semibold">
                 Checklist Template
               </Label>
-              <Select
+              <SearchableSelect
                 value={scheduleTemplateId}
                 onValueChange={setScheduleTemplateId}
-              >
-                <SelectTrigger className="h-9 text-xs">
-                  <SelectValue placeholder="Select template (optional)" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none" className="text-xs">
-                    No template (Manual checklist)
-                  </SelectItem>
-                  {(templatesQuery.data ?? []).map((tpl) => (
-                    <SelectItem
-                      key={tpl.id}
-                      value={tpl.id}
-                      className="text-xs"
-                    >
-                      {tpl.code} - {tpl.title}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                placeholder="Select template (optional)"
+                searchPlaceholder="Search checklist template..."
+                options={[
+                  {
+                    value: 'none',
+                    label: 'No template (Manual checklist)',
+                  },
+                  ...(templatesQuery.data ?? []).map((tpl) => ({
+                    value: tpl.id,
+                    label: `${tpl.code} - ${tpl.title}`,
+                  })),
+                ]}
+                triggerClassName="h-9 text-xs"
+              />
             </div>
 
             <div className="space-y-1.5">
@@ -579,7 +577,7 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
             </div>
           </div>
 
-          <DialogFooter>
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border bg-card px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -608,9 +606,9 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
               )}
               {scheduleMutation.isPending ? 'Scheduling...' : 'Schedule'}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
       {/* Execute Inspection Checklist Sheet */}
       <Sheet
@@ -629,7 +627,7 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
               <Badge
                 variant="outline"
                 className={cn(
-                  'font-mono text-[11px] tabular-nums',
+                  'rounded-md font-mono text-xs tabular-nums',
                   failCount > 0
                     ? SEMANTIC_BADGE_CLASSES.danger
                     : SEMANTIC_BADGE_CLASSES.success,
@@ -895,25 +893,28 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
         </DialogContent>
       </Dialog>
 
-      {/* Log Punch Item from Failed Inspection Dialog */}
-      <Dialog
+      {/* Log Punch Item from Failed Inspection Sheet */}
+      <Sheet
         open={Boolean(punchSourceInspection)}
         onOpenChange={(open) => !open && setPunchSourceInspection(null)}
       >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-lg"
+        >
+          <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
               Log Punch Item from Failed Inspection
-            </DialogTitle>
-            <DialogDescription className="text-xs">
+            </SheetTitle>
+            <SheetDescription className="text-xs">
               Link a tracked snag directly to{' '}
               <span className="font-mono">
                 {punchSourceInspection?.inspectionNumber}
               </span>
               . Closing critical/major snags will require a passed re-inspection.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3.5 py-2">
+            </SheetDescription>
+          </SheetHeader>
+          <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Snag Title *</Label>
               <Input
@@ -966,7 +967,7 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
               />
             </div>
           </div>
-          <DialogFooter>
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border bg-card px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -1002,9 +1003,9 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
                 ? 'Creating...'
                 : 'Create Linked Punch Item'}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </motion.div>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+    </div>
   );
 }

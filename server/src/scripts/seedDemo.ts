@@ -2616,6 +2616,26 @@ async function ensureInventoryScenario(
     [centralWh.id, centralMainLocId, smoke.id],
   );
 
+  // Sync document_counters past demo-seeded inventory numbers so interactive postings never collide on 00001
+  const demoInventoryCounters: Array<[string, number]> = [
+    ['STOCK_DOCUMENT', 2],
+    ['STOCK_LEDGER_ENTRY', 9],
+    ['STOCK_TRANSFER', 2],
+    ['STOCK_RESERVATION', 2],
+  ];
+  for (const [docType, minNextVal] of demoInventoryCounters) {
+    await client.query(
+      `
+      insert into document_counters (company_id, document_type, period_key, next_value, updated_at)
+      values ($1, $2, extract(year from current_date)::int::text, $3, now())
+      on conflict (company_id, document_type, period_key) do update
+        set next_value = greatest(document_counters.next_value, excluded.next_value),
+            updated_at = now()
+      `,
+      [input.companyId, docType, minNextVal],
+    );
+  }
+
   // 6. Verified Project Site Store stock at WH-SITE-ALPHA (200m pipe transferred in, 120m consumed by DPR-1 -> 80m left; 30 detectors ready)
   await client.query(
     `

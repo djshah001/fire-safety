@@ -10,7 +10,9 @@ import {
 } from '../../infrastructure/storage/localFileStorage.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
-import { FinanceRepository } from './finance.repository.js';
+import { executeWithIdempotency, hashIdempotencyPayload } from '../platform/idempotency.js';
+import { assertProjectWritable } from '../projects/projectWriteLock.js';
+import { FinanceRepository, type TxOrDb } from './finance.repository.js';
 import {
   createCreditNoteSchema,
   createInvoiceFromAmcScheduleSchema,
@@ -95,6 +97,8 @@ export class InvoiceService {
     principal: AuthenticatedPrincipal,
     payload: unknown,
     requestId = 'inv-create',
+    externalTx?: TxOrDb,
+    extraLinks?: { paymentScheduleRowId?: string | null },
   ) {
     assertFinancePermission(principal, 'finance.invoice.manage');
     const parsed = createInvoiceSchema.parse(payload);
@@ -109,8 +113,21 @@ export class InvoiceService {
       parsed.projectId,
     );
     if (!projectCtx) throw new NotFoundError('Project not found.');
+    if ((projectCtx as { projectStatus?: string }).projectStatus) {
+      assertProjectWritable(
+        (projectCtx as { projectStatus: string }).projectStatus,
+        parsed.milestoneId ? 'invoice_preapproved_milestone' : 'invoice_create',
+      );
+    }
 
     if (parsed.milestoneId) {
+      if ((projectCtx as { billingMode?: string }).billingMode === 'payment_schedule') {
+        throw new AppError(
+          'USE_PAYMENT_SCHEDULE',
+          'This project uses a Payment Schedule; generate invoices from a Payment Milestone instead of execution milestones.',
+          409,
+        );
+      }
       const milestone = await this.repo.findMilestoneForBilling(
         principal.companyId,
         parsed.milestoneId,
@@ -188,7 +205,7 @@ export class InvoiceService {
             ]
           : [];
 
-    return this.repo.withTransaction(async (tx) => {
+    const runInTx = async (tx: TxOrDb) => {
       const invoiceNumber = await this.repo.allocateDocumentNumber(
         principal.companyId,
         'CUSTOMER_INVOICE',
@@ -205,6 +222,7 @@ export class InvoiceService {
           customerId: projectCtx.customerId,
           quotationRevisionId: projectCtx.quotationRevisionId ?? null,
           milestoneId: parsed.milestoneId ?? null,
+          paymentScheduleRowId: extraLinks?.paymentScheduleRowId ?? null,
           status: 'draft',
           invoiceDate: parsed.invoiceDate,
           dueDate: parsed.dueDate,
@@ -245,7 +263,9 @@ export class InvoiceService {
       );
 
       return created;
-    });
+    };
+
+    return externalTx ? runInTx(externalTx) : this.repo.withTransaction(runInTx);
   }
 
   async createInvoiceFromMilestone(
@@ -271,28 +291,66 @@ export class InvoiceService {
     if (milestone.billingStatus === 'invoiced') {
       throw new ConflictError('An invoice has already been issued for this milestone.');
     }
-    const billingPct = new Decimal(milestone.billingPercentage);
-    if (billingPct.lte(0)) {
-      throw new AppError(
-        'ZERO_BILLING_PERCENTAGE',
-        'Milestone has 0% billing percentage.',
-        422,
-      );
-    }
 
     const projectCtx = await this.repo.findCompanyAndProjectContext(
       principal.companyId,
       milestone.projectId,
     );
     if (!projectCtx) throw new NotFoundError('Project context not found.');
+    if ((projectCtx as { billingMode?: string }).billingMode === 'payment_schedule') {
+      throw new AppError(
+        'USE_PAYMENT_SCHEDULE',
+        'This project uses a Payment Schedule; generate invoices from a Payment Milestone instead of execution milestones.',
+        409,
+      );
+    }
 
-    const contractBase = new Decimal(
+    const billingPct = new Decimal(milestone.billingPercentage);
+    let variationAmount: string | null = null;
+    if (billingPct.lte(0)) {
+      if (milestone.milestoneNumber.startsWith('MS-VAR-')) {
+        variationAmount =
+          typeof this.repo.findApprovedVariationAmountForMilestone === 'function'
+            ? await this.repo.findApprovedVariationAmountForMilestone(
+                principal.companyId,
+                milestone.projectId,
+                milestone.milestoneNumber,
+              )
+            : null;
+        if (!variationAmount && milestone.description) {
+          const m = milestone.description.match(/\[VARIATION_AMOUNT:(-?\d+(?:\.\d{1,2})?)\]/);
+          if (m?.[1]) variationAmount = m[1];
+        }
+      }
+      if (!variationAmount || new Decimal(variationAmount).lte(0)) {
+        throw new AppError(
+          'ZERO_BILLING_PERCENTAGE',
+          'Milestone has 0% billing percentage.',
+          422,
+        );
+      }
+    }
+
+    if ((projectCtx as { projectStatus?: string }).projectStatus) {
+      assertProjectWritable(
+        (projectCtx as { projectStatus: string }).projectStatus,
+        'invoice_preapproved_milestone',
+      );
+    }
+
+    const originalContractBase = new Decimal(
+      projectCtx.originalContractValue ??
+        projectCtx.quotationGrandTotal ??
+        projectCtx.revisedContractValue ??
+        '0',
+    );
+    const revisedContractCeiling = new Decimal(
       projectCtx.revisedContractValue ??
         projectCtx.originalContractValue ??
         projectCtx.quotationGrandTotal ??
         '0',
     );
-    if (contractBase.lte(0)) {
+    if (originalContractBase.lte(0) && !variationAmount) {
       throw new AppError(
         'CONTRACT_VALUE_MISSING',
         'Project does not have an accepted quotation or contract baseline value.',
@@ -300,10 +358,9 @@ export class InvoiceService {
       );
     }
 
-    const grossMilestoneAmount = contractBase
-      .mul(billingPct)
-      .div(100)
-      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const grossMilestoneAmount = variationAmount
+      ? new Decimal(variationAmount).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+      : originalContractBase.mul(billingPct).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
     const invDate = parsed.invoiceDate ?? todayIso();
     const dueDate = parsed.dueDate ?? addDaysIso(invDate, 15);
@@ -320,43 +377,323 @@ export class InvoiceService {
     const taxable = Decimal.max(0, grossMilestoneAmount.minus(discount));
     const taxAmt = taxable.mul(taxPct).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
-    return this.createInvoice(
-      principal,
-      {
-        projectId: milestone.projectId,
-        milestoneId: milestone.id,
-        invoiceDate: invDate,
-        dueDate,
-        currency: 'INR',
-        discountAmount: discount.toFixed(2),
-        retentionAmount: parsed.retentionAmount,
-        roundingAdjustment: parsed.roundingAdjustment,
-        taxBreakdownJson: taxAmt.gt(0)
-          ? [
+    if (
+      revisedContractCeiling.gt(0) &&
+      typeof this.repo.sumNonCancelledProjectInvoices === 'function'
+    ) {
+      const invoicedSummary = await this.repo.sumNonCancelledProjectInvoices(
+        principal.companyId,
+        milestone.projectId,
+      );
+      const projectedTotalBilled = new Decimal(invoicedSummary.netTotal).plus(taxable);
+      if (projectedTotalBilled.gt(revisedContractCeiling)) {
+        throw new AppError(
+          'INVOICE_EXCEEDS_CONTRACT_VALUE',
+          `Generating this milestone invoice (${projectedTotalBilled.toFixed(2)}) exceeds the revised contract ceiling (${revisedContractCeiling.toFixed(2)}).`,
+          422,
+        );
+      }
+    }
+
+    const idemPayloadHash = hashIdempotencyPayload({
+      milestoneId,
+      invoiceDate: invDate,
+      dueDate,
+      taxPercent: taxPct.toFixed(2),
+      discountAmount: discount.toFixed(2),
+      retentionAmount: parsed.retentionAmount,
+      roundingAdjustment: parsed.roundingAdjustment,
+    });
+
+    const createPayload = {
+      projectId: milestone.projectId,
+      milestoneId: milestone.id,
+      invoiceDate: invDate,
+      dueDate,
+      currency: 'INR',
+      discountAmount: discount.toFixed(2),
+      retentionAmount: parsed.retentionAmount,
+      roundingAdjustment: parsed.roundingAdjustment,
+      taxBreakdownJson: taxAmt.gt(0)
+        ? [
+            {
+              label: parsed.taxLabel!.trim(),
+              ratePercent: taxPct.toFixed(2),
+              taxableAmount: taxable.toFixed(2),
+              taxAmount: taxAmt.toFixed(2),
+            },
+          ]
+        : [],
+      notes:
+        parsed.notes ??
+        (variationAmount
+          ? `Variation milestone billing (${milestone.milestoneNumber}: ${milestone.name}).`
+          : `Milestone billing (${milestone.milestoneNumber}: ${milestone.name} at ${billingPct.toFixed(2)}% of original contract value).`),
+      lines: [
+        {
+          description: variationAmount
+            ? `${milestone.milestoneNumber} — ${milestone.name} (Variation Milestone)`
+            : `${milestone.milestoneNumber} — ${milestone.name} (${billingPct.toFixed(2)}% milestone billing)`,
+          hsnSacCode: parsed.hsnSacCode ?? null,
+          quantity: '1.0000',
+          unitSymbol: 'LS',
+          unitRate: grossMilestoneAmount.toFixed(2),
+          taxPercent: taxPct.toFixed(2),
+        },
+      ],
+    };
+
+    return this.repo.withTransaction(async (tx) => {
+      if (tx && typeof tx === 'object' && 'insert' in tx) {
+        const result = await executeWithIdempotency({
+          tx: tx as never,
+          companyId: principal.companyId,
+          actorUserId: principal.userId,
+          action: 'finance.invoice.from_milestone',
+          idempotencyKey: parsed.idempotencyKey,
+          payloadHash: idemPayloadHash,
+          statusCode: 201,
+          run: async () => (await this.createInvoice(principal, createPayload, requestId, tx)) as unknown as Record<string, unknown>,
+        });
+        return result.body as unknown as Awaited<ReturnType<InvoiceService['createInvoice']>>;
+      }
+
+      const existingIdem = await this.repo.findIdempotency(
+        principal.companyId,
+        principal.userId,
+        'finance.invoice.from_milestone',
+        parsed.idempotencyKey,
+        tx,
+      );
+      if (existingIdem) {
+        if (existingIdem.payloadHash !== idemPayloadHash) {
+          throw new AppError(
+            'IDEMPOTENCY_CONFLICT',
+            'This idempotencyKey was already used with different milestone invoice details.',
+            409,
+          );
+        }
+        if (existingIdem.responseBody && typeof existingIdem.responseBody === 'object' && 'invoice' in existingIdem.responseBody) {
+          return existingIdem.responseBody as unknown as Awaited<ReturnType<InvoiceService['createInvoice']>>;
+        }
+      }
+
+      const created = await this.createInvoice(principal, createPayload, requestId, tx);
+
+      await this.repo.saveIdempotency(
+        {
+          companyId: principal.companyId,
+          actorUserId: principal.userId,
+          action: 'finance.invoice.from_milestone',
+          idempotencyKey: parsed.idempotencyKey,
+          payloadHash: idemPayloadHash,
+          responseStatus: 201,
+          responseBody: created as unknown as Record<string, unknown>,
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        },
+        tx,
+      );
+      return created;
+    });
+  }
+
+  async createInvoiceFromPaymentMilestone(
+    principal: AuthenticatedPrincipal,
+    projectId: string,
+    paymentMilestoneId: string,
+    payload: unknown,
+    requestId = 'inv-payment-milestone',
+  ) {
+    assertFinancePermission(principal, 'finance.invoice.manage');
+    const parsed = createInvoiceFromMilestoneSchema.parse(payload ?? {});
+    await assertFinanceProjectScope(this.repo, principal, projectId);
+
+    const projectCtx = await this.repo.findCompanyAndProjectContext(principal.companyId, projectId);
+    if (!projectCtx) throw new NotFoundError('Project context not found.');
+    if ((projectCtx as { billingMode?: string }).billingMode !== 'payment_schedule') {
+      throw new AppError(
+        'PAYMENT_SCHEDULE_DISABLED',
+        'This project uses Legacy Execution Milestone billing; payment milestones are not active.',
+        409,
+      );
+    }
+    if ((projectCtx as { projectStatus?: string }).projectStatus) {
+      assertProjectWritable(
+        (projectCtx as { projectStatus: string }).projectStatus,
+        'invoice_preapproved_milestone',
+      );
+    }
+
+    const invDate = parsed.invoiceDate ?? todayIso();
+    const dueDate = parsed.dueDate ?? addDaysIso(invDate, 15);
+    if (dueDate < invDate) {
+      throw new AppError('VALIDATION_ERROR', 'Due date cannot precede invoice date.', 422);
+    }
+    const taxPct = new Decimal(parsed.taxPercent);
+    if (taxPct.gt(0) && !parsed.taxLabel?.trim()) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        'Explicit tax label (e.g. IGST / CGST+SGST) is required when tax percentage is above zero.',
+        422,
+      );
+    }
+    const discount = new Decimal(parsed.discountAmount);
+
+    const idemPayloadHash = hashIdempotencyPayload({
+      projectId,
+      paymentMilestoneId,
+      invoiceDate: invDate,
+      dueDate,
+      taxPercent: taxPct.toFixed(2),
+      discountAmount: discount.toFixed(2),
+      retentionAmount: parsed.retentionAmount,
+      roundingAdjustment: parsed.roundingAdjustment,
+    });
+
+    return this.repo.withTransaction(async (tx) => {
+      const result = await executeWithIdempotency({
+        tx: tx as never,
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'finance.invoice.from_payment_milestone',
+        idempotencyKey: parsed.idempotencyKey,
+        payloadHash: idemPayloadHash,
+        statusCode: 201,
+        run: async () => {
+          const row = await this.repo.lockPaymentMilestoneForBilling(
+            principal.companyId,
+            projectId,
+            paymentMilestoneId,
+            tx,
+          );
+          if (!row) throw new NotFoundError('Payment schedule row not found.');
+          if (row.invoiceId !== null || row.billingStatus === 'invoiced') {
+            throw new ConflictError('An invoice has already been generated for this payment milestone.');
+          }
+          if (row.billingStatus !== 'ready_for_invoicing') {
+            throw new AppError(
+              'PAYMENT_MILESTONE_NOT_READY',
+              `Payment milestone "${row.title}" is in status "${row.billingStatus}" and not ready for invoicing.`,
+              409,
+            );
+          }
+
+          const rowNonCash = new Decimal(row.nonCashAmount).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+          if (rowNonCash.lte(0)) {
+            throw new AppError(
+              'ZERO_NON_CASH_INVOICE_AMOUNT',
+              'This payment milestone has a Non-Cash invoiceable amount of 0.00.',
+              422,
+            );
+          }
+
+          const contractValue = new Decimal(
+            projectCtx.originalContractValue ??
+              projectCtx.quotationGrandTotal ??
+              projectCtx.revisedContractValue ??
+              '0',
+          );
+          const nonCashPct =
+            projectCtx.nonCashPercentage !== null && projectCtx.nonCashPercentage !== undefined
+              ? new Decimal(projectCtx.nonCashPercentage)
+              : new Decimal('100.00');
+          const confirmedNonCashTotal =
+            projectCtx.cashPercentage !== null &&
+            projectCtx.cashPercentage !== undefined &&
+            new Decimal(projectCtx.cashPercentage).gt(0)
+              ? contractValue
+                  .minus(
+                    contractValue
+                      .mul(new Decimal(projectCtx.cashPercentage))
+                      .div(100)
+                      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP),
+                  )
+                  .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+              : contractValue.mul(nonCashPct).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+          const capInfo = await this.repo.sumActivePaymentScheduleNonCash(
+            principal.companyId,
+            projectId,
+            tx,
+          );
+          const nonCashCeiling = confirmedNonCashTotal.plus(capInfo.variationNonCashDelta);
+          const taxable = Decimal.max(0, rowNonCash.minus(discount));
+          const taxAmt = taxable.mul(taxPct).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+          const projectedNonCash = new Decimal(capInfo.activePreGstBilled).plus(taxable);
+
+          if (nonCashCeiling.gt(0) && projectedNonCash.gt(nonCashCeiling)) {
+            throw new AppError(
+              'NON_CASH_CAP_EXCEEDED',
+              `Invoicing ${taxable.toFixed(2)} brings total Non-Cash billing (${projectedNonCash.toFixed(2)}) above the confirmed Non-Cash cap (${nonCashCeiling.toFixed(2)}).`,
+              422,
+            );
+          }
+
+          const createPayload = {
+            projectId,
+            milestoneId: null,
+            invoiceDate: invDate,
+            dueDate,
+            currency: 'INR',
+            discountAmount: discount.toFixed(2),
+            retentionAmount: parsed.retentionAmount,
+            roundingAdjustment: parsed.roundingAdjustment,
+            taxBreakdownJson: taxAmt.gt(0)
+              ? [
+                  {
+                    label: parsed.taxLabel!.trim(),
+                    ratePercent: taxPct.toFixed(2),
+                    taxableAmount: taxable.toFixed(2),
+                    taxAmount: taxAmt.toFixed(2),
+                  },
+                ]
+              : [],
+            notes:
+              parsed.notes ??
+              `Payment schedule billing: ${row.title} (${new Decimal(row.billingPercentage).toFixed(2)}% | Non-Cash component: ${rowNonCash.toFixed(2)}).`,
+            lines: [
               {
-                label: parsed.taxLabel!.trim(),
-                ratePercent: taxPct.toFixed(2),
-                taxableAmount: taxable.toFixed(2),
-                taxAmount: taxAmt.toFixed(2),
+                description: `${row.title} (Non-Cash Invoiceable Amount)`,
+                hsnSacCode: parsed.hsnSacCode ?? null,
+                quantity: '1.0000',
+                unitSymbol: 'LS',
+                unitRate: rowNonCash.toFixed(2),
+                taxPercent: taxPct.toFixed(2),
               },
-            ]
-          : [],
-        notes:
-          parsed.notes ??
-          `Milestone billing (${milestone.milestoneNumber}: ${milestone.name} at ${billingPct.toFixed(2)}% of revised contract value).`,
-        lines: [
-          {
-            description: `${milestone.milestoneNumber} — ${milestone.name} (${billingPct.toFixed(2)}% milestone billing)`,
-            hsnSacCode: parsed.hsnSacCode ?? null,
-            quantity: '1.0000',
-            unitSymbol: 'LS',
-            unitRate: grossMilestoneAmount.toFixed(2),
-            taxPercent: taxPct.toFixed(2),
-          },
-        ],
-      },
-      requestId,
-    );
+            ],
+          };
+
+          const created = await this.createInvoice(principal, createPayload, requestId, tx, {
+            paymentScheduleRowId: row.id,
+          });
+          await this.repo.markPaymentMilestoneInvoiced(
+            principal.companyId,
+            row.id,
+            created.invoice.id,
+            tx,
+          );
+          await this.repo.appendAuditEvent(
+            {
+              companyId: principal.companyId,
+              actorUserId: principal.userId,
+              action: 'finance.payment_milestone_invoiced',
+              targetType: 'project_payment_milestone',
+              targetId: row.id,
+              requestId,
+              metadata: {
+                projectId,
+                invoiceId: created.invoice.id,
+                invoiceNumber: created.invoice.invoiceNumber,
+                nonCashAmount: rowNonCash.toFixed(2),
+              },
+            },
+            tx,
+          );
+          return created as unknown as Record<string, unknown>;
+        },
+      });
+      return result.body as unknown as Awaited<ReturnType<InvoiceService['createInvoice']>>;
+    });
   }
 
   async createInvoiceFromAmcSchedule(
@@ -934,6 +1271,35 @@ export class InvoiceService {
           lockedCn.rowVersion,
           tx,
         );
+
+        const invGrand = new Decimal(lockedInv.grandTotal);
+        if (lockedInv.paymentScheduleRowId && nextCnTotal.gte(invGrand)) {
+          const reopenedRow = await this.repo.reopenPaymentMilestoneOnFullCreditNote(
+            principal.companyId,
+            lockedInv.paymentScheduleRowId,
+            lockedInv.id,
+            tx,
+          );
+          if (reopenedRow) {
+            await this.repo.appendAuditEvent(
+              {
+                companyId: principal.companyId,
+                actorUserId: principal.userId,
+                action: 'payment_schedule.row_reopened_by_credit_note',
+                targetType: 'project_payment_milestone',
+                targetId: reopenedRow.id,
+                requestId,
+                metadata: {
+                  projectId: lockedInv.projectId,
+                  invoiceId: lockedInv.id,
+                  creditNoteId,
+                  creditNoteNumber: lockedCn.creditNoteNumber,
+                },
+              },
+              tx,
+            );
+          }
+        }
 
         await this.repo.appendAuditEvent(
           {

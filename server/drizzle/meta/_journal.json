@@ -386,6 +386,83 @@
       "when": 1797405689459,
       "tag": "0054_crm_design_boq_enhancements",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797531264518,
+      "tag": "0055_boq_bundles_consumables",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797557649222,
+      "tag": "0056_pdf_section_and_variant_grouping",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1797563718108,
+      "tag": "0057_quotation_hide_misc_and_section_page_breaks",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1797589607113,
+      "tag": "0058_project_core_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1797595388140,
+      "tag": "0059_project_governance_quality_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797600897772,
+      "tag": "0060_project_search_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1797658907074,
+      "tag": "0061_project_system_packs_payment_schedule",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1797685027429,
+      "tag": "0062_document_branding_webp_and_quotation_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1797698801670,
+      "tag": "0063_full_letterhead_pdf_themes_and_labour_rate",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1797745908367,
+      "tag": "0064_full_footer_banner",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1797775350417,
+      "tag": "0065_brochure_and_boq_pdf_layout_settings",
+      "breakpoints": true
     }
   ]
 }

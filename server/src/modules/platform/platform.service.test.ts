@@ -1,4 +1,11 @@
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import sharp from 'sharp';
+import request from 'supertest';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { createApp } from '../../app.js';
+import { env } from '../../config/env.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { countBusinessDaysBetween, platformRepository } from './platform.repository.js';
 import { approvalsQuerySchema, searchQuerySchema } from './platform.schemas.js';
@@ -298,6 +305,7 @@ describe('Platform Finalization — Unit & Security Invariants', () => {
         tradeName: 'Kanha Fire Safety',
         tagline: 'Industrial Fire Protection',
         logoStorageName: 'private/kanha/logo.png',
+        updatedAt: new Date('2026-12-20T05:00:00.000Z'),
         isProductionCommercialEnabled: true,
       },
     });
@@ -310,6 +318,7 @@ describe('Platform Finalization — Unit & Security Invariants', () => {
       profileKey: 'fire_relief',
       themeKey: 'default',
       hasLogo: true,
+      logoUrl: `/api/v1/platform/logo?v=${new Date('2026-12-20T05:00:00.000Z').getTime()}`,
       csrfCookieName: 'fs_csrf',
     });
     expect('sessionCookieName' in anonBootstrap).toBe(false);
@@ -327,6 +336,7 @@ describe('Platform Finalization — Unit & Security Invariants', () => {
       companyName: 'Kanha Fire Safety Pvt Ltd',
       tradeName: 'Kanha Fire Safety',
       hasLogo: true,
+      logoUrl: `/api/v1/platform/logo?v=${new Date('2026-12-20T05:00:00.000Z').getTime()}`,
       csrfCookieName: 'fs_csrf',
       capabilities: {
         hasLogo: true,
@@ -346,5 +356,64 @@ describe('Platform Finalization — Unit & Security Invariants', () => {
     ]);
     expect('sessionCookieName' in authBootstrap).toBe(false);
     expect(JSON.stringify(authBootstrap)).not.toContain('private/kanha/logo.png');
+  });
+
+  it('serves GET /api/v1/platform/logo publicly with image/webp, nosniff, cache headers, and 404 when absent', async () => {
+    const app = createApp({ checkReadiness: async () => undefined });
+
+    // 404 when no logo is uploaded
+    vi.spyOn(platformRepository, 'getBootstrapBranding').mockResolvedValue({
+      company: { id: '22222222-2222-4222-8222-222222222222', name: 'Fire Relief' },
+      settings: {
+        legalName: 'Fire Relief',
+        tradeName: 'Fire Relief',
+        tagline: null,
+        logoStorageName: null,
+        updatedAt: new Date(),
+        isProductionCommercialEnabled: false,
+      },
+    });
+    const missingRes = await request(app).get('/api/v1/platform/logo');
+    expect(missingRes.status).toBe(404);
+
+    // 200 WebP when logo exists in private storage
+    const storageName = `${randomUUID()}.webp`;
+    const root = path.resolve(env.UPLOAD_ROOT);
+    await mkdir(root, { recursive: true });
+    const absPath = path.join(root, storageName);
+    const webpBuf = await sharp({
+      create: { width: 120, height: 40, channels: 4, background: { r: 220, g: 38, b: 38, alpha: 1 } },
+    })
+      .webp()
+      .toBuffer();
+    await writeFile(absPath, webpBuf);
+
+    try {
+      vi.spyOn(platformRepository, 'getBootstrapBranding').mockResolvedValue({
+        company: { id: '22222222-2222-4222-8222-222222222222', name: 'Fire Relief' },
+        settings: {
+          legalName: 'Fire Relief',
+          tradeName: 'Fire Relief',
+          tagline: null,
+          logoStorageName: storageName,
+          updatedAt: new Date(),
+          isProductionCommercialEnabled: false,
+        },
+      });
+
+      const unversionedRes = await request(app).get('/api/v1/platform/logo');
+      expect(unversionedRes.status).toBe(200);
+      expect(unversionedRes.headers['content-type']).toBe('image/webp');
+      expect(unversionedRes.headers['x-content-type-options']).toBe('nosniff');
+      expect(unversionedRes.headers['cache-control']).toBe('public, max-age=300');
+
+      const versionedRes = await request(app).get('/api/v1/platform/logo?v=1734672000000');
+      expect(versionedRes.status).toBe(200);
+      expect(versionedRes.headers['content-type']).toBe('image/webp');
+      expect(versionedRes.headers['x-content-type-options']).toBe('nosniff');
+      expect(versionedRes.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+    } finally {
+      await rm(absPath, { force: true }).catch(() => undefined);
+    }
   });
 });

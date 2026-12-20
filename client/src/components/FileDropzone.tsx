@@ -52,6 +52,7 @@ export type FileDropzoneProps = {
   maxFileBytesByExtension?: Record<string, number>;
   maxFiles?: number;
   multiple?: boolean;
+  capture?: "user" | "environment";
   files?: File[];
   onFilesChange?: (files: File[]) => void;
   onFilesSelected?: (files: File[]) => void;
@@ -77,6 +78,7 @@ export function FileDropzone({
   maxFileBytesByExtension,
   maxFiles = 10,
   multiple = true,
+  capture,
   files,
   onFilesChange,
   onFilesSelected,
@@ -204,8 +206,8 @@ export function FileDropzone({
           processIncoming(event.dataTransfer?.files ?? null);
         }}
         className={cn(
-          "group relative flex flex-col items-center justify-center rounded-xl border-2 border-dashed text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          compact ? "px-4 py-4" : "px-5 py-6",
+          "group relative flex flex-col items-center justify-center rounded-md border text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          compact ? "px-4 py-3" : "px-5 py-5",
           isDisabled
             ? "cursor-not-allowed border-border/60 bg-muted/30 opacity-60"
             : isDragging
@@ -219,6 +221,7 @@ export function FileDropzone({
           type="file"
           accept={accept}
           multiple={multiple}
+          capture={capture}
           disabled={isDisabled}
           className="sr-only"
           onChange={(event) => {
@@ -228,26 +231,18 @@ export function FileDropzone({
         />
 
         <div className="flex flex-col items-center gap-1.5">
-          <div
-            className={cn(
-              "flex items-center justify-center rounded-full border bg-background transition-colors",
-              compact ? "size-8" : "size-10",
-              isDragging ? "border-primary text-primary" : "text-muted-foreground group-hover:text-primary",
-            )}
-          >
-            {uploading ? (
-              <Loader2 className={cn(compact ? "size-4" : "size-5", "animate-spin text-primary")} />
-            ) : (
-              <UploadCloud className={compact ? "size-4" : "size-5"} />
-            )}
-          </div>
+          {uploading ? (
+            <Loader2 className={cn(compact ? "size-4" : "size-5", "animate-spin text-primary")} />
+          ) : (
+            <UploadCloud className={cn(compact ? "size-4" : "size-5", "text-muted-foreground group-hover:text-primary")} />
+          )}
 
           <div className="space-y-0.5">
-            <p className="text-xs font-semibold text-foreground">
+            <p className="text-xs font-medium text-foreground">
               {uploading ? "Uploading files…" : isDragging ? "Drop files to attach" : label}
             </p>
             {hint && (
-              <p className="text-[11px] text-muted-foreground leading-relaxed">{hint}</p>
+              <p className="text-xs text-muted-foreground leading-relaxed">{hint}</p>
             )}
           </div>
         </div>

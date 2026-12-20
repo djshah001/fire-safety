@@ -12,9 +12,17 @@ export const DEFAULT_TEMPLATE_SECTIONS = [
 
 export const boqTemplateLineFormSchema = z
   .object({
+    id: z.string().uuid().optional().nullable(),
+    clientId: z.string().optional(),
+    parentLineId: z.string().uuid().optional().nullable(),
+    parentClientId: z.string().optional().nullable(),
+    lineVisibility: z.enum(["customer", "internal_bundled"]),
     itemId: z.string().uuid(),
     itemCode: z.string(),
     itemName: z.string(),
+    specification: z.string().nullable().optional(),
+    categoryName: z.string().nullable().optional(),
+    unitId: z.string().optional(),
     unitSymbol: z.string(),
     allowFractional: z.boolean(),
     section: z.string().trim().min(1, "Section name is required.").max(120),
@@ -66,11 +74,23 @@ export function toBuilderLine(
   section: string,
   defaultQuantity = "1",
   notes = "",
+  options?: {
+    lineVisibility?: "customer" | "internal_bundled";
+    parentClientId?: string | null;
+    clientId?: string;
+  },
 ): BoqTemplateBuilderLine {
   return {
+    clientId: options?.clientId ?? (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`),
+    parentLineId: null,
+    parentClientId: options?.parentClientId ?? null,
+    lineVisibility: options?.lineVisibility ?? "customer",
     itemId: item.id,
     itemCode: item.code,
     itemName: item.name,
+    specification: item.specification ?? null,
+    categoryName: item.categoryName,
+    unitId: item.unitId,
     unitSymbol: item.unitSymbol,
     allowFractional: item.allowFractional,
     section: section.trim() || "General",

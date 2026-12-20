@@ -52,7 +52,7 @@ Services own scope, transitions, dual-approval, and atomic `db.transaction(tx)` 
 
 ## UI
 
-Preserve `design.md` tokens, Radix base (`b2pkVETXH`), and repository-owned shadcn primitives in `client/src/components/ui`. Use `ServerDataTable`/`ListToolbar` for directories, `Sheet` for complex filters/forms, Sonner for transient feedback, and `Alert` for persistent actionable errors. Support desktop/mobile, light/dark/system themes, and clear sensitive queries on identity change.
+Preserve `design.md` tokens, Radix base (`b2pkVETXH`), and repository-owned shadcn primitives in `client/src/components/ui`. Use `ServerDataTable`/`ListToolbar` for directories, wide slide-over `Sheet` (`sm:max-w-3xl lg:max-w-4xl`) for multi-line/complex forms (never `Dialog` for multi-line entry), `<SearchableSelect />` (`client/src/components/ui/searchable-select.tsx`) for master/entity or `> 8`-option dropdowns (keeping bounded `Select` strictly for short enums), fluid `max-w-[1800px]` operational `<main>` containers, Sonner for transient feedback, and `Alert` for persistent actionable errors. Support desktop/mobile, light/dark/system themes, and clear sensitive queries on identity change.
 
 ## Verification and handoff
 

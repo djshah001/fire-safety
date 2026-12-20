@@ -79,3 +79,5 @@ server/src/scripts/seedProduction.roles.ts
 server/src/scripts/seedProduction.masters.ts
 server/src/scripts/seedProduction.types.ts
 server/src/scripts/seedProduction.vendors.ts
+deploy/clients.json
+server/uploads-test/

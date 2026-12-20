@@ -19,6 +19,7 @@ function toneFor(status?: string | null): keyof typeof tones {
       "won",
       "active",
       "completed",
+      "commercial_closed",
       "finalized",
       "awarded",
       "approved",
@@ -46,6 +47,7 @@ function toneFor(status?: string | null): keyof typeof tones {
   if (
     [
       "on_hold",
+      "dlp_reopened",
       "paused",
       "pending",
       "unawarded",
@@ -75,6 +77,7 @@ function toneFor(status?: string | null): keyof typeof tones {
       "admin_review",
       "sent_to_customer",
       "issued",
+      "started",
     ].includes(status)
   )
     return "progress";

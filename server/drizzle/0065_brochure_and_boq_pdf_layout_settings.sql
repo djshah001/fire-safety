@@ -1,0 +1,1 @@
+ALTER TABLE "company_commercial_settings" ADD COLUMN "brochure_storage_name" varchar(255);

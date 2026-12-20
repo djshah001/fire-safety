@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { motion } from 'framer-motion';
 import {
   AlertTriangle,
+  Ban,
   Building2,
+  Check,
   CheckCircle2,
   ChevronRight,
   ExternalLink,
@@ -15,20 +16,25 @@ import {
   ShieldAlert,
   ShieldCheck,
   Upload,
+  X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { currentUserQuery } from '@/api/auth';
-import { getApiErrorMessage } from '@/api/client';
+import { getApiErrorMessage, isStaleVersionError } from '@/api/client';
+import { ConcurrencyConflictDialog } from '@/components/feedback/ConcurrencyConflictDialog';
 import { CreateAmcFromProjectDialog } from '@/features/amc/CreateAmcFromProjectDialog';
 import {
   certifyOperationalCompletion,
   closureReadinessQueryOptions,
+  decideHandoverLd,
   executeCommercialClosure,
   projectHandoverQueryOptions,
+  reviewHandoverDocument,
   updateClearanceCertificate,
   updateCompletionDocument,
   updateNocCertificate,
+  waiveHandoverDocument,
   type HandoverDocStatus,
 } from '@/api/quality';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -58,10 +64,25 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
-import { TRANSITION_FAST } from '@/lib/motion';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { projectPrivateFileDownloadUrl } from '@/api/projects';
+import { PrivateProjectFileInput } from '../components/PrivateProjectFileInput';
 import {
   SEMANTIC_BADGE_CLASSES,
   type SemanticTone,
@@ -73,8 +94,10 @@ const docStatusBadges: Record<
 > = {
   pending: { label: 'Pending', tone: 'neutral' },
   uploaded: { label: 'Uploaded (Review Needed)', tone: 'attention' },
+  pending_review: { label: 'Pending Review', tone: 'attention' },
   accepted: { label: 'Accepted & Verified', tone: 'success' },
   rejected: { label: 'Rejected', tone: 'danger' },
+  waived: { label: 'Waived', tone: 'neutral' },
 };
 
 function StatutoryDocCard({
@@ -87,6 +110,10 @@ function StatutoryDocCard({
   fileLinkLabel,
   actionLabel,
   onAction,
+  disabled,
+  canReview,
+  onReview,
+  onWaive,
 }: {
   icon: ReactNode;
   title: string;
@@ -97,8 +124,12 @@ function StatutoryDocCard({
   fileLinkLabel: string;
   actionLabel: string;
   onAction: () => void;
+  disabled?: boolean;
+  canReview?: boolean;
+  onReview?: (decision: 'accepted' | 'rejected') => void;
+  onWaive?: () => void;
 }) {
-  const badge = docStatusBadges[status];
+  const badge = docStatusBadges[status] ?? { label: status, tone: 'neutral' as SemanticTone };
   return (
     <Card className="flex flex-col justify-between">
       <CardHeader className="pb-3">
@@ -110,7 +141,7 @@ function StatutoryDocCard({
           <Badge
             variant="outline"
             className={cn(
-              'shrink-0 px-2 py-0.5 text-[11px] font-medium',
+              'shrink-0 rounded-md px-2 py-0.5 text-xs font-medium',
               SEMANTIC_BADGE_CLASSES[badge.tone],
             )}
           >
@@ -152,15 +183,55 @@ function StatutoryDocCard({
           )}
         </div>
 
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8 w-full text-xs"
-          onClick={onAction}
-        >
-          <Upload className="mr-1.5 size-3.5" />
-          {actionLabel}
-        </Button>
+        <div className="space-y-2">
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 w-full text-xs"
+            disabled={disabled}
+            onClick={onAction}
+          >
+            <Upload className="mr-1.5 size-3.5" />
+            {actionLabel}
+          </Button>
+          {canReview && !disabled && (
+            <div className="flex flex-wrap gap-1.5">
+              {(status === 'uploaded' || status === 'pending_review') && onReview && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="default"
+                    className="h-7 flex-1 text-xs"
+                    onClick={() => onReview('accepted')}
+                  >
+                    <Check className="mr-1 size-3" />
+                    Accept
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    className="h-7 flex-1 text-xs"
+                    onClick={() => onReview('rejected')}
+                  >
+                    <X className="mr-1 size-3" />
+                    Reject
+                  </Button>
+                </>
+              )}
+              {status !== 'accepted' && status !== 'waived' && onWaive && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs text-amber-700 dark:text-amber-400"
+                  onClick={onWaive}
+                >
+                  <Ban className="mr-1 size-3" />
+                  Waive
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
       </CardContent>
     </Card>
   );
@@ -172,6 +243,13 @@ export function HandoverTab({ projectId }: { projectId: string }) {
   const canCreateAmc =
     userQuery.data?.permissions.includes('system.access.all') ||
     userQuery.data?.permissions.includes('amc.contract.manage');
+  const canReviewHandover =
+    userQuery.data?.permissions.includes('system.access.all') ||
+    userQuery.data?.permissions.includes('quality.inspection.approve') ||
+    userQuery.data?.permissions.includes('project.closure.exception');
+  const canClosureException =
+    userQuery.data?.permissions.includes('system.access.all') ||
+    userQuery.data?.permissions.includes('project.closure.exception');
 
   // Dialogs
   const [isClearanceOpen, setIsClearanceOpen] = useState(false);
@@ -180,11 +258,18 @@ export function HandoverTab({ projectId }: { projectId: string }) {
   const [isCertifyOpen, setIsCertifyOpen] = useState(false);
   const [isCommercialOpen, setIsCommercialOpen] = useState(false);
   const [isCreateAmcOpen, setIsCreateAmcOpen] = useState(false);
+  const [waiveDocTarget, setWaiveDocTarget] = useState<'clearance' | 'noc' | 'completion' | null>(null);
+  const [waiveDocReason, setWaiveDocReason] = useState('');
+  const [ldDecisionOpen, setLdDecisionOpen] = useState<'confirmed' | 'waived' | null>(null);
+  const [ldAmountInput, setLdAmountInput] = useState('');
+  const [ldNotesInput, setLdNotesInput] = useState('');
+  const [conflictOpen, setConflictOpen] = useState(false);
 
   // Clearance form
   const [clrNum, setClrNum] = useState('');
   const [clrIssuer, setClrIssuer] = useState('');
   const [clrDate, setClrDate] = useState(new Date().toISOString().slice(0, 10));
+  const [clrFileId, setClrFileId] = useState<string | null>(null);
   const [clrUrl, setClrUrl] = useState('');
   const [clrStatus, setClrStatus] = useState<HandoverDocStatus>('accepted');
 
@@ -193,6 +278,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
   const [nocIssuer, setNocIssuer] = useState('');
   const [nocDate, setNocDate] = useState(new Date().toISOString().slice(0, 10));
   const [nocExp, setNocExp] = useState('');
+  const [nocFileId, setNocFileId] = useState<string | null>(null);
   const [nocUrl, setNocUrl] = useState('');
   const [nocStatus, setNocStatus] = useState<HandoverDocStatus>('accepted');
 
@@ -202,6 +288,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
   const [compDate, setCompDate] = useState(
     new Date().toISOString().slice(0, 10),
   );
+  const [compFileId, setCompFileId] = useState<string | null>(null);
   const [compUrl, setCompUrl] = useState('');
   const [compStatus, setCompStatus] = useState<HandoverDocStatus>('accepted');
 
@@ -211,6 +298,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
   // Commercial closure form
   const [commercialNotes, setCommercialNotes] = useState('');
   const [closureExceptionReason, setClosureExceptionReason] = useState('');
+  const [closureExceptionCategory, setClosureExceptionCategory] = useState('');
 
   const handoverQuery = useQuery(projectHandoverQueryOptions(projectId));
   const closureReadinessQuery = useQuery(
@@ -222,7 +310,8 @@ export function HandoverTab({ projectId }: { projectId: string }) {
       clearanceCertificateNumber: string;
       clearanceCertificateIssuer: string;
       clearanceCertificateDate: string;
-      clearanceCertificateFileUrl: string;
+      clearanceCertificateFileId?: string | null;
+      clearanceCertificateFileUrl?: string | null;
       clearanceCertificateStatus: HandoverDocStatus;
     }) => updateClearanceCertificate(projectId, payload),
     onSuccess: () => {
@@ -245,7 +334,8 @@ export function HandoverTab({ projectId }: { projectId: string }) {
       nocIssuer: string;
       nocDate: string;
       nocExpiryDate?: string | null;
-      nocFileUrl: string;
+      nocFileId?: string | null;
+      nocFileUrl?: string | null;
       nocStatus: HandoverDocStatus;
     }) => updateNocCertificate(projectId, payload),
     onSuccess: () => {
@@ -265,7 +355,8 @@ export function HandoverTab({ projectId }: { projectId: string }) {
       completionDocumentNumber: string;
       completionSignatoryName: string;
       completionDate: string;
-      completionDocumentFileUrl: string;
+      completionDocumentFileId?: string | null;
+      completionDocumentFileUrl?: string | null;
       completionDocumentStatus: HandoverDocStatus;
     }) => updateCompletionDocument(projectId, payload),
     onSuccess: () => {
@@ -294,6 +385,11 @@ export function HandoverTab({ projectId }: { projectId: string }) {
       });
     },
     onError: (err) => {
+      if (isStaleVersionError(err)) {
+        setIsCertifyOpen(false);
+        setConflictOpen(true);
+        return;
+      }
       toast.error(
         getApiErrorMessage(err, 'Failed to certify operational completion'),
       );
@@ -304,11 +400,13 @@ export function HandoverTab({ projectId }: { projectId: string }) {
     mutationFn: (payload: {
       commercialClosureNotes?: string | null;
       closureExceptionReason?: string | null;
+      closureExceptionCategory?: string | null;
     }) => executeCommercialClosure(projectId, payload),
     onSuccess: () => {
       toast.success('Commercial closure finalized');
       setIsCommercialOpen(false);
       setClosureExceptionReason('');
+      setClosureExceptionCategory('');
       queryClient.invalidateQueries({ queryKey: ['projects', projectId] });
       queryClient.invalidateQueries({
         queryKey: ['projects', projectId, 'handover'],
@@ -321,6 +419,63 @@ export function HandoverTab({ projectId }: { projectId: string }) {
     },
   });
 
+  const reviewDocMutation = useMutation({
+    mutationFn: (payload: {
+      docType: 'clearance' | 'noc' | 'completion';
+      decision: 'accepted' | 'rejected';
+    }) =>
+      reviewHandoverDocument(projectId, payload.docType, {
+        decision: payload.decision,
+      }),
+    onSuccess: (_, vars) => {
+      toast.success(
+        vars.decision === 'accepted'
+          ? 'Statutory document verified & accepted'
+          : 'Statutory document rejected',
+      );
+      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'handover'] });
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, 'Failed to review statutory document'));
+    },
+  });
+
+  const waiveDocMutation = useMutation({
+    mutationFn: (payload: {
+      docType: 'clearance' | 'noc' | 'completion';
+      waiverReason: string;
+    }) =>
+      waiveHandoverDocument(projectId, payload.docType, {
+        waiverReason: payload.waiverReason,
+      }),
+    onSuccess: () => {
+      toast.success('Statutory document waiver recorded');
+      setWaiveDocTarget(null);
+      setWaiveDocReason('');
+      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'handover'] });
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, 'Failed to waive statutory document'));
+    },
+  });
+
+  const ldDecisionMutation = useMutation({
+    mutationFn: (payload: {
+      ldDecision: 'confirmed' | 'waived';
+      ldAmount?: string;
+      ldNotes?: string;
+    }) => decideHandoverLd(projectId, payload),
+    onSuccess: () => {
+      toast.success('Liquidated damages decision saved');
+      setLdDecisionOpen(null);
+      setLdNotesInput('');
+      queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'handover'] });
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err, 'Failed to save LD decision'));
+    },
+  });
+
   const handover = handoverQuery.data;
 
   const handleOpenClearance = () => {
@@ -330,6 +485,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
       handover?.clearanceCertificateDate ??
         new Date().toISOString().slice(0, 10),
     );
+    setClrFileId(handover?.clearanceCertificateFileId ?? null);
     setClrUrl(handover?.clearanceCertificateFileUrl ?? '');
     setClrStatus(handover?.clearanceCertificateStatus ?? 'accepted');
     setIsClearanceOpen(true);
@@ -340,6 +496,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
     setNocIssuer(handover?.nocIssuer ?? '');
     setNocDate(handover?.nocDate ?? new Date().toISOString().slice(0, 10));
     setNocExp(handover?.nocExpiryDate ?? '');
+    setNocFileId(handover?.nocFileId ?? null);
     setNocUrl(handover?.nocFileUrl ?? '');
     setNocStatus(handover?.nocStatus ?? 'accepted');
     setIsNocOpen(true);
@@ -351,6 +508,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
     setCompDate(
       handover?.completionDate ?? new Date().toISOString().slice(0, 10),
     );
+    setCompFileId(handover?.completionDocumentFileId ?? null);
     setCompUrl(handover?.completionDocumentFileUrl ?? '');
     setCompStatus(handover?.completionDocumentStatus ?? 'accepted');
     setIsCompDocOpen(true);
@@ -359,12 +517,12 @@ export function HandoverTab({ projectId }: { projectId: string }) {
   if (!handover) {
     return (
       <div className="space-y-6">
-        <Skeleton className="h-12 w-full rounded-xl" />
-        <Skeleton className="h-36 w-full rounded-xl" />
+        <Skeleton className="h-12 w-full rounded-md" />
+        <Skeleton className="h-36 w-full rounded-md" />
         <div className="grid gap-4 md:grid-cols-3">
-          <Skeleton className="h-56 rounded-xl" />
-          <Skeleton className="h-56 rounded-xl" />
-          <Skeleton className="h-56 rounded-xl" />
+          <Skeleton className="h-56 rounded-md" />
+          <Skeleton className="h-56 rounded-md" />
+          <Skeleton className="h-56 rounded-md" />
         </div>
       </div>
     );
@@ -380,13 +538,61 @@ export function HandoverTab({ projectId }: { projectId: string }) {
       !closureReadinessQuery.data.hasBlockers,
   );
 
+  const clrAccepted =
+    handover.clearanceCertificateStatus === 'accepted' ||
+    handover.clearanceCertificateStatus === 'waived';
+  const nocAccepted =
+    handover.nocStatus === 'accepted' || handover.nocStatus === 'waived';
+  const compAccepted =
+    handover.completionDocumentStatus === 'accepted' ||
+    handover.completionDocumentStatus === 'waived';
+  const snagsClear = handover.unresolvedCriticalMajorCount === 0;
+  const gateClear = handover.qualityGate ? handover.qualityGate.isClear : snagsClear;
+
+  const readinessCompletedCount =
+    Number(clrAccepted) + Number(nocAccepted) + Number(compAccepted) + Number(gateClear);
+  const readinessTotalCount = 4;
+  const readinessPercent = Math.round((readinessCompletedCount / readinessTotalCount) * 100);
+
+  const certifyMissingReasons: string[] = [];
+  if (!clrAccepted) certifyMissingReasons.push('Fire Clearance Certificate not accepted');
+  if (!nocAccepted) certifyMissingReasons.push('Fire Department NOC not accepted');
+  if (!compAccepted) certifyMissingReasons.push('Practical Completion Document not accepted');
+  if (handover.unresolvedCriticalMajorCount > 0) {
+    certifyMissingReasons.push(
+      `${handover.unresolvedCriticalMajorCount} open Critical/Major punch item(s)`,
+    );
+  }
+  if (handover.qualityGate && !handover.qualityGate.isClear) {
+    if (handover.qualityGate.openFailedInspections.length > 0) {
+      certifyMissingReasons.push(
+        `${handover.qualityGate.openFailedInspections.length} failed inspection(s) unresolved`,
+      );
+    }
+    if (handover.qualityGate.unreplacedRejectedTestReports.length > 0) {
+      certifyMissingReasons.push(
+        `${handover.qualityGate.unreplacedRejectedTestReports.length} rejected test report(s) awaiting retest`,
+      );
+    }
+    if (handover.qualityGate.missingRequiredTestTypes.length > 0) {
+      certifyMissingReasons.push(
+        `Missing verified commissioning tests: ${handover.qualityGate.missingRequiredTestTypes.join(', ')}`,
+      );
+    }
+  }
+  const certifyDisabledTooltip =
+    certifyMissingReasons.length > 0
+      ? certifyMissingReasons.join(' · ')
+      : null;
+
+  const closureDisabledTooltip = !isOperationallyComplete
+    ? 'Certify Operational Completion before closing the project commercially.'
+    : closureReadinessQuery.data?.hasBlockers && !canClosureException
+      ? 'Resolve all open POs, challans, leftover site stock, and unpaid invoices (or use management exception permission) before closing.'
+      : null;
+
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={TRANSITION_FAST}
-      className="space-y-6"
-    >
+    <div className="space-y-6">
       <div>
         <h2 className="text-base font-semibold tracking-tight">
           Handover & Statutory Compliance
@@ -398,20 +604,20 @@ export function HandoverTab({ projectId }: { projectId: string }) {
       </div>
 
       {/* 3-Step Closure Progress Strip */}
-      <div className="grid gap-2 rounded-xl border bg-card p-3 sm:grid-cols-3">
+      <div className="grid gap-2 rounded-md border bg-card p-3 sm:grid-cols-3">
         <div
           className={cn(
-            'flex items-center justify-between rounded-lg border px-3 py-2 text-xs',
+            'flex items-center justify-between rounded-md border px-3 py-2 text-xs',
             isOperationallyComplete
-              ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
-              : 'border-primary/30 bg-primary/5 text-foreground',
+              ? 'border-border bg-muted/40 text-foreground'
+              : 'border-border bg-background text-foreground',
           )}
         >
           <span className="flex items-center gap-2 font-medium">
             {isOperationallyComplete ? (
               <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
             ) : (
-              <ShieldAlert className="size-4 text-primary" />
+              <ShieldAlert className="size-4 text-muted-foreground" />
             )}
             <span>1. Statutory Gates</span>
           </span>
@@ -420,11 +626,11 @@ export function HandoverTab({ projectId }: { projectId: string }) {
 
         <div
           className={cn(
-            'flex items-center justify-between rounded-lg border px-3 py-2 text-xs',
+            'flex items-center justify-between rounded-md border px-3 py-2 text-xs',
             isCommerciallyClosed || isReconciledClean
-              ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
+              ? 'border-border bg-muted/40 text-foreground'
               : isOperationallyComplete
-                ? 'border-amber-500/30 bg-amber-500/5 text-amber-700 dark:text-amber-300'
+                ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                 : 'border-border bg-muted/20 text-muted-foreground',
           )}
         >
@@ -441,9 +647,9 @@ export function HandoverTab({ projectId }: { projectId: string }) {
 
         <div
           className={cn(
-            'flex items-center justify-between rounded-lg border px-3 py-2 text-xs',
+            'flex items-center justify-between rounded-md border px-3 py-2 text-xs',
             isCommerciallyClosed
-              ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
+              ? 'border-border bg-muted/40 text-foreground'
               : 'border-border bg-muted/20 text-muted-foreground',
           )}
         >
@@ -459,13 +665,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
       </div>
 
       {/* Operational Completion Readiness Banner */}
-      <Card
-        className={
-          isOperationallyComplete
-            ? 'border-emerald-500/30 bg-emerald-500/5'
-            : 'border-primary/40'
-        }
-      >
+      <Card>
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -485,18 +685,31 @@ export function HandoverTab({ projectId }: { projectId: string }) {
             </div>
 
             {!isOperationallyComplete ? (
-              <Button
-                size="sm"
-                className="h-8 gap-1.5 text-xs"
-                disabled={
-                  !handover.isReadyForOperationalCompletion ||
-                  certifyMutation.isPending
-                }
-                onClick={() => setIsCertifyOpen(true)}
-              >
-                <ShieldCheck className="size-4" />
-                Certify Operational Completion
-              </Button>
+              <TooltipProvider delayDuration={150}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex">
+                      <Button
+                        size="sm"
+                        className="h-8 gap-1.5 text-xs"
+                        disabled={
+                          !handover.isReadyForOperationalCompletion ||
+                          certifyMutation.isPending
+                        }
+                        onClick={() => setIsCertifyOpen(true)}
+                      >
+                        <ShieldCheck className="size-4" />
+                        Certify Operational Completion
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  {certifyDisabledTooltip && !handover.isReadyForOperationalCompletion && (
+                    <TooltipContent className="max-w-xs text-xs">
+                      {certifyDisabledTooltip}
+                    </TooltipContent>
+                  )}
+                </Tooltip>
+              </TooltipProvider>
             ) : (
               canCreateAmc && (
                 <Button
@@ -514,6 +727,33 @@ export function HandoverTab({ projectId }: { projectId: string }) {
         </CardHeader>
 
         <CardContent>
+          <div className="mb-3 space-y-1.5 rounded-md border border-border bg-muted/30 p-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                Handover Readiness Checklist ({readinessCompletedCount}/{readinessTotalCount} gates satisfied)
+              </span>
+              <span className="font-mono font-semibold tabular-nums text-primary">
+                {readinessPercent}%
+              </span>
+            </div>
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={readinessPercent}
+              aria-label="Handover statutory readiness"
+              className="h-2 w-full overflow-hidden rounded-full bg-muted"
+            >
+              <div
+                className={cn(
+                  'h-full transition-all duration-300',
+                  readinessPercent === 100 ? 'bg-emerald-600' : 'bg-primary',
+                )}
+                style={{ width: `${readinessPercent}%` }}
+              />
+            </div>
+          </div>
+
           <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
             <div className="flex items-center gap-2 rounded-md border bg-background p-2.5">
               {handover.clearanceCertificateStatus === 'accepted' ? (
@@ -573,8 +813,130 @@ export function HandoverTab({ projectId }: { projectId: string }) {
               </div>
             </div>
           </div>
+
+          {handover.qualityGate && !handover.qualityGate.isClear && (
+            <Alert variant="destructive" className="mt-3">
+              <AlertTriangle className="size-4" />
+              <AlertTitle className="text-xs font-semibold">
+                Quality Gate Blockers
+              </AlertTitle>
+              <AlertDescription className="space-y-1 text-xs">
+                {handover.qualityGate.openFailedInspections.length > 0 && (
+                  <p>
+                    Failed inspections:{' '}
+                    {handover.qualityGate.openFailedInspections
+                      .map((i) => i.inspectionNumber)
+                      .join(', ')}
+                  </p>
+                )}
+                {handover.qualityGate.unreplacedRejectedTestReports.length > 0 && (
+                  <p>
+                    Rejected test reports needing passing re-test:{' '}
+                    {handover.qualityGate.unreplacedRejectedTestReports
+                      .map((t) => `${t.reportNumber} (${t.testType})`)
+                      .join(', ')}
+                  </p>
+                )}
+                {handover.qualityGate.missingRequiredTestTypes.length > 0 && (
+                  <p>
+                    Missing required verified protocols:{' '}
+                    {handover.qualityGate.missingRequiredTestTypes.join(', ')}
+                  </p>
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {handover.isLocked && (
+            <Alert className="mt-3">
+              <Lock className="size-4 text-muted-foreground" />
+              <AlertTitle className="text-xs font-semibold">
+                Handover Documents Locked
+              </AlertTitle>
+              <AlertDescription className="text-xs">
+                Statutory certificates are immutable after operational completion
+                certification.
+              </AlertDescription>
+            </Alert>
+          )}
         </CardContent>
       </Card>
+
+      {handover.suggestedLd &&
+        (handover.suggestedLd.applicable ||
+          (handover.ldDecision && handover.ldDecision !== 'pending')) && (
+          <Card>
+            <CardHeader className="pb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm font-semibold">
+                    Liquidated Damages (LD) Assessment
+                  </CardTitle>
+                  <CardDescription className="font-mono text-xs tabular-nums">
+                    Delay: {handover.suggestedLd.delayDays}d (
+                    {handover.suggestedLd.delayWeeks} weeks) · Suggested LD: ₹
+                    {Number(handover.suggestedLd.suggestedLdAmount).toLocaleString(
+                      'en-IN',
+                    )}{' '}
+                    (Cap ₹
+                    {Number(handover.suggestedLd.cappedAmount).toLocaleString(
+                      'en-IN',
+                    )}
+                    )
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      'rounded-md px-2 py-0.5 text-xs font-medium capitalize',
+                      handover.ldDecision === 'confirmed'
+                        ? SEMANTIC_BADGE_CLASSES.danger
+                        : handover.ldDecision === 'waived'
+                          ? SEMANTIC_BADGE_CLASSES.success
+                          : SEMANTIC_BADGE_CLASSES.attention,
+                    )}
+                  >
+                    LD {handover.ldDecision ?? 'pending'}
+                    {handover.ldAmount ? `: ₹${handover.ldAmount}` : ''}
+                  </Badge>
+                  {canClosureException &&
+                    (!handover.ldDecision ||
+                      handover.ldDecision === 'pending') && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          className="h-7 text-xs"
+                          onClick={() => {
+                            setLdAmountInput(
+                              handover.suggestedLd?.suggestedLdAmount ?? '0',
+                            );
+                            setLdNotesInput('');
+                            setLdDecisionOpen('confirmed');
+                          }}
+                        >
+                          Confirm LD
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          onClick={() => {
+                            setLdAmountInput('0');
+                            setLdNotesInput('');
+                            setLdDecisionOpen('waived');
+                          }}
+                        >
+                          Waive LD
+                        </Button>
+                      </>
+                    )}
+                </div>
+              </div>
+            </CardHeader>
+          </Card>
+        )}
 
       {/* The 3 Statutory Documents */}
       <div className="grid gap-4 md:grid-cols-3">
@@ -596,9 +958,22 @@ export function HandoverTab({ projectId }: { projectId: string }) {
               mono: true,
             },
           ]}
-          fileUrl={handover.clearanceCertificateFileUrl}
+          fileUrl={
+            handover.clearanceCertificateFileId
+              ? projectPrivateFileDownloadUrl(projectId, handover.clearanceCertificateFileId)
+              : handover.clearanceCertificateFileUrl
+          }
           fileLinkLabel="View Certificate File"
           actionLabel="Update Certificate"
+          disabled={Boolean(handover.isLocked)}
+          canReview={canReviewHandover}
+          onReview={(decision) =>
+            reviewDocMutation.mutate({ docType: 'clearance', decision })
+          }
+          onWaive={() => {
+            setWaiveDocReason('');
+            setWaiveDocTarget('clearance');
+          }}
           onAction={handleOpenClearance}
         />
 
@@ -621,9 +996,22 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                 ]
               : []),
           ]}
-          fileUrl={handover.nocFileUrl}
+          fileUrl={
+            handover.nocFileId
+              ? projectPrivateFileDownloadUrl(projectId, handover.nocFileId)
+              : handover.nocFileUrl
+          }
           fileLinkLabel="View NOC Document"
           actionLabel="Update NOC"
+          disabled={Boolean(handover.isLocked)}
+          canReview={canReviewHandover}
+          onReview={(decision) =>
+            reviewDocMutation.mutate({ docType: 'noc', decision })
+          }
+          onWaive={() => {
+            setWaiveDocReason('');
+            setWaiveDocTarget('noc');
+          }}
           onAction={handleOpenNoc}
         />
 
@@ -648,9 +1036,22 @@ export function HandoverTab({ projectId }: { projectId: string }) {
               mono: true,
             },
           ]}
-          fileUrl={handover.completionDocumentFileUrl}
+          fileUrl={
+            handover.completionDocumentFileId
+              ? projectPrivateFileDownloadUrl(projectId, handover.completionDocumentFileId)
+              : handover.completionDocumentFileUrl
+          }
           fileLinkLabel="View Signed Handover"
           actionLabel="Update Completion Doc"
+          disabled={Boolean(handover.isLocked)}
+          canReview={canReviewHandover}
+          onReview={(decision) =>
+            reviewDocMutation.mutate({ docType: 'completion', decision })
+          }
+          onWaive={() => {
+            setWaiveDocReason('');
+            setWaiveDocTarget('completion');
+          }}
           onAction={handleOpenCompDoc}
         />
       </div>
@@ -681,17 +1082,30 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                 Commercially Closed
               </Badge>
             ) : (
-              <Button
-                size="sm"
-                className="h-8 text-xs"
-                variant="secondary"
-                disabled={
-                  !isOperationallyComplete || commercialMutation.isPending
-                }
-                onClick={() => setIsCommercialOpen(true)}
-              >
-                Execute Commercial Closure
-              </Button>
+              <TooltipProvider delayDuration={150}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex">
+                      <Button
+                        size="sm"
+                        className="h-8 text-xs"
+                        variant="secondary"
+                        disabled={
+                          !isOperationallyComplete || commercialMutation.isPending
+                        }
+                        onClick={() => setIsCommercialOpen(true)}
+                      >
+                        Execute Commercial Closure
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  {closureDisabledTooltip && !isOperationallyComplete && (
+                    <TooltipContent className="max-w-xs text-xs">
+                      {closureDisabledTooltip}
+                    </TooltipContent>
+                  )}
+                </Tooltip>
+              </TooltipProvider>
             )}
           </div>
         </CardHeader>
@@ -699,13 +1113,13 @@ export function HandoverTab({ projectId }: { projectId: string }) {
         {!isCommerciallyClosed && closureReadinessQuery.data && (
           <CardContent className="space-y-3 border-t pt-4">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 Pre-Closure Reconciliation Checklist
               </span>
               <Badge
                 variant="outline"
                 className={cn(
-                  'px-2 py-0.5 text-[10px]',
+                  'rounded-md px-2 py-0.5 text-xs',
                   closureReadinessQuery.data.hasBlockers
                     ? SEMANTIC_BADGE_CLASSES.danger
                     : SEMANTIC_BADGE_CLASSES.success,
@@ -723,7 +1137,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   <Badge
                     variant="outline"
                     className={cn(
-                      'font-mono text-[11px] tabular-nums',
+                      'rounded-md font-mono text-xs tabular-nums',
                       closureReadinessQuery.data.openPurchaseOrders.length > 0
                         ? SEMANTIC_BADGE_CLASSES.danger
                         : SEMANTIC_BADGE_CLASSES.neutral,
@@ -733,7 +1147,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   </Badge>
                 </div>
                 {closureReadinessQuery.data.openPurchaseOrders.length > 0 && (
-                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                  <p className="truncate font-mono text-xs text-muted-foreground">
                     {closureReadinessQuery.data.openPurchaseOrders
                       .map((po) => po.poNumber)
                       .join(', ')}
@@ -752,7 +1166,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   <Badge
                     variant="outline"
                     className={cn(
-                      'font-mono text-[11px] tabular-nums',
+                      'rounded-md font-mono text-xs tabular-nums',
                       closureReadinessQuery.data.unverifiedDeliveryChallans
                         .length > 0
                         ? SEMANTIC_BADGE_CLASSES.danger
@@ -767,7 +1181,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                 </div>
                 {closureReadinessQuery.data.unverifiedDeliveryChallans.length >
                   0 && (
-                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                  <p className="truncate font-mono text-xs text-muted-foreground">
                     {closureReadinessQuery.data.unverifiedDeliveryChallans
                       .map((dc) => dc.dcNumber)
                       .join(', ')}
@@ -786,7 +1200,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   <Badge
                     variant="outline"
                     className={cn(
-                      'font-mono text-[11px] tabular-nums',
+                      'rounded-md font-mono text-xs tabular-nums',
                       closureReadinessQuery.data.leftoverSiteStock.length > 0
                         ? SEMANTIC_BADGE_CLASSES.danger
                         : SEMANTIC_BADGE_CLASSES.neutral,
@@ -796,7 +1210,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   </Badge>
                 </div>
                 {closureReadinessQuery.data.leftoverSiteStock.length > 0 && (
-                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                  <p className="truncate font-mono text-xs text-muted-foreground">
                     {closureReadinessQuery.data.leftoverSiteStock
                       .map((s) => `${s.itemCode} (${s.quantityOnHand})`)
                       .join(', ')}
@@ -815,7 +1229,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   <Badge
                     variant="outline"
                     className={cn(
-                      'font-mono text-[11px] tabular-nums',
+                      'rounded-md font-mono text-xs tabular-nums',
                       (closureReadinessQuery.data.unpaidCustomerInvoices?.length ??
                         0) > 0
                         ? SEMANTIC_BADGE_CLASSES.danger
@@ -828,7 +1242,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                 </div>
                 {(closureReadinessQuery.data.unpaidCustomerInvoices?.length ??
                   0) > 0 && (
-                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                  <p className="truncate font-mono text-xs text-muted-foreground">
                     {closureReadinessQuery.data.unpaidCustomerInvoices
                       .map((inv) => `${inv.invoiceNumber} (₹${inv.balanceDue})`)
                       .join(', ')}
@@ -847,7 +1261,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   <Badge
                     variant="outline"
                     className={cn(
-                      'font-mono text-[11px] tabular-nums',
+                      'rounded-md font-mono text-xs tabular-nums',
                       (closureReadinessQuery.data.unpaidVendorBills?.length ??
                         0) > 0
                         ? SEMANTIC_BADGE_CLASSES.danger
@@ -859,7 +1273,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                 </div>
                 {(closureReadinessQuery.data.unpaidVendorBills?.length ?? 0) >
                   0 && (
-                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                  <p className="truncate font-mono text-xs text-muted-foreground">
                     {closureReadinessQuery.data.unpaidVendorBills
                       .map(
                         (vb) => `${vb.billEntryNumber} (₹${vb.balanceDue})`,
@@ -874,6 +1288,51 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   Inspect Payables →
                 </Link>
               </div>
+              <div className="space-y-1 rounded-md border p-2.5">
+                <div className="flex items-center justify-between font-medium">
+                  <span>Scheduled Retention (Non-Blocking)</span>
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      'rounded-md font-mono text-xs tabular-nums',
+                      SEMANTIC_BADGE_CLASSES.neutral,
+                    )}
+                  >
+                    {closureReadinessQuery.data.retentionReceivables?.length ?? 0}
+                  </Badge>
+                </div>
+                {(closureReadinessQuery.data.retentionReceivables?.length ?? 0) >
+                  0 && (
+                  <p className="truncate font-mono text-xs text-muted-foreground">
+                    {closureReadinessQuery.data.retentionReceivables
+                      ?.map(
+                        (r) => `${r.invoiceNumber} (₹${r.scheduledRetention})`,
+                      )
+                      .join(', ')}
+                  </p>
+                )}
+              </div>
+              {(closureReadinessQuery.data.overdueRetention?.length ?? 0) > 0 && (
+                <div className="space-y-1 rounded-md border border-destructive/40 p-2.5">
+                  <div className="flex items-center justify-between font-medium">
+                    <span>Overdue Retention (Blocking)</span>
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        'rounded-md font-mono text-xs tabular-nums',
+                        SEMANTIC_BADGE_CLASSES.danger,
+                      )}
+                    >
+                      {closureReadinessQuery.data.overdueRetention?.length ?? 0}
+                    </Badge>
+                  </div>
+                  <p className="truncate font-mono text-xs text-muted-foreground">
+                    {closureReadinessQuery.data.overdueRetention
+                      ?.map((r) => `${r.invoiceNumber} (₹${r.retentionDue})`)
+                      .join(', ')}
+                  </p>
+                </div>
+              )}
             </div>
           </CardContent>
         )}
@@ -898,19 +1357,22 @@ export function HandoverTab({ projectId }: { projectId: string }) {
         )}
       </Card>
 
-      {/* Clearance Dialog */}
-      <Dialog open={isClearanceOpen} onOpenChange={setIsClearanceOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
+      {/* Clearance Sheet */}
+      <Sheet open={isClearanceOpen} onOpenChange={setIsClearanceOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl"
+        >
+          <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
               Update Fire Clearance Certificate
-            </DialogTitle>
-            <DialogDescription className="text-xs">
+            </SheetTitle>
+            <SheetDescription className="text-xs">
               Record statutory fire department clearance details.
-            </DialogDescription>
-          </DialogHeader>
+            </SheetDescription>
+          </SheetHeader>
 
-          <div className="space-y-3.5 py-2">
+          <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">
                 Certificate Number
@@ -971,20 +1433,18 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                 </Select>
               </div>
             </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">
-                Certificate File URL
-              </Label>
-              <Input
-                className="h-9 text-sm"
-                placeholder="https://..."
-                value={clrUrl}
-                onChange={(e) => setClrUrl(e.target.value)}
-              />
-            </div>
+            <PrivateProjectFileInput
+              projectId={projectId}
+              category="handover_clearance"
+              label="Clearance Certificate File *"
+              fileId={clrFileId}
+              legacyUrl={clrUrl}
+              onFileIdChange={setClrFileId}
+              required
+            />
           </div>
 
-          <DialogFooter>
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border bg-card px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -999,7 +1459,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
               disabled={
                 !clrNum.trim() ||
                 !clrIssuer.trim() ||
-                !clrUrl.trim() ||
+                !clrFileId ||
                 clearanceMutation.isPending
               }
               onClick={() => {
@@ -1007,7 +1467,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   clearanceCertificateNumber: clrNum.trim(),
                   clearanceCertificateIssuer: clrIssuer.trim(),
                   clearanceCertificateDate: clrDate,
-                  clearanceCertificateFileUrl: clrUrl.trim(),
+                  clearanceCertificateFileId: clrFileId,
                   clearanceCertificateStatus: clrStatus,
                 });
               }}
@@ -1017,23 +1477,26 @@ export function HandoverTab({ projectId }: { projectId: string }) {
               )}
               {clearanceMutation.isPending ? 'Saving...' : 'Save Certificate'}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
-      {/* NOC Dialog */}
-      <Dialog open={isNocOpen} onOpenChange={setIsNocOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
+      {/* NOC Sheet */}
+      <Sheet open={isNocOpen} onOpenChange={setIsNocOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl"
+        >
+          <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
               Update Fire Department NOC
-            </DialogTitle>
-            <DialogDescription className="text-xs">
+            </SheetTitle>
+            <SheetDescription className="text-xs">
               Record Fire Department No Objection Certificate details.
-            </DialogDescription>
-          </DialogHeader>
+            </SheetDescription>
+          </SheetHeader>
 
-          <div className="space-y-3.5 py-2">
+          <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">NOC Number</Label>
               <Input
@@ -1074,17 +1537,15 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                 />
               </div>
             </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">
-                NOC Document File URL
-              </Label>
-              <Input
-                className="h-9 text-sm"
-                placeholder="https://..."
-                value={nocUrl}
-                onChange={(e) => setNocUrl(e.target.value)}
-              />
-            </div>
+            <PrivateProjectFileInput
+              projectId={projectId}
+              category="handover_noc"
+              label="Fire Department NOC Document *"
+              fileId={nocFileId}
+              legacyUrl={nocUrl}
+              onFileIdChange={setNocFileId}
+              required
+            />
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Status</Label>
               <Select
@@ -1112,7 +1573,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
             </div>
           </div>
 
-          <DialogFooter>
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border bg-card px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -1127,7 +1588,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
               disabled={
                 !nocNum.trim() ||
                 !nocIssuer.trim() ||
-                !nocUrl.trim() ||
+                !nocFileId ||
                 nocMutation.isPending
               }
               onClick={() => {
@@ -1136,7 +1597,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   nocIssuer: nocIssuer.trim(),
                   nocDate,
                   nocExpiryDate: nocExp || null,
-                  nocFileUrl: nocUrl.trim(),
+                  nocFileId: nocFileId,
                   nocStatus,
                 });
               }}
@@ -1146,23 +1607,26 @@ export function HandoverTab({ projectId }: { projectId: string }) {
               )}
               {nocMutation.isPending ? 'Saving...' : 'Save NOC'}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
-      {/* Completion Doc Dialog */}
-      <Dialog open={isCompDocOpen} onOpenChange={setIsCompDocOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
+      {/* Completion Doc Sheet */}
+      <Sheet open={isCompDocOpen} onOpenChange={setIsCompDocOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl"
+        >
+          <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
               Update Practical Completion Document
-            </DialogTitle>
-            <DialogDescription className="text-xs">
+            </SheetTitle>
+            <SheetDescription className="text-xs">
               Record client-signed completion document details.
-            </DialogDescription>
-          </DialogHeader>
+            </SheetDescription>
+          </SheetHeader>
 
-          <div className="space-y-3.5 py-2">
+          <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Document Number</Label>
               <Input
@@ -1221,20 +1685,18 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                 </Select>
               </div>
             </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">
-                Signed Document File URL
-              </Label>
-              <Input
-                className="h-9 text-sm"
-                placeholder="https://..."
-                value={compUrl}
-                onChange={(e) => setCompUrl(e.target.value)}
-              />
-            </div>
+            <PrivateProjectFileInput
+              projectId={projectId}
+              category="handover_completion"
+              label="Signed Completion Document *"
+              fileId={compFileId}
+              legacyUrl={compUrl}
+              onFileIdChange={setCompFileId}
+              required
+            />
           </div>
 
-          <DialogFooter>
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border bg-card px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -1249,7 +1711,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
               disabled={
                 !compNum.trim() ||
                 !compSignatory.trim() ||
-                !compUrl.trim() ||
+                !compFileId ||
                 compDocMutation.isPending
               }
               onClick={() => {
@@ -1257,7 +1719,7 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   completionDocumentNumber: compNum.trim(),
                   completionSignatoryName: compSignatory.trim(),
                   completionDate: compDate,
-                  completionDocumentFileUrl: compUrl.trim(),
+                  completionDocumentFileId: compFileId,
                   completionDocumentStatus: compStatus,
                 });
               }}
@@ -1267,9 +1729,9 @@ export function HandoverTab({ projectId }: { projectId: string }) {
               )}
               {compDocMutation.isPending ? 'Saving...' : 'Save Document'}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
       {/* Certify Operational Completion Dialog */}
       <Dialog open={isCertifyOpen} onOpenChange={setIsCertifyOpen}>
@@ -1340,20 +1802,23 @@ export function HandoverTab({ projectId }: { projectId: string }) {
         </DialogContent>
       </Dialog>
 
-      {/* Commercial Closure Dialog */}
-      <Dialog open={isCommercialOpen} onOpenChange={setIsCommercialOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
+      {/* Commercial Closure Sheet */}
+      <Sheet open={isCommercialOpen} onOpenChange={setIsCommercialOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl"
+        >
+          <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
               Execute Commercial Closure
-            </DialogTitle>
-            <DialogDescription className="text-xs">
+            </SheetTitle>
+            <SheetDescription className="text-xs">
               Finalize commercial settlement and mark project commercially
               closed.
-            </DialogDescription>
-          </DialogHeader>
+            </SheetDescription>
+          </SheetHeader>
 
-          <div className="space-y-4 py-2">
+          <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
             {closureReadinessQuery.data?.hasBlockers && (
               <Alert variant="destructive">
                 <AlertTriangle className="size-4" />
@@ -1375,11 +1840,14 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                     {closureReadinessQuery.data.unpaidCustomerInvoices?.length ??
                       0}{' '}
                     · Unpaid Bills:{' '}
-                    {closureReadinessQuery.data.unpaidVendorBills?.length ?? 0}.
+                    {closureReadinessQuery.data.unpaidVendorBills?.length ?? 0} ·
+                    Overdue Retention:{' '}
+                    {closureReadinessQuery.data.overdueRetention?.length ?? 0}.
                   </p>
                   <p>
-                    Resolve blockers before closing, or provide an audited
-                    exception reason below (Management / Admin override).
+                    {canClosureException
+                      ? 'Resolve blockers before closing, or provide an audited exception reason below (Management / Admin override).'
+                      : 'Only Management or System Admin (project.closure.exception) can override open reconciliation blockers.'}
                   </p>
                 </AlertDescription>
               </Alert>
@@ -1399,22 +1867,68 @@ export function HandoverTab({ projectId }: { projectId: string }) {
             </div>
 
             {closureReadinessQuery.data?.hasBlockers && (
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">
-                  Audited Closure Exception Reason * (min 10 chars)
-                </Label>
-                <Textarea
-                  rows={3}
-                  className="text-sm"
-                  placeholder="Document formal reason why commercial closure proceeds despite open POs, pending DCs, or site stock..."
-                  value={closureExceptionReason}
-                  onChange={(e) => setClosureExceptionReason(e.target.value)}
-                />
-              </div>
+              <>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">
+                    Exception Category
+                  </Label>
+                  <Select
+                    value={closureExceptionCategory || 'none'}
+                    onValueChange={(v) =>
+                      setClosureExceptionCategory(v === 'none' ? '' : v)
+                    }
+                  >
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue placeholder="Select category (optional)" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none" className="text-xs">
+                        General Override
+                      </SelectItem>
+                      <SelectItem
+                        value="customer_settlement_pending"
+                        className="text-xs"
+                      >
+                        Customer Settlement Pending
+                      </SelectItem>
+                      <SelectItem
+                        value="pending_vendor_reconciliation"
+                        className="text-xs"
+                      >
+                        Vendor Reconciliation Pending
+                      </SelectItem>
+                      <SelectItem
+                        value="retention_holdback"
+                        className="text-xs"
+                      >
+                        Retention Holdback
+                      </SelectItem>
+                      <SelectItem
+                        value="management_approved_override"
+                        className="text-xs"
+                      >
+                        Management Approved Override
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">
+                    Audited Closure Exception Reason * (min 10 chars)
+                  </Label>
+                  <Textarea
+                    rows={3}
+                    className="text-sm"
+                    placeholder="Document formal reason why commercial closure proceeds despite open POs, pending DCs, or site stock..."
+                    value={closureExceptionReason}
+                    onChange={(e) => setClosureExceptionReason(e.target.value)}
+                  />
+                </div>
+              </>
             )}
           </div>
 
-          <DialogFooter>
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border bg-card px-6 py-3">
             <Button
               variant="outline"
               size="sm"
@@ -1434,7 +1948,8 @@ export function HandoverTab({ projectId }: { projectId: string }) {
               disabled={
                 commercialMutation.isPending ||
                 (Boolean(closureReadinessQuery.data?.hasBlockers) &&
-                  closureExceptionReason.trim().length < 10)
+                  (!canClosureException ||
+                    closureExceptionReason.trim().length < 10))
               }
               onClick={() => {
                 commercialMutation.mutate({
@@ -1442,6 +1957,10 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   closureExceptionReason: closureReadinessQuery.data
                     ?.hasBlockers
                     ? closureExceptionReason.trim()
+                    : null,
+                  closureExceptionCategory: closureReadinessQuery.data
+                    ?.hasBlockers
+                    ? closureExceptionCategory || null
                     : null,
                 });
               }}
@@ -1455,9 +1974,9 @@ export function HandoverTab({ projectId }: { projectId: string }) {
                   ? 'Close with Audited Exception'
                   : 'Confirm Closure'}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
       <CreateAmcFromProjectDialog
         projectId={projectId}
@@ -1465,6 +1984,146 @@ export function HandoverTab({ projectId }: { projectId: string }) {
         open={isCreateAmcOpen}
         onOpenChange={setIsCreateAmcOpen}
       />
-    </motion.div>
+
+      {/* Waive Statutory Document Dialog */}
+      <Dialog
+        open={Boolean(waiveDocTarget)}
+        onOpenChange={(open) => !open && setWaiveDocTarget(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">
+              Waive Statutory Requirement
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Audited exception: provide formal authority justification (min 15
+              chars).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label className="text-xs font-semibold">Waiver Reason *</Label>
+            <Textarea
+              rows={3}
+              className="text-sm"
+              placeholder="Document authority approval or statutory exemption reference..."
+              value={waiveDocReason}
+              onChange={(e) => setWaiveDocReason(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setWaiveDocTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              className="h-9 text-xs"
+              disabled={
+                waiveDocReason.trim().length < 15 || waiveDocMutation.isPending
+              }
+              onClick={() =>
+                waiveDocTarget &&
+                waiveDocMutation.mutate({
+                  docType: waiveDocTarget,
+                  waiverReason: waiveDocReason.trim(),
+                })
+              }
+            >
+              Confirm Waiver
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Liquidated Damages Decision Dialog */}
+      <Dialog
+        open={Boolean(ldDecisionOpen)}
+        onOpenChange={(open) => !open && setLdDecisionOpen(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">
+              {ldDecisionOpen === 'confirmed'
+                ? 'Confirm Liquidated Damages'
+                : 'Waive Liquidated Damages'}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Record management LD settlement decision on handover.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            {ldDecisionOpen === 'confirmed' && (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">LD Amount (₹) *</Label>
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  className="h-9 font-mono text-xs tabular-nums"
+                  value={ldAmountInput}
+                  onChange={(e) => setLdAmountInput(e.target.value)}
+                />
+              </div>
+            )}
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Decision Notes *</Label>
+              <Textarea
+                rows={3}
+                className="text-sm"
+                placeholder="Commercial settlement or EOT basis notes..."
+                value={ldNotesInput}
+                onChange={(e) => setLdNotesInput(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => setLdDecisionOpen(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant={ldDecisionOpen === 'confirmed' ? 'destructive' : 'default'}
+              className="h-9 text-xs"
+              disabled={!ldNotesInput.trim() || ldDecisionMutation.isPending}
+              onClick={() =>
+                ldDecisionOpen &&
+                ldDecisionMutation.mutate({
+                  ldDecision: ldDecisionOpen,
+                  ldAmount:
+                    ldDecisionOpen === 'confirmed' ? ldAmountInput : '0.00',
+                  ldNotes: ldNotesInput.trim(),
+                })
+              }
+            >
+              Confirm Decision
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ConcurrencyConflictDialog
+        open={conflictOpen}
+        onOpenChange={setConflictOpen}
+        isReloading={handoverQuery.isFetching}
+        onReload={async () => {
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['projects', projectId] }),
+            queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'handover'] }),
+            queryClient.invalidateQueries({ queryKey: ['projects', projectId, 'closure-readiness'] }),
+          ]);
+          setConflictOpen(false);
+        }}
+      />
+    </div>
   );
 }

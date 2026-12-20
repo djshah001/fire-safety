@@ -121,6 +121,8 @@ export const customers = pgTable('customers', {
   uniqueIndex('customers_company_gstin_uidx').on(table.companyId, table.gstin).where(sql`${table.gstin} is not null`),
   index('customers_company_status_idx').on(table.companyId, table.status),
   index('customers_merged_into_idx').on(table.companyId, table.mergedIntoCustomerId),
+  index('customers_display_name_trgm_idx').using('gin', table.displayName.op('gin_trgm_ops')),
+  index('customers_legal_name_trgm_idx').using('gin', table.legalName.op('gin_trgm_ops')),
   check('customers_type_valid', sql`${table.customerType} in ('business', 'individual', 'government', 'other')`),
   check('customers_gstin_valid', sql`${table.gstin} is null or ${table.gstin} ~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'`),
   check('customers_pan_valid', sql`${table.pan} is null or ${table.pan} ~ '^[A-Z]{5}[0-9]{4}[A-Z]$'`),
@@ -206,6 +208,7 @@ export const sites = pgTable('sites', {
 }, (table) => [
   index('sites_customer_status_idx').on(table.customerId, table.status),
   index('sites_company_name_idx').on(table.companyId, table.name),
+  index('sites_name_trgm_idx').using('gin', table.name.op('gin_trgm_ops')),
   check('sites_row_version_positive', sql`${table.rowVersion} > 0`),
 ]);
 
@@ -409,6 +412,7 @@ export const opportunities = pgTable('opportunities', {
 }, (table) => [
   uniqueIndex('opportunities_company_lead_uidx').on(table.companyId, table.leadId),
   index('opportunities_company_customer_idx').on(table.companyId, table.customerId),
+  index('opportunities_company_commercial_state_idx').on(table.companyId, table.commercialState),
   check('opportunities_row_version_positive', sql`${table.rowVersion} > 0`),
 ]);
 

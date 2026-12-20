@@ -22,10 +22,51 @@ function useReactiveCurrentUserId(explicitUserId?: string | null) {
   );
 }
 
-export function useCompanyProfile(explicitUserId?: string | null) {
+export function syncCompanyBrowserTab(options: {
+  companyName?: string | null;
+  tradeName?: string | null;
+  logoUrl?: string | null;
+  pageTitle?: string;
+}) {
+  if (typeof document === "undefined") return;
+  const brandLabel = options.tradeName?.trim() || options.companyName?.trim() || "";
+  if (options.pageTitle) {
+    document.title = brandLabel ? `${options.pageTitle} — ${brandLabel}` : options.pageTitle;
+  } else if (brandLabel) {
+    document.title = `${brandLabel} — ERP`;
+  }
+
+  const head = document.head;
+  if (!head) return;
+  let iconLink = head.querySelector?.('link[rel="icon"]') as HTMLLinkElement | null;
+  if (options.logoUrl) {
+    if (!iconLink) {
+      iconLink = document.createElement("link");
+      iconLink.rel = "icon";
+      head.appendChild(iconLink);
+    }
+    iconLink.type = "image/webp";
+    iconLink.href = options.logoUrl;
+  } else if (iconLink) {
+    iconLink.remove();
+  }
+}
+
+export function useCompanyProfile(explicitUserId?: string | null, pageTitle?: string) {
   const resolvedUserId = useReactiveCurrentUserId(explicitUserId);
   const query = useQuery(platformBootstrapQuery(resolvedUserId));
   const data = query.data;
+  const logoUrl = data?.logoUrl ?? (data?.hasLogo ? "/api/v1/platform/logo" : null);
+
+  React.useEffect(() => {
+    if (!data) return;
+    syncCompanyBrowserTab({
+      companyName: data.companyName,
+      tradeName: data.tradeName,
+      logoUrl,
+      pageTitle,
+    });
+  }, [data, logoUrl, pageTitle]);
 
   const isModuleEnabled = React.useCallback(
     (moduleKey: ModuleKey) => {
@@ -45,6 +86,7 @@ export function useCompanyProfile(explicitUserId?: string | null) {
     tradeName: data?.tradeName ?? "",
     tagline: data?.tagline ?? null,
     hasLogo: data?.hasLogo ?? false,
+    logoUrl,
     csrfCookieName: data?.csrfCookieName ?? "fs_csrf",
     enabledModules: data?.enabledModules,
     capabilities: data?.capabilities,

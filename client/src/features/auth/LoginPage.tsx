@@ -1,11 +1,12 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Flame, LoaderCircle } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { z } from "zod";
 import { completeLoginSession, login } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
+import { CompanyLogoMark } from "@/components/shared/CompanyLogoMark";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -25,7 +26,7 @@ export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
-  const { tradeName, tagline, isLoaded } = useCompanyProfile(null);
+  const { companyName, tradeName, tagline, logoUrl, isLoaded } = useCompanyProfile(null);
   const form = useForm<Fields>({
     resolver: zodResolver(schema),
     defaultValues: { email: "", password: "" },
@@ -43,7 +44,12 @@ export function LoginPage() {
     <main className="grid min-h-screen bg-background text-foreground lg:grid-cols-[1.1fr_0.9fr]">
       <section className="hidden bg-primary p-12 text-primary-foreground lg:flex lg:flex-col lg:justify-between">
         <div className="flex items-center gap-3 font-semibold">
-          <span className="grid size-11 place-items-center rounded-xl bg-primary-foreground/15"><Flame size={22} /></span>
+          <CompanyLogoMark
+            logoUrl={logoUrl}
+            companyName={companyName || tradeName || "Company"}
+            size="lg"
+            variant="login-dark"
+          />
           {isLoaded ? (
             <span>{tradeName}</span>
           ) : (
@@ -64,7 +70,12 @@ export function LoginPage() {
         <div className="flex justify-end p-4 sm:p-6"><ThemeToggle /></div>
         <div className="m-auto w-full max-w-md px-5 pb-24">
           <div className="mb-8 flex items-center gap-3 lg:hidden">
-            <span className="grid size-11 place-items-center rounded-xl bg-primary text-primary-foreground"><Flame size={22} /></span>
+            <CompanyLogoMark
+              logoUrl={logoUrl}
+              companyName={companyName || tradeName || "Company"}
+              size="lg"
+              variant="login-light"
+            />
             {isLoaded ? (
               <span className="font-semibold">{tradeName}</span>
             ) : (

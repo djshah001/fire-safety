@@ -494,4 +494,175 @@ describe('quotationService inline pricing workflow', () => {
     expect(detail.revision.nextStepReadiness.items.find((i) => i.key === 'terms')?.status).toBe('missing');
     expect(detail.revision.nextStepReadiness.items.find((i) => i.key === 'reviewer_available')?.status).toBe('missing');
   });
+
+  it('rolls up internal_bundled accessories into parent on customer PDF while keeping exact paisa total & locks lump_sum_parent child rates to 0', async () => {
+    const childLineId = '70000000-0000-4000-8000-000000000002';
+    const childBoqLineId = '50000000-0000-4000-8000-000000000002';
+    const childOfferingId = '80000000-0000-4000-8000-000000000003';
+    const updateLine = vi.fn().mockImplementation(async (_c, _r, id, _v, values) => ({ id, ...values }));
+    const updateDraft = vi.fn().mockResolvedValue({ id: revisionId, rowVersion: 2, subtotal: '1000.00', grandTotal: '1000.00' });
+
+    const parentRow = {
+      id: lineId,
+      boqLineId,
+      parentLineId: null,
+      lineVisibility: 'customer',
+      bundlePricingMode: 'rollup_children',
+      lineNumber: 1,
+      sortOrder: 1,
+      sectionSnapshot: 'Hydrant',
+      itemCodeSnapshot: 'HYD-1',
+      itemNameSnapshot: 'Hydrant Valve',
+      specificationSnapshot: 'Gunmetal 63mm',
+      offeringId: offering1Id,
+      boqCostOptionId: costOpt1Id,
+      brandId: 'b-1',
+      brandNameSnapshot: 'NewAge',
+      manufacturerModelSnapshot: 'NA-63',
+      manufacturerSkuSnapshot: null,
+      defaultRateVersionId: 'rv-1',
+      defaultSupplyRate: '500.0000',
+      defaultLabourRate: '0.0000',
+      defaultMiscRate: '0.0000',
+      isRateOverridden: false,
+      unitSymbolSnapshot: 'Nos',
+      quantity: '2.0000',
+      supplyRate: '500.0000',
+      labourRate: '0.0000',
+      miscellaneousRate: '0.0000',
+      markupPercent: '0.0000',
+      markupAmount: '0.0000',
+      quotedUnitRate: '500.0000',
+      unitRate: '500.00',
+      discountAmount: '0.00',
+      lineSubtotal: '1000.00',
+      lineTotal: '1000.00',
+      notes: null,
+      rowVersion: 1,
+    };
+
+    const childRow = {
+      ...parentRow,
+      id: childLineId,
+      boqLineId: childBoqLineId,
+      parentLineId: lineId,
+      lineVisibility: 'internal_bundled',
+      lineNumber: 2,
+      sortOrder: 2,
+      itemCodeSnapshot: 'ACC-1',
+      itemNameSnapshot: 'Flange Gasket Kit',
+      offeringId: childOfferingId,
+      quantity: '4.0000',
+      defaultSupplyRate: '50.0000',
+      supplyRate: '50.0000',
+      quotedUnitRate: '50.0000',
+      unitRate: '50.00',
+      lineSubtotal: '200.00',
+      lineTotal: '200.00',
+    };
+
+    const service = new QuotationService(makeFakeDb());
+    vi.spyOn(await import('./engineering.repository.js'), 'createEngineeringRepository').mockReturnValue({
+      findJob: vi.fn().mockResolvedValue({ id: jobId, companyId }),
+    } as never);
+    vi.spyOn(await import('./quotation.repository.js'), 'createQuotationRepository').mockReturnValue({
+      findRevision: vi.fn().mockResolvedValue({
+        revision: {
+          id: revisionId, status: 'draft', currency: 'INR', rowVersion: 1,
+          additionalDiscount: '0.00', taxAmount: '0.00', roundingAdjustment: '0.00',
+          subtotal: '1200.00', lineDiscountTotal: '0.00', grandTotal: '1200.00',
+          title: 'R1', customerNameSnapshot: 'Apex', validityDays: 7,
+          exclusions: 'Std', deliveryTerms: 'Std', paymentTerms: 'Std', taxLabel: null,
+          documentDetails: { senderName: 'Fire Safety' },
+        },
+        quotation: { id: quotationId, quotationNumber: 'FS-QUO-2026-000010', designJobId: jobId },
+      }),
+      findRevisionById: vi.fn().mockResolvedValue({
+        revision: {
+          id: revisionId, status: 'draft', currency: 'INR', rowVersion: 1,
+          additionalDiscount: '0.00', taxAmount: '0.00', roundingAdjustment: '0.00',
+          subtotal: '1200.00', lineDiscountTotal: '0.00', grandTotal: '1200.00',
+          title: 'R1', customerNameSnapshot: 'Apex', validityDays: 7,
+          exclusions: 'Std', deliveryTerms: 'Std', paymentTerms: 'Std', taxLabel: null,
+          documentDetails: { senderName: 'Fire Safety' },
+        },
+        quotation: { id: quotationId, quotationNumber: 'FS-QUO-2026-000010', designJobId: jobId },
+      }),
+      findContext: vi.fn().mockResolvedValue({ quotationNumber: 'FS-QUO-2026-000010' }),
+      listLines: vi.fn().mockResolvedValue([parentRow, childRow]),
+      listMasterOfferingOptionsForBoqLines: vi.fn().mockResolvedValue([]),
+      listCostOptionsForBoqLines: vi.fn().mockResolvedValue([]),
+      updateDraft,
+      updateLine,
+      addContributor: vi.fn().mockResolvedValue(undefined),
+    } as never);
+    vi.spyOn(await import('../auth/auth.repository.js'), 'createAuthRepository').mockReturnValue({
+      appendAuditEvent: vi.fn().mockResolvedValue({}),
+    } as never);
+
+    // 1. Customer PDF hides child and rolls child 200.00 into parent (1000 + 200 = 1200.00 -> quotedUnitRate 600.0000)
+    const pdfRevision = {
+      id: revisionId,
+      title: 'R1',
+      customerNameSnapshot: 'Apex',
+      currency: 'INR',
+      revisionNumber: 1,
+      validityDays: 7,
+      exclusions: 'Std',
+      deliveryTerms: 'Std',
+      paymentTerms: 'Std',
+      taxLabel: null,
+      subtotal: '1200.00',
+      lineDiscountTotal: '0.00',
+      additionalDiscount: '0.00',
+      taxAmount: '0.00',
+      roundingAdjustment: '0.00',
+      grandTotal: '1200.00',
+      documentDetails: { senderName: 'Fire Safety' },
+    };
+    const pdfPayload = (service as unknown as {
+      document: (
+        r: typeof pdfRevision,
+        qNum: string,
+        lines: unknown[],
+        p: boolean,
+        opts?: { includeBundledChildren?: boolean },
+      ) => {
+        grandTotal: string;
+        lines: Array<{ itemCode: string; lineTotal: string; quotedUnitRate: string }>;
+      };
+    }).document(pdfRevision, 'FS-QUO-2026-000010', [parentRow, childRow], true);
+    expect(pdfPayload.lines).toHaveLength(1);
+    expect(pdfPayload.lines[0]!.itemCode).toBe('HYD-1');
+    expect(pdfPayload.lines[0]!.lineTotal).toBe('1200.00');
+    expect(pdfPayload.lines[0]!.quotedUnitRate).toBe('600.0000');
+    expect(pdfPayload.grandTotal).toBe('1200.00');
+
+    // Internal Excel retains both parent and child lines
+    const excelPayload = (service as unknown as {
+      document: (
+        r: typeof pdfRevision,
+        qNum: string,
+        lines: unknown[],
+        p: boolean,
+        opts?: { includeBundledChildren?: boolean },
+      ) => {
+        lines: Array<{ itemCode: string }>;
+      };
+    }).document(pdfRevision, 'FS-QUO-2026-000010', [parentRow, childRow], true, { includeBundledChildren: true });
+    expect(excelPayload.lines).toHaveLength(2);
+
+    // 2. Switching parent to lump_sum_parent zeroes & locks bundled children
+    await service.updateLinesPricingBatch(salesPrincipal, jobId, revisionId, {
+      expectedVersion: 1,
+      updates: [{ lineId, bundlePricingMode: 'lump_sum_parent' }],
+    }, 'req-lump-sum');
+
+    expect(updateLine).toHaveBeenCalledWith(companyId, revisionId, childLineId, 1, expect.objectContaining({
+      supplyRate: '0.0000',
+      labourRate: '0.0000',
+      miscellaneousRate: '0.0000',
+      lineTotal: '0.00',
+    }));
+  });
 });

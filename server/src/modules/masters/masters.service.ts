@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { Decimal } from 'decimal.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
 import { normalizeEmail, normalizeName, normalizePhone } from '../../core/text/normalize.js';
 import { db, type Database } from '../../infrastructure/database/db.js';
@@ -20,6 +21,7 @@ import type {
   ItemCategoryCreateInput,
   ItemCategoryUpdateInput,
   ItemCreateInput,
+  ItemDefaultAccessoriesPutInput,
   ItemFamilyCreateInput,
   ItemFamilyUpdateInput,
   ItemOfferingCreateInput,
@@ -188,6 +190,7 @@ export class MastersService {
         code: input.code,
         name: input.name,
         nameNormalized: normalizeName(input.name),
+        displayOrder: input.displayOrder,
         createdByUserId: principal.userId,
       });
       await this.audit(transaction, principal, requestId, 'master.item_category_created', 'item_category', category!.id);
@@ -201,10 +204,28 @@ export class MastersService {
         code: input.code,
         name: input.name,
         nameNormalized: normalizeName(input.name),
+        displayOrder: input.displayOrder,
       }, new Date());
       if (!category) throw new ConflictError('The category changed before this update. Refresh and try again.');
       await this.audit(transaction, principal, requestId, 'master.item_category_updated', 'item_category', id);
       return category;
+    });
+  }
+
+  async reorderItemCategories(principal: AuthenticatedPrincipal, orderedIds: string[], requestId: string) {
+    return this.database.transaction(async (transaction) => {
+      const reordered = await createMastersRepository(transaction).reorderItemCategories(
+        principal.companyId,
+        orderedIds,
+        new Date(),
+      );
+      if (!reordered) {
+        throw new NotFoundError('One or more item categories were not found.');
+      }
+      await this.audit(transaction, principal, requestId, 'master.item_categories_reordered', 'item_category', orderedIds[0]!, {
+        orderedIds,
+      });
+      return { items: reordered };
     });
   }
 
@@ -259,7 +280,10 @@ export class MastersService {
       const family = await repository.createItemFamily({
         companyId: principal.companyId, categoryId: input.categoryId, code: input.code,
         name: input.name, nameNormalized: normalizeName(input.name), scopeDescription: input.scopeDescription,
-        defaultUnitId: input.defaultUnitId, createdByUserId: principal.userId,
+        defaultUnitId: input.defaultUnitId,
+        groupVariantsInPdf: input.groupVariantsInPdf,
+        sharedBoqDescription: input.sharedBoqDescription ?? null,
+        createdByUserId: principal.userId,
       });
       await repository.replaceItemFamilySpecifications(principal.companyId, family!.id, input.specifications);
       await this.audit(transaction, principal, requestId, 'master.item_family_created', 'item_family', family!.id);
@@ -279,6 +303,8 @@ export class MastersService {
       const family = await repository.updateItemFamily(principal.companyId, id, input.expectedVersion, {
         code: input.code, name: input.name, nameNormalized: normalizeName(input.name),
         scopeDescription: input.scopeDescription, categoryId: input.categoryId, defaultUnitId: input.defaultUnitId,
+        groupVariantsInPdf: input.groupVariantsInPdf,
+        sharedBoqDescription: input.sharedBoqDescription ?? null,
       }, new Date());
       if (!family) throw new ConflictError('The item family changed before this update. Refresh and try again.');
       await repository.replaceItemFamilySpecifications(principal.companyId, id, input.specifications);
@@ -321,7 +347,14 @@ export class MastersService {
   async createItemInTx(
     transaction: Parameters<Parameters<Database['transaction']>[0]>[0],
     principal: AuthenticatedPrincipal,
-    input: Omit<ItemCreateInput, 'familyId'> & { familyId?: string | null; status?: 'active' | 'inactive'; costingBrandId?: string | null },
+    input: Omit<ItemCreateInput, 'familyId' | 'itemType' | 'defaultBoqVisibility' | 'variantLabel'> & {
+      familyId?: string | null;
+      status?: 'active' | 'inactive';
+      costingBrandId?: string | null;
+      variantLabel?: string | null;
+      itemType?: 'standard' | 'consumable';
+      defaultBoqVisibility?: 'customer' | 'internal_bundled';
+    },
     requestId: string,
     auditAction = 'master.item_created',
   ) {
@@ -348,12 +381,15 @@ export class MastersService {
       name: input.name,
       nameNormalized: normalizeName(input.name),
       specification: input.specification,
+      variantLabel: input.variantLabel ?? null,
       familyId: input.familyId ?? null,
       costingBrandId: input.costingBrandId ?? null,
       model: input.model,
       specificationValues,
       categoryId,
       unitId: input.unitId,
+      itemType: input.itemType ?? 'standard',
+      defaultBoqVisibility: input.defaultBoqVisibility ?? 'customer',
       status: input.status ?? 'active',
       createdByUserId: principal.userId,
     });
@@ -366,7 +402,14 @@ export class MastersService {
     transaction: Parameters<Parameters<Database['transaction']>[0]>[0],
     principal: AuthenticatedPrincipal,
     id: string,
-    input: Omit<ItemUpdateInput, 'familyId'> & { familyId?: string | null; status?: 'active' | 'inactive'; costingBrandId?: string | null },
+    input: Omit<ItemUpdateInput, 'familyId' | 'itemType' | 'defaultBoqVisibility' | 'variantLabel'> & {
+      familyId?: string | null;
+      status?: 'active' | 'inactive';
+      costingBrandId?: string | null;
+      variantLabel?: string | null;
+      itemType?: 'standard' | 'consumable';
+      defaultBoqVisibility?: 'customer' | 'internal_bundled';
+    },
     requestId: string,
     auditAction = 'master.item_updated',
   ) {
@@ -392,12 +435,15 @@ export class MastersService {
       name: input.name,
       nameNormalized: normalizeName(input.name),
       specification: input.specification,
+      ...(input.variantLabel !== undefined ? { variantLabel: input.variantLabel } : {}),
       familyId: input.familyId ?? null,
       costingBrandId: input.costingBrandId ?? null,
       model: input.model,
       specificationValues,
       categoryId,
       unitId: input.unitId,
+      ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
+      ...(input.defaultBoqVisibility !== undefined ? { defaultBoqVisibility: input.defaultBoqVisibility } : {}),
       ...(input.status !== undefined ? { status: input.status } : {}),
     }, new Date());
     if (!item) throw new ConflictError('The item changed before this update. Refresh and try again.');
@@ -517,6 +563,53 @@ export class MastersService {
     const repository = createMastersRepository(this.database);
     if (!await repository.findItem(principal.companyId, itemId)) throw new NotFoundError('Catalogue variant not found.');
     return repository.listItemOfferings(principal.companyId, itemId);
+  }
+
+  async listItemDefaultAccessories(principal: AuthenticatedPrincipal, itemId: string) {
+    const repository = createMastersRepository(this.database);
+    if (!await repository.findItem(principal.companyId, itemId)) throw new NotFoundError('Catalogue item not found.');
+    return repository.listItemDefaultAccessories(principal.companyId, itemId);
+  }
+
+  async putItemDefaultAccessories(
+    principal: AuthenticatedPrincipal,
+    itemId: string,
+    input: ItemDefaultAccessoriesPutInput,
+    requestId: string,
+  ) {
+    return this.database.transaction(async (transaction) => {
+      const repository = createMastersRepository(transaction);
+      const parentItem = await repository.findItem(principal.companyId, itemId);
+      if (!parentItem) throw new NotFoundError('Catalogue item not found.');
+      if (input.accessories.some((entry) => entry.childItemId === itemId)) {
+        throw validationError('An item cannot reference itself as a default accessory.');
+      }
+      const childIds = input.accessories.map((entry) => entry.childItemId);
+      const activeChildren = await repository.findActiveItemsWithUnits(principal.companyId, childIds);
+      const childMap = new Map(activeChildren.map((child) => [child.id, child]));
+      const normalizedEntries = input.accessories.map((entry, index) => {
+        const child = childMap.get(entry.childItemId);
+        if (!child) {
+          throw validationError('Every default accessory must be an active catalogue item with an active unit.');
+        }
+        const qty = new Decimal(entry.defaultQtyPerUnit);
+        if (!child.allowFractional && !qty.isInteger()) {
+          throw validationError(`${child.name}: ${child.unitName} quantities per unit must be whole numbers.`);
+        }
+        return {
+          childItemId: entry.childItemId,
+          defaultQtyPerUnit: qty.toFixed(4),
+          notes: entry.notes ?? null,
+          sortOrder: entry.sortOrder ?? index,
+        };
+      });
+      await repository.replaceItemDefaultAccessories(principal.companyId, itemId, normalizedEntries);
+      const accessories = await repository.listItemDefaultAccessories(principal.companyId, itemId);
+      await this.audit(transaction, principal, requestId, 'master.item_default_accessories_updated', 'item', itemId, {
+        accessoryCount: accessories.length,
+      });
+      return accessories;
+    });
   }
 
   async createItemOffering(principal: AuthenticatedPrincipal, itemId: string, input: ItemOfferingCreateInput, requestId: string) {

@@ -1,52 +1,50 @@
-import { useMemo, useState } from "react";
-import { Link, useOutletContext, useParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useBlocker, useOutletContext, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "sonner";
 import {
   AlertTriangle,
-  ArrowDown,
   ArrowLeft,
-  ArrowUp,
-  Check,
-  ChevronDown,
-  ChevronUp,
   ClipboardList,
-  Copy,
-  FolderInput,
-  GripVertical,
-  Hash,
-  Layers,
+  FileSpreadsheet,
   Plus,
   RefreshCw,
   Save,
-  Search,
   Send,
   ShieldCheck,
-  Trash2,
   Wand2,
-  X,
 } from "lucide-react";
+import type {
+  PdfTemplateStyle,
+  SharedDocumentData,
+  SharedDocumentLine,
+} from "@fire-safety/shared/pdf-templates";
 
 import type { CurrentUser } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
 import {
-  addBoqLines,
   applyBoqTemplate,
+  boqCatalogQuery,
+  boqCustomerExcelUrl,
   boqPdfUrl,
   boqWorkspaceQuery,
-  bulkDeleteBoqLines,
-  bulkUpdateBoqLines,
   createBoqRevision,
-  removeBoqLine,
-  reorderBoqLines,
   reviewBoq,
-  saveBoqQuantitiesBatch,
   submitBoq,
+  syncBoqLines,
   type BoqRevision,
   type BoqTemplateSummary,
 } from "@/api/engineering";
 import { StatusBadge } from "@/components/data-table/StatusBadge";
+import {
+  DocumentTemplateSwitcher,
+  ExportPdfTemplateMenu,
+  FullscreenToggleButton,
+  LiveDocumentPreview,
+  LivePreviewToggleButton,
+  useFullscreenEscapeExit,
+  useIsDesktopXl,
+} from "@/components/shared/LiveDocumentPreview";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -57,7 +55,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -66,167 +63,78 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import { cn } from "@/lib/utils";
-import { BoqAddItemDialog } from "./BoqAddItemPopover";
+  InlineBoqGrid,
+  makeClientId,
+  toSyncLinesPayload,
+  type InlineBoqLineValue,
+} from "./components/InlineBoqGrid";
 
 type Modal =
   | "create"
-  | "add-item"
   | "switch-template"
   | "bulk-section"
   | "bulk-quantity"
   | "bulk-delete"
   | "return-design-head";
 
-function formatQtyDisplay(qty: string) {
-  if (!qty.includes(".")) return qty;
-  const trimmed = qty.replace(/\.?0+$/, "");
-  return trimmed || "0";
-}
-
-function normalizeQtyCompare(raw: string) {
-  const num = Number(raw);
-  if (!Number.isFinite(num)) return raw.trim();
-  return num.toFixed(4);
-}
-
-function ExpandableText({
-  text,
-  limit = 40,
-  className,
-}: {
-  text?: string | null;
-  limit?: number;
-  className?: string;
-}) {
-  const [isExpanded, setIsExpanded] = useState(false);
-  const [copied, setCopied] = useState(false);
-
-  if (!text) return <span className="text-muted-foreground/60">—</span>;
-
-  const isLong = text.length > limit;
-
-  const copyToClipboard = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Ignore clipboard write failures
-    }
-  };
-
-  return (
-    <div className={cn("group/text relative", className)}>
-      <p
-        className={cn(
-          "text-xs leading-relaxed text-muted-foreground break-words whitespace-normal",
-          !isExpanded && isLong && "line-clamp-2",
-        )}
-      >
-        {text}
-      </p>
-      {isLong && (
-        <div className="mt-1 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setIsExpanded(!isExpanded);
-            }}
-            className="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary hover:underline focus:outline-hidden"
-          >
-            {isExpanded ? (
-              <>
-                Show less <ChevronUp className="h-3 w-3" />
-              </>
-            ) : (
-              <>
-                Show more <ChevronDown className="h-3 w-3" />
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={copyToClipboard}
-            title="Copy text"
-            className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground hover:text-foreground opacity-0 group-hover/text:opacity-100 transition-opacity"
-          >
-            {copied ? (
-              <span className="flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
-                <Check className="h-3 w-3" /> Copied
-              </span>
-            ) : (
-              <span className="flex items-center gap-0.5">
-                <Copy className="h-3 w-3" /> Copy
-              </span>
-            )}
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function BoqWorkspacePage() {
   const { jobId } = useParams();
   const { user } = useOutletContext<{ user: CurrentUser }>();
   const queryClient = useQueryClient();
   const workspace = useQuery(boqWorkspaceQuery(jobId));
+  const catalog = useQuery(boqCatalogQuery(jobId));
 
   const [modal, setModal] = useState<Modal>();
   const [boq, setBoq] = useState<BoqRevision>();
   const [designRevisionId, setDesignRevisionId] = useState("");
   const [conflictBanner, setConflictBanner] = useState<string | null>(null);
-
-  // Inline quantity state (keyed by lineId -> current input text)
-  const [qtyEdits, setQtyEdits] = useState<Record<string, string>>({});
-
-  // Row selection state
-  const [selectedLineIds, setSelectedLineIds] = useState<Set<string>>(
-    new Set(),
-  );
-
-  // Drag-and-drop state
-  const [draggedLineId, setDraggedLineId] = useState<string | null>(null);
+  const [gridDirty, setGridDirty] = useState(false);
+  const [customSections, setCustomSections] = useState<string[]>([]);
+  const [showLivePreview, setShowLivePreview] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [templateOverride, setTemplateOverride] = useState<PdfTemplateStyle | undefined>();
+  const [liveDraftByBoqId, setLiveDraftByBoqId] = useState<
+    Record<string, { lines: InlineBoqLineValue[]; sectionOrder: string[] }>
+  >({});
+  const [saveTriggerNonce, setSaveTriggerNonce] = useState(0);
+  const skipBlockerRef = useRef(false);
+  const isDesktopXl = useIsDesktopXl();
+  useFullscreenEscapeExit(isFullscreen, () => setIsFullscreen(false));
 
   // Template switch state
   const [switchTemplateId, setSwitchTemplateId] = useState("");
   const [switchMode, setSwitchMode] = useState<"append" | "replace">("append");
 
-  // In-workspace search & filter state
-  const [searchTerm, setSearchTerm] = useState("");
-  const [sectionFilter, setSectionFilter] = useState("all");
-  const [categoryFilter, setCategoryFilter] = useState("all");
-  const [qtyStatusFilter, setQtyStatusFilter] = useState<
-    "all" | "missing" | "entered"
-  >("all");
+  useEffect(() => {
+    if (!gridDirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [gridDirty]);
+
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      !skipBlockerRef.current &&
+      gridDirty &&
+      currentLocation.pathname !== nextLocation.pathname,
+  );
 
   const invalidate = () =>
     queryClient.invalidateQueries({
@@ -242,7 +150,7 @@ export function BoqWorkspacePage() {
       (error as { response?: { status?: number } }).response?.status === 409
     ) {
       setConflictBanner(
-        "Another update changed this BOQ version (409 Conflict). Reload the latest BOQ before retrying — your unsaved typed quantities remain preserved.",
+        "Another update changed this BOQ version (409 Conflict). Reload the latest BOQ before retrying — your unsaved inline rows remain preserved.",
       );
     }
     toast.error(msg);
@@ -253,96 +161,28 @@ export function BoqWorkspacePage() {
     setBoq(undefined);
   };
 
-  const batchQtyMutation = useMutation({
+  const syncLinesMutation = useMutation({
     mutationFn: async ({
       revision,
-      updates,
+      lines,
+      sectionOrder,
     }: {
       revision: BoqRevision;
-      updates: Array<{ lineId: string; quantity: string }>;
+      lines: InlineBoqLineValue[];
+      sectionOrder?: string[];
     }) => {
       if (!jobId) throw new Error("BOQ workspace is unavailable.");
-      return saveBoqQuantitiesBatch(jobId, revision.id, {
-        expectedVersion: revision.rowVersion,
-        updates,
+      return syncBoqLines(jobId, revision.id, {
+        rowVersion: revision.rowVersion,
+        sectionOrder: sectionOrder ?? revision.sectionOrder ?? undefined,
+        lines: toSyncLinesPayload(lines),
       });
     },
-    async onSuccess(_data, variables) {
+    async onSuccess(result) {
       setConflictBanner(null);
-      setQtyEdits((prev) => {
-        const next = { ...prev };
-        for (const u of variables.updates) delete next[u.lineId];
-        return next;
-      });
+      setGridDirty(false);
       await invalidate();
-      toast.success(`Saved ${variables.updates.length} quantity change(s).`);
-    },
-    onError: handleMutationError,
-  });
-
-  const reorderMutation = useMutation({
-    mutationFn: async ({
-      revision,
-      orderedLineIds,
-    }: {
-      revision: BoqRevision;
-      orderedLineIds: string[];
-    }) => {
-      if (!jobId) throw new Error("BOQ workspace is unavailable.");
-      return reorderBoqLines(jobId, revision.id, {
-        expectedVersion: revision.rowVersion,
-        orderedLineIds,
-      });
-    },
-    async onSuccess() {
-      setConflictBanner(null);
-      await invalidate();
-      toast.success("Line order saved.");
-    },
-    onError: handleMutationError,
-  });
-
-  const removeLineMutation = useMutation({
-    mutationFn: async ({
-      revision,
-      lineId,
-    }: {
-      revision: BoqRevision;
-      lineId: string;
-    }) => {
-      if (!jobId) throw new Error("BOQ workspace is unavailable.");
-      return removeBoqLine(jobId, revision.id, lineId, revision.rowVersion);
-    },
-    async onSuccess(_data, variables) {
-      setConflictBanner(null);
-      setSelectedLineIds((prev) => {
-        const next = new Set(prev);
-        next.delete(variables.lineId);
-        return next;
-      });
-      await invalidate();
-      toast.success("Item removed from BOQ.");
-    },
-    onError: handleMutationError,
-  });
-
-  const addItemMutation = useMutation({
-    mutationFn: async (input: {
-      itemId: string;
-      section?: string;
-      quantity?: string;
-    }) => {
-      if (!jobId || !boq) throw new Error("BOQ revision unavailable.");
-      return addBoqLines(jobId, boq.id, {
-        expectedVersion: boq.rowVersion,
-        items: [input],
-      });
-    },
-    async onSuccess() {
-      setConflictBanner(null);
-      await invalidate();
-      close();
-      toast.success("Catalogue item added to BOQ.");
+      toast.success(`Saved ${result.technicalLines.length} BOQ line(s).`);
     },
     onError: handleMutationError,
   });
@@ -374,29 +214,6 @@ export function BoqWorkspacePage() {
         });
       }
 
-      if (modal === "bulk-section") {
-        return bulkUpdateBoqLines(jobId, boq.id, {
-          expectedVersion: boq.rowVersion,
-          lineIds: [...selectedLineIds],
-          patch: { sectionName: String(form.get("sectionName")).trim() },
-        });
-      }
-
-      if (modal === "bulk-quantity") {
-        return bulkUpdateBoqLines(jobId, boq.id, {
-          expectedVersion: boq.rowVersion,
-          lineIds: [...selectedLineIds],
-          patch: { quantity: String(form.get("quantity")).trim() },
-        });
-      }
-
-      if (modal === "bulk-delete") {
-        return bulkDeleteBoqLines(jobId, boq.id, {
-          expectedVersion: boq.rowVersion,
-          lineIds: [...selectedLineIds],
-        });
-      }
-
       return reviewBoq(jobId, boq.id, {
         decision: "returned",
         reason: String(form.get("reason")),
@@ -405,14 +222,8 @@ export function BoqWorkspacePage() {
     },
     async onSuccess() {
       setConflictBanner(null);
-      if (
-        modal === "bulk-delete" ||
-        modal === "bulk-section" ||
-        modal === "bulk-quantity" ||
-        modal === "switch-template"
-      ) {
-        setSelectedLineIds(new Set());
-        if (modal === "switch-template") setQtyEdits({});
+      if (modal === "switch-template") {
+        setGridDirty(false);
       }
       await invalidate();
       close();
@@ -446,48 +257,161 @@ export function BoqWorkspacePage() {
     onError: handleMutationError,
   });
 
-  const hasActiveFilter =
-    Boolean(searchTerm.trim()) ||
-    sectionFilter !== "all" ||
-    categoryFilter !== "all" ||
-    qtyStatusFilter !== "all";
+  const workspaceBoqs = workspace.data?.boqs ?? [];
+  const primaryBoq = workspaceBoqs.find((b) => b.canEditQuantity) ?? workspaceBoqs[0];
+  const effectivePdfTemplate: PdfTemplateStyle =
+    templateOverride ?? workspace.data?.documentBranding?.defaultPdfTemplate ?? "professional";
 
-  const clearFilters = () => {
-    setSearchTerm("");
-    setSectionFilter("all");
-    setCategoryFilter("all");
-    setQtyStatusFilter("all");
-  };
+  const previewDocumentData = useMemo<SharedDocumentData | null>(() => {
+    const job = workspace.data?.job;
+    if (!primaryBoq || !job) return null;
+    const draft = liveDraftByBoqId[primaryBoq.id];
+    const sourceLines = draft
+      ? draft.lines.map((l, idx) => ({
+          id: l.id ?? l.clientId,
+          clientId: l.clientId,
+          parentLineId: l.parentLineId ?? null,
+          parentClientId: l.parentClientId ?? null,
+          lineVisibility: l.lineVisibility,
+          section: l.section,
+          categoryName: l.categoryName ?? null,
+          categoryDisplayOrder: l.categoryDisplayOrder ?? null,
+          lineNumber: idx + 1,
+          sortOrder: idx + 1,
+          itemCode: l.itemCode,
+          itemName: l.itemName,
+          specification: l.specification ?? "",
+          variantLabel: l.variantLabel ?? null,
+          familyId: l.familyId ?? null,
+          familyName: null,
+          groupVariantsInPdf: l.familyGroupVariantsInPdf ?? false,
+          sharedBoqDescription: null,
+          brandName: null,
+          quantity: l.quantity || "0",
+          unitSymbol: l.unitSymbol || "NOS",
+        }))
+      : primaryBoq.technicalLines.map((l, idx) => ({
+          id: l.id,
+          clientId: l.id,
+          parentLineId: l.parentLineId ?? null,
+          parentClientId: l.parentLineId ?? null,
+          lineVisibility: l.lineVisibility ?? "customer",
+          section: l.section,
+          categoryName: l.categoryName ?? null,
+          categoryDisplayOrder: l.categoryDisplayOrder ?? null,
+          lineNumber: l.lineNumber ?? idx + 1,
+          sortOrder: l.sortOrder ?? idx + 1,
+          itemCode: l.itemCode,
+          itemName: l.itemName,
+          specification: l.specification ?? "",
+          variantLabel: l.variantLabel ?? null,
+          familyId: l.familyId ?? null,
+          familyName: l.familyName ?? null,
+          groupVariantsInPdf: l.familyGroupVariantsInPdf ?? false,
+          sharedBoqDescription: l.sharedBoqDescription ?? null,
+          brandName: l.brand ?? null,
+          quantity: String(l.quantity),
+          unitSymbol: l.unitSymbol,
+        }));
 
-  const activeDraftRevision = useMemo(
-    () =>
-      workspace.data?.boqs.find(
-        (item) => item.status === "draft" && item.canEditQuantity,
-      ),
-    [workspace.data?.boqs],
-  );
+    const childrenByParent = new Map<string, SharedDocumentLine[]>();
+    const mapToDocLine = (entry: (typeof sourceLines)[number]): SharedDocumentLine => ({
+      section: entry.section,
+      categoryName: entry.categoryName,
+      categoryDisplayOrder: entry.categoryDisplayOrder,
+      lineNumber: entry.lineNumber,
+      sortOrder: entry.sortOrder,
+      lineVisibility: entry.lineVisibility,
+      itemCode: entry.itemCode,
+      itemName:
+        entry.lineVisibility === "internal_bundled"
+          ? `↳ [Bundled] ${entry.itemName}`
+          : entry.itemName,
+      specification: entry.specification,
+      variantLabel: entry.variantLabel,
+      familyId: entry.familyId,
+      familyName: entry.familyName,
+      groupVariantsInPdf: entry.groupVariantsInPdf,
+      sharedBoqDescription: entry.sharedBoqDescription,
+      brandName: entry.brandName,
+      quantity: entry.quantity,
+      unitSymbol: entry.unitSymbol,
+      unitRate: "0",
+      supplyRate: "0",
+      labourRate: "0",
+      miscellaneousRate: "0",
+      markupPercent: "0",
+      markupAmount: "0",
+      quotedUnitRate: "0",
+      discountAmount: "0",
+      lineTotal: "0",
+    });
 
-  const dirtyUpdates = useMemo(() => {
-    if (!activeDraftRevision) return [];
-    const list: Array<{ lineId: string; quantity: string }> = [];
-    for (const line of activeDraftRevision.technicalLines) {
-      const edited = qtyEdits[line.id];
-      if (edited === undefined) continue;
-      if (normalizeQtyCompare(edited) !== normalizeQtyCompare(line.quantity)) {
-        list.push({ lineId: line.id, quantity: edited.trim() });
+    for (const entry of sourceLines) {
+      if (entry.lineVisibility === "internal_bundled") {
+        const pKey = entry.parentClientId || entry.parentLineId;
+        if (pKey) {
+          const arr = childrenByParent.get(pKey) ?? [];
+          arr.push(mapToDocLine(entry));
+          childrenByParent.set(pKey, arr);
+        }
       }
     }
-    return list;
-  }, [activeDraftRevision, qtyEdits]);
 
-  const dirtySet = useMemo(
-    () => new Set(dirtyUpdates.map((u) => u.lineId)),
-    [dirtyUpdates],
-  );
+    const lines: SharedDocumentLine[] = sourceLines
+      .filter((entry) => entry.lineVisibility !== "internal_bundled")
+      .map((entry) => ({
+        ...mapToDocLine(entry),
+        bundledChildren:
+          childrenByParent.get(entry.clientId) ??
+          (entry.id ? childrenByParent.get(entry.id) : undefined) ??
+          [],
+      }));
+
+    return {
+      documentTitle: "BILL OF QUANTITIES - TECHNICAL",
+      quotationNumber: `BOQ R${primaryBoq.revisionNumber}`,
+      revisionNumber: primaryBoq.revisionNumber,
+      showPrices: false,
+      template: effectivePdfTemplate,
+      headerMode: workspace.data?.documentBranding?.headerMode,
+      sectionBandColor: workspace.data?.documentBranding?.sectionBandColor,
+      sectionOrder: draft ? draft.sectionOrder : (primaryBoq.sectionOrder ?? null),
+      preview: primaryBoq.status !== "approved",
+      details: {
+        senderName: workspace.data?.documentBranding?.senderName,
+        senderTagline: workspace.data?.documentBranding?.senderTagline ?? undefined,
+        senderAddress: workspace.data?.documentBranding?.senderAddress ?? undefined,
+        senderContact: workspace.data?.documentBranding?.senderContact ?? undefined,
+        senderGstin: workspace.data?.documentBranding?.senderGstin ?? undefined,
+      },
+      customerName: job.customerName ?? job.title,
+      title: primaryBoq.title,
+      currency: primaryBoq.estimateCurrency,
+      validityDays: 7,
+      exclusions: "",
+      deliveryTerms: "",
+      paymentTerms: "",
+      subtotal: "0",
+      grandTotal: "0",
+      lineDiscountTotal: "0",
+      additionalDiscount: "0",
+      taxLabel: null,
+      taxAmount: "0",
+      roundingAdjustment: "0",
+      lines,
+    };
+  }, [
+    primaryBoq,
+    liveDraftByBoqId,
+    effectivePdfTemplate,
+    workspace.data?.documentBranding,
+    workspace.data?.job,
+  ]);
 
   if (workspace.isPending) {
     return (
-      <main className="mx-auto max-w-7xl space-y-5 p-6">
+      <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 sm:p-6 lg:p-8">
         <Skeleton className="h-8 w-72" />
         <Skeleton className="h-36" />
         <Skeleton className="h-96" />
@@ -532,40 +456,69 @@ export function BoqWorkspacePage() {
       !hasApprovedBoq &&
       (boqs.length === 0 || boqs[0]!.status === "returned"));
 
-  const moveRowByDelta = (
-    revision: BoqRevision,
-    lineId: string,
-    delta: -1 | 1,
-  ) => {
-    const ids = revision.technicalLines.map((l) => l.id);
-    const idx = ids.indexOf(lineId);
-    const nextIdx = idx + delta;
-    if (idx < 0 || nextIdx < 0 || nextIdx >= ids.length) return;
-    const reordered = [...ids];
-    const [moved] = reordered.splice(idx, 1);
-    reordered.splice(nextIdx, 0, moved!);
-    reorderMutation.mutate({ revision, orderedLineIds: reordered });
-  };
-
-  const dropRow = (revision: BoqRevision, targetLineId: string) => {
-    if (!draggedLineId || draggedLineId === targetLineId) {
-      setDraggedLineId(null);
-      return;
-    }
-    const ids = revision.technicalLines.map((l) => l.id);
-    const fromIdx = ids.indexOf(draggedLineId);
-    const toIdx = ids.indexOf(targetLineId);
-    setDraggedLineId(null);
-    if (fromIdx < 0 || toIdx < 0) return;
-    const reordered = [...ids];
-    const [moved] = reordered.splice(fromIdx, 1);
-    reordered.splice(toIdx, 0, moved!);
-    reorderMutation.mutate({ revision, orderedLineIds: reordered });
-  };
-
   return (
     <TooltipProvider delayDuration={150}>
-      <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8 pb-24">
+      <div className={isFullscreen ? "fixed inset-0 z-40 flex flex-col bg-background" : undefined}>
+        {isFullscreen && primaryBoq && (
+          <header className="h-12 shrink-0 border-b border-border bg-background px-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-mono text-xs font-semibold text-primary">
+                BOQ R{primaryBoq.revisionNumber}
+              </span>
+              <span className="truncate text-sm font-medium text-foreground">
+                {primaryBoq.title}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              {primaryBoq.canEditQuantity && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 text-xs"
+                  disabled={syncLinesMutation.isPending}
+                  onClick={() => setSaveTriggerNonce((n) => n + 1)}
+                >
+                  <Save className="mr-1.5 size-3.5" />
+                  Save
+                </Button>
+              )}
+              <DocumentTemplateSwitcher
+                value={effectivePdfTemplate}
+                onChange={setTemplateOverride}
+              />
+              {jobId && (
+                <ExportPdfTemplateMenu
+                  professionalUrl={boqPdfUrl(jobId, primaryBoq.id, "professional")}
+                  localUrl={boqPdfUrl(jobId, primaryBoq.id, "local")}
+                  extraItems={
+                    <DropdownMenuItem asChild>
+                      <a href={boqCustomerExcelUrl(jobId, primaryBoq.id)}>
+                        <FileSpreadsheet className="mr-2 size-3.5" />
+                        Export Customer Excel
+                      </a>
+                    </DropdownMenuItem>
+                  }
+                />
+              )}
+              <LivePreviewToggleButton
+                active={showLivePreview}
+                onToggle={() => setShowLivePreview((prev) => !prev)}
+              />
+              <FullscreenToggleButton
+                isFullscreen={isFullscreen}
+                onToggle={() => setIsFullscreen(false)}
+              />
+            </div>
+          </header>
+        )}
+        <div className={isFullscreen ? "flex-1 overflow-y-auto" : undefined}>
+          <main
+            className={
+              isFullscreen
+                ? "mx-auto w-full max-w-[1800px] p-4 pb-16"
+                : "mx-auto w-full max-w-[1800px] p-4 sm:p-6 lg:p-8 pb-24"
+            }
+          >
         <Button asChild className="-ml-2 mb-2" variant="ghost">
           <Link to={`/engineering/design-jobs/${jobId}`}>
             <ArrowLeft className="h-4 w-4 mr-1.5" />
@@ -649,7 +602,14 @@ export function BoqWorkspacePage() {
           </Alert>
         )}
 
-        <section className="mt-6 space-y-6">
+        <div
+          className={
+            showLivePreview && isDesktopXl && previewDocumentData
+              ? "mt-6 grid grid-cols-[minmax(0,1.35fr)_minmax(420px,1fr)] gap-6 items-start"
+              : undefined
+          }
+        >
+        <section className={showLivePreview && isDesktopXl && previewDocumentData ? "space-y-6 min-w-0" : "mt-6 space-y-6"}>
           {boqs.length === 0 ? (
             <Card className="border-dashed">
               <CardContent className="py-16 text-center text-muted-foreground">
@@ -666,41 +626,34 @@ export function BoqWorkspacePage() {
           ) : (
             boqs.map((revision) => {
               const allSections = [
-                ...new Set(revision.technicalLines.map((l) => l.section)),
+                ...new Set([
+                  ...customSections,
+                  ...revision.technicalLines.map((l) => l.section),
+                ]),
               ].sort();
-              const allCategories = [
-                ...new Set(revision.technicalLines.map((l) => l.categoryName)),
-              ].sort();
-              const needle = searchTerm.trim().toLowerCase();
-
-              const filteredTechLines = revision.technicalLines.filter(
-                (line) => {
-                  if (sectionFilter !== "all" && line.section !== sectionFilter)
-                    return false;
-                  if (
-                    categoryFilter !== "all" &&
-                    line.categoryName !== categoryFilter
-                  )
-                    return false;
-                  const currentQtyStr = qtyEdits[line.id] ?? line.quantity;
-                  const currentQtyNum = Number(currentQtyStr);
-                  if (qtyStatusFilter === "missing" && currentQtyNum > 0)
-                    return false;
-                  if (qtyStatusFilter === "entered" && currentQtyNum <= 0)
-                    return false;
-                  if (needle) {
-                    const hay =
-                      `${line.itemCode} ${line.itemName} ${line.section} ${line.categoryName} ${line.familyName ?? ""} ${line.specification}`.toLowerCase();
-                    if (!hay.includes(needle)) return false;
-                  }
-                  return true;
-                },
-              );
-
-              const allVisibleSelected =
-                revision.canEditQuantity &&
-                filteredTechLines.length > 0 &&
-                filteredTechLines.every((l) => selectedLineIds.has(l.id));
+              const gridLines: InlineBoqLineValue[] = revision.technicalLines.map((line) => ({
+                id: line.id,
+                clientId: line.id || makeClientId(),
+                parentLineId: line.parentLineId ?? null,
+                parentClientId: line.parentLineId ?? null,
+                lineVisibility: line.lineVisibility ?? "customer",
+                itemId: line.itemId,
+                itemCode: line.itemCode,
+                itemName: line.itemName,
+                specification: line.specification ?? null,
+                variantLabel: line.variantLabel ?? null,
+                categoryName: line.categoryName ?? null,
+                categoryDisplayOrder: line.categoryDisplayOrder ?? null,
+                familyId: line.familyId ?? null,
+                familyGroupVariantsInPdf: line.familyGroupVariantsInPdf ?? false,
+                unitId: line.unitId,
+                unitSymbol: line.unitSymbol,
+                allowFractional: line.allowFractional,
+                itemType: line.itemType,
+                section: line.section,
+                quantity: String(line.quantity),
+                notes: line.notes ?? "",
+              }));
 
               return (
                 <Card key={revision.id} className="shadow-xs overflow-hidden">
@@ -769,54 +722,58 @@ export function BoqWorkspacePage() {
 
                       <div className="flex flex-wrap items-center gap-2">
                         {revision.canEditQuantity && (
-                          <>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setBoq(revision);
-                                setSwitchTemplateId(
-                                  revision.templateId ??
-                                    availableTemplates[0]?.id ??
-                                    "",
-                                );
-                                setSwitchMode("append");
-                                setModal("switch-template");
-                              }}
-                            >
-                              <Wand2 className="h-3.5 w-3.5 mr-1.5" />
-                              Change Template
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setBoq(revision);
-                                setModal("add-item");
-                              }}
-                            >
-                              <Plus className="h-3.5 w-3.5 mr-1.5" />
-                              Add Item
-                            </Button>
-                          </>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setBoq(revision);
+                              setSwitchTemplateId(
+                                revision.templateId ??
+                                  availableTemplates[0]?.id ??
+                                  "",
+                              );
+                              setSwitchMode("append");
+                              setModal("switch-template");
+                            }}
+                          >
+                            <Wand2 className="h-3.5 w-3.5 mr-1.5" />
+                            Apply / Change Template
+                          </Button>
                         )}
 
-                        <Button asChild variant="outline" size="sm">
-                          <a
-                            href={boqPdfUrl(job.id, revision.id)}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            BOQ PDF
-                          </a>
-                        </Button>
+                        <LivePreviewToggleButton
+                          active={showLivePreview}
+                          onToggle={() => setShowLivePreview((prev) => !prev)}
+                        />
+                        <DocumentTemplateSwitcher
+                          value={effectivePdfTemplate}
+                          onChange={setTemplateOverride}
+                        />
+                        <ExportPdfTemplateMenu
+                          label="BOQ PDF"
+                          professionalUrl={boqPdfUrl(job.id, revision.id, "professional")}
+                          localUrl={boqPdfUrl(job.id, revision.id, "local")}
+                          extraItems={
+                            <DropdownMenuItem asChild>
+                              <a href={boqCustomerExcelUrl(job.id, revision.id)}>
+                                <FileSpreadsheet className="mr-2 size-3.5" />
+                                Export Customer Excel
+                              </a>
+                            </DropdownMenuItem>
+                          }
+                        />
+                        <FullscreenToggleButton
+                          isFullscreen={isFullscreen}
+                          onToggle={() => setIsFullscreen((prev) => !prev)}
+                        />
 
                         {revision.canEditQuantity && (
                           <Button
                             size="sm"
                             disabled={
                               workflow.isPending ||
-                              dirtyUpdates.length > 0 ||
+                              gridDirty ||
+                              syncLinesMutation.isPending ||
                               revision.technicalLines.length === 0 ||
                               revision.technicalLines.some(
                                 (line) => Number(line.quantity) <= 0,
@@ -865,439 +822,47 @@ export function BoqWorkspacePage() {
                     </div>
                   </CardHeader>
 
-                  <CardContent className="space-y-6 p-4 sm:p-6">
-
-                    {/* In-Workspace Search & Filter Bar */}
-                    <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-2.5">
-                      <div className="relative min-w-[210px] flex-1">
-                        <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-                        <Input
-                          value={searchTerm}
-                          onChange={(e) => setSearchTerm(e.target.value)}
-                          placeholder="Search code, item, family, spec, brand…"
-                          className="h-8 pl-8 pr-7 text-xs bg-background"
-                        />
-                        {searchTerm && (
-                          <button
-                            type="button"
-                            aria-label="Clear search"
-                            onClick={() => setSearchTerm("")}
-                            className="absolute right-2 top-2 text-muted-foreground hover:text-foreground"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-
-                      <Select
-                        value={sectionFilter}
-                        onValueChange={setSectionFilter}
-                      >
-                        <SelectTrigger className="h-8 w-[155px] text-xs bg-background">
-                          <SelectValue placeholder="Section" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="all">All sections</SelectItem>
-                          {allSections.map((s) => (
-                            <SelectItem key={s} value={s}>
-                              {s}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-
-                      <Select
-                        value={categoryFilter}
-                        onValueChange={setCategoryFilter}
-                      >
-                        <SelectTrigger className="h-8 w-[155px] text-xs bg-background">
-                          <SelectValue placeholder="Category" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="all">All categories</SelectItem>
-                          {allCategories.map((c) => (
-                            <SelectItem key={c} value={c}>
-                              {c}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-
-                      <Select
-                        value={qtyStatusFilter}
-                        onValueChange={(v) =>
-                          setQtyStatusFilter(v as "all" | "missing" | "entered")
-                        }
-                      >
-                        <SelectTrigger className="h-8 w-[155px] text-xs bg-background">
-                          <SelectValue placeholder="Quantity status" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="all">All quantities</SelectItem>
-                          <SelectItem value="missing">
-                            Zero / missing (&gt;0 needed)
-                          </SelectItem>
-                          <SelectItem value="entered">
-                            Entered (&gt;0)
-                          </SelectItem>
-                        </SelectContent>
-                      </Select>
-
-                      {hasActiveFilter && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-8 px-2 text-xs"
-                          onClick={clearFilters}
-                        >
-                          Clear filters
-                        </Button>
-                      )}
-                    </div>
-
-                    {/* Table 1: Technical Scope Table */}
-                    <div className="space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h3 className="text-sm font-semibold text-foreground flex items-center gap-1.5">
-                            <Layers className="h-4 w-4 text-primary" />
-                            Technical Scope & Quantities
-                          </h3>
-                          <p className="text-xs text-muted-foreground mt-0.5">
-                            {revision.canEditQuantity
-                              ? "Enter quantities directly inline (press Enter to advance), drag or step rows to reorder, and use checkboxes for bulk edits."
-                              : "Frozen technical scope and verified quantities."}
-                          </p>
-                        </div>
-                        <Badge
-                          variant="outline"
-                          className="text-xs tabular-nums"
-                        >
-                          Showing {filteredTechLines.length} of{" "}
-                          {revision.technicalLines.length} items
-                        </Badge>
-                      </div>
-
-                      <div className="overflow-x-auto rounded-lg border bg-card max-h-[34rem] overflow-y-auto">
-                        <Table>
-                          <TableHeader className="sticky top-0 z-10 bg-muted/90 backdrop-blur-xs border-b">
-                            <TableRow className="hover:bg-transparent">
-                              {revision.canEditQuantity && (
-                                <TableHead className="w-10 text-center">
-                                  <Checkbox
-                                    aria-label="Select all visible BOQ lines"
-                                    checked={allVisibleSelected}
-                                    onCheckedChange={(checked) => {
-                                      setSelectedLineIds((prev) => {
-                                        const next = new Set(prev);
-                                        for (const line of filteredTechLines) {
-                                          if (checked === true)
-                                            next.add(line.id);
-                                          else next.delete(line.id);
-                                        }
-                                        return next;
-                                      });
-                                    }}
-                                  />
-                                </TableHead>
-                              )}
-                              <TableHead className="w-12 text-center text-xs font-semibold">
-                                #
-                              </TableHead>
-                              <TableHead className="min-w-[220px] max-w-[290px] text-xs font-semibold">
-                                Section / Item
-                              </TableHead>
-                              <TableHead className="min-w-[280px] max-w-[440px] text-xs font-semibold">
-                                Specification / Standard
-                              </TableHead>
-                              <TableHead className="text-right text-xs font-semibold min-w-[165px]">
-                                Quantity
-                              </TableHead>
-                              {revision.canEditQuantity && (
-                                <TableHead className="w-28 text-center text-xs font-semibold">
-                                  Order / Remove
-                                </TableHead>
-                              )}
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {filteredTechLines.length === 0 ? (
-                              <TableRow>
-                                <TableCell
-                                  colSpan={revision.canEditQuantity ? 6 : 4}
-                                  className="h-28 text-center text-xs text-muted-foreground"
-                                >
-                                  {revision.technicalLines.length === 0
-                                    ? "No items in this BOQ yet. Add items or apply a template."
-                                    : "No BOQ lines match the current search/filter criteria."}
-                                </TableCell>
-                              </TableRow>
-                            ) : (
-                              filteredTechLines.map((line, index) => {
-                                const isDirty = dirtySet.has(line.id);
-                                const rawVal =
-                                  qtyEdits[line.id] ??
-                                  formatQtyDisplay(line.quantity);
-                                const numericVal = Number(rawVal);
-                                const isZero =
-                                  !rawVal.trim() || numericVal <= 0;
-                                const invalidFractional =
-                                  !line.allowFractional &&
-                                  rawVal.trim() !== "" &&
-                                  (!Number.isFinite(numericVal) ||
-                                    !Number.isInteger(numericVal));
-
-                                return (
-                                  <TableRow
-                                    key={line.id}
-                                    draggable={
-                                      revision.canEditQuantity &&
-                                      !hasActiveFilter
-                                    }
-                                    onDragStart={() =>
-                                      setDraggedLineId(line.id)
-                                    }
-                                    onDragOver={(e) => {
-                                      if (
-                                        revision.canEditQuantity &&
-                                        !hasActiveFilter
-                                      ) {
-                                        e.preventDefault();
-                                      }
-                                    }}
-                                    onDrop={(e) => {
-                                      e.preventDefault();
-                                      if (
-                                        revision.canEditQuantity &&
-                                        !hasActiveFilter
-                                      ) {
-                                        dropRow(revision, line.id);
-                                      }
-                                    }}
-                                    className={cn(
-                                      "hover:bg-muted/40 transition-colors align-top",
-                                      isDirty && "bg-primary/[0.04]",
-                                    )}
-                                  >
-                                    {revision.canEditQuantity && (
-                                      <TableCell className="pt-3 text-center">
-                                        <Checkbox
-                                          aria-label={`Select ${line.itemName}`}
-                                          checked={selectedLineIds.has(line.id)}
-                                          onCheckedChange={(checked) => {
-                                            setSelectedLineIds((prev) => {
-                                              const next = new Set(prev);
-                                              if (checked === true)
-                                                next.add(line.id);
-                                              else next.delete(line.id);
-                                              return next;
-                                            });
-                                          }}
-                                        />
-                                      </TableCell>
-                                    )}
-                                    <TableCell className="text-center font-mono text-xs text-muted-foreground pt-3">
-                                      <div className="flex items-center justify-center gap-1">
-                                        {revision.canEditQuantity &&
-                                          !hasActiveFilter && (
-                                            <GripVertical className="h-3.5 w-3.5 cursor-grab text-muted-foreground/60" />
-                                          )}
-                                        <span>{line.lineNumber}</span>
-                                      </div>
-                                    </TableCell>
-                                    <TableCell className="pt-3">
-                                      <p className="font-medium text-xs text-foreground">
-                                        {line.itemName}
-                                      </p>
-                                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                                        <Badge
-                                          variant="secondary"
-                                          className="text-[10px] px-1.5 py-0 h-4 font-normal"
-                                        >
-                                          {line.section}
-                                        </Badge>
-                                        <Badge
-                                          variant="outline"
-                                          className="text-[10px] px-1.5 py-0 h-4 font-normal"
-                                        >
-                                          {line.categoryName}
-                                        </Badge>
-                                        <span className="text-[11px] font-mono text-muted-foreground">
-                                          {line.itemCode}
-                                        </span>
-                                      </div>
-                                    </TableCell>
-                                    <TableCell className="pt-3 max-w-[440px]">
-                                      <ExpandableText
-                                        text={line.specification}
-                                        limit={45}
-                                      />
-                                    </TableCell>
-                                    <TableCell className="text-right pt-2 whitespace-nowrap">
-                                      {revision.canEditQuantity ? (
-                                        <div className="inline-flex items-center justify-end gap-1.5">
-                                          {isDirty && (
-                                            <span
-                                              className="h-2 w-2 rounded-full bg-primary"
-                                              title="Unsaved quantity edit"
-                                            />
-                                          )}
-                                          <Input
-                                            data-boq-qty-index={index}
-                                            value={rawVal}
-                                            inputMode="decimal"
-                                            aria-label={`Quantity for ${line.itemName}`}
-                                            aria-invalid={invalidFractional}
-                                            onChange={(e) => {
-                                              const nextVal = e.target.value;
-                                              setQtyEdits((prev) => ({
-                                                ...prev,
-                                                [line.id]: nextVal,
-                                              }));
-                                            }}
-                                            onKeyDown={(e) => {
-                                              if (e.key === "Enter") {
-                                                e.preventDefault();
-                                                const nextEl =
-                                                  document.querySelector<HTMLInputElement>(
-                                                    `input[data-boq-qty-index="${index + 1}"]`,
-                                                  );
-                                                if (nextEl) {
-                                                  nextEl.focus();
-                                                  nextEl.select();
-                                                } else if (
-                                                  dirtyUpdates.length > 0
-                                                ) {
-                                                  batchQtyMutation.mutate({
-                                                    revision,
-                                                    updates: dirtyUpdates,
-                                                  });
-                                                }
-                                              }
-                                            }}
-                                            className={cn(
-                                              "h-8 w-24 text-right font-mono text-xs tabular-nums",
-                                              isZero &&
-                                                !isDirty &&
-                                                "border-amber-500/40",
-                                              invalidFractional &&
-                                                "border-destructive",
-                                            )}
-                                          />
-                                          <span className="w-10 text-left text-xs text-muted-foreground font-mono">
-                                            {line.unitSymbol}
-                                          </span>
-                                        </div>
-                                      ) : Number(line.quantity) > 0 ? (
-                                        <span className="font-medium text-xs tabular-nums font-mono text-foreground">
-                                          {formatQtyDisplay(line.quantity)}{" "}
-                                          {line.unitSymbol}
-                                        </span>
-                                      ) : (
-                                        <span className="text-destructive text-xs">
-                                          Pending entry
-                                        </span>
-                                      )}
-                                    </TableCell>
-                                    {revision.canEditQuantity && (
-                                      <TableCell className="text-center pt-2">
-                                        <div className="inline-flex items-center gap-0.5">
-                                          <Tooltip>
-                                            <TooltipTrigger asChild>
-                                              <Button
-                                                size="icon-sm"
-                                                variant="ghost"
-                                                className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                                                aria-label={`Move ${line.itemName} up`}
-                                                disabled={
-                                                  hasActiveFilter ||
-                                                  reorderMutation.isPending ||
-                                                  index === 0
-                                                }
-                                                onClick={() =>
-                                                  moveRowByDelta(
-                                                    revision,
-                                                    line.id,
-                                                    -1,
-                                                  )
-                                                }
-                                              >
-                                                <ArrowUp className="h-3.5 w-3.5" />
-                                              </Button>
-                                            </TooltipTrigger>
-                                            <TooltipContent>
-                                              {hasActiveFilter
-                                                ? "Clear filters to reorder"
-                                                : "Move up"}
-                                            </TooltipContent>
-                                          </Tooltip>
-
-                                          <Tooltip>
-                                            <TooltipTrigger asChild>
-                                              <Button
-                                                size="icon-sm"
-                                                variant="ghost"
-                                                className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                                                aria-label={`Move ${line.itemName} down`}
-                                                disabled={
-                                                  hasActiveFilter ||
-                                                  reorderMutation.isPending ||
-                                                  index ===
-                                                    filteredTechLines.length - 1
-                                                }
-                                                onClick={() =>
-                                                  moveRowByDelta(
-                                                    revision,
-                                                    line.id,
-                                                    1,
-                                                  )
-                                                }
-                                              >
-                                                <ArrowDown className="h-3.5 w-3.5" />
-                                              </Button>
-                                            </TooltipTrigger>
-                                            <TooltipContent>
-                                              {hasActiveFilter
-                                                ? "Clear filters to reorder"
-                                                : "Move down"}
-                                            </TooltipContent>
-                                          </Tooltip>
-
-                                          <Tooltip>
-                                            <TooltipTrigger asChild>
-                                              <Button
-                                                size="icon-sm"
-                                                variant="ghost"
-                                                className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                                                aria-label={`Remove ${line.itemName}`}
-                                                disabled={
-                                                  removeLineMutation.isPending
-                                                }
-                                                onClick={() =>
-                                                  removeLineMutation.mutate({
-                                                    revision,
-                                                    lineId: line.id,
-                                                  })
-                                                }
-                                              >
-                                                <Trash2 className="h-3.5 w-3.5" />
-                                              </Button>
-                                            </TooltipTrigger>
-                                            <TooltipContent>
-                                              Remove item
-                                            </TooltipContent>
-                                          </Tooltip>
-                                        </div>
-                                      </TableCell>
-                                    )}
-                                  </TableRow>
-                                );
-                              })
-                            )}
-                          </TableBody>
-                        </Table>
-                      </div>
-                    </div>
+                  <CardContent className="space-y-4 p-4 sm:p-6">
+                    <InlineBoqGrid
+                      lines={gridLines}
+                      resetKey={`${revision.id}:${revision.rowVersion}`}
+                      catalogItems={catalog.data ?? []}
+                      sections={allSections}
+                      sectionOrder={revision.sectionOrder}
+                      availableCategories={workspace.data?.categories}
+                      defaultSection={allSections[0] ?? "General"}
+                      readOnly={!revision.canEditQuantity}
+                      isSaving={syncLinesMutation.isPending}
+                      saveLabel="Save BOQ Changes"
+                      emptyHint="Click + Add Section or Apply / Change Template to build technical BOQ lines."
+                      saveTriggerNonce={revision.id === primaryBoq?.id ? saveTriggerNonce : undefined}
+                      onDirtyChange={revision.canEditQuantity ? setGridDirty : undefined}
+                      onLinesChange={(nextLines, _dirty, nextOrder) => {
+                        setLiveDraftByBoqId((prev) => ({
+                          ...prev,
+                          [revision.id]: { lines: nextLines, sectionOrder: nextOrder },
+                        }));
+                      }}
+                      onAddSection={
+                        revision.canEditQuantity
+                          ? (sec) =>
+                              setCustomSections((prev) =>
+                                prev.includes(sec) ? prev : [...prev, sec],
+                              )
+                          : undefined
+                      }
+                      onSave={
+                        revision.canEditQuantity
+                          ? async (nextLines, nextSectionOrder) => {
+                              await syncLinesMutation.mutateAsync({
+                                revision,
+                                lines: nextLines,
+                                sectionOrder: nextSectionOrder,
+                              });
+                            }
+                          : undefined
+                      }
+                    />
 
                     {/* Reviews Banner */}
                     {revision.reviews.length > 0 && (
@@ -1322,124 +887,39 @@ export function BoqWorkspacePage() {
           )}
         </section>
 
-        {/* Sticky Unsaved Inline Quantity Bar */}
-        <AnimatePresence>
-          {activeDraftRevision && dirtyUpdates.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, y: 16 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 16 }}
-              transition={{ duration: 0.18 }}
-              className="fixed bottom-4 left-1/2 z-40 -translate-x-1/2 rounded-xl border bg-card px-4 py-2.5 shadow-lg flex flex-wrap items-center gap-3"
-            >
-              <Badge variant="secondary" className="font-mono text-xs">
-                {dirtyUpdates.length} unsaved quantity edit(s)
-              </Badge>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={batchQtyMutation.isPending}
-                onClick={() => setQtyEdits({})}
-              >
-                Discard
-              </Button>
-              <Button
-                size="sm"
-                disabled={batchQtyMutation.isPending}
-                onClick={() =>
-                  batchQtyMutation.mutate({
-                    revision: activeDraftRevision,
-                    updates: dirtyUpdates,
-                  })
-                }
-              >
-                <Save className="mr-1.5 h-3.5 w-3.5" />
-                Save changes
-              </Button>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {showLivePreview && isDesktopXl && previewDocumentData && (
+          <aside className="sticky top-14 max-h-[calc(100vh-5rem)] overflow-y-auto rounded-md border border-border bg-muted/40 p-4">
+            <LiveDocumentPreview
+              data={previewDocumentData}
+              template={effectivePdfTemplate}
+              documentBranding={workspace.data?.documentBranding}
+            />
+          </aside>
+        )}
+        </div>
 
-        {/* Floating Bulk Selection Bar (Draft or Costing) */}
-        <AnimatePresence>
-          {activeDraftRevision &&
-            selectedLineIds.size > 0 &&
-            dirtyUpdates.length === 0 && (
-              <motion.div
-                initial={{ opacity: 0, y: 16 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: 16 }}
-                transition={{ duration: 0.18 }}
-                className="fixed bottom-4 left-1/2 z-40 -translate-x-1/2 rounded-xl border bg-card px-4 py-2.5 shadow-lg flex flex-wrap items-center gap-2"
-              >
-                <Badge variant="secondary" className="font-mono text-xs mr-1">
-                  {selectedLineIds.size} selected
-                </Badge>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setBoq(activeDraftRevision);
-                    setModal("bulk-section");
-                  }}
-                >
-                  <FolderInput className="mr-1.5 h-3.5 w-3.5" />
-                  Bulk Edit Section
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setBoq(activeDraftRevision);
-                    setModal("bulk-quantity");
-                  }}
-                >
-                  <Hash className="mr-1.5 h-3.5 w-3.5" />
-                  Set Quantity
-                </Button>
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  onClick={() => {
-                    setBoq(activeDraftRevision);
-                    setModal("bulk-delete");
-                  }}
-                >
-                  <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-                  Remove Selected
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setSelectedLineIds(new Set())}
-                >
-                  Clear
-                </Button>
-              </motion.div>
-            )}
-
-        </AnimatePresence>
-
-        {jobId && (
-          <BoqAddItemDialog
-            open={modal === "add-item"}
-            jobId={jobId}
-            existingSections={[
-              ...new Set((boq?.technicalLines ?? []).map((l) => l.section)),
-            ]}
-            busy={addItemMutation.isPending}
-            error={
-              addItemMutation.isError
-                ? getApiErrorMessage(addItemMutation.error)
-                : undefined
-            }
-            onClose={close}
-            onAdd={(input) => addItemMutation.mutate(input)}
-          />
+        {showLivePreview && !isDesktopXl && previewDocumentData && (
+          <Sheet open={showLivePreview} onOpenChange={setShowLivePreview}>
+            <SheetContent side="right" className="w-full sm:max-w-3xl overflow-y-auto">
+              <SheetHeader>
+                <SheetTitle>Live BOQ Document Preview</SheetTitle>
+                <SheetDescription>
+                  Switch between Professional and Local layouts cleanly before exporting.
+                </SheetDescription>
+              </SheetHeader>
+              <div className="px-4 pb-6">
+                <LiveDocumentPreview
+                  data={previewDocumentData}
+                  template={effectivePdfTemplate}
+                  documentBranding={workspace.data?.documentBranding}
+                />
+              </div>
+            </SheetContent>
+          </Sheet>
         )}
 
         <BoqDialog
-          modal={modal === "add-item" ? undefined : modal}
+          modal={modal}
           eligible={eligibleDesignRevisions}
           designRevisionId={designRevisionId}
           setDesignRevisionId={setDesignRevisionId}
@@ -1448,7 +928,7 @@ export function BoqWorkspacePage() {
           setSwitchTemplateId={setSwitchTemplateId}
           switchMode={switchMode}
           setSwitchMode={setSwitchMode}
-          selectedCount={selectedLineIds.size}
+          selectedCount={0}
           error={
             formMutation.isError
               ? getApiErrorMessage(formMutation.error)
@@ -1458,7 +938,41 @@ export function BoqWorkspacePage() {
           onClose={close}
           onSubmit={(form) => formMutation.mutate(form)}
         />
+
+        <Dialog
+          open={blocker.state === "blocked"}
+          onOpenChange={(open) => {
+            if (!open && blocker.state === "blocked") blocker.reset();
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Discard unsaved BOQ edits?</DialogTitle>
+              <DialogDescription>
+                You have unsaved inline edits on this BOQ revision. Leaving now will discard them.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => blocker.state === "blocked" && blocker.reset()}
+              >
+                Stay on Page
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={() => blocker.state === "blocked" && blocker.proceed()}
+              >
+                Leave &amp; Discard
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </main>
+        </div>
+      </div>
     </TooltipProvider>
   );
 }
@@ -1723,18 +1237,14 @@ function SelectField({
   return (
     <div className="space-y-1.5">
       <Label className="text-xs font-semibold">{label}</Label>
-      <Select value={value} onValueChange={onValueChange}>
-        <SelectTrigger className="w-full h-9 text-sm">
-          <SelectValue placeholder="Select…" />
-        </SelectTrigger>
-        <SelectContent>
-          {items.map((item) => (
-            <SelectItem key={item.value} value={item.value}>
-              {item.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <SearchableSelect
+        value={value}
+        onValueChange={onValueChange}
+        options={items}
+        placeholder="Select…"
+        searchPlaceholder="Search…"
+        triggerClassName="h-9 text-sm"
+      />
     </div>
   );
 }

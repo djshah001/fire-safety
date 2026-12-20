@@ -34,6 +34,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Select,
   SelectContent,
@@ -721,27 +722,23 @@ export function ConvertLeadDialog({
                             control={form.control}
                             name="customerId"
                             render={({ field }) => (
-                              <Select
-                                value={field.value || undefined}
+                              <SearchableSelect
+                                value={field.value ?? ""}
                                 onValueChange={(value) => {
                                   field.onChange(value);
                                   form.setValue("primaryContactId", "");
                                   form.setValue("siteId", "");
                                 }}
-                              >
-                                <SelectTrigger className="w-full h-9 text-xs">
-                                  <SelectValue placeholder="Choose customer account…" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {customers.data?.items
-                                    .filter((item) => item.status === "active")
-                                    .map((item) => (
-                                      <SelectItem key={item.id} value={item.id} className="text-xs">
-                                        {item.displayName}
-                                      </SelectItem>
-                                    ))}
-                                </SelectContent>
-                              </Select>
+                                options={(customers.data?.items ?? [])
+                                  .filter((item) => item.status === "active")
+                                  .map((item) => ({
+                                    value: item.id,
+                                    label: item.displayName,
+                                  }))}
+                                placeholder="Choose customer account…"
+                                searchPlaceholder="Search customer accounts…"
+                                triggerClassName="h-9 text-xs"
+                              />
                             )}
                           />
                           {form.formState.errors.customerId && (
@@ -760,30 +757,25 @@ export function ConvertLeadDialog({
                               control={form.control}
                               name="primaryContactId"
                               render={({ field }) => (
-                                <Select
+                                <SearchableSelect
                                   disabled={!selectedCustomer.data}
-                                  value={field.value || undefined}
+                                  value={field.value ?? ""}
                                   onValueChange={field.onChange}
-                                >
-                                  <SelectTrigger className="w-full h-9 text-xs">
-                                    <SelectValue
-                                      placeholder={
-                                        selectedCustomer.data
-                                          ? "Choose primary contact…"
-                                          : "Select customer first"
-                                      }
-                                    />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {selectedCustomer.data?.contacts
-                                      .filter((c) => c.status === "active")
-                                      .map((c) => (
-                                        <SelectItem key={c.id} value={c.id} className="text-xs">
-                                          {c.name} {c.phone ? `· ${c.phone}` : ""}
-                                        </SelectItem>
-                                      ))}
-                                  </SelectContent>
-                                </Select>
+                                  options={(selectedCustomer.data?.contacts ?? [])
+                                    .filter((c) => c.status === "active")
+                                    .map((c) => ({
+                                      value: c.id,
+                                      label: c.name,
+                                      meta: c.phone ?? undefined,
+                                    }))}
+                                  placeholder={
+                                    selectedCustomer.data
+                                      ? "Choose primary contact…"
+                                      : "Select customer first"
+                                  }
+                                  searchPlaceholder="Search contacts…"
+                                  triggerClassName="h-9 text-xs"
+                                />
                               )}
                             />
                             {form.formState.errors.primaryContactId && (
@@ -799,30 +791,25 @@ export function ConvertLeadDialog({
                               control={form.control}
                               name="siteId"
                               render={({ field }) => (
-                                <Select
+                                <SearchableSelect
                                   disabled={!selectedCustomer.data}
-                                  value={field.value || undefined}
+                                  value={field.value ?? ""}
                                   onValueChange={field.onChange}
-                                >
-                                  <SelectTrigger className="w-full h-9 text-xs">
-                                    <SelectValue
-                                      placeholder={
-                                        selectedCustomer.data
-                                          ? "Choose site (optional)…"
-                                          : "Select customer first"
-                                      }
-                                    />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {selectedCustomer.data?.sites
-                                      .filter((s) => s.status === "active")
-                                      .map((s) => (
-                                        <SelectItem key={s.id} value={s.id} className="text-xs">
-                                          {s.name} ({s.city})
-                                        </SelectItem>
-                                      ))}
-                                  </SelectContent>
-                                </Select>
+                                  options={(selectedCustomer.data?.sites ?? [])
+                                    .filter((s) => s.status === "active")
+                                    .map((s) => ({
+                                      value: s.id,
+                                      label: `${s.name} (${s.city})`,
+                                    }))}
+                                  placeholder={
+                                    selectedCustomer.data
+                                      ? "Choose site (optional)…"
+                                      : "Select customer first"
+                                  }
+                                  searchPlaceholder="Search sites…"
+                                  allowClear
+                                  triggerClassName="h-9 text-xs"
+                                />
                               )}
                             />
                           </div>

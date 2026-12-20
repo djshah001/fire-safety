@@ -50,6 +50,10 @@ export type StockLedgerSourceType =
 export class InventoryRepository {
   constructor(private readonly db: NodePgDatabase<Record<string, unknown>>) {}
 
+  getDb() {
+    return this.db;
+  }
+
   async withTransaction<T>(callback: (tx: TxOrDb) => Promise<T>): Promise<T> {
     return this.db.transaction(async (tx) => callback(tx as TxOrDb));
   }
@@ -64,13 +68,45 @@ export class InventoryRepository {
     const periodKey = `${year}`;
     const now = new Date();
 
+    const [existingCounter] = await executor
+      .select({ nextValue: documentCounters.nextValue })
+      .from(documentCounters)
+      .where(
+        and(
+          eq(documentCounters.companyId, companyId),
+          eq(documentCounters.documentType, documentType),
+          eq(documentCounters.periodKey, periodKey),
+        ),
+      )
+      .for("update");
+
+    let initialMax = 0;
+    if (!existingCounter) {
+      const pattern = `^${prefix}-${year}-[0-9]+$`;
+      const existingMaxQueryByType: Record<string, ReturnType<typeof sql>> = {
+        STOCK_DOCUMENT: sql`select coalesce(max(substring(document_number from '[0-9]+$')::int), 0) as max_seq from stock_documents where company_id = ${companyId} and document_number ~ ${pattern}`,
+        STOCK_LEDGER_ENTRY: sql`select coalesce(max(substring(entry_number from '[0-9]+$')::int), 0) as max_seq from stock_ledger_entries where company_id = ${companyId} and entry_number ~ ${pattern}`,
+        STOCK_TRANSFER: sql`select coalesce(max(substring(transfer_number from '[0-9]+$')::int), 0) as max_seq from stock_transfers where company_id = ${companyId} and transfer_number ~ ${pattern}`,
+        STOCK_RESERVATION: sql`select coalesce(max(substring(reservation_number from '[0-9]+$')::int), 0) as max_seq from stock_reservations where company_id = ${companyId} and reservation_number ~ ${pattern}`,
+      };
+      const query = existingMaxQueryByType[documentType];
+      if (query && typeof (executor as { execute?: unknown }).execute === "function") {
+        const res = await executor.execute(query);
+        const maxSeq = Number((res.rows?.[0] as { max_seq?: unknown } | undefined)?.max_seq ?? 0);
+        if (Number.isFinite(maxSeq) && maxSeq > 0) {
+          initialMax = maxSeq;
+        }
+      }
+    }
+
+    const startNext = Math.max(2, initialMax + 2);
     const [counter] = await executor
       .insert(documentCounters)
       .values({
         companyId,
         documentType,
         periodKey,
-        nextValue: 2,
+        nextValue: startNext,
         updatedAt: now,
       })
       .onConflictDoUpdate({
@@ -209,6 +245,14 @@ export class InventoryRepository {
           locationType: "in_transit",
           projectId: null,
         },
+        {
+          companyId,
+          warehouseId,
+          code: "IN_TRANSIT_RETURN",
+          name: "In Transit Return",
+          locationType: "in_transit_return",
+          projectId: null,
+        },
       ])
       .onConflictDoNothing({
         target: [stockLocations.warehouseId, stockLocations.code],
@@ -220,18 +264,68 @@ export class InventoryRepository {
       .where(
         and(
           eq(stockLocations.warehouseId, warehouseId),
-          inArray(stockLocations.code, ["MAIN", "IN_TRANSIT"]),
+          inArray(stockLocations.code, ["MAIN", "IN_TRANSIT", "IN_TRANSIT_RETURN"]),
         ),
       );
 
     const mainLocation = rows.find((loc) => loc.code === "MAIN");
     const inTransitLocation = rows.find((loc) => loc.code === "IN_TRANSIT");
+    const inTransitReturnLocation = rows.find((loc) => loc.code === "IN_TRANSIT_RETURN");
     if (!mainLocation || !inTransitLocation) {
       throw new Error(
         `Failed to ensure system locations for warehouse ${warehouseId}`,
       );
     }
-    return { mainLocation, inTransitLocation };
+    return { mainLocation, inTransitLocation, inTransitReturnLocation: inTransitReturnLocation ?? null };
+  }
+
+  async ensureQuarantineLocation(
+    companyId: string,
+    warehouseId: string,
+    executor: TxOrDb = this.db,
+  ) {
+    const existing = await executor
+      .select()
+      .from(stockLocations)
+      .where(
+        and(
+          eq(stockLocations.warehouseId, warehouseId),
+          eq(stockLocations.locationType, "discrepancy_quarantine"),
+        ),
+      )
+      .limit(1);
+    if (existing[0]) {
+      return existing[0];
+    }
+
+    await executor
+      .insert(stockLocations)
+      .values({
+        companyId,
+        warehouseId,
+        code: "DISCREPANCY_QUARANTINE",
+        name: "Discrepancy Quarantine",
+        locationType: "discrepancy_quarantine",
+        projectId: null,
+      })
+      .onConflictDoNothing({
+        target: [stockLocations.warehouseId, stockLocations.code],
+      });
+
+    const [created] = await executor
+      .select()
+      .from(stockLocations)
+      .where(
+        and(
+          eq(stockLocations.warehouseId, warehouseId),
+          eq(stockLocations.locationType, "discrepancy_quarantine"),
+        ),
+      )
+      .limit(1);
+    if (!created) {
+      throw new Error(`Failed to ensure discrepancy_quarantine location for warehouse ${warehouseId}`);
+    }
+    return created;
   }
 
   async ensureProjectSiteLocation(
@@ -496,6 +590,41 @@ export class InventoryRepository {
         )
       ).mainLocation.id;
     const brandOfferingId = options?.brandOfferingId ?? null;
+
+    if (typeof (executor as { execute?: unknown }).execute === "function") {
+      const upserted = await executor.execute(sql`
+        insert into stock_balances (
+          company_id, warehouse_id, location_id, item_id, brand_offering_id,
+          quantity_on_hand, quantity_reserved, created_at, updated_at
+        ) values (
+          ${companyId}, ${warehouseId}, ${locationId}, ${itemId}, ${brandOfferingId},
+          '0.0000', '0.0000', now(), now()
+        )
+        on conflict (
+          company_id,
+          warehouse_id,
+          location_id,
+          item_id,
+          coalesce(brand_offering_id, '00000000-0000-0000-0000-000000000000')
+        )
+        do update set updated_at = stock_balances.updated_at
+        returning
+          id,
+          company_id as "companyId",
+          warehouse_id as "warehouseId",
+          location_id as "locationId",
+          item_id as "itemId",
+          brand_offering_id as "brandOfferingId",
+          quantity_on_hand as "quantityOnHand",
+          quantity_reserved as "quantityReserved",
+          last_movement_at as "lastMovementAt",
+          row_version as "rowVersion",
+          created_at as "createdAt",
+          updated_at as "updatedAt"
+      `);
+      const row = upserted.rows?.[0] as typeof stockBalances.$inferSelect | undefined;
+      if (row) return row;
+    }
 
     const [row] = await executor
       .insert(stockBalances)

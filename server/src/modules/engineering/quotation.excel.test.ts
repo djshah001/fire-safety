@@ -89,4 +89,27 @@ describe('reference quotation Excel export', () => {
     const sheet = (await load(input)).getWorksheet('Quotation')!;
     expect(sheet.getCell('B7').type).toBe(ExcelJS.ValueType.String);
   });
+
+  it('omits the Miscellaneous column in a 10-column layout when hideMiscellaneous is enabled', async () => {
+    const input = fixture();
+    input.hideMiscellaneous = true;
+    input.lines[0] = {
+      ...input.lines[0]!,
+      miscellaneousRate: '0',
+      markupAmount: '273',
+      quotedUnitRate: '1638',
+      lineTotal: '39312',
+    };
+    input.subtotal = input.grandTotal = '39312';
+    const sheet = (await load(input)).getWorksheet('Quotation')!;
+    const headerRow = sheet.getRow(5);
+    expect(headerRow.getCell(7).value).toBe('Installation');
+    expect(headerRow.getCell(8).value).toMatchObject({ result: '20%' });
+    expect(headerRow.getCell(9).value).toBe('Rate');
+    expect(headerRow.getCell(10).value).toBe('Amount');
+    expect(headerRow.getCell(11).value).toBeNull();
+    expect(sheet.getCell('I7').formula).toBe('ROUND(F7+G7+H7,4)');
+    expect(sheet.getCell('J7').result).toBe(39312);
+    expect(sheet.pageSetup.printArea).toContain('A1:J');
+  });
 });

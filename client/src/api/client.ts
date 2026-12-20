@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { ZodError } from 'zod';
+import { translateApiErrorCode } from '@/lib/errorMessages';
 
 export type ApiEnvelope<T> = {
   data: T;
@@ -93,6 +94,11 @@ export function getApiErrorCode(error: unknown): string | undefined {
   return undefined;
 }
 
+export function isStaleVersionError(error: unknown): boolean {
+  if (!axios.isAxiosError<ApiErrorEnvelope>(error)) return false;
+  return error.response?.status === 409 && error.response?.data?.error?.code === 'STALE_VERSION';
+}
+
 export function getApiErrorMessage(error: unknown, fallback = 'The request could not be completed.') {
   if (error instanceof ZodError) {
     return error.issues.map((issue) => issue.message).join(' ');
@@ -103,7 +109,9 @@ export function getApiErrorMessage(error: unknown, fallback = 'The request could
     if (apiError?.fieldErrors?.length) {
       return apiError.fieldErrors.map((issue) => `${issue.path}: ${issue.message}`).join(' ');
     }
-    if (apiError?.message) return apiError.message;
+    if (apiError?.code || apiError?.message) {
+      return translateApiErrorCode(apiError.code, apiError.message, fallback);
+    }
     if (status === 413) return 'The uploaded file exceeds the maximum allowed size.';
     if (status === 415) return 'This file type or content was rejected by server validation.';
     if (status === 429) return 'Upload rate or quota limit reached. Please try again later.';

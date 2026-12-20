@@ -1,3 +1,10 @@
+import type { PdfHeaderMode } from '@fire-safety/shared/pdf-templates';
+import {
+  buildAuthorizedSignatoryBlock,
+  buildPdfDocumentFooterHtml,
+  buildPdfDocumentHeaderHtml,
+  hasActiveFooterBanner,
+} from './commercialBranding.js';
 import { escapeHtml } from './purchaseOrder.template.js';
 
 export type PdfPayslipAdjustment = {
@@ -11,7 +18,17 @@ export type PdfPayslip = {
   companyName: string;
   companyLegalName?: string | null;
   companyAddress?: string | null;
+  companyGstin?: string | null;
+  companyContact?: string | null;
+  headerMode?: PdfHeaderMode;
+  sectionBandColor?: string | null;
+  fullLetterheadDataUrl?: string;
+  fullFooterDataUrl?: string;
+  showFooterBanner?: boolean;
   logoDataUrl?: string;
+  signatureDataUrl?: string;
+  stampDataUrl?: string;
+  showSignatureAndStamp?: boolean;
   isProductionCommercialEnabled?: boolean;
   runNumber: string;
   year: number;
@@ -138,15 +155,18 @@ function moneyRow(label: string, amount: string): string {
 export function payslipFooter(doc: PdfPayslip) {
   const periodLabel = formatMonthYear(doc.year, doc.month);
   const rightTag = doc.isProductionCommercialEnabled
-    ? escapeHtml(doc.companyName)
+    ? doc.companyName
     : 'PROVISIONAL / DEMO PAYSLIP';
-  return `<div style="width: 100%; font-size: 8pt; color: #64748b; display: flex; justify-content: space-between; padding: 0 14mm;">
-    <span>${escapeHtml(doc.runNumber)} · ${escapeHtml(doc.employeeCode)} · ${escapeHtml(periodLabel)} · ${rightTag}</span>
-    <span>System-generated payslip</span>
-  </div>`;
+  return buildPdfDocumentFooterHtml({
+    leftText: `${doc.runNumber} · ${doc.employeeCode} · ${periodLabel} · ${rightTag}`,
+    rightText: 'System-generated payslip',
+    fullFooterDataUrl: doc.fullFooterDataUrl,
+    showFooterBanner: doc.showFooterBanner,
+  });
 }
 
 export function buildPayslipHtml(doc: PdfPayslip): string {
+  const footerActive = hasActiveFooterBanner(doc.fullFooterDataUrl, doc.showFooterBanner);
   const periodLabel = formatMonthYear(doc.year, doc.month);
   const netWords = formatInrAmountInWords(doc.netPay);
   const earningRows = [
@@ -209,6 +229,7 @@ export function buildPayslipHtml(doc: PdfPayslip): string {
 <meta charset="utf-8" />
 <title>Payslip ${escapeHtml(doc.employeeCode)} ${escapeHtml(periodLabel)}</title>
 <style>
+  @page { size: A4 portrait; margin: 12mm 14mm ${footerActive ? '28mm' : '16mm'} 14mm; }
   * { box-sizing: border-box; }
   body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; font-size: 11px; line-height: 1.4; }
   .banner { background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; padding: 6px 10px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 12px; border-radius: 4px; text-align: center; }
@@ -243,20 +264,21 @@ export function buildPayslipHtml(doc: PdfPayslip): string {
 </head>
 <body>
 ${watermarkBanner}
-<div class="header">
-  <div class="brand-wrap">
-    ${doc.logoDataUrl ? `<img class="logo" src="${doc.logoDataUrl}" alt="Logo" />` : ''}
-    <div>
-      <div class="brand">${escapeHtml(doc.companyLegalName || doc.companyName)}</div>
-      ${doc.companyAddress ? `<div class="sub">${escapeHtml(doc.companyAddress)}</div>` : ''}
-    </div>
-  </div>
-  <div class="doc-meta">
+${buildPdfDocumentHeaderHtml({
+  companyName: doc.companyLegalName || doc.companyName,
+  addressLine: doc.companyAddress,
+  gstin: doc.companyGstin,
+  contact: doc.companyContact,
+  accentColor: doc.sectionBandColor || '#0f172a',
+  headerMode: doc.headerMode,
+  fullLetterheadDataUrl: doc.fullLetterheadDataUrl,
+  logoDataUrl: doc.logoDataUrl,
+  rightMetaHtml: `
     <div class="doc-title">Salary Payslip</div>
     <div class="sub">${escapeHtml(periodLabel)} · Run <span class="mono">${escapeHtml(doc.runNumber)}</span></div>
     ${doc.paymentDate ? `<div class="sub">Paid on ${escapeHtml(doc.paymentDate)}${doc.paymentReference ? ` (Ref: ${escapeHtml(doc.paymentReference)})` : ''}</div>` : ''}
-  </div>
-</div>
+  `,
+})}
 
 <div class="grid">
   <div class="box">
@@ -317,7 +339,20 @@ ${employerRows ? `
   </tbody>
 </table>` : ''}
 
-<div class="note">This is a computer-generated payslip and does not require a physical signature.</div>
+${
+  doc.showSignatureAndStamp === true
+    ? `<div style="margin-top:16px;display:flex;justify-content:flex-end;font-size:10px;">
+        ${buildAuthorizedSignatoryBlock({
+          companyName: doc.companyName,
+          signatureDataUrl: doc.signatureDataUrl,
+          stampDataUrl: doc.stampDataUrl,
+          showSignatureAndStamp: true,
+          align: 'right',
+          compact: true,
+        })}
+      </div>`
+    : `<div class="note">This is a computer-generated payslip and does not require a physical signature.</div>`
+}
 </body>
 </html>`;
 }

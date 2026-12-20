@@ -62,6 +62,14 @@ const qualityManager = makePrincipal(PM_USER_ID, [
   'project.closure.execute',
 ]);
 
+const MGMT_USER_ID = '33333333-3333-4333-8333-333333333303';
+const managementPrincipal = makePrincipal(MGMT_USER_ID, [
+  'projects.project.read',
+  'project.handover.manage',
+  'project.closure.execute',
+  'project.closure.exception',
+]);
+
 type TableHandler = {
   selectQueue?: unknown[][];
   selectDefault?: unknown[];
@@ -321,15 +329,23 @@ describe('Quality & Handover P8 End-to-End Integration', () => {
     expect(readiness.unverifiedDeliveryChallans).toHaveLength(1);
     expect(readiness.leftoverSiteStock).toHaveLength(1);
 
-    // Without exception -> 409 block
+    // Non-management PM without project.closure.exception -> 403 block
     await expect(
       service.executeCommercialClosure(qualityManager, PROJECT_ID, {
+        commercialClosureNotes: 'Closing',
+        closureExceptionReason: 'Attempted PM override without exception permission',
+      }),
+    ).rejects.toThrow(/requires project\.closure\.exception/);
+
+    // Management with project.closure.exception but without exception reason -> 409 block
+    await expect(
+      service.executeCommercialClosure(managementPrincipal, PROJECT_ID, {
         commercialClosureNotes: 'Closing',
       }),
     ).rejects.toThrow(/Commercial closure blocked: unresolved reconciliation items remain/);
 
-    // With audited exception -> succeeds & records snapshot + audit event
-    await service.executeCommercialClosure(qualityManager, PROJECT_ID, {
+    // Management with audited exception -> succeeds & records snapshot + audit event
+    await service.executeCommercialClosure(managementPrincipal, PROJECT_ID, {
       commercialClosureNotes: 'Final retention invoiced',
       closureExceptionReason: 'PO-00010 short-closed pending supplier memo; 2 valves billed as spares.',
     });
@@ -337,7 +353,7 @@ describe('Quality & Handover P8 End-to-End Integration', () => {
     const hoUpdates = updated.get(projectHandoverRecords) ?? [];
     expect(hoUpdates.at(-1)).toMatchObject({
       status: 'closed',
-      closureExceptionApprovedByUserId: PM_USER_ID,
+      closureExceptionApprovedByUserId: MGMT_USER_ID,
       closureExceptionReason: 'PO-00010 short-closed pending supplier memo; 2 valves billed as spares.',
     });
     expect(hoUpdates.at(-1)!.closureReconciliationSnapshot).toMatchObject({
@@ -391,7 +407,7 @@ describe('Quality & Handover P8 End-to-End Integration', () => {
     expect(readiness.unpaidVendorBills).toHaveLength(1);
 
     await expect(
-      service.executeCommercialClosure(qualityManager, PROJECT_ID, {}),
+      service.executeCommercialClosure(managementPrincipal, PROJECT_ID, {}),
     ).rejects.toThrow(/1 unpaid customer invoice\(s\).*1 unpaid vendor bill\(s\)/);
   });
 

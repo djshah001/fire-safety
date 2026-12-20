@@ -53,7 +53,9 @@ describe('upload hardening, policy endpoint, and storage startup guards', () => 
     expect(res.body.data.policies).toBeDefined();
     expect(Object.keys(res.body.data.policies).sort()).toEqual(Object.keys(UPLOAD_POLICIES).sort());
     expect(res.body.data.policies.engineeringCad.maxFileBytes).toBe(100 * 1024 * 1024);
-    expect(res.body.data.policies.companyLogo.maxFileBytes).toBe(256 * 1024);
+    expect(res.body.data.policies.companyLogo.maxFileBytes).toBe(5 * 1024 * 1024);
+    expect(res.body.data.policies.companySignature.maxFileBytes).toBe(5 * 1024 * 1024);
+    expect(res.body.data.policies.companyStamp.maxFileBytes).toBe(5 * 1024 * 1024);
     expect(res.body.data.quotas.maxConcurrentPerUser).toBe(env.UPLOAD_USER_MAX_CONCURRENT);
   });
 
@@ -125,7 +127,7 @@ describe('upload hardening, policy endpoint, and storage startup guards', () => 
     // Oversized file -> 413 UPLOAD_TOO_LARGE
     const tooBig = await request(app)
       .post('/logo')
-      .attach('file', Buffer.alloc(260 * 1024, 0xff), {
+      .attach('file', Buffer.alloc(5 * 1024 * 1024 + 64 * 1024, 0xff), {
         filename: 'big.png',
         contentType: 'image/png',
       });

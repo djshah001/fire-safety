@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  boolean,
   check,
   date,
   index,
@@ -13,10 +14,11 @@ import {
   uniqueIndex,
   uuid,
   varchar,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { customers } from './crm.js';
 import { quotationRevisions } from './engineering.js';
-import { projectMilestones } from './execution.js';
+import { projectMilestones, projectVariations } from './execution.js';
 import { users } from './identity.js';
 import { items, vendors } from './masters.js';
 import { companies } from './organizations.js';
@@ -70,6 +72,26 @@ export const vendorBillMatchStatusEnum = pgEnum('vendor_bill_match_status', [
   'variance_flagged',
 ]);
 
+export const projectPaymentScheduleRowTypeEnum = pgEnum('project_payment_schedule_row_type', [
+  'base_contract',
+  'variation_addition',
+  'variation_credit',
+]);
+
+export const projectPaymentScheduleTriggerTypeEnum = pgEnum('project_payment_schedule_trigger_type', [
+  'on_project_start',
+  'on_milestone_complete',
+  'on_gate_verified',
+  'variation',
+]);
+
+export const projectPaymentScheduleBillingStatusEnum = pgEnum('project_payment_schedule_billing_status', [
+  'pending',
+  'ready_for_invoicing',
+  'invoiced',
+  'credited',
+]);
+
 export const tallyExportFormatEnum = pgEnum('tally_export_format', [
   'xlsx',
   'csv',
@@ -102,6 +124,7 @@ export const invoices = pgTable('invoices', {
   customerId: uuid('customer_id').notNull().references(() => customers.id, { onDelete: 'restrict' }),
   quotationRevisionId: uuid('quotation_revision_id').references(() => quotationRevisions.id, { onDelete: 'restrict' }),
   milestoneId: uuid('milestone_id').references(() => projectMilestones.id, { onDelete: 'set null' }),
+  paymentScheduleRowId: uuid('payment_schedule_row_id').references((): AnyPgColumn => projectPaymentMilestones.id, { onDelete: 'set null' }),
   status: invoiceStatusEnum('status').notNull().default('draft'),
   invoiceDate: date('invoice_date').notNull(),
   dueDate: date('due_date').notNull(),
@@ -130,8 +153,12 @@ export const invoices = pgTable('invoices', {
   index('invoices_company_project_idx').on(table.companyId, table.projectId, table.status),
   index('invoices_company_customer_idx').on(table.companyId, table.customerId, table.invoiceDate),
   index('invoices_milestone_idx').on(table.companyId, table.milestoneId),
+  uniqueIndex('invoices_payment_schedule_active_uidx')
+    .on(table.paymentScheduleRowId)
+    .where(sql`${table.paymentScheduleRowId} is not null and ${table.status} <> 'cancelled' and ${table.creditNoteTotal} < ${table.grandTotal}`),
   index('invoices_company_amc_idx').on(table.companyId, table.amcContractId, table.status),
   check('invoices_project_or_amc_required', sql`${table.projectId} is not null or ${table.amcContractId} is not null`),
+  check('invoices_single_milestone_source', sql`not (${table.milestoneId} is not null and ${table.paymentScheduleRowId} is not null)`),
   check('invoices_currency_format', sql`${table.currency} ~ '^[A-Z]{3}$'`),
   check('invoices_dates_valid', sql`${table.dueDate} >= ${table.invoiceDate}`),
   check(
@@ -195,6 +222,54 @@ export const creditNotes = pgTable('credit_notes', {
   check('credit_notes_reason_required', sql`length(trim(${table.reason})) > 0`),
   check('credit_notes_amounts_valid', sql`${table.subtotal} >= 0 and ${table.taxAmount} >= 0 and ${table.totalAmount} > 0 and ${table.totalAmount} = ${table.subtotal} + ${table.taxAmount}`),
   check('credit_notes_row_version_positive', sql`${table.rowVersion} > 0`),
+]);
+
+export const projectPaymentMilestones = pgTable('project_payment_milestones', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
+  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  rowType: projectPaymentScheduleRowTypeEnum('row_type').notNull().default('base_contract'),
+  title: text('title').notNull(),
+  orderIndex: integer('order_index').notNull(),
+  billingPercentage: numeric('billing_percentage', { precision: 5, scale: 2 }).notNull().default('0.00'),
+  amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
+  nonCashAmount: numeric('non_cash_amount', { precision: 18, scale: 2 }).notNull().default('0.00'),
+  cashAmount: numeric('cash_amount', { precision: 18, scale: 2 }).notNull().default('0.00'),
+  triggerType: projectPaymentScheduleTriggerTypeEnum('trigger_type').notNull(),
+  linkedMilestoneId: uuid('linked_milestone_id').references(() => projectMilestones.id, { onDelete: 'set null' }),
+  needsTriggerRelink: boolean('needs_trigger_relink').notNull().default(false),
+  requiredGateType: text('required_gate_type'),
+  variationId: uuid('variation_id').references(() => projectVariations.id, { onDelete: 'set null' }),
+  billingStatus: projectPaymentScheduleBillingStatusEnum('billing_status').notNull().default('pending'),
+  invoiceId: uuid('invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
+  supersededInvoiceIds: uuid('superseded_invoice_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  creditNoteId: uuid('credit_note_id').references(() => creditNotes.id, { onDelete: 'set null' }),
+  rowVersion: integer('row_version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index('project_payment_milestones_project_order_idx').on(table.companyId, table.projectId, table.orderIndex),
+  index('project_payment_milestones_linked_milestone_idx').on(table.companyId, table.linkedMilestoneId),
+  uniqueIndex('project_payment_milestones_invoice_uidx')
+    .on(table.invoiceId)
+    .where(sql`${table.invoiceId} is not null`),
+  check(
+    'project_payment_milestones_trigger_milestone',
+    sql`${table.triggerType} <> 'on_milestone_complete' or ${table.linkedMilestoneId} is not null or ${table.needsTriggerRelink} = true`,
+  ),
+  check(
+    'project_payment_milestones_trigger_gate',
+    sql`${table.triggerType} <> 'on_gate_verified' or ${table.requiredGateType} is not null`,
+  ),
+  check(
+    'project_payment_milestones_amount_valid',
+    sql`${table.rowType} = 'variation_credit' or ${table.amount} >= 0`,
+  ),
+  check(
+    'project_payment_milestones_split_sum',
+    sql`${table.nonCashAmount} + ${table.cashAmount} = ${table.amount}`,
+  ),
+  check('project_payment_milestones_row_version_positive', sql`${table.rowVersion} > 0`),
 ]);
 
 export const receipts = pgTable('receipts', {

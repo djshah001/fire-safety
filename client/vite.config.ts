@@ -15,6 +15,10 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, 'src'),
+      '@fire-safety/shared/pdf-templates': path.resolve(
+        import.meta.dirname,
+        '../shared/pdf-templates/index.ts',
+      ),
     },
     dedupe: ['react', 'react-dom'],
   },

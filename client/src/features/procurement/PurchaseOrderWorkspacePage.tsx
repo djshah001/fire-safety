@@ -590,7 +590,7 @@ export function PurchaseOrderWorkspacePage() {
 
   if (workspace.isPending) {
     return (
-      <main className="mx-auto max-w-7xl space-y-6 p-6">
+      <main className="mx-auto w-full max-w-[1800px] space-y-6 p-4 sm:p-6 lg:p-8">
         <Skeleton className="h-8 w-64" />
         <Skeleton className="h-32 w-full" />
         <Skeleton className="h-96 w-full" />
@@ -671,7 +671,7 @@ export function PurchaseOrderWorkspacePage() {
   ] as const;
 
   return (
-    <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">
+    <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 sm:p-6 lg:p-8">
       {/* Header & Breadcrumb */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">

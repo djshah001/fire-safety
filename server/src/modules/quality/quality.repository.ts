@@ -1,26 +1,37 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { isModuleEnabled } from "../../core/http/moduleGate.js";
-import { administratorScope } from "../../core/security/administrator.js";
 import { getEffectiveLeaveUserIdSetOnDate } from "../hr/effectiveLeave.js";
 import { recordAuditEvent } from "../platform/auditWriter.js";
 import { getBusinessDayString } from "../platform/platform.businessDays.js";
+import { projectAccessCondition } from "../projects/project.repository.js";
+import { validateProjectFileId, type ProjectPrivateFileCategory } from "../projects/projectFiles.service.js";
 import {
+  dailyProgressReports,
   deliveryChallans,
+  discrepancyReports,
   documentCounters,
   invoices,
   items,
+  materialIssueRequests,
   notifications,
   outboxJobs,
+  projectCommercialBaselines,
+  projectDelays,
+  projectExpenses,
+  projectHandoverDocuments,
   projectHandoverRecords,
   projectMembers,
+  projectPaymentMilestones,
   projectPunchItems,
   projects,
+  projectVariations,
   purchaseOrders,
   qualityChecklistTemplates,
   qualityInspections,
   qualityTestReports,
   roles,
+  siteReturns,
   stockBalances,
   stockLocations,
   units,
@@ -87,24 +98,32 @@ export class QualityRepository {
     const [row] = await this.db
       .select({ id: projects.id })
       .from(projects)
-      .leftJoin(
-        projectMembers,
-        and(
-          eq(projectMembers.projectId, projects.id),
-          eq(projectMembers.userId, userId),
-          eq(projectMembers.companyId, companyId),
-        ),
-      )
       .where(
         and(
           eq(projects.companyId, companyId),
           eq(projects.id, projectId),
-          sql`(${projectMembers.userId} is not null or ${administratorScope(companyId, userId)})`,
+          projectAccessCondition(companyId, userId),
         ),
       )
       .limit(1);
 
     return Boolean(row);
+  }
+
+  async validatePrivateFile(
+    companyId: string,
+    projectId: string,
+    fileId: string,
+    allowedCategories?: readonly ProjectPrivateFileCategory[],
+    executor: TxOrDb = this.db,
+  ) {
+    return validateProjectFileId(
+      executor as never,
+      companyId,
+      projectId,
+      fileId,
+      allowedCategories,
+    );
   }
 
   async getProject(companyId: string, projectId: string) {
@@ -128,7 +147,7 @@ export class QualityRepository {
   async updateProjectStatus(
     companyId: string,
     projectId: string,
-    status: "started" | "on_hold" | "completed" | "cancelled",
+    status: "started" | "on_hold" | "completed" | "dlp_reopened" | "commercial_closed" | "cancelled",
     executor: TxOrDb = this.db,
   ) {
     const [row] = await executor
@@ -236,11 +255,16 @@ export class QualityRepository {
         inspectorUserId: qualityInspections.inspectorUserId,
         inspectorName: users.name,
         witnessName: qualityInspections.witnessName,
+        isDlpItem: qualityInspections.isDlpItem,
         status: qualityInspections.status,
+        checklistSnapshotJsonb: qualityInspections.checklistSnapshotJsonb,
+        executorOutcome: qualityInspections.executorOutcome,
+        reviewerDecision: qualityInspections.reviewerDecision,
         results: qualityInspections.results,
         summaryRemarks: qualityInspections.summaryRemarks,
         reviewedByUserId: qualityInspections.reviewedByUserId,
         reviewedAt: qualityInspections.reviewedAt,
+        rowVersion: qualityInspections.rowVersion,
         createdAt: qualityInspections.createdAt,
       })
       .from(qualityInspections)
@@ -266,7 +290,11 @@ export class QualityRepository {
         inspectorUserId: qualityInspections.inspectorUserId,
         inspectorName: users.name,
         witnessName: qualityInspections.witnessName,
+        isDlpItem: qualityInspections.isDlpItem,
         status: qualityInspections.status,
+        checklistSnapshotJsonb: qualityInspections.checklistSnapshotJsonb,
+        executorOutcome: qualityInspections.executorOutcome,
+        reviewerDecision: qualityInspections.reviewerDecision,
         results: qualityInspections.results,
         summaryRemarks: qualityInspections.summaryRemarks,
         reviewedByUserId: qualityInspections.reviewedByUserId,
@@ -302,6 +330,7 @@ export class QualityRepository {
     inspectionId: string,
     data: Partial<typeof qualityInspections.$inferInsert>,
     executor: TxOrDb = this.db,
+    expectedVersion?: number,
   ) {
     const [row] = await executor
       .update(qualityInspections)
@@ -314,6 +343,7 @@ export class QualityRepository {
         and(
           eq(qualityInspections.companyId, companyId),
           eq(qualityInspections.id, inspectionId),
+          ...(expectedVersion !== undefined ? [eq(qualityInspections.rowVersion, expectedVersion)] : []),
         ),
       )
       .returning();
@@ -347,12 +377,17 @@ export class QualityRepository {
         testDate: qualityTestReports.testDate,
         testLocation: qualityTestReports.testLocation,
         parameters: qualityTestReports.parameters,
+        acceptanceCriteriaJsonb: qualityTestReports.acceptanceCriteriaJsonb,
+        computedResult: qualityTestReports.computedResult,
         conductedByUserId: qualityTestReports.conductedByUserId,
         conductedByName: users.name,
         witnessedBy: qualityTestReports.witnessedBy,
+        isDlpItem: qualityTestReports.isDlpItem,
         status: qualityTestReports.status,
         certificateUrl: qualityTestReports.certificateUrl,
+        certificateFileId: qualityTestReports.certificateFileId,
         remarks: qualityTestReports.remarks,
+        rowVersion: qualityTestReports.rowVersion,
         createdAt: qualityTestReports.createdAt,
       })
       .from(qualityTestReports)
@@ -376,11 +411,15 @@ export class QualityRepository {
         testDate: qualityTestReports.testDate,
         testLocation: qualityTestReports.testLocation,
         parameters: qualityTestReports.parameters,
+        acceptanceCriteriaJsonb: qualityTestReports.acceptanceCriteriaJsonb,
+        computedResult: qualityTestReports.computedResult,
         conductedByUserId: qualityTestReports.conductedByUserId,
         conductedByName: users.name,
         witnessedBy: qualityTestReports.witnessedBy,
+        isDlpItem: qualityTestReports.isDlpItem,
         status: qualityTestReports.status,
         certificateUrl: qualityTestReports.certificateUrl,
+        certificateFileId: qualityTestReports.certificateFileId,
         remarks: qualityTestReports.remarks,
         rowVersion: qualityTestReports.rowVersion,
         createdAt: qualityTestReports.createdAt,
@@ -413,6 +452,7 @@ export class QualityRepository {
     reportId: string,
     data: Partial<typeof qualityTestReports.$inferInsert>,
     executor: TxOrDb = this.db,
+    expectedVersion?: number,
   ) {
     const [row] = await executor
       .update(qualityTestReports)
@@ -425,10 +465,486 @@ export class QualityRepository {
         and(
           eq(qualityTestReports.companyId, companyId),
           eq(qualityTestReports.id, reportId),
+          ...(expectedVersion !== undefined ? [eq(qualityTestReports.rowVersion, expectedVersion)] : []),
         ),
       )
       .returning();
     return row ?? null;
+  }
+
+  async evaluateHandoverQualityGate(
+    companyId: string,
+    projectId: string,
+    requiredTestTypes: string[] = ['hydrostatic_pressure'],
+  ) {
+    const [inspections, testReports, punches] = await Promise.all([
+      this.db
+        .select({
+          id: qualityInspections.id,
+          inspectionNumber: qualityInspections.inspectionNumber,
+          title: qualityInspections.title,
+          category: qualityInspections.category,
+          inspectionDate: qualityInspections.inspectionDate,
+          status: qualityInspections.status,
+          executorOutcome: qualityInspections.executorOutcome,
+          reviewerDecision: qualityInspections.reviewerDecision,
+          isDlpItem: qualityInspections.isDlpItem,
+          createdAt: qualityInspections.createdAt,
+        })
+        .from(qualityInspections)
+        .where(
+          and(
+            eq(qualityInspections.companyId, companyId),
+            eq(qualityInspections.projectId, projectId),
+            eq(qualityInspections.isDlpItem, false),
+          ),
+        ),
+      this.db
+        .select({
+          id: qualityTestReports.id,
+          reportNumber: qualityTestReports.reportNumber,
+          testType: qualityTestReports.testType,
+          testDate: qualityTestReports.testDate,
+          testLocation: qualityTestReports.testLocation,
+          status: qualityTestReports.status,
+          computedResult: qualityTestReports.computedResult,
+          isDlpItem: qualityTestReports.isDlpItem,
+          createdAt: qualityTestReports.createdAt,
+        })
+        .from(qualityTestReports)
+        .where(
+          and(
+            eq(qualityTestReports.companyId, companyId),
+            eq(qualityTestReports.projectId, projectId),
+            eq(qualityTestReports.isDlpItem, false),
+          ),
+        ),
+      this.db
+        .select({
+          id: projectPunchItems.id,
+          itemNumber: projectPunchItems.itemNumber,
+          title: projectPunchItems.title,
+          severity: projectPunchItems.severity,
+          status: projectPunchItems.status,
+          inspectionId: projectPunchItems.inspectionId,
+          sourceInspectionId: projectPunchItems.sourceInspectionId,
+          sourceTestReportId: projectPunchItems.sourceTestReportId,
+          isDlpItem: projectPunchItems.isDlpItem,
+        })
+        .from(projectPunchItems)
+        .where(
+          and(
+            eq(projectPunchItems.companyId, companyId),
+            eq(projectPunchItems.projectId, projectId),
+            eq(projectPunchItems.isDlpItem, false),
+          ),
+        ),
+    ]);
+
+    const openFailedInspections = inspections.filter((ins) => {
+      const isFailed =
+        ins.status === 'failed_with_punch_items' ||
+        ins.status === 'rejected' ||
+        ins.reviewerDecision === 'returned';
+      if (!isFailed) return false;
+
+      const linkedPunches = punches.filter(
+        (p) => p.sourceInspectionId === ins.id || p.inspectionId === ins.id,
+      );
+      const hasUnclosedLinkedPunch = linkedPunches.some(
+        (p) => p.status !== 'verified_closed' && p.status !== 'cancelled',
+      );
+      if (hasUnclosedLinkedPunch) return true;
+
+      if (linkedPunches.some((p) => p.status === 'verified_closed')) {
+        return false;
+      }
+
+      const hasNewerPassing = inspections.some(
+        (other) =>
+          other.id !== ins.id &&
+          other.category === ins.category &&
+          other.status === 'passed' &&
+          (other.inspectionDate > ins.inspectionDate ||
+            new Date(other.createdAt).getTime() > new Date(ins.createdAt).getTime()),
+      );
+      return !hasNewerPassing;
+    });
+
+    const unreplacedRejectedTestReports = testReports.filter((tr) => {
+      if (tr.status !== 'rejected') return false;
+      const normLoc = tr.testLocation.trim().toLowerCase();
+      return !testReports.some(
+        (other) =>
+          other.id !== tr.id &&
+          other.status === 'verified' &&
+          other.computedResult !== 'fail' &&
+          other.testType === tr.testType &&
+          other.testLocation.trim().toLowerCase() === normLoc &&
+          (other.testDate > tr.testDate ||
+            new Date(other.createdAt).getTime() > new Date(tr.createdAt).getTime()),
+      );
+    });
+
+    const effectiveRequired =
+      requiredTestTypes.length > 0 ? requiredTestTypes : ['hydrostatic_pressure'];
+    const verifiedTestTypes = new Set(
+      testReports
+        .filter((tr) => tr.status === 'verified' && tr.computedResult !== 'fail')
+        .map((tr) => tr.testType),
+    );
+    const missingRequiredTestTypes = effectiveRequired.filter((tt) => !verifiedTestTypes.has(tt));
+
+    const unresolvedCriticalMajorPunchItems = punches.filter(
+      (p) =>
+        (p.severity === 'critical' || p.severity === 'major') &&
+        p.status !== 'verified_closed' &&
+        p.status !== 'cancelled',
+    );
+
+    const isClear =
+      openFailedInspections.length === 0 &&
+      unreplacedRejectedTestReports.length === 0 &&
+      missingRequiredTestTypes.length === 0 &&
+      unresolvedCriticalMajorPunchItems.length === 0;
+
+    return {
+      isClear,
+      requiredTestTypes: effectiveRequired,
+      openFailedInspections,
+      unreplacedRejectedTestReports,
+      missingRequiredTestTypes,
+      unresolvedCriticalMajorPunchItems,
+    };
+  }
+
+  async listHandoverDocuments(companyId: string, handoverRecordId: string) {
+    return this.db
+      .select()
+      .from(projectHandoverDocuments)
+      .where(
+        and(
+          eq(projectHandoverDocuments.companyId, companyId),
+          eq(projectHandoverDocuments.handoverRecordId, handoverRecordId),
+        ),
+      )
+      .orderBy(asc(projectHandoverDocuments.documentType), desc(projectHandoverDocuments.versionNumber));
+  }
+
+  async upsertHandoverDocumentVersion(
+    params: {
+      companyId: string;
+      projectId: string;
+      handoverRecordId: string;
+      documentType: 'clearance' | 'noc' | 'completion';
+      documentNumber: string | null;
+      issuerOrSignatory: string | null;
+      documentDate: string | null;
+      expiryDate?: string | null;
+      fileId: string | null;
+      uploadedByUserId: string;
+    },
+    executor: TxOrDb = this.db,
+  ) {
+    const existing = await executor
+      .select({ versionNumber: projectHandoverDocuments.versionNumber, id: projectHandoverDocuments.id })
+      .from(projectHandoverDocuments)
+      .where(
+        and(
+          eq(projectHandoverDocuments.handoverRecordId, params.handoverRecordId),
+          eq(projectHandoverDocuments.documentType, params.documentType),
+        ),
+      )
+      .orderBy(desc(projectHandoverDocuments.versionNumber));
+
+    const nextVersion = existing.length > 0 ? existing[0]!.versionNumber + 1 : 1;
+    if (existing.length > 0) {
+      await executor
+        .update(projectHandoverDocuments)
+        .set({ isCurrent: false, updatedAt: new Date() })
+        .where(
+          and(
+            eq(projectHandoverDocuments.handoverRecordId, params.handoverRecordId),
+            eq(projectHandoverDocuments.documentType, params.documentType),
+            eq(projectHandoverDocuments.isCurrent, true),
+          ),
+        );
+    }
+
+    const [created] = await executor
+      .insert(projectHandoverDocuments)
+      .values({
+        companyId: params.companyId,
+        projectId: params.projectId,
+        handoverRecordId: params.handoverRecordId,
+        documentType: params.documentType,
+        versionNumber: nextVersion,
+        isCurrent: true,
+        documentNumber: params.documentNumber?.trim() || null,
+        issuerOrSignatory: params.issuerOrSignatory?.trim() || null,
+        documentDate: params.documentDate,
+        expiryDate: params.expiryDate ?? null,
+        fileId: params.fileId,
+        reviewStatus: 'pending_review',
+        uploadedByUserId: params.uploadedByUserId,
+        isLocked: false,
+      })
+      .returning();
+
+    return created ?? null;
+  }
+
+  async getCurrentHandoverDocument(
+    companyId: string,
+    handoverRecordId: string,
+    documentType: 'clearance' | 'noc' | 'completion',
+    executor: TxOrDb = this.db,
+  ) {
+    const [row] = await executor
+      .select()
+      .from(projectHandoverDocuments)
+      .where(
+        and(
+          eq(projectHandoverDocuments.companyId, companyId),
+          eq(projectHandoverDocuments.handoverRecordId, handoverRecordId),
+          eq(projectHandoverDocuments.documentType, documentType),
+          eq(projectHandoverDocuments.isCurrent, true),
+        ),
+      )
+      .limit(1);
+    return row ?? null;
+  }
+
+  async updateCurrentHandoverDocument(
+    companyId: string,
+    docId: string,
+    data: Partial<typeof projectHandoverDocuments.$inferInsert>,
+    executor: TxOrDb = this.db,
+  ) {
+    const [row] = await executor
+      .update(projectHandoverDocuments)
+      .set({ ...data, updatedAt: new Date() })
+      .where(and(eq(projectHandoverDocuments.companyId, companyId), eq(projectHandoverDocuments.id, docId)))
+      .returning();
+    return row ?? null;
+  }
+
+  async lockAllCurrentHandoverDocuments(
+    companyId: string,
+    handoverRecordId: string,
+    executor: TxOrDb = this.db,
+  ) {
+    await executor
+      .update(projectHandoverDocuments)
+      .set({ isLocked: true, updatedAt: new Date() })
+      .where(
+        and(
+          eq(projectHandoverDocuments.companyId, companyId),
+          eq(projectHandoverDocuments.handoverRecordId, handoverRecordId),
+        ),
+      );
+  }
+
+  async getProjectCommercialBaseline(companyId: string, projectId: string) {
+    const [row] = await this.db
+      .select()
+      .from(projectCommercialBaselines)
+      .where(
+        and(
+          eq(projectCommercialBaselines.companyId, companyId),
+          eq(projectCommercialBaselines.projectId, projectId),
+        ),
+      )
+      .limit(1);
+    return row ?? null;
+  }
+
+  async getPaymentScheduleCompletionCheck(companyId: string, projectId: string) {
+    const [proj] = await this.db
+      .select({
+        billingMode: projects.billingMode,
+        revisedContractValue: projectCommercialBaselines.revisedContractValue,
+        originalContractValue: projectCommercialBaselines.originalContractValue,
+      })
+      .from(projects)
+      .leftJoin(projectCommercialBaselines, eq(projectCommercialBaselines.projectId, projects.id))
+      .where(and(eq(projects.companyId, companyId), eq(projects.id, projectId)))
+      .limit(1);
+    if (!proj || proj.billingMode !== 'payment_schedule') {
+      return { billingMode: proj?.billingMode ?? 'legacy_milestone', isValid: true };
+    }
+    const rows = await this.db
+      .select({
+        rowType: projectPaymentMilestones.rowType,
+        billingPercentage: projectPaymentMilestones.billingPercentage,
+        amount: projectPaymentMilestones.amount,
+        billingStatus: projectPaymentMilestones.billingStatus,
+      })
+      .from(projectPaymentMilestones)
+      .where(
+        and(
+          eq(projectPaymentMilestones.companyId, companyId),
+          eq(projectPaymentMilestones.projectId, projectId),
+        ),
+      );
+    let basePctSum = 0;
+    let totalAmount = 0;
+    for (const r of rows) {
+      totalAmount += Number(r.amount ?? 0);
+      if (r.rowType === 'base_contract') {
+        basePctSum += Number(r.billingPercentage ?? 0);
+      }
+    }
+    const contractCeiling = Number(proj.revisedContractValue ?? proj.originalContractValue ?? 0);
+    return {
+      billingMode: proj.billingMode,
+      basePctSum: basePctSum.toFixed(2),
+      totalScheduledAmount: totalAmount.toFixed(2),
+      revisedContractValue: contractCeiling.toFixed(2),
+      isValid: Math.abs(basePctSum - 100) <= 0.05 && Math.abs(totalAmount - contractCeiling) <= 0.05,
+    };
+  }
+
+  async getExtraClosureBlockers(companyId: string, projectId: string) {
+    const [
+      openMirs,
+      openDiscrepancies,
+      pendingRtns,
+      openDprs,
+      pendingDelays,
+      pendingVariations,
+      pendingExpenses,
+      openInspections,
+      openPunches,
+    ] = await Promise.all([
+      this.db
+        .select({ id: materialIssueRequests.id, mirNumber: materialIssueRequests.mirNumber, status: materialIssueRequests.status })
+        .from(materialIssueRequests)
+        .where(
+          and(
+            eq(materialIssueRequests.companyId, companyId),
+            eq(materialIssueRequests.projectId, projectId),
+            inArray(materialIssueRequests.status, ['pending_approval', 'open', 'partially_dispatched', 'dispatched']),
+          ),
+        ),
+      this.db
+        .select({ id: discrepancyReports.id, dcId: discrepancyReports.dcId })
+        .from(discrepancyReports)
+        .where(
+          and(
+            eq(discrepancyReports.companyId, companyId),
+            eq(discrepancyReports.projectId, projectId),
+            eq(discrepancyReports.status, 'open'),
+          ),
+        ),
+      this.db
+        .select({ id: siteReturns.id, returnNumber: siteReturns.returnNumber })
+        .from(siteReturns)
+        .where(
+          and(
+            eq(siteReturns.companyId, companyId),
+            eq(siteReturns.projectId, projectId),
+            eq(siteReturns.status, 'submitted'),
+          ),
+        ),
+      this.db
+        .select({ id: dailyProgressReports.id, reportNumber: dailyProgressReports.reportNumber, status: dailyProgressReports.status })
+        .from(dailyProgressReports)
+        .where(
+          and(
+            eq(dailyProgressReports.companyId, companyId),
+            eq(dailyProgressReports.projectId, projectId),
+            inArray(dailyProgressReports.status, ['draft', 'submitted', 'returned']),
+          ),
+        ),
+      this.db
+        .select({ id: projectDelays.id, delayNumber: projectDelays.delayNumber, status: projectDelays.status })
+        .from(projectDelays)
+        .where(
+          and(
+            eq(projectDelays.companyId, companyId),
+            eq(projectDelays.projectId, projectId),
+            inArray(projectDelays.status, ['reported', 'under_review']),
+          ),
+        ),
+      this.db
+        .select({ id: projectVariations.id, variationNumber: projectVariations.variationNumber, status: projectVariations.status })
+        .from(projectVariations)
+        .where(
+          and(
+            eq(projectVariations.companyId, companyId),
+            eq(projectVariations.projectId, projectId),
+            inArray(projectVariations.status, ['under_review', 'approved_internal', 'submitted_to_customer']),
+          ),
+        ),
+      this.db
+        .select({ id: projectExpenses.id, expenseNumber: projectExpenses.expenseNumber, status: projectExpenses.status })
+        .from(projectExpenses)
+        .where(
+          and(
+            eq(projectExpenses.companyId, companyId),
+            eq(projectExpenses.projectId, projectId),
+            eq(projectExpenses.status, 'submitted'),
+          ),
+        ),
+      this.db
+        .select({ id: qualityInspections.id, inspectionNumber: qualityInspections.inspectionNumber, status: qualityInspections.status })
+        .from(qualityInspections)
+        .where(
+          and(
+            eq(qualityInspections.companyId, companyId),
+            eq(qualityInspections.projectId, projectId),
+            inArray(qualityInspections.status, ['scheduled', 'in_progress']),
+          ),
+        ),
+      this.db
+        .select({ id: projectPunchItems.id, itemNumber: projectPunchItems.itemNumber, status: projectPunchItems.status })
+        .from(projectPunchItems)
+        .where(
+          and(
+            eq(projectPunchItems.companyId, companyId),
+            eq(projectPunchItems.projectId, projectId),
+            inArray(projectPunchItems.status, ['open', 'assigned', 'rectified']),
+          ),
+        ),
+    ]);
+
+    return {
+      openMirs,
+      openDiscrepancies,
+      pendingRtns,
+      openDprs,
+      pendingDelays,
+      pendingVariations,
+      pendingExpenses,
+      openInspections,
+      openPunches,
+    };
+  }
+
+  async checkDuplicateHandoverDocNumber(
+    companyId: string,
+    projectId: string,
+    documentType: 'clearance' | 'noc' | 'completion',
+    documentNumber: string,
+    executor: TxOrDb = this.db,
+  ) {
+    const trimmed = documentNumber.trim();
+    if (!trimmed) return null;
+    const [dup] = await executor
+      .select({ projectId: projectHandoverDocuments.projectId, id: projectHandoverDocuments.id })
+      .from(projectHandoverDocuments)
+      .where(
+        and(
+          eq(projectHandoverDocuments.companyId, companyId),
+          eq(projectHandoverDocuments.documentType, documentType),
+          eq(projectHandoverDocuments.documentNumber, trimmed),
+          eq(projectHandoverDocuments.isCurrent, true),
+          sql`${projectHandoverDocuments.projectId} <> ${projectId}`,
+        ),
+      )
+      .limit(1);
+    return dup ?? null;
   }
 
   // ==========================================
@@ -470,18 +986,22 @@ export class QualityRepository {
         description: projectPunchItems.description,
         location: projectPunchItems.location,
         severity: projectPunchItems.severity,
+        isDlpItem: projectPunchItems.isDlpItem,
         status: projectPunchItems.status,
         assignedToUserId: projectPunchItems.assignedToUserId,
         assignedToName: users.name,
         dueDate: projectPunchItems.dueDate,
         photoUrl: projectPunchItems.photoUrl,
+        photoFileId: projectPunchItems.photoFileId,
         rectifiedAt: projectPunchItems.rectifiedAt,
         rectificationNotes: projectPunchItems.rectificationNotes,
         rectificationPhotoUrl: projectPunchItems.rectificationPhotoUrl,
+        rectificationPhotoFileId: projectPunchItems.rectificationPhotoFileId,
         closedByUserId: projectPunchItems.closedByUserId,
         closedAt: projectPunchItems.closedAt,
         closureRemarks: projectPunchItems.closureRemarks,
         reportedByUserId: projectPunchItems.reportedByUserId,
+        rowVersion: projectPunchItems.rowVersion,
         createdAt: projectPunchItems.createdAt,
       })
       .from(projectPunchItems)
@@ -506,14 +1026,17 @@ export class QualityRepository {
         description: projectPunchItems.description,
         location: projectPunchItems.location,
         severity: projectPunchItems.severity,
+        isDlpItem: projectPunchItems.isDlpItem,
         status: projectPunchItems.status,
         assignedToUserId: projectPunchItems.assignedToUserId,
         assignedToName: users.name,
         dueDate: projectPunchItems.dueDate,
         photoUrl: projectPunchItems.photoUrl,
+        photoFileId: projectPunchItems.photoFileId,
         rectifiedAt: projectPunchItems.rectifiedAt,
         rectificationNotes: projectPunchItems.rectificationNotes,
         rectificationPhotoUrl: projectPunchItems.rectificationPhotoUrl,
+        rectificationPhotoFileId: projectPunchItems.rectificationPhotoFileId,
         closedByUserId: projectPunchItems.closedByUserId,
         closedAt: projectPunchItems.closedAt,
         closureRemarks: projectPunchItems.closureRemarks,
@@ -549,6 +1072,7 @@ export class QualityRepository {
     itemId: string,
     data: Partial<typeof projectPunchItems.$inferInsert>,
     executor: TxOrDb = this.db,
+    expectedVersion?: number,
   ) {
     const [row] = await executor
       .update(projectPunchItems)
@@ -561,6 +1085,7 @@ export class QualityRepository {
         and(
           eq(projectPunchItems.companyId, companyId),
           eq(projectPunchItems.id, itemId),
+          ...(expectedVersion !== undefined ? [eq(projectPunchItems.rowVersion, expectedVersion)] : []),
         ),
       )
       .returning();
@@ -643,6 +1168,7 @@ export class QualityRepository {
     projectId: string,
     data: Partial<typeof projectHandoverRecords.$inferInsert>,
     executor: TxOrDb = this.db,
+    expectedVersion?: number,
   ) {
     const [row] = await executor
       .update(projectHandoverRecords)
@@ -655,6 +1181,7 @@ export class QualityRepository {
         and(
           eq(projectHandoverRecords.companyId, companyId),
           eq(projectHandoverRecords.projectId, projectId),
+          ...(expectedVersion !== undefined ? [eq(projectHandoverRecords.rowVersion, expectedVersion)] : []),
         ),
       )
       .returning();
@@ -745,6 +1272,8 @@ export class QualityRepository {
           id: invoices.id,
           invoiceNumber: invoices.invoiceNumber,
           status: invoices.status,
+          dueDate: invoices.dueDate,
+          retentionAmount: invoices.retentionAmount,
           grandTotal: invoices.grandTotal,
           balanceDue: invoices.balanceDue,
         })

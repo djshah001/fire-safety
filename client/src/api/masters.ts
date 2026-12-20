@@ -2,7 +2,7 @@ import { queryOptions } from '@tanstack/react-query';
 import { apiClient, type ApiEnvelope } from '@/api/client';
 
 export type MasterStatus = 'active' | 'inactive';
-export type MasterSort = 'code' | 'name' | 'status' | 'updatedAt';
+export type MasterSort = 'code' | 'name' | 'status' | 'updatedAt' | 'displayOrder';
 export type MasterFilters = {
   search?: string; status?: MasterStatus; isActive?: boolean;
   categoryId?: string; familyId?: string;
@@ -14,7 +14,7 @@ export type Unit = {
   rowVersion: number; updatedAt: string;
 };
 export type ItemCategory = {
-  id: string; code: string; name: string; status: MasterStatus; rowVersion: number; updatedAt: string;
+  id: string; code: string; name: string; displayOrder: number; status: MasterStatus; rowVersion: number; updatedAt: string;
 };
 export type Brand = {
   id: string; code: string; name: string; status: MasterStatus; rowVersion: number; updatedAt: string;
@@ -22,16 +22,36 @@ export type Brand = {
 export type ItemFamily = {
   id: string; code: string; name: string; scopeDescription: string; categoryId: string; categoryName: string;
   defaultUnitId: string | null; defaultUnitName: string | null; defaultUnitSymbol: string | null;
+  groupVariantsInPdf: boolean; sharedBoqDescription: string | null;
   specifications: Array<{ key: string; label: string; valueType: 'text' | 'number' | 'boolean'; unitLabel: string | null; isRequired: boolean; sortOrder: number }>;
   status: MasterStatus; rowVersion: number; updatedAt: string;
 };
+export type ItemType = 'standard' | 'consumable';
+export type BoqLineVisibility = 'customer' | 'internal_bundled';
+
 export type Item = {
   id: string; code: string; name: string; specification: string | null;
-  familyId: string | null; familyName: string | null;
+  variantLabel: string | null;
+  itemType: ItemType; defaultBoqVisibility: BoqLineVisibility; defaultAccessoryCount?: number;
+  familyId: string | null; familyName: string | null; familyGroupVariantsInPdf?: boolean;
   model: string | null; specificationValues: Record<string, string | number | boolean>;
   categoryId: string; categoryName: string; unitId: string; unitName: string; unitSymbol: string;
   brands: Array<{ id: string; code: string; name: string; status: MasterStatus }>;
   status: MasterStatus; rowVersion: number; updatedAt: string;
+};
+
+export type ItemDefaultAccessory = {
+  id?: string;
+  childItemId: string;
+  childItemCode: string;
+  childItemName: string;
+  childItemType?: ItemType;
+  childUnitId: string;
+  childUnitSymbol: string;
+  childAllowFractional: boolean;
+  defaultQtyPerUnit: string;
+  sortOrder: number;
+  notes: string | null;
 };
 export type ItemRateVersion = {
   id: string; itemId: string; offeringId: string; currency: string; effectiveFrom: string; supplyRate: string;
@@ -231,6 +251,25 @@ export const offeringRatesQuery = (itemId?: string, offeringId?: string) => quer
   queryFn: async ({ signal }) => (await apiClient.get<ApiEnvelope<{ rates: ItemRateVersion[] }>>(`/masters/items/${itemId}/offerings/${offeringId}/rates`, { signal })).data.data.rates,
 });
 
+export const itemDefaultAccessoriesQuery = (itemId?: string) => queryOptions({
+  queryKey: ['masters', 'items', itemId, 'default-accessories'] as const,
+  enabled: Boolean(itemId),
+  queryFn: async ({ signal }) =>
+    (await apiClient.get<ApiEnvelope<{ accessories: ItemDefaultAccessory[] }>>(`/masters/items/${itemId}/default-accessories`, { signal })).data.data.accessories,
+});
+
+export async function putItemDefaultAccessories(
+  itemId: string,
+  accessories: Array<{ childItemId: string; defaultQtyPerUnit: string; notes?: string | null; sortOrder?: number }>,
+) {
+  return (
+    await apiClient.put<ApiEnvelope<{ accessories: ItemDefaultAccessory[] }>>(
+      `/masters/items/${itemId}/default-accessories`,
+      { accessories },
+    )
+  ).data.data.accessories;
+}
+
 export async function createItemOffering(itemId: string, input: Record<string, unknown>) {
   await apiClient.post(`/masters/items/${itemId}/offerings`, input);
 }
@@ -257,6 +296,14 @@ export async function updateMaster(resource: MasterResource, id: string, input: 
 
 export async function deactivateMaster(resource: MasterResource, id: string, expectedVersion: number, reason: string) {
   await apiClient.post(`/masters/${resource}/${id}/deactivate`, { expectedVersion, reason });
+}
+
+export async function reorderItemCategories(orderedIds: string[]) {
+  const response = await apiClient.put<ApiEnvelope<{ items: ItemCategory[] }>>(
+    '/masters/item-categories/reorder',
+    { orderedIds },
+  );
+  return response.data.data.items;
 }
 
 export const vendorDetailQuery = (id?: string) => queryOptions({

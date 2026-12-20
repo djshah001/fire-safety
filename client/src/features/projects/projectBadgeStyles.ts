@@ -7,13 +7,21 @@ export type SemanticTone =
 
 export const SEMANTIC_BADGE_CLASSES: Record<SemanticTone, string> = {
   success:
-    'border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shadow-none',
+    'rounded-md border-border bg-transparent text-foreground font-normal shadow-none',
   progress:
-    'border-blue-500/20 bg-blue-500/10 text-blue-600 dark:text-blue-400 shadow-none',
+    'rounded-md border-border bg-transparent text-foreground font-normal shadow-none',
   attention:
-    'border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400 shadow-none',
+    'rounded-md border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400 shadow-none',
   danger:
-    'border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400 shadow-none',
+    'rounded-md border-destructive/30 bg-destructive/10 text-destructive shadow-none',
   neutral:
-    'border-zinc-500/20 bg-zinc-500/10 text-zinc-600 dark:text-zinc-400 shadow-none',
+    'rounded-md border-border bg-transparent text-muted-foreground font-normal shadow-none',
+};
+
+export const SEMANTIC_DOT_CLASSES: Record<SemanticTone, string> = {
+  success: 'bg-emerald-500',
+  progress: 'bg-blue-500',
+  attention: 'bg-amber-500',
+  danger: 'bg-destructive',
+  neutral: 'bg-muted-foreground/60',
 };

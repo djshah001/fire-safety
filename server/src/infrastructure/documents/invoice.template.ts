@@ -1,3 +1,10 @@
+import type { PdfHeaderMode } from '@fire-safety/shared/pdf-templates';
+import {
+  buildAuthorizedSignatoryBlock,
+  buildPdfDocumentFooterHtml,
+  buildPdfDocumentHeaderHtml,
+  hasActiveFooterBanner,
+} from './commercialBranding.js';
 import { escapeHtml } from './purchaseOrder.template.js';
 
 export type PdfInvoice = {
@@ -11,7 +18,15 @@ export type PdfInvoice = {
   companyAddress?: string | null;
   companyContact?: string | null;
   bankDetails?: string | null;
+  headerMode?: PdfHeaderMode;
+  sectionBandColor?: string | null;
+  fullLetterheadDataUrl?: string;
+  fullFooterDataUrl?: string;
+  showFooterBanner?: boolean;
   logoDataUrl?: string;
+  signatureDataUrl?: string;
+  stampDataUrl?: string;
+  showSignatureAndStamp?: boolean;
   isProductionCommercialEnabled?: boolean;
   projectNumber: string;
   projectTitle: string;
@@ -56,7 +71,16 @@ export type PdfCreditNote = {
   companyName: string;
   companyGstin?: string | null;
   companyAddress?: string | null;
+  companyContact?: string | null;
+  headerMode?: PdfHeaderMode;
+  sectionBandColor?: string | null;
+  fullLetterheadDataUrl?: string;
+  fullFooterDataUrl?: string;
+  showFooterBanner?: boolean;
   logoDataUrl?: string;
+  signatureDataUrl?: string;
+  stampDataUrl?: string;
+  showSignatureAndStamp?: boolean;
   isProductionCommercialEnabled?: boolean;
   projectNumber: string;
   projectTitle: string;
@@ -78,15 +102,17 @@ function formatAmount(value: string) {
 
 export function invoiceFooter(invoice: PdfInvoice) {
   const rightTag = invoice.isProductionCommercialEnabled
-    ? `${escapeHtml(invoice.companyName)}${invoice.companyGstin ? ` · GSTIN: ${escapeHtml(invoice.companyGstin)}` : ''}`
+    ? `${invoice.companyName}${invoice.companyGstin ? ` · GSTIN: ${invoice.companyGstin}` : ''}`
     : 'PROVISIONAL DEMO COMMERCIAL OUTPUT';
-  return `<div style="width: 100%; font-size: 8pt; color: #64748b; display: flex; justify-content: space-between; padding: 0 14mm;">
-    <span>${escapeHtml(invoice.invoiceNumber)} · ${rightTag}</span>
-    <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
-  </div>`;
+  return buildPdfDocumentFooterHtml({
+    leftText: `${invoice.invoiceNumber} · ${rightTag}`,
+    fullFooterDataUrl: invoice.fullFooterDataUrl,
+    showFooterBanner: invoice.showFooterBanner,
+  });
 }
 
 export function buildInvoiceHtml(invoice: PdfInvoice) {
+  const footerActive = hasActiveFooterBanner(invoice.fullFooterDataUrl, invoice.showFooterBanner);
   const rows = invoice.lines
     .map(
       (line) => `
@@ -117,7 +143,8 @@ export function buildInvoiceHtml(invoice: PdfInvoice) {
 <meta charset="utf-8" />
 <title>${escapeHtml(invoice.invoiceNumber)}</title>
 <style>
-  body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 14mm; font-size: 12px; }
+  @page { size: A4 portrait; margin: 12mm 14mm ${footerActive ? '28mm' : '16mm'} 14mm; }
+  body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; font-size: 12px; }
   .banner { background: #fffbeb; border: 1px solid #f59e0b; color: #92400e; padding: 6px 10px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 14px; }
   .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #be123c; padding-bottom: 12px; margin-bottom: 16px; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
@@ -132,23 +159,22 @@ export function buildInvoiceHtml(invoice: PdfInvoice) {
 </head>
 <body>
   ${invoice.isProductionCommercialEnabled ? '' : '<div class="banner">Provisional / Demo Invoice — Official company statutory series &amp; tax template settings pending</div>'}
-  <div class="header">
-    <div style="display:flex;align-items:flex-start;gap:10px;">
-      ${invoice.logoDataUrl ? `<img src="${invoice.logoDataUrl}" alt="Logo" style="max-height:48px;max-width:120px;object-fit:contain;" />` : ''}
-      <div>
-        <div style="font-size:18px;font-weight:700;color:#be123c;">${escapeHtml(invoice.companyName)}</div>
-        <div style="color:#475569;margin-top:2px;">Customer Tax Invoice / Commercial Demand</div>
-        ${invoice.companyGstin ? `<div style="font-size:10px;color:#475569;font-family:monospace;">GSTIN: ${escapeHtml(invoice.companyGstin)}</div>` : ''}
-        ${invoice.companyAddress ? `<div style="font-size:10px;color:#64748b;">${escapeHtml(invoice.companyAddress)}</div>` : ''}
-        ${invoice.companyContact ? `<div style="font-size:10px;color:#64748b;">${escapeHtml(invoice.companyContact)}</div>` : ''}
-      </div>
-    </div>
-    <div style="text-align:right;">
+  ${buildPdfDocumentHeaderHtml({
+    companyName: invoice.companyName,
+    subtitle: 'Customer Tax Invoice / Commercial Demand',
+    addressLine: invoice.companyAddress,
+    gstin: invoice.companyGstin,
+    contact: invoice.companyContact,
+    accentColor: invoice.sectionBandColor || '#be123c',
+    headerMode: invoice.headerMode,
+    fullLetterheadDataUrl: invoice.fullLetterheadDataUrl,
+    logoDataUrl: invoice.logoDataUrl,
+    rightMetaHtml: `
       <div style="font-size:16px;font-weight:700;font-family:monospace;">${escapeHtml(invoice.invoiceNumber)}</div>
       <div style="font-size:11px;color:#475569;margin-top:2px;">Status: ${escapeHtml(invoice.status.toUpperCase())}</div>
       <div style="font-size:11px;color:#475569;">Date: ${escapeHtml(invoice.invoiceDate)} · Due: ${escapeHtml(invoice.dueDate)}</div>
-    </div>
-  </div>
+    `,
+  })}
   <div class="grid">
     <div class="box">
       <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#64748b;margin-bottom:4px;">Bill To</div>
@@ -188,28 +214,40 @@ export function buildInvoiceHtml(invoice: PdfInvoice) {
   </table>
   ${invoice.bankDetails ? `<div style="margin-top:12px;padding:8px 10px;border:1px solid #cbd5e1;border-radius:4px;font-size:11px;background:#f8fafc;"><strong>Bank Details:</strong> ${escapeHtml(invoice.bankDetails)}</div>` : ''}
   ${invoice.notes ? `<div style="margin-top:16px;padding:8px 10px;border:1px solid #e2e8f0;border-radius:4px;font-size:11px;"><strong>Notes:</strong> ${escapeHtml(invoice.notes)}</div>` : ''}
+  <div style="margin-top:24px;display:flex;justify-content:flex-end;font-size:11px;">
+    ${buildAuthorizedSignatoryBlock({
+      companyName: invoice.companyName,
+      signatureDataUrl: invoice.signatureDataUrl,
+      stampDataUrl: invoice.stampDataUrl,
+      showSignatureAndStamp: invoice.showSignatureAndStamp,
+      align: 'right',
+    })}
+  </div>
 </body>
 </html>`;
 }
 
 export function creditNoteFooter(cn: PdfCreditNote) {
   const rightTag = cn.isProductionCommercialEnabled
-    ? `${escapeHtml(cn.companyName)}${cn.companyGstin ? ` · GSTIN: ${escapeHtml(cn.companyGstin)}` : ''}`
+    ? `${cn.companyName}${cn.companyGstin ? ` · GSTIN: ${cn.companyGstin}` : ''}`
     : 'PROVISIONAL DEMO CREDIT NOTE';
-  return `<div style="width: 100%; font-size: 8pt; color: #64748b; display: flex; justify-content: space-between; padding: 0 14mm;">
-    <span>${escapeHtml(cn.creditNoteNumber)} · ${rightTag}</span>
-    <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
-  </div>`;
+  return buildPdfDocumentFooterHtml({
+    leftText: `${cn.creditNoteNumber} · ${rightTag}`,
+    fullFooterDataUrl: cn.fullFooterDataUrl,
+    showFooterBanner: cn.showFooterBanner,
+  });
 }
 
 export function buildCreditNoteHtml(cn: PdfCreditNote) {
+  const footerActive = hasActiveFooterBanner(cn.fullFooterDataUrl, cn.showFooterBanner);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <title>${escapeHtml(cn.creditNoteNumber)}</title>
 <style>
-  body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 14mm; font-size: 12px; }
+  @page { size: A4 portrait; margin: 12mm 14mm ${footerActive ? '28mm' : '16mm'} 14mm; }
+  body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; font-size: 12px; }
   .banner { background: #fffbeb; border: 1px solid #f59e0b; color: #92400e; padding: 6px 10px; font-size: 10px; font-weight: 700; text-transform: uppercase; margin-bottom: 14px; }
   .header { display: flex; justify-content: space-between; border-bottom: 2px solid #be123c; padding-bottom: 12px; margin-bottom: 16px; }
   .box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px; background: #f8fafc; margin-bottom: 14px; }
@@ -220,22 +258,22 @@ export function buildCreditNoteHtml(cn: PdfCreditNote) {
 </head>
 <body>
   ${cn.isProductionCommercialEnabled ? '' : '<div class="banner">Provisional / Demo Credit Note — Immutable adjustment against issued invoice</div>'}
-  <div class="header">
-    <div style="display:flex;align-items:flex-start;gap:10px;">
-      ${cn.logoDataUrl ? `<img src="${cn.logoDataUrl}" alt="Logo" style="max-height:48px;max-width:120px;object-fit:contain;" />` : ''}
-      <div>
-        <div style="font-size:18px;font-weight:700;color:#be123c;">${escapeHtml(cn.companyName)}</div>
-        <div style="color:#475569;margin-top:2px;">Customer Credit Note</div>
-        ${cn.companyGstin ? `<div style="font-size:10px;color:#475569;font-family:monospace;">GSTIN: ${escapeHtml(cn.companyGstin)}</div>` : ''}
-        ${cn.companyAddress ? `<div style="font-size:10px;color:#64748b;">${escapeHtml(cn.companyAddress)}</div>` : ''}
-      </div>
-    </div>
-    <div style="text-align:right;">
+  ${buildPdfDocumentHeaderHtml({
+    companyName: cn.companyName,
+    subtitle: 'Customer Credit Note',
+    addressLine: cn.companyAddress,
+    gstin: cn.companyGstin,
+    contact: cn.companyContact,
+    accentColor: cn.sectionBandColor || '#be123c',
+    headerMode: cn.headerMode,
+    fullLetterheadDataUrl: cn.fullLetterheadDataUrl,
+    logoDataUrl: cn.logoDataUrl,
+    rightMetaHtml: `
       <div style="font-size:16px;font-weight:700;font-family:monospace;">${escapeHtml(cn.creditNoteNumber)}</div>
       <div style="font-size:11px;color:#475569;">Date: ${escapeHtml(cn.creditDate)} · Status: ${escapeHtml(cn.status.toUpperCase())}</div>
       <div style="font-size:11px;color:#475569;">Against Invoice: ${escapeHtml(cn.invoiceNumber)}</div>
-    </div>
-  </div>
+    `,
+  })}
   <div class="box">
     <div><strong>Customer:</strong> ${escapeHtml(cn.customerName)}${cn.customerGstin ? ` (GSTIN: ${escapeHtml(cn.customerGstin)})` : ''}</div>
     <div style="margin-top:4px;"><strong>Project:</strong> ${escapeHtml(cn.projectNumber)} — ${escapeHtml(cn.projectTitle)}</div>
@@ -246,6 +284,15 @@ export function buildCreditNoteHtml(cn: PdfCreditNote) {
     <tr><td>Tax Adjustment</td><td style="text-align:right;font-family:monospace;">${escapeHtml(cn.currency)} ${formatAmount(cn.taxAmount)}</td></tr>
     <tr class="total"><td>Total Credit Amount</td><td style="text-align:right;font-family:monospace;">${escapeHtml(cn.currency)} ${formatAmount(cn.totalAmount)}</td></tr>
   </table>
+  <div style="margin-top:28px;display:flex;justify-content:flex-end;font-size:11px;">
+    ${buildAuthorizedSignatoryBlock({
+      companyName: cn.companyName,
+      signatureDataUrl: cn.signatureDataUrl,
+      stampDataUrl: cn.stampDataUrl,
+      showSignatureAndStamp: cn.showSignatureAndStamp,
+      align: 'right',
+    })}
+  </div>
 </body>
 </html>`;
 }

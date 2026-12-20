@@ -16,6 +16,16 @@ export const updateMilestoneSchema = z.object({
   status: z.enum(['pending', 'in_progress', 'completed', 'delayed']).optional(),
   billingPercentage: z.number().min(0).max(100).optional(),
   orderIndex: z.number().int().min(1).optional(),
+  expectedVersion: z.number().int().min(1).optional(),
+});
+
+export const reorderMilestonesSchema = z.object({
+  orderedIds: z.array(z.string().uuid()).min(1),
+});
+
+export const reviewMilestoneCompletionSchema = z.object({
+  notes: z.string().trim().max(1000).optional(),
+  expectedVersion: z.number().int().min(1).optional(),
 });
 
 export const createTaskSchema = z.object({
@@ -48,10 +58,13 @@ export const updateTaskSchema = z.object({
   actualQuantity: z.number().min(0).optional().nullable(),
   unitSymbol: z.string().trim().max(20).optional().nullable(),
   blockedReason: z.string().trim().max(500).optional().nullable(),
+  expectedVersion: z.number().int().min(1).optional(),
 });
 
 export const createDailyReportSchema = z.object({
   reportDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format'),
+  workAreaOrShift: z.string().trim().min(1).max(80).default('general'),
+  idempotencyKey: z.string().trim().min(1).max(100),
   weatherCondition: z.enum(['clear', 'sunny', 'cloudy', 'rainy', 'dust_storm', 'extreme_heat']).default('clear'),
   workSummary: z.string().trim().min(5).max(2000),
   obstaclesEncountered: z.string().trim().max(1000).optional().nullable(),
@@ -69,7 +82,8 @@ export const createDailyReportSchema = z.object({
     status: z.string().trim().optional(),
   })).default([]),
   sitePhotos: z.array(z.object({
-    url: z.string().trim().min(1),
+    fileId: z.string().uuid().optional(),
+    url: z.string().trim().min(1).optional(),
     caption: z.string().trim().optional(),
     takenAt: z.string().optional(),
   })).default([]),
@@ -90,6 +104,8 @@ export const createDailyReportSchema = z.object({
 });
 
 export const submitDailyReportRevisionSchema = z.object({
+  idempotencyKey: z.string().trim().min(1).max(100),
+  expectedVersion: z.number().int().min(1).optional(),
   weatherCondition: z.enum(['clear', 'sunny', 'cloudy', 'rainy', 'dust_storm', 'extreme_heat']).default('clear'),
   workSummary: z.string().trim().min(5).max(2000),
   obstaclesEncountered: z.string().trim().max(1000).optional().nullable(),
@@ -107,7 +123,8 @@ export const submitDailyReportRevisionSchema = z.object({
     status: z.string().trim().optional(),
   })).default([]),
   sitePhotos: z.array(z.object({
-    url: z.string().trim().min(1),
+    fileId: z.string().uuid().optional(),
+    url: z.string().trim().min(1).optional(),
     caption: z.string().trim().optional(),
     takenAt: z.string().optional(),
   })).default([]),
@@ -130,6 +147,12 @@ export const submitDailyReportRevisionSchema = z.object({
 export const reviewDailyReportSchema = z.object({
   action: z.enum(['approve', 'return']),
   reviewNotes: z.string().trim().min(2).max(1000),
+  expectedVersion: z.number().int().min(1).optional(),
+});
+
+export const cancelExecutionEntitySchema = z.object({
+  cancellationReason: z.string().trim().min(5).max(1000),
+  expectedVersion: z.number().int().min(1).optional(),
 });
 
 export const createDelaySchema = z.object({
@@ -150,12 +173,19 @@ export const createDelaySchema = z.object({
   revisedTargetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format'),
   impactDescription: z.string().trim().min(5).max(1000),
   mitigationPlan: z.string().trim().min(5).max(1000),
+  isEotRequest: z.boolean().optional().default(false),
+  eotEvidenceFileId: z.string().uuid().optional().nullable(),
 });
 
 export const reviewDelaySchema = z.object({
   action: z.enum(['approve', 'reject']),
   reviewNotes: z.string().trim().min(2).max(1000),
-  cascadeSchedule: z.boolean().default(true),
+  cascadeSchedule: z.boolean().optional(),
+});
+
+export const reverseDelayCascadeSchema = z.object({
+  reason: z.string().trim().min(5).max(1000),
+  expectedVersion: z.number().int().min(1).optional(),
 });
 
 export const variationExtraMaterialItemSchema = z.object({
@@ -163,8 +193,12 @@ export const variationExtraMaterialItemSchema = z.object({
   brandOfferingId: z.string().uuid().optional().nullable(),
   unitId: z.string().uuid().optional().nullable(),
   deltaQty: z.union([
-    z.number().positive(),
-    z.string().trim().regex(/^\d{1,14}(?:\.\d{1,4})?$/, 'Enter a positive quantity.'),
+    z.number().refine((v) => Number.isFinite(v) && v !== 0, 'Quantity change must be non-zero.'),
+    z
+      .string()
+      .trim()
+      .regex(/^-?\d{1,14}(?:\.\d{1,4})?$/, 'Enter a non-zero quantity.')
+      .refine((v) => Number(v) !== 0, 'Quantity change must be non-zero.'),
   ]).transform((val) => Number(val).toFixed(4)),
   notes: z.string().trim().max(300).optional(),
 });
@@ -182,8 +216,9 @@ export const createVariationSchema = z.object({
   ]),
   scopeDeltaSummary: z.string().trim().min(5).max(2000),
   scheduleImpactDays: z.number().int().min(0).default(0),
-  costImpactAmount: z.number().min(0).default(0),
+  costImpactAmount: z.number().default(0),
   extraMaterialItems: z.array(variationExtraMaterialItemSchema).max(100).default([]),
+  idempotencyKey: z.string().trim().min(1).max(100),
 });
 
 export const triggerVariationMaterialPlanSchema = z.object({
@@ -199,11 +234,29 @@ export const reviewVariationSchema = z.object({
   designReviewNotes: z.string().trim().min(2).max(1000),
   revisedBoqRevisionId: z.string().uuid().optional().nullable(),
   revisedDesignRevisionId: z.string().uuid().optional().nullable(),
+  expectedVersion: z.number().int().min(1).optional(),
 });
 
 export const recordCustomerVariationSchema = z.object({
   customerEvidenceSnapshot: z.string().trim().min(3).max(1000),
+  customerEvidenceFileId: z.string().uuid().optional().nullable(),
   customerApprovedAt: z.string().datetime().optional(),
+  expectedVersion: z.number().int().min(1).optional(),
+});
+
+export const submitVariationToCustomerSchema = z.object({
+  submissionNotes: z.string().trim().max(1000).optional(),
+  expectedVersion: z.number().int().min(1).optional(),
+});
+
+export const withdrawVariationSchema = z.object({
+  reason: z.string().trim().min(5).max(1000),
+  expectedVersion: z.number().int().min(1).optional(),
+});
+
+export const revokeVariationSchema = z.object({
+  reason: z.string().trim().min(3).max(1000),
+  expectedVersion: z.number().int().min(1).optional(),
 });
 
 export const createExpenseSchema = z.object({
@@ -218,11 +271,16 @@ export const createExpenseSchema = z.object({
   amount: z.number().positive(),
   expenseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format'),
   description: z.string().trim().min(3).max(1000),
+  paymentMode: z.enum(['petty_cash_advance', 'employee_reimbursement', 'direct_vendor']).default('petty_cash_advance'),
+  linkedVendorBillId: z.string().uuid().optional().nullable(),
+  receiptFileId: z.string().uuid().optional().nullable(),
   receiptFileUrl: z.string().trim().max(500).optional().nullable(),
+  idempotencyKey: z.string().trim().min(1).max(100),
 });
 
 export const reviewExpenseSchema = z.object({
   action: z.enum(['approve', 'reject']),
   reviewNotes: z.string().trim().max(1000).optional().nullable(),
+  expectedVersion: z.number().int().min(1).optional(),
 });
 

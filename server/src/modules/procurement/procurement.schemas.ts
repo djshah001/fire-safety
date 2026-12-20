@@ -11,7 +11,7 @@ const money = z.string().trim().regex(/^\d{1,16}(?:\.\d{1,2})?$/, 'Enter a non-n
 
 export const requisitionListQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
-  status: z.enum(['open', 'sourcing', 'selected']).optional(),
+  status: z.enum(['pending_approval', 'open', 'sourcing', 'selected']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(10).max(100).default(20),
   sort: z.enum(['requisitionNumber', 'title', 'status', 'requiredBy', 'updatedAt']).default('updatedAt'),
@@ -27,22 +27,46 @@ export const requisitionOptionsQuerySchema = z.object({
 
 export const createRequisitionSchema = z.object({
   projectId: uuid,
-  quotationRevisionId: uuid,
+  requestCategory: z.enum(['boq_scope', 'site_consumable']).optional().default('boq_scope'),
+  quotationRevisionId: uuid.optional().nullable(),
   warehouseId: uuid.optional(),
   title: z.string().trim().min(2).max(200),
   purchaseManagerUserId: uuid,
   requiredBy: date,
   deliveryLocation: z.string().trim().min(3).max(500),
+  reason: z.string().trim().max(1_000).optional().nullable(),
+  nonConsumableExceptionReason: z.string().trim().max(1_000).optional().nullable(),
   notes: z.string().trim().max(2_000).optional(),
   lines: z.array(z.object({
-    quotationLineId: uuid,
+    quotationLineId: uuid.optional().nullable(),
+    itemId: uuid.optional().nullable(),
+    brandOfferingId: uuid.optional().nullable(),
+    unitId: uuid.optional().nullable(),
     quantity,
     projectAllocationQty: nonNegativeQuantity.optional(),
     storeReplenishmentQty: nonNegativeQuantity.optional(),
   })).min(1).max(200),
 }).superRefine((value, context) => {
-  if (new Set(value.lines.map((line) => line.quotationLineId)).size !== value.lines.length) {
-    context.addIssue({ code: 'custom', path: ['lines'], message: 'Each quotation line can appear only once.' });
+  if (value.requestCategory === 'boq_scope') {
+    if (!value.quotationRevisionId) {
+      context.addIssue({ code: 'custom', path: ['quotationRevisionId'], message: 'Accepted quotation revision is required for BOQ scope requisitions.' });
+    }
+    const qLineIds = value.lines.map((line) => line.quotationLineId).filter((id): id is string => Boolean(id));
+    if (qLineIds.length !== value.lines.length) {
+      context.addIssue({ code: 'custom', path: ['lines'], message: 'Every line in a BOQ scope requisition must reference a quotation line.' });
+    }
+    if (new Set(qLineIds).size !== qLineIds.length) {
+      context.addIssue({ code: 'custom', path: ['lines'], message: 'Each quotation line can appear only once.' });
+    }
+  } else {
+    if (!value.reason || value.reason.trim().length < 5) {
+      context.addIssue({ code: 'custom', path: ['reason'], message: 'Provide a clear reason (at least 5 characters) for site consumable requisitions.' });
+    }
+    value.lines.forEach((line, index) => {
+      if (!line.itemId) {
+        context.addIssue({ code: 'custom', path: ['lines', index, 'itemId'], message: 'Choose an item for each site consumable requisition line.' });
+      }
+    });
   }
   value.lines.forEach((line, index) => {
     if (line.projectAllocationQty !== undefined || line.storeReplenishmentQty !== undefined) {
@@ -58,6 +82,10 @@ export const createRequisitionSchema = z.object({
       }
     }
   });
+});
+
+export const approveRequisitionSchema = z.object({
+  reason: z.string().trim().max(1_000).optional(),
 });
 
 export const createRfqSchema = z.object({

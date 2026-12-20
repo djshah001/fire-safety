@@ -170,7 +170,7 @@ export function OpportunitiesPage() {
   ];
 
   return (
-    <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8">
+    <main className="mx-auto w-full max-w-[1800px] p-4 sm:p-6 lg:p-8">
       <div>
         <p className="text-xs font-semibold uppercase tracking-wider text-primary">CRM</p>
         <h1 className="mt-1 text-2xl sm:text-3xl font-semibold tracking-tight">Opportunities</h1>

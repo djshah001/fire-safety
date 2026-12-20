@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Link,
   useBlocker,
@@ -8,12 +8,10 @@ import {
 } from "react-router-dom";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Controller, useFieldArray, useForm } from "react-hook-form";
+import { Controller, useForm } from "react-hook-form";
 import { toast } from "sonner";
 import {
-  ArrowDown,
   ArrowLeft,
-  ArrowUp,
   ChevronDown,
   ChevronUp,
   Copy,
@@ -22,7 +20,6 @@ import {
   Plus,
   Save,
   Search,
-  Trash2,
   X,
 } from "lucide-react";
 
@@ -33,9 +30,16 @@ import {
   boqTemplateOptionsQuery,
   cloneBoqTemplate,
   saveBoqTemplate,
+  syncBoqTemplateItems,
   type BoqCatalogItem,
   type BoqTemplateStatus,
 } from "@/api/engineering";
+import {
+  InlineBoqGrid,
+  makeClientId,
+  toSyncLinesPayload,
+  type InlineBoqLineValue,
+} from "./components/InlineBoqGrid";
 import { StatusBadge } from "@/components/data-table/StatusBadge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -63,6 +67,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Select,
   SelectContent,
@@ -75,15 +80,10 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import {
-  appendCatalogItemsToLines,
   boqTemplateBuilderSchema,
   countTemplateItemOccurrences,
   DEFAULT_TEMPLATE_SECTIONS,
-  duplicateTemplateLine,
-  filterTemplateLines,
-  moveTemplateLine,
   summarizeTemplateSections,
-  toBuilderLine,
   type BoqTemplateBuilderFormValues,
 } from "./boqTemplateBuilderHelpers";
 
@@ -118,9 +118,13 @@ export function BoqTemplateBuilderPage() {
   const [mobileTab, setMobileTab] = useState<"catalog" | "lines">("catalog");
   const [targetSection, setTargetSection] = useState("General");
   const [customSections, setCustomSections] = useState<string[]>([]);
-  const [newSectionName, setNewSectionName] = useState("");
-  const [lineSearch, setLineSearch] = useState("");
-  const [lineSectionFilter, setLineSectionFilter] = useState("__all__");
+  const [externalInsertRequest, setExternalInsertRequest] = useState<{
+    nonce: number;
+    items: BoqCatalogItem[];
+    section?: string;
+  } | null>(null);
+  const [gridDirty, setGridDirty] = useState(false);
+  const [gridSectionOrder, setGridSectionOrder] = useState<string[]>([]);
 
   const skipBlockerRef = useRef(false);
   const initializedForIdRef = useRef<string | null>(null);
@@ -156,15 +160,12 @@ export function BoqTemplateBuilderPage() {
     },
   });
 
-  const { fields, append, remove, replace } = useFieldArray({
-    control: form.control,
-    name: "items",
-  });
-
   useEffect(() => {
     if (!isEdit) {
       if (initializedForIdRef.current !== "__new__") {
         initializedForIdRef.current = "__new__";
+        setGridDirty(false);
+        setGridSectionOrder([]);
         form.reset({
           name: "",
           code: "",
@@ -177,8 +178,10 @@ export function BoqTemplateBuilderPage() {
       }
       return;
     }
-    if (!detail.data || initializedForIdRef.current === detail.data.id) return;
-    initializedForIdRef.current = detail.data.id;
+    if (!detail.data || initializedForIdRef.current === `${detail.data.id}:${detail.data.rowVersion}`) return;
+    initializedForIdRef.current = `${detail.data.id}:${detail.data.rowVersion}`;
+    setGridDirty(false);
+    setGridSectionOrder(detail.data.sectionOrder ?? []);
     form.reset({
       name: detail.data.name,
       code: detail.data.code,
@@ -187,9 +190,17 @@ export function BoqTemplateBuilderPage() {
       description: detail.data.description ?? "",
       status: detail.data.status,
       items: detail.data.items.map((item) => ({
+        id: item.id,
+        clientId: item.id,
+        parentLineId: item.parentLineId ?? null,
+        parentClientId: item.parentLineId ?? null,
+        lineVisibility: item.lineVisibility ?? "customer",
         itemId: item.itemId,
         itemCode: item.itemCode,
         itemName: item.itemName,
+        specification: item.specification ?? null,
+        categoryName: item.categoryName ?? null,
+        unitId: item.unitId,
         unitSymbol: item.unitSymbol,
         allowFractional: item.allowFractional,
         section: item.section,
@@ -199,7 +210,7 @@ export function BoqTemplateBuilderPage() {
     });
   }, [isEdit, detail.data, form]);
 
-  const isDirty = form.formState.isDirty;
+  const isDirty = form.formState.isDirty || gridDirty;
 
   useEffect(() => {
     if (!isDirty) return;
@@ -226,8 +237,12 @@ export function BoqTemplateBuilderPage() {
         name: values.name.trim(),
         description: values.description?.trim() ? values.description.trim() : null,
         status: values.status,
+        sectionOrder: gridSectionOrder.length > 0 ? gridSectionOrder : undefined,
         expectedVersion: detail.data?.rowVersion,
         items: values.items.map((line) => ({
+          clientId: line.clientId,
+          parentClientId: line.parentClientId ?? null,
+          lineVisibility: line.lineVisibility ?? "customer",
           itemId: line.itemId,
           section: line.section.trim() || "General",
           defaultQuantity: line.defaultQuantity.trim(),
@@ -265,6 +280,30 @@ export function BoqTemplateBuilderPage() {
     onError: (error) => toast.error(getApiErrorMessage(error)),
   });
 
+  const syncItemsMutation = useMutation({
+    mutationFn: async ({
+      lines,
+      sectionOrder,
+    }: {
+      lines: InlineBoqLineValue[];
+      sectionOrder?: string[];
+    }) => {
+      if (!templateId || !detail.data) throw new Error("Template detail not loaded.");
+      return syncBoqTemplateItems(templateId, {
+        rowVersion: detail.data.rowVersion,
+        sectionOrder: sectionOrder ?? (gridSectionOrder.length > 0 ? gridSectionOrder : undefined),
+        lines: toSyncLinesPayload(lines),
+      });
+    },
+    async onSuccess() {
+      setGridDirty(false);
+      initializedForIdRef.current = null;
+      await queryClient.invalidateQueries({ queryKey: ["engineering", "boq-templates"] });
+      toast.success("Template lines saved.");
+    },
+    onError: (error) => toast.error(getApiErrorMessage(error)),
+  });
+
   const watchedItems = form.watch("items");
   const watchedName = form.watch("name");
   const watchedStatus = form.watch("status");
@@ -286,9 +325,37 @@ export function BoqTemplateBuilderPage() {
     return [...set];
   }, [customSections, watchedItems]);
 
-  const filteredLines = useMemo(
-    () => filterTemplateLines(watchedItems, lineSearch, lineSectionFilter),
-    [watchedItems, lineSearch, lineSectionFilter],
+  const initialGridLines = useMemo<InlineBoqLineValue[]>(() => {
+    if (!isEdit || !detail.data) return [];
+    return detail.data.items.map((item) => ({
+      id: item.id,
+      clientId: item.id || makeClientId(),
+      parentLineId: item.parentLineId ?? null,
+      parentClientId: item.parentLineId ?? null,
+      lineVisibility: item.lineVisibility ?? "customer",
+      itemId: item.itemId,
+      itemCode: item.itemCode,
+      itemName: item.itemName,
+      specification: item.specification ?? null,
+      variantLabel: item.variantLabel ?? null,
+      categoryName: item.categoryName ?? null,
+      categoryDisplayOrder: item.categoryDisplayOrder ?? null,
+      familyId: item.familyId ?? null,
+      familyGroupVariantsInPdf: item.familyGroupVariantsInPdf ?? false,
+      unitId: item.unitId,
+      unitSymbol: item.unitSymbol,
+      allowFractional: item.allowFractional,
+      itemType: item.itemType,
+      section: item.section,
+      quantity: String(item.defaultQuantity ?? "1"),
+      notes: item.notes ?? "",
+    }));
+  }, [isEdit, detail.data]);
+
+  const gridResetKey = isEdit && detail.data ? `${detail.data.id}:${detail.data.rowVersion}` : "new";
+  const fullCatalogForCombobox = useMemo(
+    () => (options.data?.items && options.data.items.length > 0 ? options.data.items : (catalog.data?.items ?? [])),
+    [options.data?.items, catalog.data?.items],
   );
 
   const visibleFamilies = useMemo(() => {
@@ -306,44 +373,66 @@ export function BoqTemplateBuilderPage() {
   );
 
   function handleAddSingleItem(item: BoqCatalogItem) {
-    append(toBuilderLine(item, targetSection));
+    setExternalInsertRequest({ nonce: Date.now() + Math.random(), items: [item], section: targetSection });
     toast.success(`Added ${item.code} to ${targetSection}.`);
   }
 
   function handleBulkAddSelected() {
     if (selectedCatalogObjects.length === 0) return;
-    const current = form.getValues("items");
-    replace(appendCatalogItemsToLines(current, selectedCatalogObjects, targetSection));
+    setExternalInsertRequest({
+      nonce: Date.now() + Math.random(),
+      items: selectedCatalogObjects,
+      section: targetSection,
+    });
     toast.success(
       `Added ${selectedCatalogObjects.length} item${selectedCatalogObjects.length === 1 ? "" : "s"} to ${targetSection}.`,
     );
     setSelectedCatalogIds(new Set());
   }
 
-  function handleMoveLine(index: number, delta: -1 | 1) {
-    const current = form.getValues("items");
-    replace(moveTemplateLine(current, index, delta));
-  }
+  const handleGridLinesChange = useCallback(
+    (nextLines: InlineBoqLineValue[], dirtyFlag: boolean, nextSectionOrder?: string[]) => {
+      setGridDirty(dirtyFlag);
+      if (nextSectionOrder) {
+        setGridSectionOrder(nextSectionOrder);
+      }
+      form.setValue(
+        "items",
+        nextLines
+          .filter((l) => Boolean(l.itemId))
+          .map((l) => ({
+            id: l.id ?? null,
+            clientId: l.clientId,
+            parentLineId: l.parentLineId ?? null,
+            parentClientId: l.parentClientId ?? null,
+            lineVisibility: l.lineVisibility,
+            itemId: l.itemId,
+            itemCode: l.itemCode,
+            itemName: l.itemName,
+            specification: l.specification ?? null,
+            categoryName: l.categoryName ?? null,
+            unitId: l.unitId,
+            unitSymbol: l.unitSymbol,
+            allowFractional: l.allowFractional,
+            section: l.section.trim() || "General",
+            defaultQuantity: l.quantity.trim() || "1",
+            notes: l.notes ?? "",
+          })),
+        { shouldDirty: dirtyFlag, shouldValidate: false },
+      );
+    },
+    [form],
+  );
 
-  function handleDuplicateLine(index: number) {
-    const current = form.getValues("items");
-    replace(duplicateTemplateLine(current, index));
-  }
-
-  function handleCreateSection() {
-    const trimmed = newSectionName.trim();
-    if (!trimmed) return;
-    if (!customSections.includes(trimmed)) {
-      setCustomSections((prev) => [...prev, trimmed]);
-    }
+  const handleGridAddSection = useCallback((trimmed: string) => {
+    setCustomSections((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
     setTargetSection(trimmed);
-    setNewSectionName("");
-    toast.success(`Section "${trimmed}" selected.`);
-  }
+    toast.success(`Section "${trimmed}" added.`);
+  }, []);
 
   if (options.isPending || (isEdit && detail.isPending)) {
     return (
-      <main className="mx-auto max-w-7xl space-y-5 p-6">
+      <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 sm:p-6 lg:p-8">
         <Skeleton className="h-12 w-full" />
         <Skeleton className="h-44 w-full" />
         <Skeleton className="h-96 w-full" />
@@ -369,7 +458,7 @@ export function BoqTemplateBuilderPage() {
     (saveMutation.isError ? getApiErrorMessage(saveMutation.error) : undefined);
 
   return (
-    <main className="mx-auto max-w-7xl space-y-5 p-4 pb-20 sm:p-6 lg:p-8">
+    <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 pb-20 sm:p-6 lg:p-8">
       {/* Sticky Header Bar */}
       <div className="sticky top-0 z-20 -mx-4 border-b bg-background/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -547,20 +636,19 @@ export function BoqTemplateBuilderPage() {
                   control={form.control}
                   name="sectorId"
                   render={({ field }) => (
-                    <Select value={field.value || undefined} onValueChange={field.onChange}>
-                      <SelectTrigger className="w-full text-xs">
-                        <SelectValue placeholder="Choose active market sector…" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {(options.data?.sectors ?? [])
-                          .filter((s) => s.status === "active" || s.id === field.value)
-                          .map((sector) => (
-                            <SelectItem key={sector.id} value={sector.id}>
-                              {sector.name}
-                            </SelectItem>
-                          ))}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect
+                      value={field.value ?? ""}
+                      onValueChange={field.onChange}
+                      options={(options.data?.sectors ?? [])
+                        .filter((s) => s.status === "active" || s.id === field.value)
+                        .map((sector) => ({
+                          value: sector.id,
+                          label: sector.name,
+                        }))}
+                      placeholder="Choose active market sector…"
+                      searchPlaceholder="Search market sectors…"
+                      triggerClassName="text-xs"
+                    />
                   )}
                 />
                 {form.formState.errors.sectorId && (
@@ -576,24 +664,22 @@ export function BoqTemplateBuilderPage() {
                   control={form.control}
                   name="purposeId"
                   render={({ field }) => (
-                    <Select
+                    <SearchableSelect
                       value={field.value ? field.value : "__none__"}
                       onValueChange={(val) => field.onChange(val === "__none__" ? "" : val)}
-                    >
-                      <SelectTrigger className="w-full text-xs">
-                        <SelectValue placeholder="All lead purposes" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__none__">All lead purposes (default fallback)</SelectItem>
-                        {(options.data?.purposes ?? [])
+                      options={[
+                        { value: "__none__", label: "All lead purposes (default fallback)" },
+                        ...(options.data?.purposes ?? [])
                           .filter((p) => p.status === "active" || p.id === field.value)
-                          .map((purpose) => (
-                            <SelectItem key={purpose.id} value={purpose.id}>
-                              {purpose.name}
-                            </SelectItem>
-                          ))}
-                      </SelectContent>
-                    </Select>
+                          .map((purpose) => ({
+                            value: purpose.id,
+                            label: purpose.name,
+                          })),
+                      ]}
+                      placeholder="All lead purposes"
+                      searchPlaceholder="Search lead purposes…"
+                      triggerClassName="text-xs"
+                    />
                   )}
                 />
               </div>
@@ -672,46 +758,42 @@ export function BoqTemplateBuilderPage() {
             </div>
 
             <div className="grid gap-2 sm:grid-cols-2">
-              <Select
+              <SearchableSelect
                 value={categoryId || "__all__"}
                 onValueChange={(val) => {
                   setCategoryId(val === "__all__" ? "" : val);
                   setFamilyId("");
                   setCatalogPage(1);
                 }}
-              >
-                <SelectTrigger className="h-8 text-xs">
-                  <SelectValue placeholder="All categories" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__all__">All categories</SelectItem>
-                  {(options.data?.categories ?? []).map((cat) => (
-                    <SelectItem key={cat.id} value={cat.id}>
-                      {cat.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                options={[
+                  { value: "__all__", label: "All categories" },
+                  ...(options.data?.categories ?? []).map((cat) => ({
+                    value: cat.id,
+                    label: cat.name,
+                  })),
+                ]}
+                placeholder="All categories"
+                searchPlaceholder="Search categories…"
+                triggerClassName="h-8 text-xs"
+              />
 
-              <Select
+              <SearchableSelect
                 value={familyId || "__all__"}
                 onValueChange={(val) => {
                   setFamilyId(val === "__all__" ? "" : val);
                   setCatalogPage(1);
                 }}
-              >
-                <SelectTrigger className="h-8 text-xs">
-                  <SelectValue placeholder="All item families" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__all__">All item families</SelectItem>
-                  {visibleFamilies.map((fam) => (
-                    <SelectItem key={fam.id} value={fam.id}>
-                      {fam.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                options={[
+                  { value: "__all__", label: "All item families" },
+                  ...visibleFamilies.map((fam) => ({
+                    value: fam.id,
+                    label: fam.name,
+                  })),
+                ]}
+                placeholder="All item families"
+                searchPlaceholder="Search item families…"
+                triggerClassName="h-8 text-xs"
+              />
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -885,222 +967,48 @@ export function BoqTemplateBuilderPage() {
           </CardContent>
         </Card>
 
-        {/* RIGHT PANEL — Structured Template Line Editor */}
+        {/* RIGHT PANEL — Structured Inline Spreadsheet Template Editor */}
         <Card
           className={cn(
             "lg:col-span-7 flex flex-col",
             mobileTab !== "lines" && "hidden lg:flex",
           )}
         >
-          <CardHeader className="pb-3 space-y-3">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <CardTitle className="text-base">Structured Template Lines</CardTitle>
-                <CardDescription className="text-xs">
-                  Group items into sections, reorder lines, set default quantities, and add technical scope remarks.
-                </CardDescription>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Input
-                  value={newSectionName}
-                  onChange={(e) => setNewSectionName(e.target.value)}
-                  placeholder="New section name…"
-                  className="h-8 w-40 text-xs"
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      handleCreateSection();
-                    }
-                  }}
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="h-8 text-xs"
-                  disabled={!newSectionName.trim()}
-                  onClick={handleCreateSection}
-                >
-                  <Plus className="mr-1 size-3.5" />
-                  Add Section
-                </Button>
-              </div>
-            </div>
-
-            <div className="grid gap-2 sm:grid-cols-2">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
-                <Input
-                  value={lineSearch}
-                  onChange={(e) => setLineSearch(e.target.value)}
-                  placeholder="Filter added lines by item, code, or notes…"
-                  className="h-8 pl-8 text-xs"
-                />
-              </div>
-              <Select value={lineSectionFilter} onValueChange={setLineSectionFilter}>
-                <SelectTrigger className="h-8 text-xs">
-                  <SelectValue placeholder="All sections" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__all__">All sections ({watchedItems.length})</SelectItem>
-                  {sectionSummary.map((sec) => (
-                    <SelectItem key={sec.name} value={sec.name}>
-                      {sec.name} ({sec.count})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Inline Template BOQ Grid</CardTitle>
+            <CardDescription className="text-xs">
+              Edit rows inline, pick items via combobox, nest bundled accessories (Alt+A / +Accessory), and add technical notes.
+            </CardDescription>
           </CardHeader>
 
-          <CardContent className="flex-1 space-y-2.5 pt-0">
-            {fields.length === 0 ? (
-              <div className="rounded-lg border border-dashed p-10 text-center text-sm text-muted-foreground">
-                <Layers className="mx-auto mb-2 size-6 opacity-60" />
-                <p className="font-medium text-foreground">No template items added yet</p>
-                <p className="mt-1 text-xs">
-                  Search items in the Catalog Item Explorer on the left and click + Add or multi-select to bulk add.
-                </p>
-              </div>
-            ) : filteredLines.length === 0 ? (
-              <div className="rounded-lg border border-dashed p-8 text-center text-xs text-muted-foreground">
-                No template lines match your filter.
-              </div>
-            ) : (
-              <div className="max-h-[38rem] space-y-2.5 overflow-y-auto pr-1">
-                {filteredLines.map(({ line, index }) => {
-                  const field = fields[index];
-                  const rowErrors = form.formState.errors.items?.[index];
-                  return (
-                    <div
-                      key={field?.id ?? `${line.itemId}-${index}`}
-                      className="rounded-lg border bg-card p-3 text-xs space-y-2.5"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono text-[11px] text-muted-foreground">
-                              #{index + 1}
-                            </span>
-                            <Badge variant="outline" className="font-mono text-[10px]">
-                              {line.itemCode}
-                            </Badge>
-                            <span className="font-medium text-sm text-foreground">
-                              {line.itemName}
-                            </span>
-                            <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
-                              {line.unitSymbol}
-                            </Badge>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant="ghost"
-                            aria-label={`Move ${line.itemName} up`}
-                            disabled={index === 0}
-                            onClick={() => handleMoveLine(index, -1)}
-                          >
-                            <ArrowUp className="size-3.5" />
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant="ghost"
-                            aria-label={`Move ${line.itemName} down`}
-                            disabled={index === fields.length - 1}
-                            onClick={() => handleMoveLine(index, 1)}
-                          >
-                            <ArrowDown className="size-3.5" />
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant="ghost"
-                            aria-label={`Duplicate ${line.itemName}`}
-                            onClick={() => handleDuplicateLine(index)}
-                          >
-                            <Copy className="size-3.5" />
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant="ghost"
-                            aria-label={`Remove ${line.itemName}`}
-                            onClick={() => remove(index)}
-                          >
-                            <Trash2 className="size-3.5 text-destructive" />
-                          </Button>
-                        </div>
-                      </div>
-
-                      <div className="grid gap-2.5 sm:grid-cols-12">
-                        <div className="space-y-1 sm:col-span-4">
-                          <Label className="text-[11px] text-muted-foreground">Section</Label>
-                          <Controller
-                            control={form.control}
-                            name={`items.${index}.section`}
-                            render={({ field: secField }) => (
-                              <Select
-                                value={secField.value || "General"}
-                                onValueChange={secField.onChange}
-                              >
-                                <SelectTrigger className="h-8 w-full text-xs">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {availableSections.map((sec) => (
-                                    <SelectItem key={sec} value={sec}>
-                                      {sec}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            )}
-                          />
-                          {rowErrors?.section && (
-                            <p className="text-[11px] text-destructive">
-                              {rowErrors.section.message}
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="space-y-1 sm:col-span-3">
-                          <Label className="text-[11px] text-muted-foreground">
-                            Default Qty ({line.unitSymbol})
-                          </Label>
-                          <Input
-                            type="number"
-                            min={line.allowFractional ? "0.0001" : "1"}
-                            step={line.allowFractional ? "0.01" : "1"}
-                            className="h-8 text-xs font-mono"
-                            {...form.register(`items.${index}.defaultQuantity`)}
-                          />
-                          {rowErrors?.defaultQuantity && (
-                            <p className="text-[11px] text-destructive">
-                              {rowErrors.defaultQuantity.message}
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="space-y-1 sm:col-span-5">
-                          <Label className="text-[11px] text-muted-foreground">
-                            Technical Notes / Scope Remark
-                          </Label>
-                          <Input
-                            placeholder="Optional technical note…"
-                            className="h-8 text-xs"
-                            {...form.register(`items.${index}.notes`)}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+          <CardContent className="flex-1 pt-0">
+            <InlineBoqGrid
+              lines={initialGridLines}
+              resetKey={gridResetKey}
+              catalogItems={fullCatalogForCombobox}
+              sections={availableSections}
+              sectionOrder={detail.data?.sectionOrder}
+              availableCategories={options.data?.categories}
+              defaultSection={targetSection}
+              isSaving={syncItemsMutation.isPending}
+              showSaveButton={isEdit}
+              saveLabel="Save Template Lines"
+              emptyHint="Click + Add Section or + Add Item to build sections and BOQ lines."
+              externalInsertRequest={externalInsertRequest}
+              onLinesChange={handleGridLinesChange}
+              onDirtyChange={setGridDirty}
+              onAddSection={handleGridAddSection}
+              onSave={
+                isEdit
+                  ? async (nextLines, nextSectionOrder) => {
+                      await syncItemsMutation.mutateAsync({
+                        lines: nextLines,
+                        sectionOrder: nextSectionOrder,
+                      });
+                    }
+                  : undefined
+              }
+            />
           </CardContent>
         </Card>
       </div>

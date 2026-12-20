@@ -92,11 +92,30 @@ export class FinancePnlService {
       .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
     const fallbackRateMap = new Map<string, Decimal>();
-    for (const rate of inputs.fallbackRates) {
+    for (const rate of inputs.fallbackRates ?? []) {
       if (!fallbackRateMap.has(rate.itemId)) {
-        fallbackRateMap.set(rate.itemId, new Decimal(rate.supplyRate).plus(rate.labourRate));
+        fallbackRateMap.set(
+          rate.itemId,
+          new Decimal(rate.supplyRate).plus(rate.labourRate),
+        );
       }
     }
+
+    const mirLedgerCostMap = new Map<string, Decimal>();
+    for (const row of (inputs as { mirLedgerCosts?: Array<{ warehouseId: string; itemId: string; brandOfferingId?: string | null; unitCost: string | null }> }).mirLedgerCosts ?? []) {
+      if (!row.unitCost) continue;
+      const cost = new Decimal(row.unitCost);
+      const exactKey = `${row.warehouseId}::${row.itemId}::${row.brandOfferingId ?? ''}`;
+      if (!mirLedgerCostMap.has(exactKey)) mirLedgerCostMap.set(exactKey, cost);
+      const itemKey = row.itemId;
+      if (!mirLedgerCostMap.has(itemKey)) mirLedgerCostMap.set(itemKey, cost);
+    }
+
+    const resolveMirUnitCost = (warehouseId: string, itemId: string, brandOfferingId?: string | null) =>
+      mirLedgerCostMap.get(`${warehouseId}::${itemId}::${brandOfferingId ?? ''}`) ??
+      mirLedgerCostMap.get(itemId) ??
+      fallbackRateMap.get(itemId) ??
+      new Decimal(0);
 
     const siteConsumedStockValue = inputs.siteConsumptionEntries
       .reduce((acc, entry) => {
@@ -110,6 +129,129 @@ export class FinancePnlService {
       }, new Decimal(0))
       .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
+    const siteConsumablePoCost = activePos
+      .filter((po) => (po as { requestCategory?: string }).requestCategory === 'site_consumable')
+      .reduce((acc, po) => acc.plus(po.grandTotal), new Decimal(0))
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+    const activeMirLines = ((inputs as {
+      projectMirLines?: Array<{
+        mirStatus: string;
+        warehouseId: string;
+        requestCategory: string;
+        quotationLineId: string | null;
+        itemId: string;
+        brandOfferingId?: string | null;
+        requestedQty: string;
+      }>;
+    }).projectMirLines ?? []).filter((line) => line.mirStatus !== 'cancelled');
+
+    const siteConsumableMirCost = activeMirLines
+      .filter((line) => line.requestCategory === 'site_consumable')
+      .reduce(
+        (acc, line) =>
+          acc.plus(
+            new Decimal(line.requestedQty).mul(
+              resolveMirUnitCost(line.warehouseId, line.itemId, line.brandOfferingId),
+            ),
+          ),
+        new Decimal(0),
+      )
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+    const consumablesSpent = siteConsumablePoCost
+      .plus(siteConsumableMirCost)
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+    const acceptedQuotationLines = (inputs as {
+      acceptedQuotationLines?: Array<{
+        id: string;
+        parentLineId: string | null;
+        lineVisibility: string;
+        bundlePricingMode: string;
+        lineNumber: number;
+        itemCodeSnapshot: string;
+        itemNameSnapshot: string;
+        quantity: string;
+        miscellaneousRate: string;
+        lineTotal: string;
+      }>;
+    }).acceptedQuotationLines ?? [];
+
+    const projectMiscAllowance = acceptedQuotationLines
+      .reduce(
+        (acc, line) => acc.plus(new Decimal(line.quantity).mul(line.miscellaneousRate)),
+        new Decimal(0),
+      )
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+    // Bundle Cost Variance Rollup: aggregate PO + MIR costs for internal_bundled children onto their parent line
+    const rootByQuotationLineId = new Map<string, string>();
+    const childrenByParentId = new Map<string, typeof acceptedQuotationLines>();
+    for (const qLine of acceptedQuotationLines) {
+      const rootId = qLine.parentLineId ?? qLine.id;
+      rootByQuotationLineId.set(qLine.id, rootId);
+      if (qLine.parentLineId) {
+        const list = childrenByParentId.get(qLine.parentLineId) ?? [];
+        list.push(qLine);
+        childrenByParentId.set(qLine.parentLineId, list);
+      }
+    }
+
+    const poCostByRootLine = new Map<string, Decimal>();
+    for (const poLine of (inputs as {
+      projectPoLines?: Array<{
+        poStatus: string;
+        quotationLineId: string | null;
+        lineTotal: string;
+      }>;
+    }).projectPoLines ?? []) {
+      if (['draft', 'cancelled'].includes(poLine.poStatus) || !poLine.quotationLineId) continue;
+      const rootId = rootByQuotationLineId.get(poLine.quotationLineId) ?? poLine.quotationLineId;
+      poCostByRootLine.set(rootId, (poCostByRootLine.get(rootId) ?? new Decimal(0)).plus(poLine.lineTotal));
+    }
+
+    const mirCostByRootLine = new Map<string, Decimal>();
+    for (const mirLine of activeMirLines) {
+      if (!mirLine.quotationLineId) continue;
+      const rootId = rootByQuotationLineId.get(mirLine.quotationLineId) ?? mirLine.quotationLineId;
+      const val = new Decimal(mirLine.requestedQty).mul(
+        resolveMirUnitCost(mirLine.warehouseId, mirLine.itemId, mirLine.brandOfferingId),
+      );
+      mirCostByRootLine.set(rootId, (mirCostByRootLine.get(rootId) ?? new Decimal(0)).plus(val));
+    }
+
+    const bundleCostVariances = acceptedQuotationLines
+      .filter((line) => !line.parentLineId && (childrenByParentId.get(line.id)?.length ?? 0) > 0)
+      .map((parent) => {
+        const children = childrenByParentId.get(parent.id) ?? [];
+        const quotedRevenue = new Decimal(parent.lineTotal)
+          .plus(children.reduce((sum, c) => sum.plus(c.lineTotal), new Decimal(0)))
+          .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        const actualPoCost = (poCostByRootLine.get(parent.id) ?? new Decimal(0)).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        const actualMirCost = (mirCostByRootLine.get(parent.id) ?? new Decimal(0)).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        const actualBundledCost = actualPoCost.plus(actualMirCost).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        const variance = quotedRevenue.minus(actualBundledCost).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        return {
+          parentQuotationLineId: parent.id,
+          lineNumber: parent.lineNumber,
+          itemCode: parent.itemCodeSnapshot,
+          itemName: parent.itemNameSnapshot,
+          bundlePricingMode: parent.bundlePricingMode,
+          childCount: children.length,
+          quotedRevenue: quotedRevenue.toFixed(2),
+          actualPoCost: actualPoCost.toFixed(2),
+          actualMirCost: actualMirCost.toFixed(2),
+          actualBundledCost: actualBundledCost.toFixed(2),
+          variance: variance.toFixed(2),
+        };
+      });
+
+    const projectMaterialCost = Decimal.max(poCommitments, approvedVendorBills)
+      .plus(siteConsumedStockValue)
+      .plus(siteConsumableMirCost)
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
     const approvedPettyExpenses = inputs.projectPettyExpenses
       .filter((e) => e.status === 'approved' || e.status === 'reimbursed')
       .reduce((acc, e) => acc.plus(e.amount), new Decimal(0))
@@ -117,13 +259,12 @@ export class FinancePnlService {
 
     const totalActualCost = approvedVendorBills
       .plus(siteConsumedStockValue)
+      .plus(siteConsumableMirCost)
       .plus(approvedPettyExpenses)
       .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
     // Margins
-    const projectedCost = Decimal.max(poCommitments, approvedVendorBills)
-      .plus(siteConsumedStockValue)
-      .plus(approvedPettyExpenses);
+    const projectedCost = projectMaterialCost.plus(approvedPettyExpenses);
     const projectedGrossMargin = revisedContractValue
       .minus(projectedCost)
       .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
@@ -172,9 +313,15 @@ export class FinancePnlService {
         vendorBillsPaid: vendorBillsPaid.toFixed(2),
         unpaidVendorPayables: unpaidVendorPayables.toFixed(2),
         siteConsumedStockValue: siteConsumedStockValue.toFixed(2),
+        siteConsumablePoCost: siteConsumablePoCost.toFixed(2),
+        siteConsumableMirCost: siteConsumableMirCost.toFixed(2),
+        projectMaterialCost: projectMaterialCost.toFixed(2),
+        consumablesSpent: consumablesSpent.toFixed(2),
+        projectMiscAllowance: projectMiscAllowance.toFixed(2),
         approvedPettyExpenses: approvedPettyExpenses.toFixed(2),
         totalActualCost: totalActualCost.toFixed(2),
       },
+      bundleCostVariances,
       margins: {
         projectedGrossMargin: projectedGrossMargin.toFixed(2),
         projectedMarginPercent: projectedMarginPercent.toFixed(2),

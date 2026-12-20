@@ -168,6 +168,7 @@ describe('ExecutionService', () => {
       service.createDailyReport(engineerPrincipal, projectId, {
         reportDate: '2026-11-15',
         workSummary: 'Installation of detectors on 2nd floor.',
+        idempotencyKey: 'dpr-dup-key-1',
       }),
     ).rejects.toThrow('A daily progress report already exists for 2026-11-15');
   });
@@ -293,6 +294,7 @@ describe('ExecutionService', () => {
       scopeDeltaSummary: '+10 smoke detectors, 120m cabling.',
       costImpactAmount: 25000,
       scheduleImpactDays: 3,
+      idempotencyKey: 'var-key-1',
     });
 
     expect(variation.variationNumber).toBe('VAR-2026-00001');
@@ -311,5 +313,78 @@ describe('ExecutionService', () => {
     });
 
     expect(approved?.status).toBe('customer_approved');
+  });
+
+  it('rejects milestone billing sum > 100%, task dependency cycles, and un-completed predecessors', async () => {
+    const task1Id = 'd0000000-0000-4000-8000-000000000001';
+    const task2Id = 'd0000000-0000-4000-8000-000000000002';
+    const mockRepo = {
+      checkProjectAccess: vi.fn().mockResolvedValue(true),
+      listMilestones: vi.fn().mockResolvedValue([
+        { id: validMilestoneId, billingPercentage: '70.00', orderIndex: 1 },
+      ]),
+      listTasks: vi.fn().mockResolvedValue([
+        { id: task1Id, dependsOnTaskId: task2Id, status: 'not_started', title: 'Task 1' },
+        { id: task2Id, dependsOnTaskId: null, status: 'not_started', title: 'Task 2' },
+      ]),
+      findTask: vi.fn().mockImplementation(async (_companyId: string, id: string) =>
+        id === task1Id
+          ? { id: task1Id, projectId, dependsOnTaskId: task2Id, status: 'not_started', title: 'Task 1', rowVersion: 1 }
+          : { id: task2Id, projectId, dependsOnTaskId: null, status: 'not_started', title: 'Task 2', rowVersion: 1 },
+      ),
+    } as unknown as ExecutionRepository;
+
+    const service = new ExecutionService(mockRepo);
+
+    await expect(
+      service.createMilestone(managerPrincipal, projectId, {
+        name: 'Final Handover',
+        targetDate: '2026-12-30',
+        billingPercentage: 40,
+      }),
+    ).rejects.toMatchObject({ statusCode: 422, code: 'MILESTONE_BILLING_EXCEEDS_100' });
+
+    await expect(
+      service.updateTask(managerPrincipal, projectId, task2Id, {
+        dependsOnTaskId: task1Id,
+      }),
+    ).rejects.toMatchObject({ statusCode: 422, code: 'TASK_DEPENDENCY_CYCLE' });
+
+    await expect(
+      service.updateTask(managerPrincipal, projectId, task1Id, {
+        status: 'in_progress',
+      }),
+    ).rejects.toMatchObject({ statusCode: 422, code: 'PREDECESSOR_NOT_COMPLETED' });
+  });
+
+  it('rejects future DPR dates and direct revision on approved DPRs', async () => {
+    const mockRepo = {
+      checkProjectAccess: vi.fn().mockResolvedValue(true),
+      findDailyReport: vi.fn().mockResolvedValue({
+        report: {
+          id: 'dpr-approved',
+          projectId,
+          status: 'approved',
+          currentRevisionNumber: 1,
+          rowVersion: 1,
+        },
+      }),
+    } as unknown as ExecutionRepository;
+    const service = new ExecutionService(mockRepo);
+
+    await expect(
+      service.createDailyReport(engineerPrincipal, projectId, {
+        reportDate: '2099-01-01',
+        workSummary: 'Future date attempt',
+        idempotencyKey: 'dpr-future-1',
+      }),
+    ).rejects.toMatchObject({ statusCode: 422, code: 'INVALID_REPORT_DATE' });
+
+    await expect(
+      service.submitDailyReportRevision(engineerPrincipal, projectId, 'dpr-approved', {
+        workSummary: 'Trying to revise approved DPR directly',
+        idempotencyKey: 'dpr-rev-approved-1',
+      }),
+    ).rejects.toMatchObject({ statusCode: 409, code: 'DPR_MUST_BE_RETURNED_FIRST' });
   });
 });

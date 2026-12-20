@@ -1,7 +1,12 @@
 import { env } from '../../config/env.js';
 
 export type UploadPolicyKey =
+  | 'companyFullLetterhead'
+  | 'companyFullFooter'
+  | 'companyBrochurePage'
   | 'companyLogo'
+  | 'companySignature'
+  | 'companyStamp'
   | 'crmAttachment'
   | 'crmImport'
   | 'masterImport'
@@ -13,6 +18,7 @@ export type UploadPolicyKey =
   | 'publicOnboardingDocument'
   | 'financeProof'
   | 'inventoryPod'
+  | 'projectEvidence'
   | 'amcVisitPhoto'
   | 'hr_kyc'
   | 'hr_attendance_photo'
@@ -29,15 +35,54 @@ export type UploadPolicySpec = {
 };
 
 const MIB = 1024 * 1024;
-const KIB = 1024;
 
 export const UPLOAD_POLICIES: Readonly<Record<UploadPolicyKey, UploadPolicySpec>> = {
+  companyFullLetterhead: {
+    key: 'companyFullLetterhead',
+    label: 'Full Letterhead Banner',
+    allowedMimeTypes: new Set(['image/png', 'image/jpeg', 'image/webp']),
+    allowedExtensions: ['.png', '.jpg', '.jpeg', '.webp'],
+    maxFileBytes: 5 * MIB,
+    maxFiles: 1,
+  },
+  companyFullFooter: {
+    key: 'companyFullFooter',
+    label: 'Full Footer Banner',
+    allowedMimeTypes: new Set(['image/png', 'image/jpeg', 'image/webp']),
+    allowedExtensions: ['.png', '.jpg', '.jpeg', '.webp'],
+    maxFileBytes: 5 * MIB,
+    maxFiles: 1,
+  },
+  companyBrochurePage: {
+    key: 'companyBrochurePage',
+    label: 'Brochure Cover / Back Page',
+    allowedMimeTypes: new Set(['image/png', 'image/jpeg', 'image/webp']),
+    allowedExtensions: ['.png', '.jpg', '.jpeg', '.webp'],
+    maxFileBytes: 5 * MIB,
+    maxFiles: 1,
+  },
   companyLogo: {
     key: 'companyLogo',
     label: 'Company Logo',
-    allowedMimeTypes: new Set(['image/png', 'image/jpeg']),
-    allowedExtensions: ['.png', '.jpg', '.jpeg'],
-    maxFileBytes: 256 * KIB,
+    allowedMimeTypes: new Set(['image/png', 'image/jpeg', 'image/webp']),
+    allowedExtensions: ['.png', '.jpg', '.jpeg', '.webp'],
+    maxFileBytes: 5 * MIB,
+    maxFiles: 1,
+  },
+  companySignature: {
+    key: 'companySignature',
+    label: 'Authorized Signature',
+    allowedMimeTypes: new Set(['image/png', 'image/jpeg', 'image/webp']),
+    allowedExtensions: ['.png', '.jpg', '.jpeg', '.webp'],
+    maxFileBytes: 5 * MIB,
+    maxFiles: 1,
+  },
+  companyStamp: {
+    key: 'companyStamp',
+    label: 'Company Stamp',
+    allowedMimeTypes: new Set(['image/png', 'image/jpeg', 'image/webp']),
+    allowedExtensions: ['.png', '.jpg', '.jpeg', '.webp'],
+    maxFileBytes: 5 * MIB,
     maxFiles: 1,
   },
   crmAttachment: {
@@ -162,6 +207,14 @@ export const UPLOAD_POLICIES: Readonly<Record<UploadPolicyKey, UploadPolicySpec>
     label: 'Delivery POD Photo',
     allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png']),
     allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png'],
+    maxFileBytes: 20 * MIB,
+    maxFiles: 1,
+  },
+  projectEvidence: {
+    key: 'projectEvidence',
+    label: 'Project Document / Site Evidence',
+    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']),
+    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png', '.webp'],
     maxFileBytes: 20 * MIB,
     maxFiles: 1,
   },

@@ -61,13 +61,23 @@ export class PlatformService {
       settings?.legalName?.trim() ||
       company?.name?.trim() ||
       activeCompanyProfile.defaults.defaultTradeName;
+    const hasLogo = Boolean(settings?.logoStorageName);
+    const updatedMs = settings && 'updatedAt' in settings && settings.updatedAt
+      ? new Date(settings.updatedAt as string | Date).getTime()
+      : null;
+    const logoUrl = hasLogo
+      ? updatedMs
+        ? `/api/v1/platform/logo?v=${updatedMs}`
+        : '/api/v1/platform/logo'
+      : null;
     const base = {
       companyName,
       tradeName,
       tagline: settings?.tagline?.trim() || null,
       profileKey: activeCompanyProfile.key,
       themeKey: activeCompanyProfile.themeKey,
-      hasLogo: Boolean(settings?.logoStorageName),
+      hasLogo,
+      logoUrl,
       csrfCookieName,
     };
     if (!principal) {
@@ -82,6 +92,11 @@ export class PlatformService {
         isProductionCommercialEnabled: Boolean(settings?.isProductionCommercialEnabled),
       },
     };
+  }
+
+  async getPublicLogoStorageName(companyId?: string): Promise<string | null> {
+    const { settings } = await platformRepository.getBootstrapBranding(companyId);
+    return settings?.logoStorageName ?? null;
   }
 
   async search(

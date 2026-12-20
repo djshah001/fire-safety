@@ -10,6 +10,7 @@ import {
   pgEnum,
   pgTable,
   primaryKey,
+  text,
   timestamp,
   uniqueIndex,
   uuid,
@@ -68,6 +69,7 @@ export const itemCategories = pgTable(
     code: varchar("code", { length: 40 }).notNull(),
     name: varchar("name", { length: 120 }).notNull(),
     nameNormalized: varchar("name_normalized", { length: 120 }).notNull(),
+    displayOrder: integer("display_order").notNull().default(0),
     status: masterStatusEnum("status").notNull().default("active"),
     rowVersion: integer("row_version").notNull().default(1),
     createdByUserId: uuid("created_by_user_id")
@@ -93,6 +95,11 @@ export const itemCategories = pgTable(
       table.companyId,
       table.status,
     ),
+    index("item_categories_company_order_idx").on(
+      table.companyId,
+      table.displayOrder,
+    ),
+    check("item_categories_display_order_nonnegative", sql`${table.displayOrder} >= 0`),
     check("item_categories_row_version_positive", sql`${table.rowVersion} > 0`),
   ],
 );
@@ -147,6 +154,8 @@ export const itemFamilies = pgTable(
     defaultUnitId: uuid("default_unit_id").references(() => units.id, {
       onDelete: "restrict",
     }),
+    groupVariantsInPdf: boolean("group_variants_in_pdf").notNull().default(false),
+    sharedBoqDescription: text("shared_boq_description"),
     status: masterStatusEnum("status").notNull().default("active"),
     rowVersion: integer("row_version").notNull().default(1),
     createdByUserId: uuid("created_by_user_id")
@@ -230,6 +239,7 @@ export const items = pgTable(
     name: varchar("name", { length: 160 }).notNull(),
     nameNormalized: varchar("name_normalized", { length: 160 }).notNull(),
     specification: varchar("specification", { length: 2_000 }),
+    variantLabel: text("variant_label"),
     familyId: uuid("family_id").references(() => itemFamilies.id, {
       onDelete: "restrict",
     }),
@@ -247,6 +257,12 @@ export const items = pgTable(
     unitId: uuid("unit_id")
       .notNull()
       .references(() => units.id, { onDelete: "restrict" }),
+    itemType: varchar("item_type", { length: 20 })
+      .notNull()
+      .default("standard"),
+    defaultBoqVisibility: varchar("default_boq_visibility", { length: 30 })
+      .notNull()
+      .default("customer"),
     status: masterStatusEnum("status").notNull().default("active"),
     rowVersion: integer("row_version").notNull().default(1),
     createdByUserId: uuid("created_by_user_id")
@@ -271,6 +287,59 @@ export const items = pgTable(
     index("items_company_unit_idx").on(table.companyId, table.unitId),
     index("items_company_status_idx").on(table.companyId, table.status),
     check("items_row_version_positive", sql`${table.rowVersion} > 0`),
+    check("items_item_type_valid", sql`${table.itemType} in ('standard', 'consumable')`),
+    check(
+      "items_default_boq_visibility_valid",
+      sql`${table.defaultBoqVisibility} in ('customer', 'internal_bundled')`,
+    ),
+  ],
+);
+
+export const itemDefaultAccessories = pgTable(
+  "item_default_accessories",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "restrict" }),
+    parentItemId: uuid("parent_item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "cascade" }),
+    childItemId: uuid("child_item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "restrict" }),
+    defaultQtyPerUnit: numeric("default_qty_per_unit", {
+      precision: 18,
+      scale: 4,
+    }).notNull(),
+    notes: text("notes"),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("item_default_accessories_company_parent_child_uidx").on(
+      table.companyId,
+      table.parentItemId,
+      table.childItemId,
+    ),
+    index("item_default_accessories_company_parent_sort_idx").on(
+      table.companyId,
+      table.parentItemId,
+      table.sortOrder,
+    ),
+    check(
+      "item_default_accessories_distinct_items",
+      sql`${table.parentItemId} <> ${table.childItemId}`,
+    ),
+    check(
+      "item_default_accessories_qty_positive",
+      sql`${table.defaultQtyPerUnit} > 0`,
+    ),
   ],
 );
 

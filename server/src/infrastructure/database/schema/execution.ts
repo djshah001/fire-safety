@@ -7,7 +7,9 @@ import {
   integer,
   jsonb,
   numeric,
+  pgEnum,
   pgTable,
+  text,
   timestamp,
   uniqueIndex,
   uuid,
@@ -19,30 +21,113 @@ import { itemBrandOfferings, items } from './masters.js';
 import { users } from './identity.js';
 import { stockLedgerEntries } from './inventory.js';
 import { companies } from './organizations.js';
-import { projects } from './projects.js';
+import { projectPrivateFiles, projects } from './projects.js';
+
+export const projectPackTaskTypeEnum = pgEnum('project_pack_task_type', [
+  'execution',
+  'procurement',
+  'quality_gate',
+  'statutory',
+  'closeout',
+]);
+
+export const projectTaskProgressSourceEnum = pgEnum('project_task_progress_source', [
+  'manual_dpr',
+  'system_hook',
+]);
+
+export const projectSystemPacks = pgTable('project_system_packs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').references(() => companies.id, { onDelete: 'cascade' }),
+  clonedFromPackId: uuid('cloned_from_pack_id').references((): AnyPgColumn => projectSystemPacks.id, { onDelete: 'set null' }),
+  code: varchar('code', { length: 50 }).notNull(),
+  name: varchar('name', { length: 150 }).notNull(),
+  description: text('description'),
+  isCore: boolean('is_core').notNull().default(false),
+  isActive: boolean('is_active').notNull().default(true),
+  version: integer('version').notNull().default(1),
+  orderIndex: integer('order_index').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('project_system_packs_global_code_uidx')
+    .on(table.code)
+    .where(sql`${table.companyId} is null`),
+  uniqueIndex('project_system_packs_company_code_uidx')
+    .on(table.companyId, table.code)
+    .where(sql`${table.companyId} is not null`),
+  index('project_system_packs_company_active_idx').on(table.companyId, table.isActive, table.orderIndex),
+  check('project_system_packs_version_positive', sql`${table.version} > 0`),
+]);
+
+export const projectSystemPackTasks = pgTable('project_system_pack_tasks', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  packId: uuid('pack_id').notNull().references(() => projectSystemPacks.id, { onDelete: 'cascade' }),
+  code: varchar('code', { length: 50 }).notNull(),
+  title: varchar('title', { length: 200 }).notNull(),
+  taskType: projectPackTaskTypeEnum('task_type').notNull(),
+  defaultRole: text('default_role'),
+  durationDays: integer('duration_days').notNull(),
+  orderIndex: integer('order_index').notNull(),
+  dependsOnTaskCodes: text('depends_on_task_codes').array().notNull().default(sql`'{}'::text[]`),
+  requiresPackCodes: text('requires_pack_codes').array().notNull().default(sql`'{}'::text[]`),
+  defaultWeightage: numeric('default_weightage', { precision: 5, scale: 2 }).notNull(),
+  requiredTestTypes: text('required_test_types').array().notNull().default(sql`'{}'::text[]`),
+  autoHookType: text('auto_hook_type'),
+  isExternalWait: boolean('is_external_wait').notNull().default(false),
+  externalWaitParty: text('external_wait_party'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('project_system_pack_tasks_pack_code_uidx').on(table.packId, table.code),
+  index('project_system_pack_tasks_pack_active_idx').on(table.packId, table.isActive, table.orderIndex),
+  check('project_system_pack_tasks_duration_positive', sql`${table.durationDays} > 0`),
+  check('project_system_pack_tasks_weightage_positive', sql`${table.defaultWeightage} > 0`),
+]);
+
+export const projectAppliedPacks = pgTable('project_applied_packs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
+  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  packId: uuid('pack_id').notNull().references(() => projectSystemPacks.id, { onDelete: 'restrict' }),
+  packVersion: integer('pack_version').notNull(),
+  appliedBy: uuid('applied_by').notNull().references(() => users.id, { onDelete: 'restrict' }),
+  appliedAt: timestamp('applied_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('project_applied_packs_project_pack_uidx').on(table.projectId, table.packId),
+  index('project_applied_packs_company_project_idx').on(table.companyId, table.projectId),
+]);
 
 export const projectMilestones = pgTable('project_milestones', {
   id: uuid('id').primaryKey().defaultRandom(),
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  sourcePackId: uuid('source_pack_id').references(() => projectSystemPacks.id, { onDelete: 'set null' }),
   milestoneNumber: varchar('milestone_number', { length: 40 }).notNull(),
   name: varchar('name', { length: 200 }).notNull(),
   description: varchar('description', { length: 1_000 }),
   targetDate: date('target_date').notNull(),
   actualDate: date('actual_date'),
   status: varchar('status', { length: 30 }).notNull().default('pending'),
+  progressWeight: numeric('progress_weight', { precision: 5, scale: 2 }).notNull().default('0.00'),
   billingPercentage: numeric('billing_percentage', { precision: 5, scale: 2 }).notNull().default('0.00'),
   billingStatus: varchar('billing_status', { length: 30 }).notNull().default('not_applicable'),
   billingReadyAt: timestamp('billing_ready_at', { withTimezone: true }),
   orderIndex: integer('order_index').notNull().default(1),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelledBy: uuid('cancelled_by').references(() => users.id, { onDelete: 'restrict' }),
+  cancellationReason: text('cancellation_reason'),
   rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   uniqueIndex('project_milestones_number_uidx').on(table.companyId, table.projectId, table.milestoneNumber),
+  uniqueIndex('project_milestones_project_order_uidx').on(table.projectId, table.orderIndex),
   index('project_milestones_project_status_idx').on(table.companyId, table.projectId, table.status),
-  check('project_milestones_status_valid', sql`${table.status} in ('pending', 'in_progress', 'completed', 'delayed')`),
+  check('project_milestones_status_valid', sql`${table.status} in ('pending', 'in_progress', 'completed', 'delayed', 'cancelled')`),
   check('project_milestones_billing_pct_valid', sql`${table.billingPercentage} >= 0 and ${table.billingPercentage} <= 100`),
+  check('project_milestones_progress_weight_valid', sql`${table.progressWeight} >= 0 and ${table.progressWeight} <= 100`),
   check('project_milestones_billing_status_valid', sql`${table.billingStatus} in ('not_applicable', 'pending', 'ready_for_invoicing', 'invoiced')`),
   check('project_milestones_row_version_positive', sql`${table.rowVersion} > 0`),
 ]);
@@ -53,9 +138,18 @@ export const projectTasks = pgTable('project_tasks', {
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
   milestoneId: uuid('milestone_id').references(() => projectMilestones.id, { onDelete: 'set null' }),
   dependsOnTaskId: uuid('depends_on_task_id').references((): AnyPgColumn => projectTasks.id, { onDelete: 'set null' }),
+  sourcePackId: uuid('source_pack_id').references(() => projectSystemPacks.id, { onDelete: 'set null' }),
+  sourcePackTaskId: uuid('source_pack_task_id').references(() => projectSystemPackTasks.id, { onDelete: 'set null' }),
   taskNumber: varchar('task_number', { length: 40 }).notNull(),
   title: varchar('title', { length: 200 }).notNull(),
   description: varchar('description', { length: 1_000 }),
+  taskType: text('task_type').notNull().default('execution'),
+  progressSource: projectTaskProgressSourceEnum('progress_source').notNull().default('manual_dpr'),
+  requiredTestTypes: text('required_test_types').array().notNull().default(sql`'{}'::text[]`),
+  autoHookType: text('auto_hook_type'),
+  isExternalWait: boolean('is_external_wait').notNull().default(false),
+  externalWaitParty: text('external_wait_party'),
+  linkedDelayId: uuid('linked_delay_id').references((): AnyPgColumn => projectDelays.id, { onDelete: 'set null' }),
   assignedUserId: uuid('assigned_user_id').references(() => users.id, { onDelete: 'set null' }),
   plannedStartDate: date('planned_start_date').notNull(),
   plannedEndDate: date('planned_end_date').notNull(),
@@ -68,6 +162,9 @@ export const projectTasks = pgTable('project_tasks', {
   actualQuantity: numeric('actual_quantity', { precision: 14, scale: 4 }).notNull().default('0.0000'),
   unitSymbol: varchar('unit_symbol', { length: 20 }),
   blockedReason: varchar('blocked_reason', { length: 500 }),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelledBy: uuid('cancelled_by').references(() => users.id, { onDelete: 'restrict' }),
+  cancellationReason: text('cancellation_reason'),
   rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -75,7 +172,8 @@ export const projectTasks = pgTable('project_tasks', {
   uniqueIndex('project_tasks_number_uidx').on(table.companyId, table.projectId, table.taskNumber),
   index('project_tasks_assigned_status_idx').on(table.companyId, table.assignedUserId, table.status),
   index('project_tasks_milestone_idx').on(table.companyId, table.milestoneId),
-  check('project_tasks_status_valid', sql`${table.status} in ('not_started', 'in_progress', 'completed', 'blocked')`),
+  check('project_tasks_status_valid', sql`${table.status} in ('not_started', 'in_progress', 'completed', 'blocked', 'cancelled')`),
+  check('project_tasks_task_type_valid', sql`${table.taskType} in ('execution', 'procurement', 'quality_gate', 'statutory', 'closeout')`),
   check('project_tasks_progress_pct_valid', sql`${table.progressPercentage} >= 0 and ${table.progressPercentage} <= 100`),
   check('project_tasks_weightage_positive', sql`${table.weightage} > 0`),
   check('project_tasks_dates_valid', sql`${table.plannedEndDate} >= ${table.plannedStartDate}`),
@@ -88,6 +186,7 @@ export const dailyProgressReports = pgTable('daily_progress_reports', {
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
   reportNumber: varchar('report_number', { length: 50 }).notNull(),
   reportDate: date('report_date').notNull(),
+  workAreaOrShift: varchar('work_area_or_shift', { length: 80 }).notNull().default('general'),
   siteEngineerUserId: uuid('site_engineer_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
   status: varchar('status', { length: 30 }).notNull().default('draft'),
   currentRevisionNumber: integer('current_revision_number').notNull().default(1),
@@ -95,14 +194,23 @@ export const dailyProgressReports = pgTable('daily_progress_reports', {
   reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
   reviewedByUserId: uuid('reviewed_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
   reviewNotes: varchar('review_notes', { length: 1_000 }),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelledBy: uuid('cancelled_by').references(() => users.id, { onDelete: 'restrict' }),
+  cancellationReason: text('cancellation_reason'),
   rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   uniqueIndex('daily_progress_reports_number_uidx').on(table.companyId, table.reportNumber),
-  uniqueIndex('daily_progress_reports_project_date_uidx').on(table.companyId, table.projectId, table.reportDate),
+  uniqueIndex('daily_progress_reports_project_date_area_uidx').on(
+    table.companyId,
+    table.projectId,
+    table.reportDate,
+    table.workAreaOrShift,
+  ),
   index('daily_progress_reports_project_status_idx').on(table.companyId, table.projectId, table.status),
   check('daily_progress_reports_status_valid', sql`${table.status} in ('draft', 'submitted', 'approved', 'returned')`),
+  check('daily_progress_reports_work_area_non_empty', sql`length(trim(${table.workAreaOrShift})) > 0`),
   check('daily_progress_reports_revision_positive', sql`${table.currentRevisionNumber} > 0`),
   check('daily_progress_reports_row_version_positive', sql`${table.rowVersion} > 0`),
 ]);
@@ -165,6 +273,32 @@ export const dailyReportMaterialConsumption = pgTable('daily_report_material_con
   check('daily_report_material_consumption_qty_positive', sql`${table.quantityConsumed} > 0`),
 ]);
 
+export const dprStockReservationStatusEnum = pgEnum('dpr_stock_reservation_status', [
+  'active',
+  'consumed',
+  'released',
+]);
+
+export const dprStockReservations = pgTable('dpr_stock_reservations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
+  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  dailyReportId: uuid('daily_report_id').notNull().references(() => dailyProgressReports.id, { onDelete: 'cascade' }),
+  dailyReportRevisionId: uuid('daily_report_revision_id').notNull().references(() => dailyReportRevisions.id, { onDelete: 'cascade' }),
+  itemId: uuid('item_id').notNull().references(() => items.id, { onDelete: 'restrict' }),
+  brandOfferingId: uuid('brand_offering_id').references(() => itemBrandOfferings.id, { onDelete: 'restrict' }),
+  quantity: numeric('quantity', { precision: 14, scale: 4 }).notNull(),
+  status: dprStockReservationStatusEnum('status').notNull().default('active'),
+  consumedAt: timestamp('consumed_at', { withTimezone: true }),
+  releasedAt: timestamp('released_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index('dpr_stock_reservations_lookup_idx').on(table.projectId, table.itemId, table.brandOfferingId, table.status),
+  index('dpr_stock_reservations_report_status_idx').on(table.dailyReportId, table.status),
+  check('dpr_stock_reservations_qty_positive', sql`${table.quantity} > 0`),
+]);
+
 export const projectDelays = pgTable('project_delays', {
   id: uuid('id').primaryKey().defaultRandom(),
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
@@ -172,6 +306,15 @@ export const projectDelays = pgTable('project_delays', {
   taskId: uuid('task_id').references(() => projectTasks.id, { onDelete: 'set null' }),
   affectedMilestoneId: uuid('affected_milestone_id').references(() => projectMilestones.id, { onDelete: 'set null' }),
   cascadeApplied: boolean('cascade_applied').notNull().default(false),
+  appliedShiftsJsonb: jsonb('applied_shifts_jsonb')
+    .$type<Array<{ entityType: 'milestone' | 'task' | 'project'; entityId: string; previousStartDate?: string; previousDate: string; shiftedStartDate?: string; shiftedDate: string }>>()
+    .notNull()
+    .default([]),
+  isEotRequest: boolean('is_eot_request').notNull().default(false),
+  eotEvidenceFileId: uuid('eot_evidence_file_id').references(() => projectPrivateFiles.id, { onDelete: 'restrict' }),
+  eotApprovedBy: uuid('eot_approved_by').references(() => users.id, { onDelete: 'restrict' }),
+  eotApprovedAt: timestamp('eot_approved_at', { withTimezone: true }),
+  isReversed: boolean('is_reversed').notNull().default(false),
   delayNumber: varchar('delay_number', { length: 50 }).notNull(),
   reasonCategory: varchar('reason_category', { length: 40 }).notNull(),
   responsibleParty: varchar('responsible_party', { length: 30 }).notNull(),
@@ -185,13 +328,16 @@ export const projectDelays = pgTable('project_delays', {
   reviewedByUserId: uuid('reviewed_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
   reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
   reviewNotes: varchar('review_notes', { length: 1_000 }),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelledBy: uuid('cancelled_by').references(() => users.id, { onDelete: 'restrict' }),
+  cancellationReason: text('cancellation_reason'),
   rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   uniqueIndex('project_delays_number_uidx').on(table.companyId, table.delayNumber),
   index('project_delays_project_status_idx').on(table.companyId, table.projectId, table.status),
-  check('project_delays_status_valid', sql`${table.status} in ('reported', 'under_review', 'approved', 'rejected')`),
+  check('project_delays_status_valid', sql`${table.status} in ('reported', 'under_review', 'approved', 'rejected', 'cancelled')`),
   check('project_delays_reason_valid', sql`${table.reasonCategory} in ('client_delay', 'site_access', 'material_unavailability', 'contractor_delay', 'force_majeure', 'design_clarification', 'other')`),
   check('project_delays_party_valid', sql`${table.responsibleParty} in ('customer', 'company', 'vendor', 'third_party')`),
   check('project_delays_days_positive', sql`${table.delayDays} > 0`),
@@ -216,6 +362,7 @@ export const projectVariations = pgTable('project_variations', {
   designReviewedByUserId: uuid('design_reviewed_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
   designReviewedAt: timestamp('design_reviewed_at', { withTimezone: true }),
   customerEvidenceSnapshot: varchar('customer_evidence_snapshot', { length: 1_000 }),
+  customerEvidenceFileId: uuid('customer_evidence_file_id').references(() => projectPrivateFiles.id, { onDelete: 'restrict' }),
   customerApprovedAt: timestamp('customer_approved_at', { withTimezone: true }),
   revisedBoqRevisionId: uuid('revised_boq_revision_id').references(() => boqRevisions.id, { onDelete: 'set null' }),
   revisedDesignRevisionId: uuid('revised_design_revision_id').references(() => designPackageRevisions.id, { onDelete: 'set null' }),
@@ -225,14 +372,21 @@ export const projectVariations = pgTable('project_variations', {
     .notNull()
     .default([]),
   materialPlanTriggeredAt: timestamp('material_plan_triggered_at', { withTimezone: true }),
+  materialPlanStatusJsonb: jsonb('material_plan_status_jsonb')
+    .$type<Array<{ lineIndex: number; itemId: string; brandOfferingId?: string | null; deltaQty: string; status: string; targetType?: string | null; targetId?: string | null; error?: string | null }>>()
+    .notNull()
+    .default([]),
   linkedRequisitionId: uuid('linked_requisition_id'),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelledBy: uuid('cancelled_by').references(() => users.id, { onDelete: 'restrict' }),
+  cancellationReason: text('cancellation_reason'),
   rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   uniqueIndex('project_variations_number_uidx').on(table.companyId, table.variationNumber),
   index('project_variations_project_status_idx').on(table.companyId, table.projectId, table.status),
-  check('project_variations_status_valid', sql`${table.status} in ('draft', 'under_review', 'approved_internal', 'submitted_to_customer', 'customer_approved', 'rejected', 'superseded')`),
+  check('project_variations_status_valid', sql`${table.status} in ('draft', 'under_review', 'approved_internal', 'submitted_to_customer', 'customer_approved', 'rejected', 'superseded', 'withdrawn', 'revoked', 'cancelled')`),
   check('project_variations_reason_valid', sql`${table.reasonCategory} in ('customer_request', 'site_condition', 'regulatory_compliance', 'design_optimization', 'error_omission', 'other')`),
   check('project_variations_row_version_positive', sql`${table.rowVersion} > 0`),
 ]);
@@ -247,19 +401,29 @@ export const projectExpenses = pgTable('project_expenses', {
   expenseDate: date('expense_date').notNull(),
   description: varchar('description', { length: 1_000 }).notNull(),
   receiptFileUrl: varchar('receipt_file_url', { length: 500 }),
+  receiptFileId: uuid('receipt_file_id').references(() => projectPrivateFiles.id, { onDelete: 'restrict' }),
+  paymentMode: varchar('payment_mode', { length: 30 }).notNull().default('petty_cash_advance'),
+  linkedVendorBillId: uuid('linked_vendor_bill_id'),
+  approvalThresholdTier: varchar('approval_threshold_tier', { length: 30 }),
   status: varchar('status', { length: 30 }).notNull().default('submitted'),
   submittedByUserId: uuid('submitted_by_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
   approvedByUserId: uuid('approved_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
   approvedAt: timestamp('approved_at', { withTimezone: true }),
   reviewNotes: varchar('review_notes', { length: 1_000 }),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelledBy: uuid('cancelled_by').references(() => users.id, { onDelete: 'restrict' }),
+  cancellationReason: text('cancellation_reason'),
   rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   uniqueIndex('project_expenses_number_uidx').on(table.companyId, table.expenseNumber),
   index('project_expenses_project_status_idx').on(table.companyId, table.projectId, table.status),
+  index('project_expenses_linked_bill_idx').on(table.companyId, table.linkedVendorBillId),
   check('project_expenses_category_valid', sql`${table.category} in ('travel', 'transport', 'local_purchase', 'labour_wages', 'permits', 'miscellaneous')`),
-  check('project_expenses_status_valid', sql`${table.status} in ('submitted', 'approved', 'rejected', 'reimbursed')`),
+  check('project_expenses_status_valid', sql`${table.status} in ('submitted', 'approved', 'rejected', 'reimbursed', 'cancelled')`),
+  check('project_expenses_payment_mode_valid', sql`${table.paymentMode} in ('petty_cash_advance', 'employee_reimbursement', 'direct_vendor')`),
+  check('project_expenses_threshold_tier_valid', sql`${table.approvalThresholdTier} is null or ${table.approvalThresholdTier} in ('pm_level', 'senior_level')`),
   check('project_expenses_amount_positive', sql`${table.amount} > 0`),
   check('project_expenses_row_version_positive', sql`${table.rowVersion} > 0`),
 ]);

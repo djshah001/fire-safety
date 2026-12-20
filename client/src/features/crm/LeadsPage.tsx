@@ -84,6 +84,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Select,
   SelectContent,
@@ -861,7 +862,7 @@ export function LeadsPage() {
   );
 
   return (
-    <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6 lg:p-8">
+    <main className="mx-auto w-full max-w-[1800px] space-y-6 p-4 sm:p-6 lg:p-8">
       {/* Page Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
@@ -1315,59 +1316,42 @@ export function LeadsPage() {
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="min-w-0 space-y-1.5">
                 <Label className="text-xs font-semibold">Assigned Owner</Label>
-                <Select
+                <SearchableSelect
                   onValueChange={(value) => updateFilter("ownerUserId", value)}
                   value={ownerUserId ?? "all"}
-                >
-                  <SelectTrigger className={SELECT_TRIGGER_CLASS}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all" className="text-xs">
-                      All owners
-                    </SelectItem>
-                    {filterOptions.data?.users.map((item) => (
-                      <SelectItem
-                        key={item.id}
-                        value={item.id}
-                        className="text-xs"
-                      >
-                        {item.name}
-                        {item.isOnLeave ? " (On Leave)" : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  options={[
+                    { value: "all", label: "All owners" },
+                    ...(filterOptions.data?.users ?? []).map((item) => ({
+                      value: item.id,
+                      label: `${item.name}${item.isOnLeave ? " (On Leave)" : ""}`,
+                    })),
+                  ]}
+                  placeholder="All owners"
+                  searchPlaceholder="Search owners…"
+                  triggerClassName={SELECT_TRIGGER_CLASS}
+                />
               </div>
 
               <div className="min-w-0 space-y-1.5">
                 <Label className="text-xs font-semibold">
                   Last Modified By
                 </Label>
-                <Select
+                <SearchableSelect
                   onValueChange={(value) =>
                     updateFilter("updatedByUserId", value)
                   }
                   value={updatedByUserId ?? "all"}
-                >
-                  <SelectTrigger className={SELECT_TRIGGER_CLASS}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all" className="text-xs">
-                      Anyone
-                    </SelectItem>
-                    {filterOptions.data?.users.map((item) => (
-                      <SelectItem
-                        key={item.id}
-                        value={item.id}
-                        className="text-xs"
-                      >
-                        {item.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  options={[
+                    { value: "all", label: "Anyone" },
+                    ...(filterOptions.data?.users ?? []).map((item) => ({
+                      value: item.id,
+                      label: item.name,
+                    })),
+                  ]}
+                  placeholder="Anyone"
+                  searchPlaceholder="Search users…"
+                  triggerClassName={SELECT_TRIGGER_CLASS}
+                />
               </div>
 
               <div className="min-w-0 space-y-1.5">
@@ -1714,23 +1698,18 @@ export function LeadsPage() {
               <Label className="text-xs font-semibold">
                 New Assigned Owner
               </Label>
-              <Select onValueChange={setBulkAssigneeId} value={bulkAssigneeId}>
-                <SelectTrigger className={SELECT_TRIGGER_CLASS}>
-                  <SelectValue placeholder="Choose active CRM employee…" />
-                </SelectTrigger>
-                <SelectContent>
-                  {assignees.data?.map((assignee) => (
-                    <SelectItem
-                      key={assignee.id}
-                      value={assignee.id}
-                      className="text-xs"
-                    >
-                      {assignee.name} ({assignee.email})
-                      {assignee.isOnLeave ? " · On Leave" : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                onValueChange={setBulkAssigneeId}
+                value={bulkAssigneeId}
+                options={(assignees.data ?? []).map((assignee) => ({
+                  value: assignee.id,
+                  label: `${assignee.name}${assignee.isOnLeave ? " · On Leave" : ""}`,
+                  meta: assignee.email,
+                }))}
+                placeholder="Choose active CRM employee…"
+                searchPlaceholder="Search CRM employees…"
+                triggerClassName={SELECT_TRIGGER_CLASS}
+              />
             </div>
 
             {bulkAssignment.isError && (
@@ -2536,32 +2515,42 @@ function SelectField({
   items,
   placeholder,
   required,
-  ...props
+  defaultValue,
+  value,
+  onValueChange,
 }: {
   label: string;
   name: string;
   items: Array<{ label: string; value: string }>;
   placeholder: string;
-} & React.ComponentProps<typeof Select>) {
+  required?: boolean;
+  defaultValue?: string;
+  value?: string;
+  onValueChange?: (value: string) => void;
+}) {
   const id = `lead-${name}`;
+  const [internalValue, setInternalValue] = useState(defaultValue ?? "");
+  const resolvedValue = value ?? internalValue;
   return (
     <div className="min-w-0 space-y-1.5">
       <Label htmlFor={id} className="text-xs font-semibold">
         {label}
         {required && <span className="text-destructive ml-0.5">*</span>}
       </Label>
-      <Select name={name} required={required} {...props}>
-        <SelectTrigger className={SELECT_TRIGGER_CLASS} id={id}>
-          <SelectValue placeholder={placeholder} />
-        </SelectTrigger>
-        <SelectContent>
-          {items.map((item) => (
-            <SelectItem key={item.value} value={item.value} className="text-xs">
-              {item.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <SearchableSelect
+        id={id}
+        name={name}
+        required={required}
+        value={resolvedValue}
+        onValueChange={(next) => {
+          if (value === undefined) setInternalValue(next);
+          onValueChange?.(next);
+        }}
+        options={items}
+        placeholder={placeholder}
+        searchPlaceholder={`Search ${label.toLowerCase()}…`}
+        triggerClassName={SELECT_TRIGGER_CLASS}
+      />
     </div>
   );
 }

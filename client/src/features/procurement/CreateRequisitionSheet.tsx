@@ -34,13 +34,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Sheet,
   SheetContent,
@@ -100,6 +94,22 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
   const queryClient = useQueryClient();
 
   const [projectId, setProjectId] = useState("");
+  const [requestCategory, setRequestCategory] = useState<"boq_scope" | "site_consumable">("boq_scope");
+  const [reason, setReason] = useState("");
+  const [nonConsumableExceptionReason, setNonConsumableExceptionReason] = useState("");
+  const [consumableItemToAdd, setConsumableItemToAdd] = useState("");
+  const [consumableLines, setConsumableLines] = useState<
+    Array<{
+      itemId: string;
+      code: string;
+      name: string;
+      itemType: "standard" | "consumable";
+      unitId: string;
+      unitSymbol: string;
+      allowFractional: boolean;
+      quantity: string;
+    }>
+  >([]);
   const [warehouseId, setWarehouseId] = useState("");
   const [lineSearch, setLineSearch] = useState("");
   const [selectedLines, setSelectedLines] = useState<
@@ -176,6 +186,11 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
 
   const resetAll = () => {
     setProjectId("");
+    setRequestCategory("boq_scope");
+    setReason("");
+    setNonConsumableExceptionReason("");
+    setConsumableItemToAdd("");
+    setConsumableLines([]);
     setWarehouseId("");
     setLineSearch("");
     setSelectedLines({});
@@ -338,8 +353,40 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
     });
   };
 
+  const isConsumableMode = requestCategory === "site_consumable";
+  const hasNonConsumableSelected = consumableLines.some((l) => l.itemType !== "consumable");
+  const consumablesBudgetSummary = options.data?.consumablesBudgetSummary ?? null;
+  const activeCatalogItems = options.data?.activeCatalogItems ?? [];
+
   const createMutation = useMutation({
     mutationFn: async (values: HeaderFormValues) => {
+      if (!projectId) {
+        throw new Error("Choose a started project.");
+      }
+      if (isConsumableMode) {
+        if (consumableLines.length === 0) {
+          throw new Error("Add at least one site consumable item.");
+        }
+        return createProcurementRequisition({
+          projectId,
+          requestCategory: "site_consumable",
+          warehouseId: activeWarehouseId || undefined,
+          title: values.title,
+          purchaseManagerUserId: values.purchaseManagerUserId,
+          requiredBy: values.requiredBy,
+          deliveryLocation: values.deliveryLocation,
+          reason: reason.trim(),
+          nonConsumableExceptionReason: hasNonConsumableSelected
+            ? nonConsumableExceptionReason.trim() || undefined
+            : undefined,
+          notes: values.notes?.trim() || undefined,
+          lines: consumableLines.map((line) => ({
+            itemId: line.itemId,
+            unitId: line.unitId,
+            quantity: Number(line.quantity).toFixed(4),
+          })),
+        });
+      }
       if (!acceptedQuotation) {
         throw new Error("Project has no accepted quotation.");
       }
@@ -382,6 +429,7 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
 
       return createProcurementRequisition({
         projectId,
+        requestCategory: "boq_scope",
         quotationRevisionId: acceptedQuotation.quotationRevisionId,
         warehouseId: activeWarehouseId || undefined,
         title: values.title,
@@ -397,7 +445,11 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
         queryKey: ["procurement", "requisitions"],
       });
       handleClose(false);
-      toast.success("Procurement requisition created from Accepted Quotation.");
+      toast.success(
+        isConsumableMode
+          ? "Site consumable requisition submitted for approval."
+          : "Procurement requisition created from Accepted Quotation.",
+      );
       navigate(`/procurement/requisitions/${requisition.id}`);
     },
     onError: (error) => {
@@ -406,6 +458,18 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
   });
 
   const onSubmit = form.handleSubmit((values) => {
+    if (isConsumableMode) {
+      if (
+        !projectId ||
+        reason.trim().length < 5 ||
+        consumableLines.length === 0 ||
+        consumableLines.some((l) => !(Number(l.quantity) > 0))
+      ) {
+        return;
+      }
+      createMutation.mutate(values);
+      return;
+    }
     if (
       !acceptedQuotation ||
       Object.keys(selectedLines).length === 0 ||
@@ -416,7 +480,9 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
     createMutation.mutate(values);
   });
 
-  const selectedCount = Object.keys(selectedLines).length;
+  const selectedCount = isConsumableMode
+    ? consumableLines.length
+    : Object.keys(selectedLines).length;
   const mirUrl = acceptedQuotation
     ? `/procurement/fulfillment?quotationRevisionId=${acceptedQuotation.quotationRevisionId}${activeWarehouseId ? `&warehouseId=${activeWarehouseId}` : ""}`
     : "/procurement/fulfillment";
@@ -474,28 +540,53 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                 </Alert>
               )}
 
+              {/* Request Category Lane Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 p-3">
+                <div>
+                  <p className="text-xs font-semibold">Requisition Lane</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Choose BOQ Scope for quotation-bound items or Site Consumable for ad-hoc field consumables.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={!isConsumableMode ? "default" : "outline"}
+                    className="h-8 text-xs"
+                    onClick={() => setRequestCategory("boq_scope")}
+                  >
+                    BOQ Scope
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={isConsumableMode ? "default" : "outline"}
+                    className="h-8 text-xs"
+                    onClick={() => setRequestCategory("site_consumable")}
+                  >
+                    Site Consumable
+                  </Button>
+                </div>
+              </div>
+
               {/* Project + Warehouse Controls */}
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label className="text-xs font-semibold">
                     Project <span className="text-destructive">*</span>
                   </Label>
-                  <Select value={projectId} onValueChange={handleProjectChange}>
-                    <SelectTrigger className="h-9 w-full text-xs">
-                      <SelectValue placeholder="Select started project…" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {projects.map((item) => (
-                        <SelectItem
-                          key={item.id}
-                          value={item.id}
-                          className="text-xs"
-                        >
-                          {item.projectNumber} · {item.title}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <SearchableSelect
+                    value={projectId}
+                    onValueChange={handleProjectChange}
+                    options={projects.map((item) => ({
+                      value: item.id,
+                      label: `${item.projectNumber} · ${item.title}`,
+                    }))}
+                    placeholder="Select started project…"
+                    searchPlaceholder="Search project number or title…"
+                    triggerClassName="h-9 text-xs"
+                  />
                 </div>
 
                 <div className="space-y-1.5">
@@ -503,31 +594,24 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                     <Warehouse className="size-3.5 text-muted-foreground" />
                     Store Warehouse (Live Stock Check)
                   </Label>
-                  <Select
+                  <SearchableSelect
                     value={activeWarehouseId}
                     onValueChange={(value) => setWarehouseId(value)}
                     disabled={warehouses.length === 0}
-                  >
-                    <SelectTrigger className="h-9 w-full text-xs">
-                      <SelectValue placeholder="Select warehouse…" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {warehouses.map((wh) => (
-                        <SelectItem
-                          key={wh.id}
-                          value={wh.id}
-                          className="text-xs"
-                        >
-                          {wh.name} ({wh.code})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    options={warehouses.map((wh) => ({
+                      value: wh.id,
+                      label: `${wh.name} (${wh.code})`,
+                    }))}
+                    placeholder="Select warehouse…"
+                    searchPlaceholder="Search warehouses…"
+                    triggerClassName="h-9 text-xs"
+                  />
                 </div>
               </div>
 
-              {/* No Accepted Quotation Alert */}
-              {projectId &&
+              {/* No Accepted Quotation Alert (BOQ Scope only) */}
+              {!isConsumableMode &&
+                projectId &&
                 selectedProject &&
                 !selectedProject.acceptedQuotation && (
                   <Alert variant="destructive">
@@ -537,11 +621,31 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                     </AlertTitle>
                     <AlertDescription className="text-xs">
                       {selectedProject.projectNumber} has no formally Accepted
-                      Quotation revision. Record customer quotation acceptance
-                      before raising a procurement requisition.
+                      Quotation revision. Switch to Site Consumable or record
+                      customer quotation acceptance first.
                     </AlertDescription>
                   </Alert>
                 )}
+
+              {isConsumableMode && projectId && consumablesBudgetSummary && (
+                <Alert
+                  variant={
+                    consumablesBudgetSummary.willExceedAllowance
+                      ? "destructive"
+                      : "default"
+                  }
+                >
+                  <AlertCircle className="size-4" />
+                  <AlertTitle className="text-xs font-semibold">
+                    Consumables Spent: INR {Number(consumablesBudgetSummary.spentSoFar).toLocaleString("en-IN", { minimumFractionDigits: 2 })} vs. Project Misc Allowance: INR {Number(consumablesBudgetSummary.allowance).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  </AlertTitle>
+                  <AlertDescription className="text-xs">
+                    {consumablesBudgetSummary.willExceedAllowance
+                      ? "Warning: site consumables spend already exceeds this project's quoted miscellaneous allowance. Approval is required before RFQ."
+                      : "Site consumable requisitions start in pending approval before RFQ can be raised."}
+                  </AlertDescription>
+                </Alert>
+              )}
 
               {/* Header Details */}
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -578,7 +682,7 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                     Purchase Manager{" "}
                     <span className="text-destructive">*</span>
                   </Label>
-                  <Select
+                  <SearchableSelect
                     value={form.watch("purchaseManagerUserId")}
                     onValueChange={(value) =>
                       form.setValue("purchaseManagerUserId", value, {
@@ -586,22 +690,15 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                       })
                     }
                     disabled={!projectId}
-                  >
-                    <SelectTrigger className="h-9 w-full text-xs">
-                      <SelectValue placeholder="Select manager…" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(selectedProject?.managers ?? []).map((item) => (
-                        <SelectItem
-                          key={item.id}
-                          value={item.id}
-                          className="text-xs"
-                        >
-                          {item.name} · {item.email}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    options={(selectedProject?.managers ?? []).map((item) => ({
+                      value: item.id,
+                      label: item.name,
+                      meta: item.email,
+                    }))}
+                    placeholder="Select manager…"
+                    searchPlaceholder="Search manager…"
+                    triggerClassName="h-9 text-xs"
+                  />
                   {form.formState.errors.purchaseManagerUserId && (
                     <p className="text-[11px] text-destructive">
                       {form.formState.errors.purchaseManagerUserId.message}
@@ -666,9 +763,152 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                 />
               </div>
 
+              {isConsumableMode && (
+                <div className="space-y-4 rounded-lg border bg-card p-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="req-consumable-reason" className="text-xs font-semibold">
+                      Site Consumable Reason <span className="text-destructive">*</span>
+                    </Label>
+                    <Textarea
+                      id="req-consumable-reason"
+                      rows={2}
+                      className="text-xs"
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                      placeholder="Explain why these site consumables are needed outside the quoted BOQ lines (min 5 chars)…"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SearchableSelect
+                      value={consumableItemToAdd}
+                      onValueChange={setConsumableItemToAdd}
+                      options={[...activeCatalogItems]
+                        .sort((a, b) =>
+                          a.itemType === b.itemType
+                            ? a.code.localeCompare(b.code)
+                            : a.itemType === "consumable"
+                              ? -1
+                              : 1,
+                        )
+                        .filter((item) => !consumableLines.some((l) => l.itemId === item.id))
+                        .map((item) => ({
+                          value: item.id,
+                          label: `${item.code} · ${item.name} (${item.unitSymbol})`,
+                          meta:
+                            item.itemType === "consumable"
+                              ? "Consumable"
+                              : "Standard",
+                        }))}
+                      placeholder="Choose item (consumables prioritized)…"
+                      searchPlaceholder="Search item code or name…"
+                      triggerClassName="h-9 flex-1 min-w-[240px] text-xs"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-9 text-xs"
+                      disabled={!consumableItemToAdd}
+                      onClick={() => {
+                        const found = activeCatalogItems.find((i) => i.id === consumableItemToAdd);
+                        if (!found) return;
+                        setConsumableLines((prev) => [
+                          ...prev,
+                          {
+                            itemId: found.id,
+                            code: found.code,
+                            name: found.name,
+                            itemType: found.itemType,
+                            unitId: found.unitId,
+                            unitSymbol: found.unitSymbol,
+                            allowFractional: found.allowFractional,
+                            quantity: "1",
+                          },
+                        ]);
+                        setConsumableItemToAdd("");
+                      }}
+                    >
+                      <Plus className="mr-1 size-3.5" />
+                      Add Item
+                    </Button>
+                  </div>
+
+                  {consumableLines.length > 0 && (
+                    <div className="space-y-2">
+                      {consumableLines.map((line, idx) => (
+                        <div
+                          key={line.itemId}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-semibold">{line.code}</span>
+                              <Badge
+                                variant={line.itemType === "consumable" ? "secondary" : "destructive"}
+                                className="h-4 px-1 text-[9px]"
+                              >
+                                {line.itemType === "consumable" ? "Consumable" : "Standard"}
+                              </Badge>
+                            </div>
+                            <p className="truncate text-muted-foreground">{line.name}</p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Input
+                              inputMode="decimal"
+                              className="h-8 w-24 text-right font-mono text-xs"
+                              value={line.quantity}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setConsumableLines((prev) =>
+                                  prev.map((l, i) => (i === idx ? { ...l, quantity: val } : l)),
+                                );
+                              }}
+                            />
+                            <span className="w-10 text-muted-foreground">{line.unitSymbol}</span>
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              onClick={() =>
+                                setConsumableLines((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                            >
+                              ×
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {hasNonConsumableSelected && (
+                    <Alert variant="destructive">
+                      <AlertCircle className="size-4" />
+                      <AlertTitle className="text-xs font-semibold">
+                        Non-Consumable Exception Required
+                      </AlertTitle>
+                      <AlertDescription className="mt-1 space-y-2 text-xs">
+                        <p>
+                          One or more selected items are classified as Standard/Equipment rather than Site Consumables.
+                          Only Project Managers or Management may authorize this exception with a written reason.
+                        </p>
+                        <Textarea
+                          rows={2}
+                          className="bg-background text-xs"
+                          value={nonConsumableExceptionReason}
+                          onChange={(e) => setNonConsumableExceptionReason(e.target.value)}
+                          placeholder="PM / Management exception justification (min 5 chars)…"
+                        />
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                </div>
+              )}
+
               {/* Quotation Lines + Live Store Stock Table */}
               <AnimatePresence initial={false}>
-                {projectId && acceptedQuotation && (
+                {!isConsumableMode && projectId && acceptedQuotation && (
                   <motion.div
                     key={acceptedQuotation.quotationRevisionId}
                     {...COLLAPSIBLE_PANEL}
@@ -1162,10 +1402,13 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                   disabled={
                     createMutation.isPending ||
                     !projectId ||
-                    !acceptedQuotation ||
                     !form.watch("purchaseManagerUserId") ||
                     selectedCount === 0 ||
-                    invalidLineIds.size > 0
+                    (isConsumableMode
+                      ? reason.trim().length < 5 ||
+                        consumableLines.some((l) => !(Number(l.quantity) > 0)) ||
+                        (hasNonConsumableSelected && nonConsumableExceptionReason.trim().length < 5)
+                      : !acceptedQuotation || invalidLineIds.size > 0)
                   }
                 >
                   {createMutation.isPending && (

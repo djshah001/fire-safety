@@ -58,6 +58,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { SearchableSelect } from '@/components/ui/searchable-select';
 import {
   Select,
   SelectContent,
@@ -994,20 +995,18 @@ export function LeaveManagementPage() {
               </div>
               <div className="space-y-1.5">
                 <Label>Covering Colleague</Label>
-                <Select value={coveringUserId} onValueChange={setCoveringUserId}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Choose covering user" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {loginEmployees
-                      .filter((e) => e.userId && e.userId !== handoverPrompt.request.employeeUserId)
-                      .map((e) => (
-                        <SelectItem key={e.userId!} value={e.userId!}>
-                          {e.fullName} ({e.employeeCode})
-                        </SelectItem>
-                      ))}
-                  </SelectContent>
-                </Select>
+                <SearchableSelect
+                  value={coveringUserId}
+                  onValueChange={setCoveringUserId}
+                  options={loginEmployees
+                    .filter((e) => e.userId && e.userId !== handoverPrompt.request.employeeUserId)
+                    .map((e) => ({
+                      value: e.userId!,
+                      label: `${e.fullName} (${e.employeeCode})`,
+                    }))}
+                  placeholder="Choose covering user"
+                  searchPlaceholder="Search colleague name or code..."
+                />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="ho-reason">Handover Note</Label>

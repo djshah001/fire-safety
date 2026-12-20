@@ -136,6 +136,34 @@ export const boqReassignChainSchema = z.object({
   adminApproverUserId: uuid,
 }).strict();
 
+export const boqSyncLineEntrySchema = z.object({
+  id: uuid.nullable().optional(),
+  clientId: z.string().trim().min(1).max(120),
+  parentClientId: z.string().trim().min(1).max(120).nullable(),
+  sectionName: z.string().trim().max(120).optional(),
+  itemId: uuid,
+  description: z.string().trim().max(2_000).optional(),
+  quantity: nonNegativeDecimal,
+  unitId: uuid,
+  lineVisibility: z.enum(['customer', 'internal_bundled']).default('customer'),
+  notes: z.string().trim().max(1_000).nullable().optional(),
+  sortOrder: z.coerce.number().int().min(0),
+}).strict();
+
+const sectionOrderSchema = z.array(z.string().trim().min(1).max(120)).max(200).nullable().optional();
+
+export const boqTemplateSyncItemsSchema = z.object({
+  rowVersion: version,
+  sectionOrder: sectionOrderSchema,
+  lines: z.array(boqSyncLineEntrySchema).min(1).max(1_000),
+}).strict();
+
+export const boqRevisionSyncLinesSchema = z.object({
+  rowVersion: version,
+  sectionOrder: sectionOrderSchema,
+  lines: z.array(boqSyncLineEntrySchema).max(1_000),
+}).strict();
+
 export const versionInputSchema = z.object({ expectedVersion: version });
 export const deleteLineSchema = z.object({ expectedBoqVersion: version, expectedLineVersion: version });
 export const boqReviewSchema = z.object({
@@ -179,6 +207,7 @@ export const boqTemplateInputSchema = z.object({
   code: templateCode.optional(),
   name: z.string().trim().min(2).max(160),
   description: z.string().trim().max(2_000).nullable().optional(),
+  sectionOrder: sectionOrderSchema,
   status: z.enum(['draft', 'active', 'inactive']).optional(),
   costingUserId: uuid.optional(),
   purchaseHeadUserId: uuid.optional(),
@@ -186,18 +215,24 @@ export const boqTemplateInputSchema = z.object({
   expectedVersion: version.optional(),
   items: z.array(
     z.object({
+      clientId: z.string().trim().min(1).max(120).optional(),
+      parentClientId: z.string().trim().min(1).max(120).nullable().optional(),
+      lineVisibility: z.enum(['customer', 'internal_bundled']).optional(),
       itemId: uuid,
       section: z.string().trim().min(1).max(120).optional(),
       sectionName: z.string().trim().min(1).max(120).optional(),
       defaultQuantity: z.preprocess((v) => (typeof v === 'number' ? String(v) : v), decimal).optional(),
       notes: z.string().trim().max(500).nullable().optional(),
     }).transform((entry) => ({
+      ...(entry.clientId !== undefined ? { clientId: entry.clientId } : {}),
+      ...(entry.parentClientId !== undefined ? { parentClientId: entry.parentClientId } : {}),
+      ...(entry.lineVisibility !== undefined ? { lineVisibility: entry.lineVisibility } : {}),
       itemId: entry.itemId,
       section: (entry.section ?? entry.sectionName ?? 'General').trim() || 'General',
       defaultQuantity: entry.defaultQuantity ?? '1.0000',
       notes: entry.notes ? entry.notes.trim() : null,
     })),
-  ).min(1).max(400),
+  ).min(1).max(1_000),
 });
 
 export const boqTemplateStatusSchema = z.object({
