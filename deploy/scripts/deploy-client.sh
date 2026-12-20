@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Usage: ./deploy/scripts/deploy-client.sh <clientKey> [repoUrlOrLocalMirror]
+# Usage: ./deploy/scripts/deploy-client.sh <clientKey> [repoUrlOrLocalMirror] [--latest-tag]
+#
+# Options:
+#   --latest-tag   Deploy the highest SemVer tag (vMAJOR.MINOR.PATCH) instead of
+#                  the client's pinnedTag in deploy/clients.json. Works from either
+#                  a remote repoUrl (`git ls-remote --tags`) or the local checkout
+#                  (after `git fetch --tags origin`).
 #
 # Notes:
 # - PM2 `pm2 reload` behaves as a full restart for `exec_mode: "fork"` processes.
@@ -12,14 +18,42 @@ set -euo pipefail
 # - Pair PM2 `max_memory_restart` (Node RSS only, excluding Chromium child processes) with a
 #   systemd/cgroup memory limit, active swap (4G+), and `PDF_RENDER_CONCURRENCY=1`.
 
-CLIENT_KEY="${1:-}"
-REPO_URL="${2:-}"
+USE_LATEST_TAG=0
+POSITIONAL_ARGS=()
+for arg in "$@"; do
+  case "${arg}" in
+    --latest-tag)
+      USE_LATEST_TAG=1
+      ;;
+    -h|--help)
+      echo "Usage: $0 <clientKey> [gitRepoUrl] [--latest-tag]"
+      exit 0
+      ;;
+    --*)
+      echo "Unknown option: ${arg}" >&2
+      echo "Usage: $0 <clientKey> [gitRepoUrl] [--latest-tag]" >&2
+      exit 1
+      ;;
+    *)
+      POSITIONAL_ARGS+=("${arg}")
+      ;;
+  esac
+done
+
+CLIENT_KEY="${POSITIONAL_ARGS[0]:-}"
+REPO_URL="${POSITIONAL_ARGS[1]:-}"
+if [[ "${#POSITIONAL_ARGS[@]}" -gt 2 ]]; then
+  echo "Unexpected extra argument: ${POSITIONAL_ARGS[2]}" >&2
+  echo "Usage: $0 <clientKey> [gitRepoUrl] [--latest-tag]" >&2
+  exit 1
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 CLIENTS_FILE="${CLIENTS_FILE:-${REPO_ROOT}/deploy/clients.json}"
 
 if [[ -z "${CLIENT_KEY}" ]]; then
-  echo "Usage: $0 <clientKey> [gitRepoUrl]" >&2
+  echo "Usage: $0 <clientKey> [gitRepoUrl] [--latest-tag]" >&2
   exit 1
 fi
 
@@ -63,6 +97,49 @@ eval "${CLIENT_ENV}"
 
 if [[ -z "${ENV_FILE}" || ! -f "${ENV_FILE}" ]]; then
   echo "Missing client env file: ${ENV_FILE}" >&2
+  exit 1
+fi
+
+resolve_latest_semver_tag() {
+  node -e '
+    const raw = require("node:fs").readFileSync(0, "utf8");
+    const tags = raw
+      .split(/\r?\n/)
+      .map((line) => {
+        const parts = line.trim().split(/\s+/);
+        const ref = parts.length > 1 ? parts[parts.length - 1] : parts[0];
+        return ref.replace(/^refs\/tags\//, "");
+      })
+      .map((tag) => {
+        const m = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag);
+        return m ? { tag, nums: [Number(m[1]), Number(m[2]), Number(m[3])] } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => {
+        for (let i = 0; i < 3; i++) {
+          if (a.nums[i] !== b.nums[i]) return b.nums[i] - a.nums[i];
+        }
+        return 0;
+      });
+    if (tags.length > 0) console.log(tags[0].tag);
+  '
+}
+
+if [[ "${USE_LATEST_TAG}" -eq 1 ]]; then
+  CONFIGURED_PINNED_TAG="${PINNED_TAG:-}"
+  if [[ -n "${REPO_URL}" ]]; then
+    PINNED_TAG="$(git ls-remote --tags --refs "${REPO_URL}" 'refs/tags/v*' | resolve_latest_semver_tag)"
+  else
+    git -C "${REPO_ROOT}" fetch --tags origin >/dev/null 2>&1 || true
+    PINNED_TAG="$(git -C "${REPO_ROOT}" tag -l 'v*' | resolve_latest_semver_tag)"
+  fi
+  if [[ -z "${PINNED_TAG}" ]]; then
+    echo "Unable to resolve a SemVer tag (vMAJOR.MINOR.PATCH) for --latest-tag." >&2
+    exit 1
+  fi
+  echo "==> Resolved --latest-tag=${PINNED_TAG} (clients.json pinnedTag=${CONFIGURED_PINNED_TAG})"
+elif [[ -z "${PINNED_TAG}" || "${PINNED_TAG}" == "undefined" ]]; then
+  echo "Missing pinnedTag for client ${CLIENT_KEY} in ${CLIENTS_FILE} (or pass --latest-tag)." >&2
   exit 1
 fi
 

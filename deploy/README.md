@@ -4,6 +4,17 @@ Each company runs on the same `main` build artifacts with strict runtime isolati
 - Distinct `.env`, PostgreSQL database, absolute `UPLOAD_ROOT`, domain, and cookie names (`SESSION_COOKIE_NAME`, `CSRF_COOKIE_NAME`).
 - Distinct PM2 pair: `api-<clientKey>` (`max_memory_restart` default `750M`) and `worker-<clientKey>` (`max_memory_restart` default `350M`) managed via `ecosystem.config.cjs` + `deploy/clients.json`.
 
+## Release Deployment (`deploy-client.sh`)
+
+```bash
+# Deploy pinnedTag from deploy/clients.json
+./deploy/scripts/deploy-client.sh <clientKey> [gitRepoUrl]
+
+# Deploy highest SemVer tag (vMAJOR.MINOR.PATCH) automatically
+./deploy/scripts/deploy-client.sh <clientKey> --latest-tag
+./deploy/scripts/deploy-client.sh <clientKey> <gitRepoUrl> --latest-tag
+```
+
 ## PostgreSQL Role Privilege Separation & Audit Immutability
 
 - `audit_events` is protected by append-only PostgreSQL triggers (`prevent_audit_events_update_delete` and `prevent_audit_events_truncate`, raising SQLSTATE `55000` on `UPDATE`/`DELETE`/`TRUNCATE`).
