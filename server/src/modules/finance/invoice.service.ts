@@ -3,6 +3,10 @@ import { writeFile } from 'node:fs/promises';
 import { Decimal } from 'decimal.js';
 import { AppError, ConflictError, NotFoundError } from '../../core/errors/appError.js';
 import { getPdfTemplates } from '../../infrastructure/documents/templates/registry.js';
+import {
+  formatCompanyPrefixedCode,
+  resolveCompanyDocumentPrefix,
+} from '../../infrastructure/documents/documentNumberPrefix.js';
 import { resolvePrivateDocumentPath } from '../../infrastructure/storage/folderResolver.js';
 import {
   removePrivateFile,
@@ -14,8 +18,10 @@ import { executeWithIdempotency, hashIdempotencyPayload } from '../platform/idem
 import { assertProjectWritable } from '../projects/projectWriteLock.js';
 import { FinanceRepository, type TxOrDb } from './finance.repository.js';
 import {
+  cancelInvoiceSchema,
   createCreditNoteSchema,
   createInvoiceFromAmcScheduleSchema,
+  createInvoiceFromAmcSparesSchema,
   createInvoiceFromMilestoneSchema,
   createInvoiceSchema,
   listInvoicesQuerySchema,
@@ -724,13 +730,230 @@ export class InvoiceService {
       );
     }
 
-    const unbilledSpares = parsed.includeUnbilledSpares
-      ? await this.repo.listUnbilledAmcSparesForInvoice(
-          principal.companyId,
-          sched.amcContractId,
-          parsed.spareIds,
-        )
-      : [];
+    const invDate = parsed.invoiceDate ?? todayIso();
+    const dueDate = parsed.dueDate ?? addDaysIso(invDate, 15);
+    if (dueDate < invDate) {
+      throw new AppError('VALIDATION_ERROR', 'Due date cannot precede invoice date.', 422);
+    }
+
+    const taxPct = new Decimal(parsed.taxPercent);
+    if (taxPct.gt(0) && !parsed.taxLabel?.trim()) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        'Explicit tax label (e.g. IGST / CGST+SGST) is required when tax percentage is above zero.',
+        422,
+      );
+    }
+
+    const discount = new Decimal(parsed.discountAmount);
+    const retention = new Decimal(parsed.retentionAmount);
+    const rounding = new Decimal(parsed.roundingAdjustment);
+
+    return this.repo.withTransaction(async (tx) => {
+      const lockedSchedCtx = await this.repo.findAmcScheduleForBilling(
+        principal.companyId,
+        scheduleId,
+        tx,
+        true,
+      );
+      if (!lockedSchedCtx) {
+        throw new NotFoundError('AMC billing schedule installment not found.');
+      }
+      if (
+        lockedSchedCtx.schedule.billingStatus === 'invoiced' ||
+        lockedSchedCtx.schedule.linkedInvoiceId
+      ) {
+        throw new ConflictError(
+          `AMC billing installment #${lockedSchedCtx.schedule.installmentNumber} has already been linked to an invoice.`,
+        );
+      }
+      if (
+        lockedSchedCtx.schedule.billingStatus === 'cancelled' ||
+        lockedSchedCtx.contractStatus === 'draft' ||
+        lockedSchedCtx.contractStatus === 'cancelled'
+      ) {
+        throw new ConflictError(
+          `Cannot invoice an AMC installment with contract status ${lockedSchedCtx.contractStatus} / schedule status ${lockedSchedCtx.schedule.billingStatus}.`,
+        );
+      }
+
+      const lockedSpares = parsed.includeUnbilledSpares
+        ? await this.repo.listUnbilledAmcSparesForInvoice(
+            principal.companyId,
+            lockedSchedCtx.schedule.amcContractId,
+            parsed.spareIds,
+            tx,
+            true,
+          )
+        : [];
+
+      const lineInputsLocked = [
+        {
+          description: `${lockedSchedCtx.amcNumber} — AMC Installment #${lockedSchedCtx.schedule.installmentNumber} (Due ${lockedSchedCtx.schedule.dueDate})`,
+          hsnSacCode: parsed.hsnSacCode ?? null,
+          quantity: '1.0000',
+          unitSymbol: 'LS',
+          unitRate: new Decimal(lockedSchedCtx.schedule.amount).toFixed(2),
+          taxPercent: taxPct.toFixed(2),
+        },
+        ...lockedSpares.map((spare) => ({
+          description: `${spare.itemCode} — ${spare.itemName} (Non-comprehensive AMC Spare)`,
+          hsnSacCode: parsed.hsnSacCode ?? null,
+          quantity: new Decimal(spare.quantity).toFixed(4),
+          unitSymbol: spare.unitSymbol,
+          unitRate: new Decimal(spare.unitRate).toFixed(2),
+          taxPercent: taxPct.toFixed(2),
+        })),
+      ];
+
+      const computedLockedLines = lineInputsLocked.map((line, index) => {
+        const qty = new Decimal(line.quantity);
+        const rate = new Decimal(line.unitRate);
+        const lineTaxPct = new Decimal(line.taxPercent);
+        const base = qty.mul(rate).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        const lineTax = base.mul(lineTaxPct).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        const total = base.plus(lineTax).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        return {
+          companyId: principal.companyId,
+          lineNumber: index + 1,
+          description: line.description,
+          hsnSacCode: line.hsnSacCode,
+          quantity: qty.toFixed(4),
+          unitSymbol: line.unitSymbol,
+          unitRate: rate.toFixed(2),
+          taxPercent: lineTaxPct.toFixed(2),
+          taxAmount: lineTax.toFixed(2),
+          lineTotal: total.toFixed(2),
+          _base: base,
+          _tax: lineTax,
+        };
+      });
+
+      const lockedSubtotal = computedLockedLines.reduce((acc, l) => acc.plus(l._base), new Decimal(0));
+      const lockedTaxTotal = computedLockedLines.reduce((acc, l) => acc.plus(l._tax), new Decimal(0));
+      const lockedGrand = lockedSubtotal
+        .minus(discount)
+        .plus(lockedTaxTotal)
+        .plus(rounding)
+        .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+      if (lockedGrand.lt(0)) {
+        throw new AppError('VALIDATION_ERROR', 'Invoice grand total cannot be negative.', 422);
+      }
+
+      const lockedTaxable = Decimal.max(0, lockedSubtotal.minus(discount));
+      const lockedTaxBreakdown = lockedTaxTotal.gt(0)
+        ? [
+            {
+              label: parsed.taxLabel!.trim(),
+              ratePercent: taxPct.toFixed(2),
+              taxableAmount: lockedTaxable.toFixed(2),
+              taxAmount: lockedTaxTotal.toFixed(2),
+            },
+          ]
+        : [];
+
+      const companyPrefix = await resolveCompanyDocumentPrefix(
+        tx as any,
+        principal.companyId,
+      );
+      const invoicePrefix = formatCompanyPrefixedCode(companyPrefix, 'INV');
+      const invoiceNumber = await this.repo.allocateDocumentNumber(
+        principal.companyId,
+        'CUSTOMER_INVOICE',
+        invoicePrefix,
+        6,
+        tx,
+      );
+
+      const created = await this.repo.createInvoice(
+        {
+          companyId: principal.companyId,
+          invoiceNumber,
+          projectId: lockedSchedCtx.sourceProjectId ?? null,
+          amcContractId: lockedSchedCtx.schedule.amcContractId,
+          customerId: lockedSchedCtx.customerId,
+          milestoneId: null,
+          status: 'draft',
+          invoiceDate: invDate,
+          dueDate,
+          currency: lockedSchedCtx.currency,
+          subtotal: lockedSubtotal.toFixed(2),
+          discountAmount: discount.toFixed(2),
+          taxAmount: lockedTaxTotal.toFixed(2),
+          retentionAmount: retention.toFixed(2),
+          roundingAdjustment: rounding.toFixed(2),
+          grandTotal: lockedGrand.toFixed(2),
+          creditNoteTotal: '0.00',
+          amountPaid: '0.00',
+          balanceDue: lockedGrand.toFixed(2),
+          taxBreakdownJson: lockedTaxBreakdown,
+          notes:
+            parsed.notes ??
+            `AMC Billing (${lockedSchedCtx.amcNumber} Installment #${lockedSchedCtx.schedule.installmentNumber}${
+              lockedSpares.length > 0 ? ` + ${lockedSpares.length} spare part line(s)` : ''
+            }).`,
+          createdByUserId: principal.userId,
+        },
+        computedLockedLines.map(({ _base: _b, _tax: _t, ...line }) => line),
+        tx,
+      );
+
+      await this.repo.linkAmcBillingDraftToInvoice(
+        principal.companyId,
+        lockedSchedCtx.schedule.id,
+        lockedSpares.map((s) => s.id),
+        created.invoice.id,
+        tx,
+      );
+
+      await this.repo.appendAuditEvent(
+        {
+          companyId: principal.companyId,
+          actorUserId: principal.userId,
+          action: 'finance.invoice_created_from_amc',
+          targetType: 'invoice',
+          targetId: created.invoice.id,
+          requestId,
+          metadata: {
+            invoiceNumber,
+            amcContractId: lockedSchedCtx.schedule.amcContractId,
+            scheduleId: lockedSchedCtx.schedule.id,
+            spareCount: lockedSpares.length,
+            grandTotal: lockedGrand.toFixed(2),
+          },
+        },
+        tx,
+      );
+
+      return { ...created, spareIdsIncluded: lockedSpares.map((s) => s.id) };
+    });
+  }
+
+  async createInvoiceFromAmcSpares(
+    principal: AuthenticatedPrincipal,
+    contractId: string,
+    payload: unknown = {},
+    requestId = 'inv-amc-spares',
+  ) {
+    assertFinancePermission(principal, 'finance.invoice.manage');
+    const parsed = createInvoiceFromAmcSparesSchema.parse(payload ?? {});
+
+    const contractCtx = await this.repo.findAmcContractForSpareInvoicing(
+      principal.companyId,
+      contractId,
+    );
+    if (!contractCtx) throw new NotFoundError('AMC contract not found.');
+    await assertFinanceProjectScope(this.repo, principal, contractCtx.sourceProjectId);
+
+    if (
+      contractCtx.contractStatus === 'draft' ||
+      contractCtx.contractStatus === 'cancelled'
+    ) {
+      throw new ConflictError(
+        `Cannot invoice spare parts on an AMC contract with status ${contractCtx.contractStatus}.`,
+      );
+    }
 
     const invDate = parsed.invoiceDate ?? todayIso();
     const dueDate = parsed.dueDate ?? addDaysIso(invDate, 15);
@@ -747,80 +970,80 @@ export class InvoiceService {
       );
     }
 
-    const lineInputs = [
-      {
-        description: `${schedCtx.amcNumber} — AMC Installment #${sched.installmentNumber} (Due ${sched.dueDate})`,
-        hsnSacCode: parsed.hsnSacCode ?? null,
-        quantity: '1.0000',
-        unitSymbol: 'LS',
-        unitRate: new Decimal(sched.amount).toFixed(2),
-        taxPercent: taxPct.toFixed(2),
-      },
-      ...unbilledSpares.map((spare) => ({
-        description: `${spare.itemCode} — ${spare.itemName} (Non-comprehensive AMC Spare)`,
-        hsnSacCode: parsed.hsnSacCode ?? null,
-        quantity: new Decimal(spare.quantity).toFixed(4),
-        unitSymbol: spare.unitSymbol,
-        unitRate: new Decimal(spare.unitRate).toFixed(2),
-        taxPercent: taxPct.toFixed(2),
-      })),
-    ];
-
-    const computedLines = lineInputs.map((line, index) => {
-      const qty = new Decimal(line.quantity);
-      const rate = new Decimal(line.unitRate);
-      const lineTaxPct = new Decimal(line.taxPercent);
-      const base = qty.mul(rate).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-      const lineTax = base.mul(lineTaxPct).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-      const total = base.plus(lineTax).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-      return {
-        companyId: principal.companyId,
-        lineNumber: index + 1,
-        description: line.description,
-        hsnSacCode: line.hsnSacCode,
-        quantity: qty.toFixed(4),
-        unitSymbol: line.unitSymbol,
-        unitRate: rate.toFixed(2),
-        taxPercent: lineTaxPct.toFixed(2),
-        taxAmount: lineTax.toFixed(2),
-        lineTotal: total.toFixed(2),
-        _base: base,
-        _tax: lineTax,
-      };
-    });
-
-    const subtotal = computedLines.reduce((acc, l) => acc.plus(l._base), new Decimal(0));
-    const lineTaxTotal = computedLines.reduce((acc, l) => acc.plus(l._tax), new Decimal(0));
     const discount = new Decimal(parsed.discountAmount);
     const retention = new Decimal(parsed.retentionAmount);
     const rounding = new Decimal(parsed.roundingAdjustment);
-    const grandTotal = subtotal
-      .minus(discount)
-      .plus(lineTaxTotal)
-      .plus(rounding)
-      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-
-    if (grandTotal.lt(0)) {
-      throw new AppError('VALIDATION_ERROR', 'Invoice grand total cannot be negative.', 422);
-    }
-
-    const taxable = Decimal.max(0, subtotal.minus(discount));
-    const taxBreakdownJson = lineTaxTotal.gt(0)
-      ? [
-          {
-            label: parsed.taxLabel!.trim(),
-            ratePercent: taxPct.toFixed(2),
-            taxableAmount: taxable.toFixed(2),
-            taxAmount: lineTaxTotal.toFixed(2),
-          },
-        ]
-      : [];
 
     return this.repo.withTransaction(async (tx) => {
+      const unbilledSpares = await this.repo.listUnbilledAmcSparesForInvoice(
+        principal.companyId,
+        contractCtx.id,
+        parsed.spareConsumptionIds,
+        tx,
+        true,
+      );
+      if (unbilledSpares.length === 0) {
+        throw new AppError(
+          'NO_UNBILLED_AMC_SPARES',
+          'No eligible unbilled spare part consumptions found to invoice.',
+          422,
+        );
+      }
+
+      const computedLines = unbilledSpares.map((spare, index) => {
+        const qty = new Decimal(spare.quantity);
+        const rate = new Decimal(spare.unitRate);
+        const base = qty.mul(rate).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        const lineTax = base.mul(taxPct).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        const total = base.plus(lineTax).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        return {
+          companyId: principal.companyId,
+          lineNumber: index + 1,
+          description: `${spare.itemCode} — ${spare.itemName} (AMC Spare Parts)`,
+          hsnSacCode: parsed.hsnSacCode ?? null,
+          quantity: qty.toFixed(4),
+          unitSymbol: spare.unitSymbol,
+          unitRate: rate.toFixed(2),
+          taxPercent: taxPct.toFixed(2),
+          taxAmount: lineTax.toFixed(2),
+          lineTotal: total.toFixed(2),
+          _base: base,
+          _tax: lineTax,
+        };
+      });
+
+      const subtotal = computedLines.reduce((acc, l) => acc.plus(l._base), new Decimal(0));
+      const lineTaxTotal = computedLines.reduce((acc, l) => acc.plus(l._tax), new Decimal(0));
+      const grandTotal = subtotal
+        .minus(discount)
+        .plus(lineTaxTotal)
+        .plus(rounding)
+        .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      if (grandTotal.lt(0)) {
+        throw new AppError('VALIDATION_ERROR', 'Invoice grand total cannot be negative.', 422);
+      }
+
+      const taxable = Decimal.max(0, subtotal.minus(discount));
+      const taxBreakdownJson = lineTaxTotal.gt(0)
+        ? [
+            {
+              label: parsed.taxLabel!.trim(),
+              ratePercent: taxPct.toFixed(2),
+              taxableAmount: taxable.toFixed(2),
+              taxAmount: lineTaxTotal.toFixed(2),
+            },
+          ]
+        : [];
+
+      const companyPrefix = await resolveCompanyDocumentPrefix(
+        tx as any,
+        principal.companyId,
+      );
+      const invoicePrefix = formatCompanyPrefixedCode(companyPrefix, 'INV');
       const invoiceNumber = await this.repo.allocateDocumentNumber(
         principal.companyId,
         'CUSTOMER_INVOICE',
-        'FS-INV',
+        invoicePrefix,
         6,
         tx,
       );
@@ -829,14 +1052,14 @@ export class InvoiceService {
         {
           companyId: principal.companyId,
           invoiceNumber,
-          projectId: schedCtx.sourceProjectId ?? null,
-          amcContractId: sched.amcContractId,
-          customerId: schedCtx.customerId,
+          projectId: contractCtx.sourceProjectId ?? null,
+          amcContractId: contractCtx.id,
+          customerId: contractCtx.customerId,
           milestoneId: null,
           status: 'draft',
           invoiceDate: invDate,
           dueDate,
-          currency: schedCtx.currency,
+          currency: contractCtx.currency,
           subtotal: subtotal.toFixed(2),
           discountAmount: discount.toFixed(2),
           taxAmount: lineTaxTotal.toFixed(2),
@@ -849,9 +1072,7 @@ export class InvoiceService {
           taxBreakdownJson,
           notes:
             parsed.notes ??
-            `AMC Billing (${schedCtx.amcNumber} Installment #${sched.installmentNumber}${
-              unbilledSpares.length > 0 ? ` + ${unbilledSpares.length} spare part line(s)` : ''
-            }).`,
+            `Standalone AMC Spares Billing (${contractCtx.amcNumber}, ${unbilledSpares.length} line(s)).`,
           createdByUserId: principal.userId,
         },
         computedLines.map(({ _base: _b, _tax: _t, ...line }) => line),
@@ -860,7 +1081,7 @@ export class InvoiceService {
 
       await this.repo.linkAmcBillingDraftToInvoice(
         principal.companyId,
-        sched.id,
+        null,
         unbilledSpares.map((s) => s.id),
         created.invoice.id,
         tx,
@@ -870,14 +1091,13 @@ export class InvoiceService {
         {
           companyId: principal.companyId,
           actorUserId: principal.userId,
-          action: 'finance.invoice_created_from_amc',
+          action: 'finance.invoice_created_from_amc_spares',
           targetType: 'invoice',
           targetId: created.invoice.id,
           requestId,
           metadata: {
             invoiceNumber,
-            amcContractId: sched.amcContractId,
-            scheduleId: sched.id,
+            amcContractId: contractCtx.id,
             spareCount: unbilledSpares.length,
             grandTotal: grandTotal.toFixed(2),
           },
@@ -886,6 +1106,87 @@ export class InvoiceService {
       );
 
       return { ...created, spareIdsIncluded: unbilledSpares.map((s) => s.id) };
+    });
+  }
+
+  async cancelInvoice(
+    principal: AuthenticatedPrincipal,
+    invoiceId: string,
+    payload: unknown,
+    requestId = 'inv-cancel',
+  ) {
+    assertFinancePermission(principal, 'finance.invoice.manage');
+    const parsed = cancelInvoiceSchema.parse(payload ?? {});
+
+    return this.repo.withTransaction(async (tx) => {
+      const locked = await this.repo.findInvoiceById(
+        principal.companyId,
+        invoiceId,
+        tx,
+        true,
+      );
+      if (!locked) throw new NotFoundError('Invoice not found.');
+      await assertFinanceProjectScope(this.repo, principal, locked.projectId, tx);
+
+      if (locked.status !== 'draft' && locked.status !== 'pending_approval') {
+        throw new ConflictError(
+          `Only draft or pending-approval invoices can be cancelled (current status: ${locked.status}). Issued invoices must be reversed via Credit Note.`,
+        );
+      }
+      if (
+        parsed.expectedVersion !== undefined &&
+        parsed.expectedVersion !== locked.rowVersion
+      ) {
+        throw new ConflictError('Invoice was modified concurrently.');
+      }
+
+      const updated = await this.repo.updateInvoice(
+        principal.companyId,
+        invoiceId,
+        {
+          status: 'cancelled',
+          balanceDue: '0.00',
+        },
+        locked.rowVersion,
+        tx,
+      );
+      if (!updated) throw new ConflictError('Concurrent invoice modification detected.');
+
+      let reopenedAmc = {
+        reopenedScheduleIds: [] as string[],
+        reopenedSpareIds: [] as string[],
+      };
+      if (
+        locked.amcContractId &&
+        typeof this.repo.reopenAmcBillingOnInvoiceCancelOrCreditNote === 'function'
+      ) {
+        reopenedAmc = await this.repo.reopenAmcBillingOnInvoiceCancelOrCreditNote(
+          principal.companyId,
+          locked.id,
+          tx,
+        );
+      }
+
+      await this.repo.appendAuditEvent(
+        {
+          companyId: principal.companyId,
+          actorUserId: principal.userId,
+          action: 'finance.invoice_cancelled',
+          targetType: 'invoice',
+          targetId: invoiceId,
+          requestId,
+          metadata: {
+            invoiceNumber: locked.invoiceNumber,
+            reason: parsed.reason,
+            amcContractId: locked.amcContractId,
+            reopenedSchedulesCount: reopenedAmc.reopenedScheduleIds.length,
+            reopenedSparesCount: reopenedAmc.reopenedSpareIds.length,
+          },
+        },
+        tx,
+      );
+
+      return updated;
     });
   }
 
@@ -1294,6 +1595,42 @@ export class InvoiceService {
                   invoiceId: lockedInv.id,
                   creditNoteId,
                   creditNoteNumber: lockedCn.creditNoteNumber,
+                },
+              },
+              tx,
+            );
+          }
+        }
+
+        if (
+          lockedInv.amcContractId &&
+          nextCnTotal.gte(invGrand) &&
+          typeof this.repo.reopenAmcBillingOnInvoiceCancelOrCreditNote === 'function'
+        ) {
+          const reopenedAmc =
+            await this.repo.reopenAmcBillingOnInvoiceCancelOrCreditNote(
+              principal.companyId,
+              lockedInv.id,
+              tx,
+            );
+          if (
+            reopenedAmc.reopenedScheduleIds.length > 0 ||
+            reopenedAmc.reopenedSpareIds.length > 0
+          ) {
+            await this.repo.appendAuditEvent(
+              {
+                companyId: principal.companyId,
+                actorUserId: principal.userId,
+                action: 'amc.billing_reopened_by_credit_note',
+                targetType: 'amc_contract',
+                targetId: lockedInv.amcContractId,
+                requestId,
+                metadata: {
+                  invoiceId: lockedInv.id,
+                  creditNoteId,
+                  creditNoteNumber: lockedCn.creditNoteNumber,
+                  reopenedScheduleIds: reopenedAmc.reopenedScheduleIds,
+                  reopenedSpareIds: reopenedAmc.reopenedSpareIds,
                 },
               },
               tx,

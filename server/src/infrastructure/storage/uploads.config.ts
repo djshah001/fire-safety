@@ -221,8 +221,8 @@ export const UPLOAD_POLICIES: Readonly<Record<UploadPolicyKey, UploadPolicySpec>
   amcVisitPhoto: {
     key: 'amcVisitPhoto',
     label: 'AMC Visit Photo',
-    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png']),
-    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png'],
+    allowedMimeTypes: new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']),
+    allowedExtensions: ['.pdf', '.jpg', '.jpeg', '.png', '.webp'],
     maxFileBytes: 20 * MIB,
     maxFiles: 5,
   },

@@ -3,9 +3,9 @@
 > **Auto-generated** from `server/src/infrastructure/database/schema/` by `server/src/scripts/generateDocs.ts`. Do not edit manually; run `npm run docs:generate`.
 
 - **Total PostgreSQL tables:** 185
-- **Total columns:** 2943
-- **Total foreign keys:** 788
-- **Total check constraints:** 523
+- **Total columns:** 2964
+- **Total foreign keys:** 792
+- **Total check constraints:** 525
 
 ## Core Identity, Organizations, RBAC & Platform
 
@@ -3411,6 +3411,8 @@ erDiagram
 | `title` | `varchar(200)` | NOT NULL | — |
 | `category` | `varchar(50)` | NOT NULL | — |
 | `description` | `varchar(1000)` | NULL | — |
+| `module_scope` | `varchar(30)` | NOT NULL | — |
+| `version` | `integer` | NOT NULL | — |
 | `items` | `jsonb` | NOT NULL | — |
 | `is_active` | `boolean` | NOT NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
@@ -3484,6 +3486,7 @@ erDiagram
   AMC_CONTRACTS ||--o{ AMC_VISITS : "amc_contract_id"
   AMC_INSTALLED_ASSETS ||--o{ AMC_SERVICE_TICKETS : "asset_id"
   AMC_SERVICE_TICKETS ||--o{ AMC_SPARE_CONSUMPTIONS : "ticket_id"
+  AMC_VISITS ||--o{ AMC_SERVICE_TICKETS : "source_visit_id"
   AMC_VISITS ||--o{ AMC_SPARE_CONSUMPTIONS : "visit_id"
   COMPANIES ||--o{ ACCOUNTING_EXPORT_RUNS : "company_id"
   COMPANIES ||--o{ AMC_BILLING_SCHEDULES : "company_id"
@@ -3520,6 +3523,7 @@ erDiagram
   RECEIPTS ||--o{ RECEIPT_ALLOCATIONS : "receipt_id"
   SITES ||--o{ AMC_CONTRACTS : "site_id"
   SITES ||--o{ AMC_INSTALLED_ASSETS : "site_id"
+  STOCK_LEDGER_ENTRIES ||--o{ AMC_SPARE_CONSUMPTIONS : "return_ledger_entry_id"
   STOCK_LEDGER_ENTRIES ||--o{ AMC_SPARE_CONSUMPTIONS : "stock_ledger_entry_id"
   USERS ||--o{ ACCOUNTING_EXPORT_RUNS : "generated_by_user_id"
   USERS ||--o{ AMC_CONTRACTS : "assigned_manager_user_id"
@@ -3527,7 +3531,9 @@ erDiagram
   USERS ||--o{ AMC_CONTRACTS : "default_technician_user_id"
   USERS ||--o{ AMC_SERVICE_TICKETS : "assigned_technician_user_id"
   USERS ||--o{ AMC_SERVICE_TICKETS : "closed_by_user_id"
+  USERS ||--o{ AMC_SERVICE_TICKETS : "resolved_by_user_id"
   USERS ||--o{ AMC_SPARE_CONSUMPTIONS : "consumed_by_user_id"
+  USERS ||--o{ AMC_SPARE_CONSUMPTIONS : "returned_by_user_id"
   USERS ||--o{ AMC_VISITS : "assigned_technician_user_id"
   USERS ||--o{ AMC_VISITS : "completed_by_user_id"
   USERS ||--o{ AMC_VISITS : "verified_by_user_id"
@@ -3597,6 +3603,8 @@ erDiagram
 | `expiry_alert_60d_sent_at` | `timestamp with time zone` | NULL | — |
 | `expiry_alert_30d_sent_at` | `timestamp with time zone` | NULL | — |
 | `created_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `cancelled_at` | `timestamp with time zone` | NULL | — |
+| `cancellation_reason` | `text` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
@@ -3632,18 +3640,25 @@ erDiagram
 | `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
 | `amc_contract_id` | `uuid` | NOT NULL | FK -> `amc_contracts.id` |
 | `asset_id` | `uuid` | NULL | FK -> `amc_installed_assets.id` |
+| `source_visit_id` | `uuid` | NULL | FK -> `amc_visits.id` |
 | `priority` | `amc_ticket_priority` | NOT NULL | — |
 | `reported_by_name` | `varchar(160)` | NOT NULL | — |
 | `reported_at` | `timestamp with time zone` | NOT NULL | — |
+| `responded_at` | `timestamp with time zone` | NULL | — |
+| `sla_response_due_at` | `timestamp with time zone` | NULL | — |
+| `sla_resolution_due_at` | `timestamp with time zone` | NULL | — |
 | `issue_description` | `text` | NOT NULL | — |
 | `assigned_technician_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `root_cause` | `text` | NULL | — |
 | `resolution_notes` | `text` | NULL | — |
 | `client_signatory_name` | `varchar(160)` | NULL | — |
 | `status` | `amc_ticket_status` | NOT NULL | — |
+| `resolved_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `resolved_at` | `timestamp with time zone` | NULL | — |
 | `closed_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `closed_at` | `timestamp with time zone` | NULL | — |
+| `cancelled_at` | `timestamp with time zone` | NULL | — |
+| `cancellation_reason` | `text` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
@@ -3666,6 +3681,10 @@ erDiagram
 | `billing_status` | `amc_spare_billing_status` | NOT NULL | — |
 | `linked_invoice_id` | `uuid` | NULL | FK -> `invoices.id` |
 | `stock_ledger_entry_id` | `uuid` | NULL | FK -> `stock_ledger_entries.id` |
+| `return_ledger_entry_id` | `uuid` | NULL | FK -> `stock_ledger_entries.id` |
+| `returned_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `returned_at` | `timestamp with time zone` | NULL | — |
+| `return_reason` | `text` | NULL | — |
 | `consumed_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 
@@ -3684,15 +3703,21 @@ erDiagram
 | `checklist_results_json` | `jsonb` | NOT NULL | — |
 | `findings_summary` | `text` | NULL | — |
 | `client_signatory_name` | `varchar(160)` | NULL | — |
+| `client_signature_data_url` | `text` | NULL | — |
 | `client_remarks` | `text` | NULL | — |
+| `health_score_pct` | `numeric(5, 2)` | NULL | — |
 | `photo_storage_names_json` | `jsonb` | NOT NULL | — |
 | `report_pdf_storage_name` | `varchar(255)` | NULL | — |
 | `report_pdf_checksum_sha256` | `varchar(64)` | NULL | — |
 | `status` | `amc_visit_status` | NOT NULL | — |
+| `started_at` | `timestamp with time zone` | NULL | — |
 | `completed_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `completed_at` | `timestamp with time zone` | NULL | — |
 | `verified_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `verified_at` | `timestamp with time zone` | NULL | — |
+| `rejection_remarks` | `text` | NULL | — |
+| `cancelled_at` | `timestamp with time zone` | NULL | — |
+| `cancellation_reason` | `text` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |

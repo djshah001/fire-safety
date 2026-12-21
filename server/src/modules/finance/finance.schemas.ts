@@ -72,6 +72,16 @@ export const createInvoiceFromAmcScheduleSchema = createInvoiceFromMilestoneSche
   spareIds: z.array(z.string().uuid()).optional(),
 });
 
+export const createInvoiceFromAmcSparesSchema = createInvoiceFromMilestoneSchema.extend({
+  idempotencyKey: z.string().trim().min(1).max(100).optional(),
+  spareConsumptionIds: z.array(z.string().uuid()).optional(),
+});
+
+export const cancelInvoiceSchema = z.object({
+  reason: z.string().trim().min(3).max(1000),
+  expectedVersion: z.number().int().positive().optional(),
+});
+
 export const versionGuardSchema = z.object({
   expectedVersion: z.number().int().positive().optional(),
 });

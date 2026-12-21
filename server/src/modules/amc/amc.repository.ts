@@ -4,12 +4,16 @@ import {
   count,
   desc,
   eq,
+  ilike,
   inArray,
   isNull,
+  lt,
   lte,
+  ne,
   or,
   sql,
 } from 'drizzle-orm';
+import { Decimal } from 'decimal.js';
 import { db, type DatabaseExecutor } from '../../infrastructure/database/db.js';
 import { isModuleEnabled } from '../../core/http/moduleGate.js';
 import { recordAuditEvent } from '../platform/auditWriter.js';
@@ -27,6 +31,7 @@ import {
   customerContacts,
   customers,
   documentCounters,
+  invoices,
   itemBrandOfferings,
   itemCategories,
   itemFamilies,
@@ -250,8 +255,8 @@ export class AmcRepository {
         })
         .from(items)
         .innerJoin(units, eq(units.id, items.unitId))
-        .innerJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
-        .innerJoin(itemCategories, eq(itemCategories.id, itemFamilies.categoryId))
+        .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
+        .leftJoin(itemCategories, eq(itemCategories.id, itemFamilies.categoryId))
         .where(and(eq(items.companyId, companyId), eq(items.status, 'active')))
         .orderBy(asc(items.code)),
       executor
@@ -277,6 +282,8 @@ export class AmcRepository {
           code: qualityChecklistTemplates.code,
           title: qualityChecklistTemplates.title,
           category: qualityChecklistTemplates.category,
+          moduleScope: qualityChecklistTemplates.moduleScope,
+          version: qualityChecklistTemplates.version,
           items: qualityChecklistTemplates.items,
         })
         .from(qualityChecklistTemplates)
@@ -284,6 +291,7 @@ export class AmcRepository {
           and(
             eq(qualityChecklistTemplates.companyId, companyId),
             eq(qualityChecklistTemplates.isActive, true),
+            inArray(qualityChecklistTemplates.moduleScope, ['amc_pm', 'both']),
           ),
         )
         .orderBy(asc(qualityChecklistTemplates.code)),
@@ -406,24 +414,57 @@ export class AmcRepository {
             makeSnapshot: quotationLines.brandNameSnapshot,
             modelSnapshot: quotationLines.manufacturerModelSnapshot,
             quantity: quotationLines.quantity,
+            unitSymbol: quotationLines.unitSymbolSnapshot,
+            unitCode: units.code,
+            lineVisibility: quotationLines.lineVisibility,
             categoryCode: itemCategories.code,
             categoryName: itemCategories.name,
           })
           .from(quotationLines)
           .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
           .leftJoin(items, eq(items.id, boqLines.itemId))
+          .leftJoin(units, eq(units.id, items.unitId))
           .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
           .leftJoin(itemCategories, eq(itemCategories.id, itemFamilies.categoryId))
           .where(
             and(
               eq(quotationLines.companyId, companyId),
               eq(quotationLines.quotationRevisionId, project.quotationRevisionId),
+              ne(quotationLines.lineVisibility, 'internal_bundled'),
             ),
           )
           .orderBy(asc(quotationLines.lineNumber))
       : [];
 
-    return { project, quoteLines };
+    const nonEquipmentUoms = new Set(['MTR', 'SQM', 'LS', 'JOB', 'HR', 'DAY']);
+    const excludedCategoryKeywords = [
+      'service',
+      'consumable',
+      'labour',
+      'labor',
+      'consultancy',
+      'amc',
+      'testing',
+      'commissioning',
+      'painting',
+      'civil',
+    ];
+    const filteredQuoteLines = quoteLines.filter((line) => {
+      const uomCode = (line.unitCode ?? line.unitSymbol ?? '').trim().toUpperCase();
+      if (nonEquipmentUoms.has(uomCode)) return false;
+      const catHaystack = `${line.categoryCode ?? ''} ${line.categoryName ?? ''}`
+        .trim()
+        .toLowerCase();
+      if (
+        catHaystack &&
+        excludedCategoryKeywords.some((kw) => catHaystack.includes(kw))
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    return { project, quoteLines: filteredQuoteLines };
   }
 
   async findActiveUser(
@@ -625,7 +666,7 @@ export class AmcRepository {
         )[0]
       : null;
 
-    const [assets, schedules, visits, tickets, spares] = await Promise.all([
+    const [assets, schedules, visits, tickets, spares, invoiceRows] = await Promise.all([
       executor
         .select({
           asset: amcInstalledAssets,
@@ -691,11 +732,18 @@ export class AmcRepository {
           itemName: items.name,
           unitSymbol: units.symbol,
           warehouseName: warehouses.name,
+          brandName: brands.name,
+          manufacturerModel: itemBrandOfferings.manufacturerModel,
         })
         .from(amcSpareConsumptions)
         .innerJoin(items, eq(items.id, amcSpareConsumptions.itemId))
         .innerJoin(units, eq(units.id, items.unitId))
         .innerJoin(warehouses, eq(warehouses.id, amcSpareConsumptions.warehouseId))
+        .leftJoin(
+          itemBrandOfferings,
+          eq(itemBrandOfferings.id, amcSpareConsumptions.brandOfferingId),
+        )
+        .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
         .where(
           and(
             eq(amcSpareConsumptions.companyId, companyId),
@@ -703,7 +751,63 @@ export class AmcRepository {
           ),
         )
         .orderBy(desc(amcSpareConsumptions.createdAt)),
+      executor
+        .select({
+          status: invoices.status,
+          subtotal: invoices.subtotal,
+          discountAmount: invoices.discountAmount,
+          creditNoteTotal: invoices.creditNoteTotal,
+          grandTotal: invoices.grandTotal,
+        })
+        .from(invoices)
+        .where(
+          and(
+            eq(invoices.companyId, companyId),
+            eq(invoices.amcContractId, contractId),
+            ne(invoices.status, 'cancelled'),
+          ),
+        ),
     ]);
+
+    let invoicedValueDec = new Decimal(0);
+    for (const inv of invoiceRows) {
+      if (inv.status === 'draft' || inv.status === 'pending_approval') continue;
+      invoicedValueDec = invoicedValueDec.plus(
+        Decimal.max(
+          0,
+          new Decimal(inv.grandTotal).minus(new Decimal(inv.creditNoteTotal ?? '0')),
+        ),
+      );
+    }
+
+    let comprehensiveSparesCostDec = new Decimal(0);
+    let billableSparesValueDec = new Decimal(0);
+    let unbilledSparesCount = 0;
+    for (const s of spares) {
+      if (s.spare.returnedAt) continue;
+      const lineAmt = new Decimal(s.spare.quantity)
+        .mul(new Decimal(s.spare.unitRate))
+        .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      if (s.spare.isBillable) {
+        billableSparesValueDec = billableSparesValueDec.plus(lineAmt);
+        if (s.spare.billingStatus === 'ready_for_invoicing' && !s.spare.linkedInvoiceId) {
+          unbilledSparesCount++;
+        }
+      } else {
+        comprehensiveSparesCostDec = comprehensiveSparesCostDec.plus(lineAmt);
+      }
+    }
+
+    const contractValueDec = new Decimal(header.contract.contractValue ?? '0');
+    const marginBase = invoicedValueDec.gt(0) ? invoicedValueDec : contractValueDec;
+    const grossMarginPct = marginBase.gt(0)
+      ? marginBase
+          .minus(comprehensiveSparesCostDec)
+          .div(marginBase)
+          .mul(100)
+          .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+          .toFixed(2)
+      : '0.00';
 
     return {
       ...header.contract,
@@ -717,6 +821,13 @@ export class AmcRepository {
       companyName: header.companyName,
       managerName: header.managerName,
       defaultTechnicianName: techRow?.name ?? null,
+      profitability: {
+        invoicedValue: invoicedValueDec.toFixed(2),
+        comprehensiveSparesCost: comprehensiveSparesCostDec.toFixed(2),
+        billableSparesValue: billableSparesValueDec.toFixed(2),
+        unbilledSparesCount,
+        grossMarginPct,
+      },
       assets: assets.map((a) => ({
         ...a.asset,
         itemCode: a.itemCode,
@@ -748,6 +859,8 @@ export class AmcRepository {
         itemName: s.itemName,
         unitSymbol: s.unitSymbol,
         warehouseName: s.warehouseName,
+        brandName: s.brandName,
+        manufacturerModel: s.manufacturerModel,
       })),
     };
   }
@@ -830,6 +943,340 @@ export class AmcRepository {
       )
       .returning();
     return row ?? null;
+  }
+
+  async deleteAsset(
+    companyId: string,
+    contractId: string,
+    assetId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    const [row] = await executor
+      .delete(amcInstalledAssets)
+      .where(
+        and(
+          eq(amcInstalledAssets.companyId, companyId),
+          eq(amcInstalledAssets.amcContractId, contractId),
+          eq(amcInstalledAssets.id, assetId),
+        ),
+      )
+      .returning();
+    return row ?? null;
+  }
+
+  async findChecklistTemplateById(
+    companyId: string,
+    templateId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    const [row] = await executor
+      .select()
+      .from(qualityChecklistTemplates)
+      .where(
+        and(
+          eq(qualityChecklistTemplates.companyId, companyId),
+          eq(qualityChecklistTemplates.id, templateId),
+        ),
+      )
+      .limit(1);
+    return row ?? null;
+  }
+
+  async findChecklistTemplateByCode(
+    companyId: string,
+    code: string,
+    executor: TxOrDb = this.database,
+  ) {
+    const [row] = await executor
+      .select()
+      .from(qualityChecklistTemplates)
+      .where(
+        and(
+          eq(qualityChecklistTemplates.companyId, companyId),
+          eq(qualityChecklistTemplates.code, code),
+        ),
+      )
+      .limit(1);
+    return row ?? null;
+  }
+
+  async countVisitsUsingChecklistTemplate(
+    companyId: string,
+    templateId: string,
+    executor: TxOrDb = this.database,
+  ): Promise<number> {
+    const [row] = await executor
+      .select({ total: count() })
+      .from(amcVisits)
+      .where(
+        and(
+          eq(amcVisits.companyId, companyId),
+          eq(amcVisits.checklistTemplateId, templateId),
+        ),
+      );
+    return Number(row?.total ?? 0);
+  }
+
+  async listChecklistTemplates(
+    companyId: string,
+    query: {
+      page: number;
+      limit: number;
+      search?: string;
+      category?: string;
+      moduleScope?: string;
+      status?: 'active' | 'inactive';
+    },
+    executor: TxOrDb = this.database,
+  ) {
+    const conditions = [eq(qualityChecklistTemplates.companyId, companyId)];
+    if (query.category) {
+      conditions.push(eq(qualityChecklistTemplates.category, query.category));
+    }
+    if (query.moduleScope) {
+      conditions.push(
+        eq(qualityChecklistTemplates.moduleScope, query.moduleScope),
+      );
+    }
+    if (query.status === 'active') {
+      conditions.push(eq(qualityChecklistTemplates.isActive, true));
+    } else if (query.status === 'inactive') {
+      conditions.push(eq(qualityChecklistTemplates.isActive, false));
+    }
+    if (query.search) {
+      const pattern = `%${query.search}%`;
+      conditions.push(
+        or(
+          ilike(qualityChecklistTemplates.code, pattern),
+          ilike(qualityChecklistTemplates.title, pattern),
+          ilike(qualityChecklistTemplates.description, pattern),
+        )!,
+      );
+    }
+
+    const whereClause = and(...conditions);
+    const offset = (query.page - 1) * query.limit;
+
+    const [rows, totalRows] = await Promise.all([
+      executor
+        .select()
+        .from(qualityChecklistTemplates)
+        .where(whereClause)
+        .orderBy(
+          desc(qualityChecklistTemplates.isActive),
+          asc(qualityChecklistTemplates.code),
+        )
+        .limit(query.limit)
+        .offset(offset),
+      executor
+        .select({ total: count() })
+        .from(qualityChecklistTemplates)
+        .where(whereClause),
+    ]);
+
+    const templateIds = rows.map((r) => r.id);
+    const usageRows =
+      templateIds.length > 0
+        ? await executor
+            .select({
+              templateId: amcVisits.checklistTemplateId,
+              visitCount: count(),
+            })
+            .from(amcVisits)
+            .where(
+              and(
+                eq(amcVisits.companyId, companyId),
+                inArray(amcVisits.checklistTemplateId, templateIds),
+              ),
+            )
+            .groupBy(amcVisits.checklistTemplateId)
+        : [];
+    const usageMap = new Map(
+      usageRows.map((u) => [u.templateId, Number(u.visitCount ?? 0)]),
+    );
+
+    return {
+      items: rows.map((row) => ({
+        ...row,
+        usageCount: usageMap.get(row.id) ?? 0,
+      })),
+      total: Number(totalRows[0]?.total ?? 0),
+      page: query.page,
+      limit: query.limit,
+    };
+  }
+
+  async insertChecklistTemplate(
+    data: typeof qualityChecklistTemplates.$inferInsert,
+    executor: TxOrDb = this.database,
+  ) {
+    const [row] = await executor
+      .insert(qualityChecklistTemplates)
+      .values(data)
+      .returning();
+    if (!row) {
+      throw new Error('Failed to create checklist template.');
+    }
+    return row;
+  }
+
+  async updateChecklistTemplate(
+    companyId: string,
+    templateId: string,
+    patch: Partial<typeof qualityChecklistTemplates.$inferInsert>,
+    executor: TxOrDb = this.database,
+    expectedVersion?: number,
+  ) {
+    const conditions = [
+      eq(qualityChecklistTemplates.companyId, companyId),
+      eq(qualityChecklistTemplates.id, templateId),
+    ];
+    if (expectedVersion !== undefined) {
+      conditions.push(eq(qualityChecklistTemplates.rowVersion, expectedVersion));
+    }
+    const [row] = await executor
+      .update(qualityChecklistTemplates)
+      .set({
+        ...patch,
+        rowVersion: sql`${qualityChecklistTemplates.rowVersion} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(and(...conditions))
+      .returning();
+    return row ?? null;
+  }
+
+  async findPrimaryCustomerContactEmail(
+    companyId: string,
+    customerId: string,
+    executor: TxOrDb = this.database,
+  ): Promise<{ name: string; email: string } | null> {
+    const [row] = await executor
+      .select({
+        name: customerContacts.name,
+        email: customerContacts.email,
+      })
+      .from(customerContacts)
+      .where(
+        and(
+          eq(customerContacts.companyId, companyId),
+          eq(customerContacts.customerId, customerId),
+          eq(customerContacts.status, 'active'),
+          sql`${customerContacts.email} is not null and length(trim(${customerContacts.email})) > 0`,
+        ),
+      )
+      .orderBy(desc(customerContacts.isPrimary))
+      .limit(1);
+    if (!row || !row.email) return null;
+    return { name: row.name, email: row.email.trim() };
+  }
+
+  async findContractCancelBlockers(
+    companyId: string,
+    contractId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    const [invoicedSched, inFlightVisits, uninvoicedSpares, openTickets] = await Promise.all([
+      executor
+        .select({ value: count() })
+        .from(amcBillingSchedules)
+        .where(
+          and(
+            eq(amcBillingSchedules.companyId, companyId),
+            eq(amcBillingSchedules.amcContractId, contractId),
+            or(
+              eq(amcBillingSchedules.billingStatus, 'invoiced'),
+              sql`${amcBillingSchedules.linkedInvoiceId} is not null`,
+            ),
+          ),
+        ),
+      executor
+        .select({ value: count() })
+        .from(amcVisits)
+        .where(
+          and(
+            eq(amcVisits.companyId, companyId),
+            eq(amcVisits.amcContractId, contractId),
+            inArray(amcVisits.status, ['in_progress', 'completed', 'verified']),
+          ),
+        ),
+      executor
+        .select({ value: count() })
+        .from(amcSpareConsumptions)
+        .where(
+          and(
+            eq(amcSpareConsumptions.companyId, companyId),
+            eq(amcSpareConsumptions.amcContractId, contractId),
+            isNull(amcSpareConsumptions.returnedAt),
+            eq(amcSpareConsumptions.isBillable, true),
+            eq(amcSpareConsumptions.billingStatus, 'ready_for_invoicing'),
+          ),
+        ),
+      executor
+        .select({ value: count() })
+        .from(amcServiceTickets)
+        .where(
+          and(
+            eq(amcServiceTickets.companyId, companyId),
+            eq(amcServiceTickets.amcContractId, contractId),
+            inArray(amcServiceTickets.status, ['open', 'assigned', 'in_progress', 'resolved']),
+          ),
+        ),
+    ]);
+    return {
+      invoicedSchedulesCount: Number(invoicedSched[0]?.value ?? 0),
+      inFlightVisitsCount: Number(inFlightVisits[0]?.value ?? 0),
+      uninvoicedSparesCount: Number(uninvoicedSpares[0]?.value ?? 0),
+      openTicketsCount: Number(openTickets[0]?.value ?? 0),
+    };
+  }
+
+  async cancelPendingBillingSchedules(
+    companyId: string,
+    contractId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    return executor
+      .update(amcBillingSchedules)
+      .set({ billingStatus: 'cancelled', updatedAt: new Date() })
+      .where(
+        and(
+          eq(amcBillingSchedules.companyId, companyId),
+          eq(amcBillingSchedules.amcContractId, contractId),
+          eq(amcBillingSchedules.billingStatus, 'pending'),
+          isNull(amcBillingSchedules.linkedInvoiceId),
+        ),
+      )
+      .returning({ id: amcBillingSchedules.id });
+  }
+
+  async cancelFutureScheduledVisits(
+    companyId: string,
+    contractId: string,
+    reason: string,
+    includeInProgress: boolean,
+    executor: TxOrDb = this.database,
+  ) {
+    const statuses: Array<typeof amcVisits.$inferSelect.status> = includeInProgress
+      ? ['scheduled', 'in_progress']
+      : ['scheduled'];
+    return executor
+      .update(amcVisits)
+      .set({
+        status: 'cancelled',
+        cancelledAt: new Date(),
+        cancellationReason: reason,
+        rowVersion: sql`${amcVisits.rowVersion} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(amcVisits.companyId, companyId),
+          eq(amcVisits.amcContractId, contractId),
+          inArray(amcVisits.status, statuses),
+        ),
+      )
+      .returning({ id: amcVisits.id });
   }
 
   async insertBillingSchedules(
@@ -962,6 +1409,7 @@ export class AmcRepository {
         visit: amcVisits,
         amcNumber: amcContracts.amcNumber,
         contractType: amcContracts.contractType,
+        customerId: amcContracts.customerId,
         companyName: companies.name,
         customerDisplayName: customers.displayName,
         customerLegalName: customers.legalName,
@@ -988,14 +1436,21 @@ export class AmcRepository {
         unitSymbol: units.symbol,
         unitRate: amcSpareConsumptions.unitRate,
         isBillable: amcSpareConsumptions.isBillable,
+        brandName: brands.name,
       })
       .from(amcSpareConsumptions)
       .innerJoin(items, eq(items.id, amcSpareConsumptions.itemId))
       .innerJoin(units, eq(units.id, items.unitId))
+      .leftJoin(
+        itemBrandOfferings,
+        eq(itemBrandOfferings.id, amcSpareConsumptions.brandOfferingId),
+      )
+      .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
       .where(
         and(
           eq(amcSpareConsumptions.companyId, companyId),
           eq(amcSpareConsumptions.visitId, visitId),
+          isNull(amcSpareConsumptions.returnedAt),
         ),
       )
       .orderBy(asc(amcSpareConsumptions.createdAt));
@@ -1090,16 +1545,23 @@ export class AmcRepository {
           customerName: customers.displayName,
           siteName: sites.name,
           assetId: amcServiceTickets.assetId,
+          sourceVisitId: amcServiceTickets.sourceVisitId,
           assetName: amcInstalledAssets.assetName,
           priority: amcServiceTickets.priority,
           reportedByName: amcServiceTickets.reportedByName,
           reportedAt: amcServiceTickets.reportedAt,
+          respondedAt: amcServiceTickets.respondedAt,
+          slaResponseDueAt: amcServiceTickets.slaResponseDueAt,
+          slaResolutionDueAt: amcServiceTickets.slaResolutionDueAt,
           issueDescription: amcServiceTickets.issueDescription,
           assignedTechnicianUserId: amcServiceTickets.assignedTechnicianUserId,
           technicianName: users.name,
           status: amcServiceTickets.status,
+          resolvedByUserId: amcServiceTickets.resolvedByUserId,
           resolvedAt: amcServiceTickets.resolvedAt,
           closedAt: amcServiceTickets.closedAt,
+          cancelledAt: amcServiceTickets.cancelledAt,
+          cancellationReason: amcServiceTickets.cancellationReason,
           rowVersion: amcServiceTickets.rowVersion,
         })
         .from(amcServiceTickets)
@@ -1259,6 +1721,7 @@ export class AmcRepository {
     itemId: string,
     brandOfferingId: string | null,
     executor: TxOrDb = this.database,
+    currency = 'INR',
   ) {
     const [item] = await executor
       .select({ id: items.id, code: items.code, name: items.name })
@@ -1290,22 +1753,180 @@ export class AmcRepository {
       resolvedOfferingId = defaultOffering?.id ?? null;
     }
 
-    let rate = '0.00';
+    const todayStr = getBusinessDayString(new Date());
+    let supplyRate = '0.00';
+    let labourRate = '0.00';
+    let miscellaneousRate = '0.00';
     if (resolvedOfferingId) {
       const [rateRow] = await executor
-        .select({ supplyRate: itemRateVersions.supplyRate })
+        .select({
+          supplyRate: itemRateVersions.supplyRate,
+          labourRate: itemRateVersions.labourRate,
+          miscellaneousRate: itemRateVersions.miscellaneousRate,
+        })
         .from(itemRateVersions)
         .where(
           and(
             eq(itemRateVersions.companyId, companyId),
             eq(itemRateVersions.offeringId, resolvedOfferingId),
+            eq(itemRateVersions.currency, currency),
+            lte(itemRateVersions.effectiveFrom, todayStr),
           ),
         )
         .orderBy(desc(itemRateVersions.effectiveFrom))
         .limit(1);
-      if (rateRow) rate = rateRow.supplyRate;
+      if (rateRow) {
+        supplyRate = new Decimal(rateRow.supplyRate ?? '0').toFixed(2);
+        labourRate = new Decimal(rateRow.labourRate ?? '0').toFixed(2);
+        miscellaneousRate = new Decimal(rateRow.miscellaneousRate ?? '0').toFixed(2);
+      }
     }
-    return { item, resolvedOfferingId, defaultRate: rate };
+    const defaultRate = new Decimal(supplyRate)
+      .plus(labourRate)
+      .plus(miscellaneousRate)
+      .toDecimalPlaces(2)
+      .toFixed(2);
+    return {
+      item,
+      resolvedOfferingId,
+      supplyRate,
+      labourRate,
+      miscellaneousRate,
+      defaultRate,
+    };
+  }
+
+  async listMainStockBalancesForItem(
+    companyId: string,
+    warehouseId: string,
+    locationId: string,
+    itemId: string,
+    executor: TxOrDb = this.database,
+    currency = 'INR',
+  ) {
+    const todayStr = getBusinessDayString(new Date());
+    const rows = await executor
+      .select({
+        balanceId: stockBalances.id,
+        brandOfferingId: stockBalances.brandOfferingId,
+        quantityOnHand: stockBalances.quantityOnHand,
+        quantityReserved: stockBalances.quantityReserved,
+        brandName: brands.name,
+        manufacturerModel: itemBrandOfferings.manufacturerModel,
+        isPreferred: itemBrandOfferings.isPreferred,
+      })
+      .from(stockBalances)
+      .leftJoin(
+        itemBrandOfferings,
+        eq(itemBrandOfferings.id, stockBalances.brandOfferingId),
+      )
+      .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
+      .where(
+        and(
+          eq(stockBalances.companyId, companyId),
+          eq(stockBalances.warehouseId, warehouseId),
+          eq(stockBalances.locationId, locationId),
+          eq(stockBalances.itemId, itemId),
+        ),
+      );
+
+    const results = [];
+    for (const r of rows) {
+      const onHand = new Decimal(r.quantityOnHand ?? '0');
+      const reserved = new Decimal(r.quantityReserved ?? '0');
+      const freeAvailable = onHand.minus(reserved);
+      if (freeAvailable.lte(0)) continue;
+
+      let supplyRate = '0.00';
+      let labourRate = '0.00';
+      let miscellaneousRate = '0.00';
+      if (r.brandOfferingId) {
+        const [rateRow] = await executor
+          .select({
+            supplyRate: itemRateVersions.supplyRate,
+            labourRate: itemRateVersions.labourRate,
+            miscellaneousRate: itemRateVersions.miscellaneousRate,
+          })
+          .from(itemRateVersions)
+          .where(
+            and(
+              eq(itemRateVersions.companyId, companyId),
+              eq(itemRateVersions.offeringId, r.brandOfferingId),
+              eq(itemRateVersions.currency, currency),
+              lte(itemRateVersions.effectiveFrom, todayStr),
+            ),
+          )
+          .orderBy(desc(itemRateVersions.effectiveFrom))
+          .limit(1);
+        if (rateRow) {
+          supplyRate = new Decimal(rateRow.supplyRate ?? '0').toFixed(2);
+          labourRate = new Decimal(rateRow.labourRate ?? '0').toFixed(2);
+          miscellaneousRate = new Decimal(rateRow.miscellaneousRate ?? '0').toFixed(2);
+        }
+      }
+      const unitRate = new Decimal(supplyRate)
+        .plus(labourRate)
+        .plus(miscellaneousRate)
+        .toDecimalPlaces(2)
+        .toFixed(2);
+
+      results.push({
+        balanceId: r.balanceId,
+        brandOfferingId: r.brandOfferingId,
+        brandName: r.brandName ?? 'Unbranded / Generic',
+        manufacturerModel: r.manufacturerModel ?? null,
+        isPreferred: Boolean(r.isPreferred),
+        quantityOnHand: onHand.toFixed(4),
+        quantityReserved: reserved.toFixed(4),
+        freeAvailable: freeAvailable.toFixed(4),
+        supplyRate,
+        labourRate,
+        miscellaneousRate,
+        unitRate,
+      });
+    }
+    return results.sort((a, b) => Number(b.isPreferred) - Number(a.isPreferred));
+  }
+
+  async findSpareConsumptionById(
+    companyId: string,
+    consumptionId: string,
+    executor: TxOrDb = this.database,
+    lock = false,
+  ) {
+    const query = executor
+      .select()
+      .from(amcSpareConsumptions)
+      .where(
+        and(
+          eq(amcSpareConsumptions.companyId, companyId),
+          eq(amcSpareConsumptions.id, consumptionId),
+        ),
+      )
+      .limit(1);
+    const [row] = await (lock && typeof (query as any).for === 'function'
+      ? (query as any).for('update')
+      : query);
+    return row ?? null;
+  }
+
+  async updateSpareConsumption(
+    companyId: string,
+    consumptionId: string,
+    patch: Partial<typeof amcSpareConsumptions.$inferInsert>,
+    executor: TxOrDb = this.database,
+  ) {
+    const [row] = await executor
+      .update(amcSpareConsumptions)
+      .set(patch)
+      .where(
+        and(
+          eq(amcSpareConsumptions.companyId, companyId),
+          eq(amcSpareConsumptions.id, consumptionId),
+        ),
+      )
+      .returning();
+    return row ?? null;
   }
 
   async lockMainStockBalance(
@@ -1522,17 +2143,132 @@ async function executeClaimUpdate(
 export async function processAmcScheduledAlerts(
   executor: TxOrDb,
   now: Date = new Date(),
-): Promise<{ billingReadyCount: number; expiryAlerts: number; refillAlerts: number }> {
+): Promise<{
+  expiredContractsCount: number;
+  missedVisitsCount: number;
+  billingReadyCount: number;
+  expiryAlerts: number;
+  refillAlerts: number;
+}> {
   if (!isModuleEnabled('amc')) {
-    return { billingReadyCount: 0, expiryAlerts: 0, refillAlerts: 0 };
+    return {
+      expiredContractsCount: 0,
+      missedVisitsCount: 0,
+      billingReadyCount: 0,
+      expiryAlerts: 0,
+      refillAlerts: 0,
+    };
   }
   const todayStr = getBusinessDayString(now);
+  const missedCutoffStr = addDaysIsoUtc(todayStr, -7);
   const in30DaysStr = addDaysIsoUtc(todayStr, 30);
   const in60DaysStr = addDaysIsoUtc(todayStr, 60);
 
+  let expiredContractsCount = 0;
+  let missedVisitsCount = 0;
   let billingReadyCount = 0;
   let expiryAlerts = 0;
   let refillAlerts = 0;
+
+  // 0a. Auto-expire active AMC contracts past end_date
+  const expiredCandidates = await executor
+    .select({
+      id: amcContracts.id,
+      companyId: amcContracts.companyId,
+      amcNumber: amcContracts.amcNumber,
+      endDate: amcContracts.endDate,
+      assignedManagerUserId: amcContracts.assignedManagerUserId,
+    })
+    .from(amcContracts)
+    .where(
+      and(eq(amcContracts.status, 'active'), lt(amcContracts.endDate, todayStr)),
+    );
+
+  for (const c of expiredCandidates) {
+    const claimed = await executeClaimUpdate(
+      executor
+        .update(amcContracts)
+        .set({
+          status: 'expired',
+          rowVersion: sql`${amcContracts.rowVersion} + 1`,
+          updatedAt: now,
+        })
+        .where(and(eq(amcContracts.id, c.id), eq(amcContracts.status, 'active'))),
+      amcContracts.id,
+      c.id,
+    );
+    if (claimed.length === 0) continue;
+    expiredContractsCount++;
+
+    await executor
+      .insert(notifications)
+      .values({
+        companyId: c.companyId,
+        recipientUserId: c.assignedManagerUserId,
+        type: 'amc.contract_expired',
+        severity: 'warning',
+        title: `AMC Contract Expired: ${c.amcNumber}`,
+        message: `AMC ${c.amcNumber} passed its end date (${c.endDate}) and was automatically marked Expired. Renew or create a CRM renewal lead.`,
+        link: `/amc/contracts/${c.id}`,
+        targetType: 'amc_contract',
+        targetId: c.id,
+        dedupKey: `amc-expired:${c.id}`,
+      })
+      .onConflictDoNothing();
+  }
+
+  // 0b. Auto-mark scheduled PM visits older than 7 days as 'missed' & escalate to manager
+  const missedCandidates = await executor
+    .select({
+      visitId: amcVisits.id,
+      visitNumber: amcVisits.visitNumber,
+      companyId: amcVisits.companyId,
+      amcContractId: amcVisits.amcContractId,
+      scheduledDate: amcVisits.scheduledDate,
+      amcNumber: amcContracts.amcNumber,
+      managerId: amcContracts.assignedManagerUserId,
+    })
+    .from(amcVisits)
+    .innerJoin(amcContracts, eq(amcContracts.id, amcVisits.amcContractId))
+    .where(
+      and(
+        eq(amcVisits.status, 'scheduled'),
+        lt(amcVisits.scheduledDate, missedCutoffStr),
+      ),
+    );
+
+  for (const v of missedCandidates) {
+    const claimed = await executeClaimUpdate(
+      executor
+        .update(amcVisits)
+        .set({
+          status: 'missed',
+          rowVersion: sql`${amcVisits.rowVersion} + 1`,
+          updatedAt: now,
+        })
+        .where(and(eq(amcVisits.id, v.visitId), eq(amcVisits.status, 'scheduled'))),
+      amcVisits.id,
+      v.visitId,
+    );
+    if (claimed.length === 0) continue;
+    missedVisitsCount++;
+
+    await executor
+      .insert(notifications)
+      .values({
+        companyId: v.companyId,
+        recipientUserId: v.managerId,
+        type: 'amc.visit_missed_escalation',
+        severity: 'warning',
+        title: `Overdue PM Visit Marked Missed: ${v.visitNumber}`,
+        message: `PM visit ${v.visitNumber} (${v.amcNumber}, scheduled ${v.scheduledDate}) exceeded the 7-day grace window and was escalated as Missed. Reschedule via Assign Visit.`,
+        link: `/amc/contracts/${v.amcContractId}?tab=visits`,
+        targetType: 'amc_visit',
+        targetId: v.visitId,
+        dedupKey: `amc-visit-missed:${v.visitId}:${v.scheduledDate}`,
+      })
+      .onConflictDoNothing();
+  }
 
   // 1. Mark due billing installments ready for invoicing (claim BEFORE notifying)
   const dueSchedules = await executor
@@ -1768,5 +2504,11 @@ export async function processAmcScheduledAlerts(
     refillAlerts++;
   }
 
-  return { billingReadyCount, expiryAlerts, refillAlerts };
+  return {
+    expiredContractsCount,
+    missedVisitsCount,
+    billingReadyCount,
+    expiryAlerts,
+    refillAlerts,
+  };
 }

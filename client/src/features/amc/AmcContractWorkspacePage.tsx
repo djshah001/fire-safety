@@ -1,20 +1,29 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   ArrowLeft,
   CalendarCheck2,
   CheckCircle2,
+  Edit3,
   ExternalLink,
   FileText,
   Flame,
   Loader2,
   Package,
+  Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Target,
+  Trash2,
+  Undo2,
+  Upload,
   Wrench,
+  X,
+  XCircle,
 } from 'lucide-react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -27,20 +36,36 @@ import {
   amcVisitPhotoUrl,
   assignAmcTicket,
   assignAmcVisit,
+  cancelAmcContract,
+  cancelAmcTicket,
+  cancelAmcVisit,
   closeAmcTicket,
   completeAmcVisit,
-  consumeAmcSpare,
   createAmcRenewalLead,
   createAmcTicket,
   createInvoiceFromAmcSchedule,
+  createInvoiceFromAmcSpares,
+  createTicketFromAmcVisit,
+  deleteAmcAsset,
   renewAmcContract,
   resolveAmcTicket,
+  returnAmcSpare,
+  returnAmcVisit,
+  startAmcTicket,
+  startAmcVisit,
+  updateAmcAsset,
+  updateAmcContract,
   verifyAmcVisit,
   type AmcAssetCategory,
+  type AmcBillingFrequency,
   type AmcBillingSchedule,
+  type AmcContractType,
+  type AmcInstalledAsset,
+  type AmcSpareConsumption,
   type AmcTicketItem,
   type AmcTicketPriority,
   type AmcVisitChecklistResult,
+  type AmcVisitFrequency,
   type AmcVisitItem,
 } from '@/api/amc';
 import { currentUserQuery } from '@/api/auth';
@@ -50,14 +75,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SearchableSelect } from '@/components/ui/searchable-select';
@@ -70,6 +88,7 @@ import {
 } from '@/components/ui/select';
 import {
   Sheet,
+  SheetBody,
   SheetContent,
   SheetDescription,
   SheetFooter,
@@ -95,7 +114,14 @@ import {
   daysUntilDate,
   formatAmcInr,
   formatAmcLabel,
+  getTicketSlaBadge,
 } from './amcFormat';
+import { ConsumeSpareSheet, SpareConsumerFields } from './ConsumeSpareSheet';
+import {
+  buildDefaultChecklistFromTemplate,
+  SectionedChecklistRunner,
+  STANDARD_FALLBACK_CHECKLIST,
+} from './SectionedChecklistRunner';
 
 export function AmcContractWorkspacePage() {
   const { contractId = '' } = useParams();
@@ -120,12 +146,41 @@ export function AmcContractWorkspacePage() {
   const canConsumeSpares = isAdmin || perms.includes('amc.spares.consume');
   const canInvoice = isAdmin || perms.includes('finance.invoice.manage');
 
+  const [visitFilter, setVisitFilter] = useState<'all' | 'pending' | 'done'>(
+    'all',
+  );
+  const [ticketFilter, setTicketFilter] = useState<
+    'all' | 'active' | 'resolved' | 'closed'
+  >('all');
+
   const contractQuery = useQuery(amcContractDetailQuery(contractId));
   const lookupsQuery = useQuery(amcLookupsQuery());
   const contract = contractQuery.data;
 
-  // Dialog / Sheet States
-  const [addAssetOpen, setAddAssetOpen] = useState(false);
+  // Edit Draft Contract Sheet
+  const [editContractOpen, setEditContractOpen] = useState(false);
+  const [editContractType, setEditContractType] =
+    useState<AmcContractType>('comprehensive');
+  const [editStartDate, setEditStartDate] = useState('');
+  const [editEndDate, setEditEndDate] = useState('');
+  const [editVisitFreq, setEditVisitFreq] =
+    useState<AmcVisitFrequency>('quarterly');
+  const [editBillingFreq, setEditBillingFreq] =
+    useState<AmcBillingFrequency>('quarterly');
+  const [editContractValue, setEditContractValue] = useState('');
+  const [editDefaultTechId, setEditDefaultTechId] = useState('none');
+  const [editTermsNotes, setEditTermsNotes] = useState('');
+
+  // Cancel Contract Sheet
+  const [cancelContractOpen, setCancelContractOpen] = useState(false);
+  const [cancelContractReason, setCancelContractReason] = useState('');
+  const [forceCancelContract, setForceCancelContract] = useState(false);
+
+  // Add / Edit Asset Sheet
+  const [assetSheetOpen, setAssetSheetOpen] = useState(false);
+  const [editingAsset, setEditingAsset] = useState<AmcInstalledAsset | null>(
+    null,
+  );
   const [assetName, setAssetName] = useState('');
   const [assetCategory, setAssetCategory] =
     useState<AmcAssetCategory>('extinguishers');
@@ -134,14 +189,30 @@ export function AmcContractWorkspacePage() {
   const [assetSerial, setAssetSerial] = useState('');
   const [assetLocation, setAssetLocation] = useState('');
   const [assetQty, setAssetQty] = useState('1');
+  const [assetWarrantyDate, setAssetWarrantyDate] = useState('');
   const [assetRefillDate, setAssetRefillDate] = useState('');
+  const [assetStatus, setAssetStatus] = useState<'active' | 'decommissioned'>(
+    'active',
+  );
 
+  // Renew Contract Sheet
   const [renewOpen, setRenewOpen] = useState(false);
   const [renewValue, setRenewValue] = useState('');
 
+  // Visit Lifecycle Sheets
   const [assignVisitTarget, setAssignVisitTarget] =
     useState<AmcVisitItem | null>(null);
   const [assignTechId, setAssignTechId] = useState('');
+  const [assignScheduledDate, setAssignScheduledDate] = useState('');
+  const [assignTemplateId, setAssignTemplateId] = useState('none');
+
+  const [returnVisitTarget, setReturnVisitTarget] =
+    useState<AmcVisitItem | null>(null);
+  const [returnRemarks, setReturnRemarks] = useState('');
+
+  const [cancelVisitTarget, setCancelVisitTarget] =
+    useState<AmcVisitItem | null>(null);
+  const [cancelVisitReason, setCancelVisitReason] = useState('');
 
   const [completeVisitTarget, setCompleteVisitTarget] =
     useState<AmcVisitItem | null>(null);
@@ -154,6 +225,7 @@ export function AmcContractWorkspacePage() {
   const [visitClientRemarks, setVisitClientRemarks] = useState('');
   const [visitPhotos, setVisitPhotos] = useState<File[]>([]);
 
+  // Ticket Lifecycle Sheets
   const [logTicketOpen, setLogTicketOpen] = useState(false);
   const [ticketAssetId, setTicketAssetId] = useState('none');
   const [ticketPriority, setTicketPriority] =
@@ -161,21 +233,29 @@ export function AmcContractWorkspacePage() {
   const [ticketReporter, setTicketReporter] = useState('');
   const [ticketIssue, setTicketIssue] = useState('');
 
+  const [cancelTicketTarget, setCancelTicketTarget] =
+    useState<AmcTicketItem | null>(null);
+  const [cancelTicketReason, setCancelTicketReason] = useState('');
+
   const [resolveTicketTarget, setResolveTicketTarget] =
     useState<AmcTicketItem | null>(null);
   const [ticketRootCause, setTicketRootCause] = useState('');
   const [ticketResolution, setTicketResolution] = useState('');
   const [ticketSignatory, setTicketSignatory] = useState('');
 
-  // Inline Spares Consumption State (used inside Complete Visit Sheet or Resolve Ticket Sheet)
-  const [spareWarehouseId, setSpareWarehouseId] = useState('');
-  const [spareItemId, setSpareItemId] = useState('');
-  const [spareQty, setSpareQty] = useState('1');
-  const [spareRate, setSpareRate] = useState('');
+  // Standalone Spare Consumption & Return Sheets
+  const [spareSheetTarget, setSpareSheetTarget] = useState<{
+    label: string;
+    target: { visitId?: string; ticketId?: string };
+  } | null>(null);
+  const [returnSpareTarget, setReturnSpareTarget] =
+    useState<AmcSpareConsumption | null>(null);
+  const [returnSpareReason, setReturnSpareReason] = useState('');
 
-  // Invoice generation dialog
+  // Invoice generation Sheets (Installment or Standalone Spares)
   const [invoiceScheduleTarget, setInvoiceScheduleTarget] =
     useState<AmcBillingSchedule | null>(null);
+  const [invoiceSparesMode, setInvoiceSparesMode] = useState(false);
   const [invoiceTaxPct, setInvoiceTaxPct] = useState('18.00');
   const [invoiceTaxLabel, setInvoiceTaxLabel] = useState(
     'GST 18% (CGST 9% + SGST 9%)',
@@ -185,6 +265,90 @@ export function AmcContractWorkspacePage() {
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ['amc'] });
   };
+
+  const openEditContract = () => {
+    if (!contract) return;
+    setEditContractType(contract.contractType);
+    setEditStartDate(contract.startDate);
+    setEditEndDate(contract.endDate);
+    setEditVisitFreq(contract.visitFrequency);
+    setEditBillingFreq(contract.billingFrequency);
+    setEditContractValue(contract.contractValue);
+    setEditDefaultTechId(contract.defaultTechnicianUserId ?? 'none');
+    setEditTermsNotes(contract.termsNotes ?? '');
+    setEditContractOpen(true);
+  };
+
+  const openAddAsset = () => {
+    setEditingAsset(null);
+    setAssetItemId('none');
+    setAssetName('');
+    setAssetCategory('extinguishers');
+    setAssetBrandMake('');
+    setAssetSerial('');
+    setAssetLocation('');
+    setAssetQty('1');
+    setAssetWarrantyDate('');
+    setAssetRefillDate('');
+    setAssetStatus('active');
+    setAssetSheetOpen(true);
+  };
+
+  const openEditAsset = (asset: AmcInstalledAsset) => {
+    setEditingAsset(asset);
+    setAssetItemId(asset.itemId ?? 'none');
+    setAssetName(asset.assetName);
+    setAssetCategory(asset.assetCategory);
+    setAssetBrandMake(asset.brandMake ?? '');
+    setAssetSerial(asset.modelSerialNo ?? '');
+    setAssetLocation(asset.locationTag ?? '');
+    setAssetQty(String(Number(asset.quantity)));
+    setAssetWarrantyDate(asset.warrantyEndDate ?? '');
+    setAssetRefillDate(asset.nextRefillOrHydrotestDate ?? '');
+    setAssetStatus(asset.status);
+    setAssetSheetOpen(true);
+  };
+
+  const updateContractMutation = useMutation({
+    mutationFn: () =>
+      updateAmcContract(contract!.id, {
+        contractType: editContractType,
+        startDate: editStartDate,
+        endDate: editEndDate,
+        visitFrequency: editVisitFreq,
+        billingFrequency: editBillingFreq,
+        contractValue: editContractValue.trim(),
+        defaultTechnicianUserId:
+          editDefaultTechId === 'none' ? null : editDefaultTechId,
+        termsNotes: editTermsNotes.trim() || null,
+        expectedVersion: contract!.rowVersion,
+      }),
+    onSuccess: () => {
+      invalidateAll();
+      toast.success('Draft AMC contract updated.');
+      setEditContractOpen(false);
+    },
+    onError: (err) =>
+      toast.error(getApiErrorMessage(err, 'Could not update contract.')),
+  });
+
+  const cancelContractMutation = useMutation({
+    mutationFn: () =>
+      cancelAmcContract(contract!.id, {
+        reason: cancelContractReason.trim(),
+        forceCancel: forceCancelContract,
+        expectedVersion: contract!.rowVersion,
+      }),
+    onSuccess: () => {
+      invalidateAll();
+      toast.success('AMC contract cancelled.');
+      setCancelContractOpen(false);
+      setCancelContractReason('');
+      setForceCancelContract(false);
+    },
+    onError: (err) =>
+      toast.error(getApiErrorMessage(err, 'Could not cancel AMC contract.')),
+  });
 
   const activateMutation = useMutation({
     mutationFn: () => activateAmcContract(contract!.id, contract!.rowVersion),
@@ -224,44 +388,118 @@ export function AmcContractWorkspacePage() {
       toast.error(getApiErrorMessage(err, 'Could not create CRM renewal lead.')),
   });
 
-  const addAssetMutation = useMutation({
-    mutationFn: () =>
-      addAmcAsset(contract!.id, {
+  const saveAssetMutation = useMutation({
+    mutationFn: () => {
+      const payload = {
         itemId: assetItemId === 'none' ? null : assetItemId,
-        assetName,
+        assetName: assetName.trim(),
         assetCategory,
         brandMake: assetBrandMake.trim() || null,
         modelSerialNo: assetSerial.trim() || null,
         locationTag: assetLocation.trim() || null,
         quantity: Number(assetQty) || 1,
+        warrantyEndDate: assetWarrantyDate || null,
         nextRefillOrHydrotestDate: assetRefillDate || null,
-      }),
+      };
+      if (editingAsset) {
+        return updateAmcAsset(contract!.id, editingAsset.id, {
+          ...payload,
+          status: assetStatus,
+        });
+      }
+      return addAmcAsset(contract!.id, payload);
+    },
     onSuccess: () => {
       invalidateAll();
-      toast.success('Installed asset added.');
-      setAddAssetOpen(false);
-      setAssetName('');
-      setAssetSerial('');
-      setAssetLocation('');
-      setAssetRefillDate('');
+      toast.success(editingAsset ? 'Asset updated.' : 'Installed asset added.');
+      setAssetSheetOpen(false);
+      setEditingAsset(null);
     },
     onError: (err) =>
-      toast.error(getApiErrorMessage(err, 'Could not add asset.')),
+      toast.error(getApiErrorMessage(err, 'Could not save asset.')),
+  });
+
+  const deleteAssetMutation = useMutation({
+    mutationFn: (assetId: string) => deleteAmcAsset(contract!.id, assetId),
+    onSuccess: () => {
+      invalidateAll();
+      toast.success('Draft asset removed.');
+    },
+    onError: (err) =>
+      toast.error(getApiErrorMessage(err, 'Could not delete asset.')),
   });
 
   const assignVisitMutation = useMutation({
     mutationFn: () =>
       assignAmcVisit(assignVisitTarget!.id, {
         assignedTechnicianUserId: assignTechId,
+        scheduledDate: assignScheduledDate || undefined,
+        checklistTemplateId:
+          assignTemplateId === 'none' ? null : assignTemplateId,
         expectedVersion: assignVisitTarget!.rowVersion,
       }),
     onSuccess: () => {
       invalidateAll();
-      toast.success('Technician assigned to PM visit.');
+      toast.success('PM visit updated and technician notified.');
       setAssignVisitTarget(null);
     },
     onError: (err) =>
       toast.error(getApiErrorMessage(err, 'Could not assign technician.')),
+  });
+
+  const startVisitMutation = useMutation({
+    mutationFn: (v: AmcVisitItem) => startAmcVisit(v.id, v.rowVersion),
+    onSuccess: (v) => {
+      invalidateAll();
+      toast.success(`Started PM visit ${v.visitNumber}.`);
+    },
+    onError: (err) =>
+      toast.error(getApiErrorMessage(err, 'Could not start PM visit.')),
+  });
+
+  const returnVisitMutation = useMutation({
+    mutationFn: () =>
+      returnAmcVisit(returnVisitTarget!.id, {
+        rejectionRemarks: returnRemarks.trim(),
+        expectedVersion: returnVisitTarget!.rowVersion,
+      }),
+    onSuccess: () => {
+      invalidateAll();
+      toast.success('PM visit returned for rework.');
+      setReturnVisitTarget(null);
+      setReturnRemarks('');
+    },
+    onError: (err) =>
+      toast.error(getApiErrorMessage(err, 'Could not return PM visit.')),
+  });
+
+  const cancelVisitMutation = useMutation({
+    mutationFn: () =>
+      cancelAmcVisit(cancelVisitTarget!.id, {
+        reason: cancelVisitReason.trim(),
+        expectedVersion: cancelVisitTarget!.rowVersion,
+      }),
+    onSuccess: () => {
+      invalidateAll();
+      toast.success('PM visit cancelled.');
+      setCancelVisitTarget(null);
+      setCancelVisitReason('');
+    },
+    onError: (err) =>
+      toast.error(getApiErrorMessage(err, 'Could not cancel PM visit.')),
+  });
+
+  const createTicketFromVisitMutation = useMutation({
+    mutationFn: (v: AmcVisitItem) => createTicketFromAmcVisit(v.id, {}),
+    onSuccess: (t) => {
+      invalidateAll();
+      toast.success(`Created breakdown ticket ${t.ticketNumber} from failed checks.`);
+      setTab('tickets');
+    },
+    onError: (err) =>
+      toast.error(
+        getApiErrorMessage(err, 'Could not create ticket from visit.'),
+      ),
   });
 
   const completeVisitMutation = useMutation({
@@ -323,10 +561,36 @@ export function AmcContractWorkspacePage() {
       }),
     onSuccess: () => {
       invalidateAll();
-      toast.success('Technician assigned to breakdown ticket.');
+      toast.success('Technician assigned and notified.');
     },
     onError: (err) =>
       toast.error(getApiErrorMessage(err, 'Could not assign ticket.')),
+  });
+
+  const startTicketMutation = useMutation({
+    mutationFn: (t: AmcTicketItem) => startAmcTicket(t.id, t.rowVersion),
+    onSuccess: (t) => {
+      invalidateAll();
+      toast.success(`Started work on ticket ${t.ticketNumber}.`);
+    },
+    onError: (err) =>
+      toast.error(getApiErrorMessage(err, 'Could not start ticket.')),
+  });
+
+  const cancelTicketMutation = useMutation({
+    mutationFn: () =>
+      cancelAmcTicket(cancelTicketTarget!.id, {
+        reason: cancelTicketReason.trim(),
+        expectedVersion: cancelTicketTarget!.rowVersion,
+      }),
+    onSuccess: () => {
+      invalidateAll();
+      toast.success('Ticket cancelled.');
+      setCancelTicketTarget(null);
+      setCancelTicketReason('');
+    },
+    onError: (err) =>
+      toast.error(getApiErrorMessage(err, 'Could not cancel ticket.')),
   });
 
   const resolveTicketMutation = useMutation({
@@ -356,45 +620,42 @@ export function AmcContractWorkspacePage() {
       toast.error(getApiErrorMessage(err, 'Could not close ticket.')),
   });
 
-  const consumeSpareMutation = useMutation({
-    mutationFn: (target: { visitId?: string; ticketId?: string }) =>
-      consumeAmcSpare({
-        amcContractId: contract!.id,
-        ...target,
-        warehouseId: spareWarehouseId,
-        itemId: spareItemId,
-        quantity: spareQty,
-        ...(spareRate.trim() ? { unitRate: spareRate.trim() } : {}),
+  const returnSpareMutation = useMutation({
+    mutationFn: () =>
+      returnAmcSpare(returnSpareTarget!.id, {
+        reason: returnSpareReason.trim(),
       }),
-    onSuccess: (c) => {
+    onSuccess: () => {
       invalidateAll();
-      toast.success(
-        c.isBillable
-          ? 'Spare consumed from warehouse and flagged Ready for Invoicing (Non-Comprehensive).'
-          : 'Spare consumed from warehouse (Covered under Comprehensive AMC).',
-      );
-      setSpareQty('1');
-      setSpareRate('');
+      toast.success('Spare part returned to MAIN warehouse stock.');
+      setReturnSpareTarget(null);
+      setReturnSpareReason('');
     },
     onError: (err) =>
-      toast.error(
-        getApiErrorMessage(err, 'Could not consume spare part from stock.'),
-      ),
+      toast.error(getApiErrorMessage(err, 'Could not return spare part.')),
   });
 
   const generateInvoiceMutation = useMutation({
-    mutationFn: () =>
-      createInvoiceFromAmcSchedule(invoiceScheduleTarget!.id, {
+    mutationFn: () => {
+      const common = {
         taxPercent: invoiceTaxPct,
         taxLabel: Number(invoiceTaxPct) > 0 ? invoiceTaxLabel.trim() : null,
         hsnSacCode: invoiceHsn.trim() || null,
+      };
+      if (invoiceSparesMode) {
+        return createInvoiceFromAmcSpares(contract!.id, common);
+      }
+      return createInvoiceFromAmcSchedule(invoiceScheduleTarget!.id, {
+        ...common,
         includeUnbilledSpares: true,
-      }),
+      });
+    },
     onSuccess: (inv) => {
       invalidateAll();
       queryClient.invalidateQueries({ queryKey: ['finance'] });
       toast.success(`Draft invoice ${inv.invoiceNumber} created.`);
       setInvoiceScheduleTarget(null);
+      setInvoiceSparesMode(false);
     },
     onError: (err) =>
       toast.error(getApiErrorMessage(err, 'Could not create invoice.')),
@@ -402,36 +663,71 @@ export function AmcContractWorkspacePage() {
 
   if (contractQuery.isLoading) {
     return (
-      <div className="space-y-4">
-        <Skeleton className="h-28 w-full rounded-xl" />
+      <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 sm:p-6 lg:p-8">
+        <Skeleton className="h-32 w-full rounded-xl" />
         <Skeleton className="h-96 w-full rounded-xl" />
-      </div>
+      </main>
     );
   }
 
   if (contractQuery.isError || !contract) {
     return (
-      <Alert variant="destructive">
-        <AlertTitle className="text-xs font-semibold">
-          Cannot open AMC contract
-        </AlertTitle>
-        <AlertDescription className="text-xs">
-          {getApiErrorMessage(
-            contractQuery.error,
-            'AMC contract not found or outside your assigned scope.',
-          )}
-        </AlertDescription>
-      </Alert>
+      <main className="mx-auto max-w-4xl p-6">
+        <Alert variant="destructive">
+          <AlertTitle className="text-xs font-semibold">
+            Cannot open AMC contract
+          </AlertTitle>
+          <AlertDescription className="text-xs">
+            {getApiErrorMessage(
+              contractQuery.error,
+              'AMC contract not found or outside your assigned scope.',
+            )}
+          </AlertDescription>
+        </Alert>
+      </main>
     );
   }
 
   const remainingDays = daysUntilDate(contract.endDate);
   const templates = lookupsQuery.data?.checklistTemplates ?? [];
   const usersList = lookupsQuery.data?.users ?? [];
-  const warehousesList = (lookupsQuery.data?.warehouses ?? []).filter(
-    (w) => w.warehouseType !== 'project_site_store',
-  );
+  const warehousesList = lookupsQuery.data?.warehouses ?? [];
   const itemsList = lookupsQuery.data?.items ?? [];
+
+  const nonCancelledVisits = contract.visits.filter(
+    (v) => v.status !== 'cancelled',
+  );
+  const verifiedVisitsCount = nonCancelledVisits.filter(
+    (v) => v.status === 'verified',
+  ).length;
+  const pmCompletionPct =
+    nonCancelledVisits.length > 0
+      ? Math.round((verifiedVisitsCount / nonCancelledVisits.length) * 100)
+      : 0;
+  const openTickets = contract.tickets.filter(
+    (t) =>
+      t.status === 'open' ||
+      t.status === 'assigned' ||
+      t.status === 'in_progress',
+  );
+  const breachedTicketsCount = openTickets.filter(
+    (t) => getTicketSlaBadge(t)?.breached,
+  ).length;
+  const unbilledSparesCount =
+    contract.profitability?.unbilledSparesCount ??
+    contract.spares.filter(
+      (s) =>
+        !s.returnedAt &&
+        s.isBillable &&
+        s.billingStatus === 'ready_for_invoicing' &&
+        !s.linkedInvoiceId,
+    ).length;
+  const grossMarginPct = contract.profitability?.grossMarginPct ?? '0.00';
+
+  const activeCompleteTemplateItems =
+    visitTemplateId !== 'none'
+      ? (templates.find((t) => t.id === visitTemplateId)?.items ?? [])
+      : [];
 
   const openCompleteVisit = (v: AmcVisitItem) => {
     setCompleteVisitTarget(v);
@@ -442,22 +738,12 @@ export function AmcContractWorkspacePage() {
     } else if (tplId !== 'none') {
       const tpl = templates.find((t) => t.id === tplId);
       setVisitChecklist(
-        (tpl?.items ?? []).map((item) => ({
-          itemKey: item.itemKey,
-          title: item.title,
-          status: 'pass',
-          remarks: '',
-        })),
+        tpl
+          ? buildDefaultChecklistFromTemplate(tpl.items)
+          : [...STANDARD_FALLBACK_CHECKLIST],
       );
     } else {
-      setVisitChecklist([
-        {
-          itemKey: 'general_safety_check',
-          title: 'Visual System Readiness & Pressure Gauge Check',
-          status: 'pass',
-          remarks: '',
-        },
-      ]);
+      setVisitChecklist([...STANDARD_FALLBACK_CHECKLIST]);
     }
     setVisitFindings(v.findingsSummary ?? '');
     setVisitSignatory(v.clientSignatoryName ?? '');
@@ -465,85 +751,53 @@ export function AmcContractWorkspacePage() {
     setVisitPhotos([]);
   };
 
-  const renderSpareConsumerBox = (target: {
-    visitId?: string;
-    ticketId?: string;
-  }) => {
-    if (!canConsumeSpares || contract.status !== 'active') return null;
-    return (
-      <div className="space-y-2.5 rounded-lg border bg-muted/20 p-3">
-        <div className="flex items-center justify-between">
-          <p className="flex items-center gap-1.5 text-xs font-semibold">
-            <Package className="size-3.5 text-primary" />
-            Consume Spare Parts from Warehouse
-          </p>
-          <Badge variant="outline" className="text-[10px]">
-            {contract.contractType === 'non_comprehensive'
-              ? 'Billable Extra'
-              : 'Covered under AMC'}
-          </Badge>
-        </div>
-
-        <div className="grid gap-2 sm:grid-cols-2">
-          <SearchableSelect
-            value={spareWarehouseId}
-            onValueChange={setSpareWarehouseId}
-            options={warehousesList.map((w) => ({
-              value: w.id,
-              label: `${w.code} — ${w.name}`,
-            }))}
-            placeholder="Main warehouse..."
-            searchPlaceholder="Search warehouses..."
-            triggerClassName="h-8 text-xs"
-          />
-
-          <SearchableSelect
-            value={spareItemId}
-            onValueChange={setSpareItemId}
-            options={itemsList.map((it) => ({
-              value: it.id,
-              label: `${it.code} — ${it.name} (${it.unitSymbol})`,
-            }))}
-            placeholder="Spare part item..."
-            searchPlaceholder="Search spare part item..."
-            triggerClassName="h-8 text-xs"
-          />
-
-          <Input
-            className="h-8 text-xs font-mono"
-            placeholder="Qty"
-            value={spareQty}
-            onChange={(e) => setSpareQty(e.target.value)}
-          />
-          <Input
-            className="h-8 text-xs font-mono"
-            placeholder="Unit rate override (optional)"
-            value={spareRate}
-            onChange={(e) => setSpareRate(e.target.value)}
-          />
-        </div>
-
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          className="h-8 w-full text-xs"
-          disabled={
-            consumeSpareMutation.isPending || !spareWarehouseId || !spareItemId
-          }
-          onClick={() => consumeSpareMutation.mutate(target)}
-        >
-          {consumeSpareMutation.isPending && (
-            <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-          )}
-          Deduct Spare & Record Consumption
-        </Button>
-      </div>
-    );
+  const canReturnSpare = (sp: AmcSpareConsumption) => {
+    if (!canConsumeSpares) return false;
+    if (sp.returnedAt || sp.billingStatus === 'invoiced' || sp.linkedInvoiceId) {
+      return false;
+    }
+    if (sp.visitId) {
+      const v = contract.visits.find((x) => x.id === sp.visitId);
+      if (v && v.status === 'verified') return false;
+    }
+    if (sp.ticketId) {
+      const t = contract.tickets.find((x) => x.id === sp.ticketId);
+      if (t && t.status === 'closed') return false;
+    }
+    return true;
   };
 
+  const filteredVisits = contract.visits.filter((v) => {
+    if (visitFilter === 'pending') {
+      return (
+        v.status === 'scheduled' ||
+        v.status === 'in_progress' ||
+        v.status === 'missed'
+      );
+    }
+    if (visitFilter === 'done') {
+      return v.status === 'completed' || v.status === 'verified';
+    }
+    return true;
+  });
+
+  const filteredTickets = contract.tickets.filter((t) => {
+    if (ticketFilter === 'active') {
+      return (
+        t.status === 'open' ||
+        t.status === 'assigned' ||
+        t.status === 'in_progress'
+      );
+    }
+    if (ticketFilter === 'resolved') return t.status === 'resolved';
+    if (ticketFilter === 'closed') {
+      return t.status === 'closed' || t.status === 'cancelled';
+    }
+    return true;
+  });
+
   return (
-    <div className="space-y-5">
+    <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 sm:p-6 lg:p-8">
       <div>
         <Button
           asChild
@@ -558,7 +812,7 @@ export function AmcContractWorkspacePage() {
         </Button>
 
         <Card>
-          <CardHeader className="pb-4">
+          <CardHeader className="space-y-4 pb-4">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
@@ -582,7 +836,7 @@ export function AmcContractWorkspacePage() {
                     <Badge
                       variant="outline"
                       className={cn(
-                        'font-mono text-[11px]',
+                        'font-mono text-xs',
                         remainingDays <= 30
                           ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
                           : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300',
@@ -612,19 +866,30 @@ export function AmcContractWorkspacePage() {
               {canManageContract && (
                 <div className="flex flex-wrap items-center gap-2">
                   {contract.status === 'draft' && (
-                    <Button
-                      size="sm"
-                      className="h-9 gap-1.5 text-xs"
-                      disabled={activateMutation.isPending}
-                      onClick={() => activateMutation.mutate()}
-                    >
-                      {activateMutation.isPending ? (
-                        <Loader2 className="size-3.5 animate-spin" />
-                      ) : (
-                        <CheckCircle2 className="size-3.5" />
-                      )}
-                      Activate AMC & Generate Schedules
-                    </Button>
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-9 gap-1.5 text-xs"
+                        onClick={openEditContract}
+                      >
+                        <Edit3 className="size-3.5" />
+                        Edit Draft
+                      </Button>
+                      <Button
+                        size="sm"
+                        className="h-9 gap-1.5 text-xs"
+                        disabled={activateMutation.isPending}
+                        onClick={() => activateMutation.mutate()}
+                      >
+                        {activateMutation.isPending ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="size-3.5" />
+                        )}
+                        Activate AMC & Generate Schedules
+                      </Button>
+                    </>
                   )}
 
                   {(contract.status === 'active' ||
@@ -658,9 +923,90 @@ export function AmcContractWorkspacePage() {
                       </Button>
                     </>
                   )}
+
+                  {(contract.status === 'draft' ||
+                    contract.status === 'active') && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-9 gap-1.5 text-xs text-rose-600 hover:text-rose-700 dark:text-rose-400"
+                      onClick={() => setCancelContractOpen(true)}
+                    >
+                      <XCircle className="size-3.5" />
+                      Cancel Contract
+                    </Button>
+                  )}
                 </div>
               )}
             </div>
+
+            {/* KPI Strip */}
+            <div className="grid grid-cols-2 gap-3 border-t pt-3.5 sm:grid-cols-5">
+              <div className="rounded-xl border bg-muted/20 px-3.5 py-2.5">
+                <p className="text-xs text-muted-foreground">Contract Status</p>
+                <p className="mt-0.5 text-sm font-semibold">
+                  {formatAmcLabel(contract.status)}
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {formatAmcLabel(contract.visitFrequency)} PM ·{' '}
+                  {formatAmcLabel(contract.billingFrequency)}
+                </p>
+              </div>
+              <div className="rounded-xl border bg-muted/20 px-3.5 py-2.5">
+                <p className="text-xs text-muted-foreground">PM Completion</p>
+                <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums">
+                  {pmCompletionPct}%{' '}
+                  <span className="text-xs font-normal text-muted-foreground">
+                    ({verifiedVisitsCount}/{nonCancelledVisits.length})
+                  </span>
+                </p>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all"
+                    style={{ width: `${Math.min(100, pmCompletionPct)}%` }}
+                  />
+                </div>
+              </div>
+              <div className="rounded-xl border bg-muted/20 px-3.5 py-2.5">
+                <p className="text-xs text-muted-foreground">Open Tickets</p>
+                <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums">
+                  {openTickets.length}{' '}
+                  {breachedTicketsCount > 0 && (
+                    <span className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                      ({breachedTicketsCount} SLA breached)
+                    </span>
+                  )}
+                </p>
+              </div>
+              <div className="rounded-xl border bg-muted/20 px-3.5 py-2.5">
+                <p className="text-xs text-muted-foreground">Unbilled Spares</p>
+                <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums">
+                  {unbilledSparesCount}
+                </p>
+              </div>
+              <div className="rounded-xl border bg-muted/20 px-3.5 py-2.5">
+                <p className="text-xs text-muted-foreground">Gross Margin</p>
+                <p
+                  className={cn(
+                    'mt-0.5 font-mono text-sm font-semibold tabular-nums',
+                    Number(grossMarginPct) < 20
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-600 dark:text-emerald-400',
+                  )}
+                >
+                  {grossMarginPct}%
+                </p>
+              </div>
+            </div>
+
+            {contract.termsNotes && (
+              <div className="rounded-xl border bg-muted/15 px-3.5 py-2.5 text-xs text-muted-foreground">
+                <span className="font-semibold text-foreground">
+                  SLA &amp; Terms:
+                </span>{' '}
+                {contract.termsNotes}
+              </div>
+            )}
           </CardHeader>
         </Card>
       </div>
@@ -699,21 +1045,20 @@ export function AmcContractWorkspacePage() {
 
         {/* 1. Installed Assets */}
         <TabsContent value="assets" className="space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold">Covered Site Equipment</h2>
               <p className="text-xs text-muted-foreground">
-                Track serial numbers, warranty end dates, and extinguisher refill
-                / hydro-test due dates.
+                Track serial numbers, warranty end dates, and extinguisher
+                refill / hydro-test due dates.
               </p>
             </div>
             {canManageContract &&
-              contract.status !== 'cancelled' &&
-              contract.status !== 'renewed' && (
+              (contract.status === 'draft' || contract.status === 'active') && (
                 <Button
                   size="sm"
                   className="h-8 gap-1.5 text-xs"
-                  onClick={() => setAddAssetOpen(true)}
+                  onClick={openAddAsset}
                 >
                   <Plus className="size-3.5" />
                   Add Asset
@@ -732,13 +1077,21 @@ export function AmcContractWorkspacePage() {
                     <TableHead className="text-xs">Location Tag</TableHead>
                     <TableHead className="text-right text-xs">Qty</TableHead>
                     <TableHead className="text-xs">Refill / Hydro Due</TableHead>
+                    <TableHead className="text-xs">Status</TableHead>
+                    {canManageContract &&
+                      (contract.status === 'draft' ||
+                        contract.status === 'active') && (
+                        <TableHead className="text-right text-xs">
+                          Actions
+                        </TableHead>
+                      )}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {contract.assets.length === 0 ? (
                     <TableRow>
                       <TableCell
-                        colSpan={6}
+                        colSpan={8}
                         className="py-8 text-center text-xs text-muted-foreground"
                       >
                         No assets added yet. Add at least one covered asset
@@ -755,13 +1108,13 @@ export function AmcContractWorkspacePage() {
                           <TableCell className="text-xs font-medium">
                             {asset.assetName}
                             {asset.itemCode && (
-                              <p className="font-mono text-[11px] text-muted-foreground">
+                              <p className="font-mono text-xs text-muted-foreground">
                                 {asset.itemCode}
                               </p>
                             )}
                           </TableCell>
                           <TableCell className="text-xs">
-                            <Badge variant="outline" className="text-[11px]">
+                            <Badge variant="outline" className="text-xs">
                               {formatAmcLabel(asset.assetCategory)}
                             </Badge>
                           </TableCell>
@@ -791,6 +1144,50 @@ export function AmcContractWorkspacePage() {
                               '—'
                             )}
                           </TableCell>
+                          <TableCell>
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'text-xs',
+                                asset.status === 'active'
+                                  ? amcStatusTone.active
+                                  : amcStatusTone.cancelled,
+                              )}
+                            >
+                              {formatAmcLabel(asset.status)}
+                            </Badge>
+                          </TableCell>
+                          {canManageContract &&
+                            (contract.status === 'draft' ||
+                              contract.status === 'active') && (
+                              <TableCell className="text-right">
+                                <div className="flex justify-end gap-1">
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 gap-1 px-2 text-xs"
+                                    onClick={() => openEditAsset(asset)}
+                                  >
+                                    <Edit3 className="size-3" />
+                                    Edit
+                                  </Button>
+                                  {contract.status === 'draft' && (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 gap-1 px-2 text-xs text-rose-600 hover:text-rose-700 dark:text-rose-400"
+                                      disabled={deleteAssetMutation.isPending}
+                                      onClick={() =>
+                                        deleteAssetMutation.mutate(asset.id)
+                                      }
+                                    >
+                                      <Trash2 className="size-3" />
+                                      Delete
+                                    </Button>
+                                  )}
+                                </div>
+                              </TableCell>
+                            )}
                         </TableRow>
                       );
                     })
@@ -803,14 +1200,51 @@ export function AmcContractWorkspacePage() {
 
         {/* 2. PM Visits */}
         <TabsContent value="visits" className="space-y-3">
-          <div>
-            <h2 className="text-sm font-semibold">
-              Preventive Maintenance (PM) Visits
-            </h2>
-            <p className="text-xs text-muted-foreground">
-              Execute inspections on-site and independently verify completed
-              visits to generate signed AMC Service Report PDFs.
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">
+                Preventive Maintenance (PM) Visits
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Start, execute sectioned inspections, return for rework, verify
+                for immutable PDF reports, or escalate failed checks into tickets.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border bg-muted/30 p-0.5">
+                {[
+                  { key: 'all', label: `All (${contract.visits.length})` },
+                  { key: 'pending', label: 'Action Needed' },
+                  { key: 'done', label: 'Completed & Verified' },
+                ].map((opt) => (
+                  <Button
+                    key={opt.key}
+                    type="button"
+                    size="sm"
+                    variant={visitFilter === opt.key ? 'secondary' : 'ghost'}
+                    className="h-7 px-2.5 text-xs"
+                    onClick={() =>
+                      setVisitFilter(opt.key as 'all' | 'pending' | 'done')
+                    }
+                  >
+                    {opt.label}
+                  </Button>
+                ))}
+              </div>
+              {canManageContract && (
+                <Button
+                  asChild
+                  size="sm"
+                  variant="outline"
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  <Link to="/amc/templates">
+                    <ExternalLink className="size-3.5" />
+                    Checking Templates
+                  </Link>
+                </Button>
+              )}
+            </div>
           </div>
 
           <Card>
@@ -821,136 +1255,250 @@ export function AmcContractWorkspacePage() {
                     <TableHead className="text-xs">Visit #</TableHead>
                     <TableHead className="text-xs">Scheduled / Actual</TableHead>
                     <TableHead className="text-xs">Technician</TableHead>
-                    <TableHead className="text-xs">Status</TableHead>
+                    <TableHead className="text-xs">Status &amp; Health</TableHead>
                     <TableHead className="text-right text-xs">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {contract.visits.length === 0 ? (
+                  {filteredVisits.length === 0 ? (
                     <TableRow>
                       <TableCell
                         colSpan={5}
                         className="py-8 text-center text-xs text-muted-foreground"
                       >
-                        Activate this draft AMC contract to auto-generate PM
-                        visits.
+                        {contract.visits.length === 0
+                          ? 'Activate this draft AMC contract to auto-generate PM visits.'
+                          : 'No PM visits match this filter.'}
                       </TableCell>
                     </TableRow>
                   ) : (
-                    contract.visits.map((v) => (
-                      <TableRow key={v.id}>
-                        <TableCell className="font-mono text-xs font-semibold">
-                          {v.visitNumber}
-                        </TableCell>
-                        <TableCell className="font-mono text-xs tabular-nums">
-                          {v.scheduledDate}
-                          {v.actualVisitDate && (
-                            <span className="block text-[11px] text-muted-foreground">
-                              Done {v.actualVisitDate}
-                            </span>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-xs">
-                          {v.technicianName || 'Unassigned'}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant="outline"
-                            className={cn(
-                              'text-[11px]',
-                              amcStatusTone[v.status] ?? '',
+                    filteredVisits.map((v) => {
+                      const failedCount = (
+                        v.checklistResultsJson ?? []
+                      ).filter((r) => r.status === 'fail').length;
+                      return (
+                        <TableRow key={v.id}>
+                          <TableCell className="font-mono text-xs font-semibold">
+                            {v.visitNumber}
+                            {v.rejectionRemarks && v.status === 'in_progress' && (
+                              <p className="mt-0.5 font-sans text-xs font-normal text-amber-600 dark:text-amber-400">
+                                Returned: {v.rejectionRemarks}
+                              </p>
                             )}
-                          >
-                            {formatAmcLabel(v.status)}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex flex-wrap justify-end gap-1.5">
-                            {canExecuteVisit &&
-                              (v.status === 'scheduled' ||
-                                v.status === 'in_progress' ||
-                                v.status === 'missed') && (
-                                <>
+                          </TableCell>
+                          <TableCell className="font-mono text-xs tabular-nums">
+                            {v.scheduledDate}
+                            {v.actualVisitDate && (
+                              <span className="block text-xs text-muted-foreground">
+                                Done {v.actualVisitDate}
+                              </span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {v.technicianName || 'Unassigned'}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  'text-xs',
+                                  amcStatusTone[v.status] ?? '',
+                                )}
+                              >
+                                {formatAmcLabel(v.status)}
+                              </Badge>
+                              {v.healthScorePct && (
+                                <Badge
+                                  variant="outline"
+                                  className="font-mono text-xs"
+                                >
+                                  {Number(v.healthScorePct).toFixed(0)}% Health
+                                </Badge>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="flex flex-wrap justify-end gap-1.5">
+                              {canExecuteVisit &&
+                                (v.status === 'scheduled' ||
+                                  v.status === 'in_progress' ||
+                                  v.status === 'missed') && (
                                   <Button
                                     size="sm"
                                     variant="outline"
-                                    className="h-7 px-2 text-[11px]"
+                                    className="h-7 px-2 text-xs"
                                     onClick={() => {
                                       setAssignVisitTarget(v);
                                       setAssignTechId(
                                         v.assignedTechnicianUserId ?? '',
                                       );
+                                      setAssignScheduledDate(v.scheduledDate);
+                                      setAssignTemplateId(
+                                        v.checklistTemplateId ?? 'none',
+                                      );
                                     }}
                                   >
-                                    Assign
+                                    {v.status === 'missed'
+                                      ? 'Reschedule'
+                                      : 'Assign'}
                                   </Button>
+                                )}
+
+                              {canExecuteVisit && v.status === 'scheduled' && (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  className="h-7 gap-1 px-2 text-xs"
+                                  disabled={startVisitMutation.isPending}
+                                  onClick={() => startVisitMutation.mutate(v)}
+                                >
+                                  <Play className="size-3" />
+                                  Start
+                                </Button>
+                              )}
+
+                              {canConsumeSpares &&
+                                contract.status === 'active' &&
+                                (v.status === 'scheduled' ||
+                                  v.status === 'in_progress' ||
+                                  v.status === 'completed') && (
                                   <Button
                                     size="sm"
-                                    className="h-7 px-2.5 text-[11px]"
+                                    variant="outline"
+                                    className="h-7 gap-1 px-2 text-xs"
+                                    onClick={() =>
+                                      setSpareSheetTarget({
+                                        label: `PM Visit ${v.visitNumber}`,
+                                        target: { visitId: v.id },
+                                      })
+                                    }
+                                  >
+                                    <Package className="size-3" />
+                                    Spares
+                                  </Button>
+                                )}
+
+                              {canExecuteVisit &&
+                                (v.status === 'scheduled' ||
+                                  v.status === 'in_progress') && (
+                                  <Button
+                                    size="sm"
+                                    className="h-7 px-2.5 text-xs"
                                     onClick={() => openCompleteVisit(v)}
                                   >
                                     Complete Visit
                                   </Button>
+                                )}
+
+                              {canManageContract &&
+                                (v.status === 'scheduled' ||
+                                  v.status === 'in_progress') && (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 px-2 text-xs text-rose-600 hover:text-rose-700 dark:text-rose-400"
+                                    onClick={() => {
+                                      setCancelVisitTarget(v);
+                                      setCancelVisitReason('');
+                                    }}
+                                  >
+                                    Cancel
+                                  </Button>
+                                )}
+
+                              {canVerifyVisit && v.status === 'completed' && (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 gap-1 px-2 text-xs"
+                                    onClick={() => {
+                                      setReturnVisitTarget(v);
+                                      setReturnRemarks('');
+                                    }}
+                                  >
+                                    <RotateCcw className="size-3" />
+                                    Return
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    className="h-7 gap-1 px-2.5 text-xs"
+                                    disabled={verifyVisitMutation.isPending}
+                                    onClick={() => verifyVisitMutation.mutate(v)}
+                                  >
+                                    <ShieldCheck className="size-3" />
+                                    Verify & PDF
+                                  </Button>
                                 </>
                               )}
 
-                            {canVerifyVisit && v.status === 'completed' && (
-                              <Button
-                                size="sm"
-                                className="h-7 gap-1 px-2.5 text-[11px]"
-                                disabled={verifyVisitMutation.isPending}
-                                onClick={() => verifyVisitMutation.mutate(v)}
-                              >
-                                <ShieldCheck className="size-3" />
-                                Verify & Generate PDF
-                              </Button>
-                            )}
-
-                            {v.hasPdf && (
-                              <Tooltip>
-                                <TooltipTrigger asChild>
+                              {canManageTicket &&
+                                contract.status === 'active' &&
+                                v.status === 'verified' &&
+                                failedCount > 0 && (
                                   <Button
-                                    asChild
                                     size="sm"
-                                    variant="secondary"
-                                    className="h-7 gap-1 px-2 text-[11px]"
+                                    variant="outline"
+                                    className="h-7 gap-1 border-amber-500/40 px-2 text-xs text-amber-700 dark:text-amber-300"
+                                    disabled={
+                                      createTicketFromVisitMutation.isPending
+                                    }
+                                    onClick={() =>
+                                      createTicketFromVisitMutation.mutate(v)
+                                    }
                                   >
-                                    <a
-                                      href={amcVisitPdfUrl(v.id)}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                    >
-                                      <ExternalLink className="size-3" />
-                                      Report PDF
-                                    </a>
+                                    <AlertTriangle className="size-3" />
+                                    Ticket ({failedCount} Failed)
                                   </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>
-                                  Download signed Service Report PDF
-                                </TooltipContent>
-                              </Tooltip>
-                            )}
-                            {v.photos.map((photo) => (
-                              <Button
-                                key={photo.index}
-                                asChild
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 px-2 text-[11px]"
-                              >
-                                <a
-                                  href={amcVisitPhotoUrl(v.id, photo.index)}
-                                  target="_blank"
-                                  rel="noreferrer"
+                                )}
+
+                              {v.hasPdf && (
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <Button
+                                      asChild
+                                      size="sm"
+                                      variant="secondary"
+                                      className="h-7 gap-1 px-2 text-xs"
+                                    >
+                                      <a
+                                        href={amcVisitPdfUrl(v.id)}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                      >
+                                        <ExternalLink className="size-3" />
+                                        Report PDF
+                                      </a>
+                                    </Button>
+                                  </TooltipTrigger>
+                                  <TooltipContent>
+                                    Download signed Service Report PDF
+                                  </TooltipContent>
+                                </Tooltip>
+                              )}
+                              {v.photos.map((photo) => (
+                                <Button
+                                  key={photo.index}
+                                  asChild
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 px-2 text-xs"
                                 >
-                                  Photo {photo.index + 1}
-                                </a>
-                              </Button>
-                            ))}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))
+                                  <a
+                                    href={amcVisitPhotoUrl(v.id, photo.index)}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    Photo {photo.index + 1}
+                                  </a>
+                                </Button>
+                              ))}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
                   )}
                 </TableBody>
               </Table>
@@ -960,26 +1508,51 @@ export function AmcContractWorkspacePage() {
 
         {/* 3. Breakdown Tickets */}
         <TabsContent value="tickets" className="space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold">
                 Breakdown & Complaint Tickets
               </h2>
               <p className="text-xs text-muted-foreground">
-                Log emergency calls, assign technicians, consume spares, and
-                record client sign-off.
+                Log emergency calls, track SLA response/resolution targets,
+                consume spares, and record independent closure.
               </p>
             </div>
-            {canManageTicket && contract.status !== 'cancelled' && (
-              <Button
-                size="sm"
-                className="h-8 gap-1.5 text-xs"
-                onClick={() => setLogTicketOpen(true)}
-              >
-                <Plus className="size-3.5" />
-                Log Ticket
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border bg-muted/30 p-0.5">
+                {[
+                  { key: 'all', label: `All (${contract.tickets.length})` },
+                  { key: 'active', label: `Active (${openTickets.length})` },
+                  { key: 'resolved', label: 'Resolved' },
+                  { key: 'closed', label: 'Closed' },
+                ].map((opt) => (
+                  <Button
+                    key={opt.key}
+                    type="button"
+                    size="sm"
+                    variant={ticketFilter === opt.key ? 'secondary' : 'ghost'}
+                    className="h-7 px-2.5 text-xs"
+                    onClick={() =>
+                      setTicketFilter(
+                        opt.key as 'all' | 'active' | 'resolved' | 'closed',
+                      )
+                    }
+                  >
+                    {opt.label}
+                  </Button>
+                ))}
+              </div>
+              {canManageTicket && contract.status === 'active' && (
+                <Button
+                  size="sm"
+                  className="h-8 gap-1.5 text-xs"
+                  onClick={() => setLogTicketOpen(true)}
+                >
+                  <Plus className="size-3.5" />
+                  Log Ticket
+                </Button>
+              )}
+            </div>
           </div>
 
           <Card>
@@ -989,128 +1562,194 @@ export function AmcContractWorkspacePage() {
                   <TableRow>
                     <TableHead className="text-xs">Ticket #</TableHead>
                     <TableHead className="text-xs">Issue / Asset</TableHead>
-                    <TableHead className="text-xs">Priority</TableHead>
+                    <TableHead className="text-xs">Priority &amp; SLA</TableHead>
                     <TableHead className="text-xs">Technician</TableHead>
                     <TableHead className="text-xs">Status</TableHead>
                     <TableHead className="text-right text-xs">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {contract.tickets.length === 0 ? (
+                  {filteredTickets.length === 0 ? (
                     <TableRow>
                       <TableCell
                         colSpan={6}
                         className="py-8 text-center text-xs text-muted-foreground"
                       >
-                        No breakdown tickets logged on this AMC.
+                        {contract.tickets.length === 0
+                          ? 'No breakdown tickets logged on this AMC.'
+                          : 'No breakdown tickets match this filter.'}
                       </TableCell>
                     </TableRow>
                   ) : (
-                    contract.tickets.map((t) => (
-                      <TableRow key={t.id}>
-                        <TableCell className="font-mono text-xs font-semibold">
-                          {t.ticketNumber}
-                        </TableCell>
-                        <TableCell className="max-w-xs text-xs">
-                          <p className="font-medium">{t.issueDescription}</p>
-                          <p className="text-[11px] text-muted-foreground">
-                            By {t.reportedByName}
-                            {t.assetName ? ` · ${t.assetName}` : ''}
-                          </p>
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant="outline"
-                            className={cn(
-                              'text-[11px]',
-                              amcPriorityTone[t.priority] ?? '',
-                            )}
-                          >
-                            {formatAmcLabel(t.priority)}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-xs">
-                          {t.technicianName || 'Unassigned'}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant="outline"
-                            className={cn(
-                              'text-[11px]',
-                              amcStatusTone[t.status] ?? '',
-                            )}
-                          >
-                            {formatAmcLabel(t.status)}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex flex-wrap justify-end gap-1.5">
-                            {canManageTicket &&
-                              t.status === 'open' &&
-                              usersList.length > 0 && (
-                                <Select
-                                  onValueChange={(techId) =>
-                                    assignTicketMutation.mutate({
-                                      ticket: t,
-                                      techId,
-                                    })
-                                  }
+                    filteredTickets.map((t) => {
+                      const sla = getTicketSlaBadge(t);
+                      return (
+                        <TableRow key={t.id}>
+                          <TableCell className="font-mono text-xs font-semibold">
+                            {t.ticketNumber}
+                          </TableCell>
+                          <TableCell className="max-w-xs text-xs">
+                            <p className="font-medium">{t.issueDescription}</p>
+                            <p className="text-xs text-muted-foreground">
+                              By {t.reportedByName}
+                              {t.assetName ? ` · ${t.assetName}` : ''}
+                            </p>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  'text-xs',
+                                  amcPriorityTone[t.priority] ?? '',
+                                )}
+                              >
+                                {formatAmcLabel(t.priority)}
+                              </Badge>
+                              {sla && (
+                                <Badge
+                                  variant="outline"
+                                  className={cn('font-mono text-xs', sla.tone)}
                                 >
-                                  <SelectTrigger className="h-7 w-32 text-[11px]">
-                                    <SelectValue placeholder="Assign..." />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {usersList.map((u) => (
-                                      <SelectItem
-                                        key={u.id}
-                                        value={u.id}
-                                        className="text-xs"
-                                      >
-                                        {u.name}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
+                                  {sla.label}
+                                </Badge>
                               )}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {t.technicianName || 'Unassigned'}
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'text-xs',
+                                amcStatusTone[t.status] ?? '',
+                              )}
+                            >
+                              {formatAmcLabel(t.status)}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="flex flex-wrap justify-end gap-1.5">
+                              {canManageTicket &&
+                                (t.status === 'open' ||
+                                  t.status === 'assigned' ||
+                                  t.status === 'in_progress') &&
+                                usersList.length > 0 && (
+                                  <Select
+                                    value={t.assignedTechnicianUserId ?? ''}
+                                    onValueChange={(techId) =>
+                                      assignTicketMutation.mutate({
+                                        ticket: t,
+                                        techId,
+                                      })
+                                    }
+                                  >
+                                    <SelectTrigger className="h-7 w-32 text-xs">
+                                      <SelectValue placeholder="Assign..." />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      {usersList.map((u) => (
+                                        <SelectItem
+                                          key={u.id}
+                                          value={u.id}
+                                          className="text-xs"
+                                        >
+                                          {u.name}
+                                        </SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                )}
 
-                            {canManageTicket &&
-                              (t.status === 'open' ||
-                                t.status === 'assigned' ||
-                                t.status === 'in_progress') && (
+                              {canManageTicket && t.status === 'assigned' && (
                                 <Button
                                   size="sm"
-                                  className="h-7 gap-1 px-2.5 text-[11px]"
-                                  onClick={() => {
-                                    setResolveTicketTarget(t);
-                                    setTicketRootCause(t.rootCause ?? '');
-                                    setTicketResolution(
-                                      t.resolutionNotes ?? '',
-                                    );
-                                    setTicketSignatory(
-                                      t.clientSignatoryName ?? '',
-                                    );
-                                  }}
+                                  variant="secondary"
+                                  className="h-7 gap-1 px-2 text-xs"
+                                  disabled={startTicketMutation.isPending}
+                                  onClick={() => startTicketMutation.mutate(t)}
                                 >
-                                  <Wrench className="size-3" />
-                                  Resolve & Log Spares
+                                  <Play className="size-3" />
+                                  Start
                                 </Button>
                               )}
 
-                            {canManageTicket && t.status === 'resolved' && (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                className="h-7 px-2.5 text-[11px]"
-                                disabled={closeTicketMutation.isPending}
-                                onClick={() => closeTicketMutation.mutate(t)}
-                              >
-                                Close Ticket
-                              </Button>
-                            )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))
+                              {canConsumeSpares &&
+                                contract.status === 'active' &&
+                                (t.status === 'open' ||
+                                  t.status === 'assigned' ||
+                                  t.status === 'in_progress' ||
+                                  t.status === 'resolved') && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 gap-1 px-2 text-xs"
+                                    onClick={() =>
+                                      setSpareSheetTarget({
+                                        label: `Ticket ${t.ticketNumber}`,
+                                        target: { ticketId: t.id },
+                                      })
+                                    }
+                                  >
+                                    <Package className="size-3" />
+                                    Spares
+                                  </Button>
+                                )}
+
+                              {canManageTicket &&
+                                (t.status === 'open' ||
+                                  t.status === 'assigned' ||
+                                  t.status === 'in_progress') && (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      className="h-7 gap-1 px-2.5 text-xs"
+                                      onClick={() => {
+                                        setResolveTicketTarget(t);
+                                        setTicketRootCause(t.rootCause ?? '');
+                                        setTicketResolution(
+                                          t.resolutionNotes ?? '',
+                                        );
+                                        setTicketSignatory(
+                                          t.clientSignatoryName ?? '',
+                                        );
+                                      }}
+                                    >
+                                      <Wrench className="size-3" />
+                                      Resolve
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 px-2 text-xs text-rose-600 hover:text-rose-700 dark:text-rose-400"
+                                      onClick={() => {
+                                        setCancelTicketTarget(t);
+                                        setCancelTicketReason('');
+                                      }}
+                                    >
+                                      Cancel
+                                    </Button>
+                                  </>
+                                )}
+
+                              {canManageTicket && t.status === 'resolved' && (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  className="h-7 px-2.5 text-xs"
+                                  disabled={closeTicketMutation.isPending}
+                                  onClick={() => closeTicketMutation.mutate(t)}
+                                >
+                                  Close Ticket
+                                </Button>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
                   )}
                 </TableBody>
               </Table>
@@ -1122,14 +1761,34 @@ export function AmcContractWorkspacePage() {
         <TabsContent value="billing" className="space-y-4">
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <FileText className="size-4 text-primary" />
-                AMC Installment Billing Schedule
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Due installments and any unbilled non-comprehensive spare parts
-                combine cleanly into Phase 9 Customer Invoices.
-              </CardDescription>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+                    <FileText className="size-4 text-primary" />
+                    AMC Installment Billing Schedule
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Due installments and unbilled non-comprehensive spare parts
+                    flow into Customer Invoices.
+                  </CardDescription>
+                </div>
+                {canInvoice &&
+                  contract.status !== 'draft' &&
+                  contract.status !== 'cancelled' &&
+                  unbilledSparesCount > 0 && (
+                    <Button
+                      size="sm"
+                      className="h-8 gap-1.5 text-xs"
+                      onClick={() => {
+                        setInvoiceScheduleTarget(null);
+                        setInvoiceSparesMode(true);
+                      }}
+                    >
+                      <FileText className="size-3.5" />
+                      Invoice Unbilled Spares ({unbilledSparesCount})
+                    </Button>
+                  )}
+              </div>
             </CardHeader>
             <CardContent className="p-0">
               <Table>
@@ -1168,7 +1827,7 @@ export function AmcContractWorkspacePage() {
                           <Badge
                             variant="outline"
                             className={cn(
-                              'text-[11px]',
+                              'text-xs',
                               amcStatusTone[sched.billingStatus] ?? '',
                             )}
                           >
@@ -1181,23 +1840,30 @@ export function AmcContractWorkspacePage() {
                               asChild
                               size="sm"
                               variant="outline"
-                              className="h-7 gap-1 px-2 text-[11px]"
+                              className="h-7 gap-1 px-2 text-xs"
                             >
-                              <Link to="/finance/invoices">
+                              <Link
+                                to={`/finance/invoices/${sched.linkedInvoiceId}`}
+                              >
                                 <ExternalLink className="size-3" />
                                 View Invoice
                               </Link>
                             </Button>
-                          ) : canInvoice && contract.status === 'active' ? (
+                          ) : canInvoice &&
+                            contract.status === 'active' &&
+                            sched.billingStatus !== 'cancelled' ? (
                             <Button
                               size="sm"
-                              className="h-7 px-2.5 text-[11px]"
-                              onClick={() => setInvoiceScheduleTarget(sched)}
+                              className="h-7 px-2.5 text-xs"
+                              onClick={() => {
+                                setInvoiceSparesMode(false);
+                                setInvoiceScheduleTarget(sched);
+                              }}
                             >
                               Generate Invoice
                             </Button>
                           ) : (
-                            <span className="text-[11px] text-muted-foreground">
+                            <span className="text-xs text-muted-foreground">
                               —
                             </span>
                           )}
@@ -1212,31 +1878,46 @@ export function AmcContractWorkspacePage() {
 
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-                <Package className="size-4 text-primary" />
-                Spare Parts Consumption Ledger
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Comprehensive contracts absorb spare costs internally;
-                Non-Comprehensive spares are queued for customer invoicing.
-              </CardDescription>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+                    <Package className="size-4 text-primary" />
+                    Spare Parts Consumption Ledger
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Comprehensive cost:{' '}
+                    <span className="font-mono font-medium">
+                      {formatAmcInr(
+                        contract.profitability?.comprehensiveSparesCost ?? '0',
+                      )}
+                    </span>{' '}
+                    · Billable extras:{' '}
+                    <span className="font-mono font-medium">
+                      {formatAmcInr(
+                        contract.profitability?.billableSparesValue ?? '0',
+                      )}
+                    </span>
+                  </CardDescription>
+                </div>
+              </div>
             </CardHeader>
             <CardContent className="p-0">
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="text-xs">Item</TableHead>
+                    <TableHead className="text-xs">Item & Brand</TableHead>
                     <TableHead className="text-xs">Warehouse</TableHead>
                     <TableHead className="text-right text-xs">Qty</TableHead>
                     <TableHead className="text-right text-xs">Unit Rate</TableHead>
                     <TableHead className="text-xs">Billing</TableHead>
+                    <TableHead className="text-right text-xs">Action</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {contract.spares.length === 0 ? (
                     <TableRow>
                       <TableCell
-                        colSpan={5}
+                        colSpan={6}
                         className="py-6 text-center text-xs text-muted-foreground"
                       >
                         No spare parts consumed yet on PM visits or breakdown
@@ -1245,12 +1926,23 @@ export function AmcContractWorkspacePage() {
                     </TableRow>
                   ) : (
                     contract.spares.map((sp) => (
-                      <TableRow key={sp.id}>
+                      <TableRow
+                        key={sp.id}
+                        className={cn(sp.returnedAt && 'opacity-60')}
+                      >
                         <TableCell className="text-xs font-medium">
-                          <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="font-mono text-xs text-muted-foreground">
                             {sp.itemCode}
                           </span>{' '}
                           {sp.itemName}
+                          {sp.brandName && (
+                            <p className="text-xs text-muted-foreground">
+                              {sp.brandName}
+                              {sp.manufacturerModel
+                                ? ` (${sp.manufacturerModel})`
+                                : ''}
+                            </p>
+                          )}
                         </TableCell>
                         <TableCell className="text-xs">
                           {sp.warehouseName}
@@ -1262,17 +1954,60 @@ export function AmcContractWorkspacePage() {
                           {formatAmcInr(sp.unitRate)}
                         </TableCell>
                         <TableCell>
-                          <Badge
-                            variant="outline"
-                            className={cn(
-                              'text-[11px]',
-                              amcStatusTone[sp.billingStatus] ?? '',
-                            )}
-                          >
-                            {sp.isBillable
-                              ? formatAmcLabel(sp.billingStatus)
-                              : 'Covered (AMC)'}
-                          </Badge>
+                          {sp.returnedAt ? (
+                            <Badge
+                              variant="outline"
+                              className={cn('text-xs', amcStatusTone.cancelled)}
+                            >
+                              Returned
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'text-xs',
+                                amcStatusTone[sp.billingStatus] ?? '',
+                              )}
+                            >
+                              {sp.isBillable
+                                ? formatAmcLabel(sp.billingStatus)
+                                : 'Covered (AMC)'}
+                            </Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {sp.linkedInvoiceId ? (
+                            <Button
+                              asChild
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 gap-1 px-2 text-xs"
+                            >
+                              <Link
+                                to={`/finance/invoices/${sp.linkedInvoiceId}`}
+                              >
+                                <ExternalLink className="size-3" />
+                                Invoice
+                              </Link>
+                            </Button>
+                          ) : canReturnSpare(sp) ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 gap-1 px-2 text-xs"
+                              onClick={() => {
+                                setReturnSpareTarget(sp);
+                                setReturnSpareReason('');
+                              }}
+                            >
+                              <Undo2 className="size-3" />
+                              Return
+                            </Button>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">
+                              —
+                            </span>
+                          )}
                         </TableCell>
                       </TableRow>
                     ))
@@ -1284,179 +2019,444 @@ export function AmcContractWorkspacePage() {
         </TabsContent>
       </Tabs>
 
-      {/* Add Installed Asset Dialog */}
-      <Dialog open={addAssetOpen} onOpenChange={setAddAssetOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
-              Add Covered Site Equipment
-            </DialogTitle>
-            <DialogDescription className="text-xs">
-              Register fire safety assets covered under {contract.amcNumber}.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3 py-1 sm:grid-cols-2">
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label className="text-xs font-semibold">Catalogue Item (Optional)</Label>
+      {/* Edit Draft Contract Sheet */}
+      <Sheet open={editContractOpen} onOpenChange={setEditContractOpen}>
+        <SheetContent side="right" size="lg">
+          <SheetHeader>
+            <SheetTitle>Edit Draft AMC ({contract.amcNumber})</SheetTitle>
+            <SheetDescription>
+              Update contract dates, coverage, schedule, or value before
+              activation.
+            </SheetDescription>
+          </SheetHeader>
+          <SheetBody className="space-y-3">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Contract Type</Label>
               <Select
-                value={assetItemId}
-                onValueChange={(v) => {
-                  setAssetItemId(v);
-                  const found = itemsList.find((i) => i.id === v);
-                  if (found && !assetName) setAssetName(found.name);
-                }}
+                value={editContractType}
+                onValueChange={(v) => setEditContractType(v as AmcContractType)}
               >
                 <SelectTrigger className="h-9 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none" className="text-xs">
-                    Custom / Unlisted Equipment
+                  <SelectItem value="comprehensive" className="text-xs">
+                    Comprehensive
                   </SelectItem>
-                  {itemsList.map((i) => (
-                    <SelectItem key={i.id} value={i.id} className="text-xs">
-                      {i.code} — {i.name}
+                  <SelectItem value="non_comprehensive" className="text-xs">
+                    Non-Comprehensive
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">Start Date</Label>
+                <Input
+                  type="date"
+                  className="h-9 font-mono text-xs"
+                  value={editStartDate}
+                  onChange={(e) => setEditStartDate(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">End Date</Label>
+                <Input
+                  type="date"
+                  className="h-9 font-mono text-xs"
+                  value={editEndDate}
+                  onChange={(e) => setEditEndDate(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">Visit Frequency</Label>
+                <Select
+                  value={editVisitFreq}
+                  onValueChange={(v) =>
+                    setEditVisitFreq(v as AmcVisitFrequency)
+                  }
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="monthly" className="text-xs">
+                      Monthly
                     </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label className="text-xs font-semibold">Asset Name *</Label>
-              <Input
-                className="h-9 text-xs"
-                placeholder="6kg ABC Fire Extinguisher"
-                value={assetName}
-                onChange={(e) => setAssetName(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Category</Label>
-              <Select
-                value={assetCategory}
-                onValueChange={(v) => setAssetCategory(v as AmcAssetCategory)}
-              >
-                <SelectTrigger className="h-9 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="extinguishers" className="text-xs">
-                    Extinguishers
-                  </SelectItem>
-                  <SelectItem value="fire_alarm" className="text-xs">
-                    Fire Alarm
-                  </SelectItem>
-                  <SelectItem value="hydrant_piping" className="text-xs">
-                    Hydrant Piping
-                  </SelectItem>
-                  <SelectItem value="sprinkler_system" className="text-xs">
-                    Sprinkler System
-                  </SelectItem>
-                  <SelectItem value="fire_pump" className="text-xs">
-                    Fire Pump
-                  </SelectItem>
-                  <SelectItem value="general" className="text-xs">
-                    General
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+                    <SelectItem value="quarterly" className="text-xs">
+                      Quarterly
+                    </SelectItem>
+                    <SelectItem value="half_yearly" className="text-xs">
+                      Half-Yearly
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Billing Frequency
+                </Label>
+                <Select
+                  value={editBillingFreq}
+                  onValueChange={(v) =>
+                    setEditBillingFreq(v as AmcBillingFrequency)
+                  }
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="upfront" className="text-xs">
+                      Upfront
+                    </SelectItem>
+                    <SelectItem value="quarterly" className="text-xs">
+                      Quarterly
+                    </SelectItem>
+                    <SelectItem value="half_yearly" className="text-xs">
+                      Half-Yearly
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Quantity</Label>
+              <Label className="text-xs font-semibold">
+                Contract Value (INR)
+              </Label>
               <Input
-                className="h-9 text-xs font-mono"
-                value={assetQty}
-                onChange={(e) => setAssetQty(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Brand / Make</Label>
-              <Input
-                className="h-9 text-xs"
-                value={assetBrandMake}
-                onChange={(e) => setAssetBrandMake(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Serial / Model No.</Label>
-              <Input
-                className="h-9 text-xs font-mono"
-                value={assetSerial}
-                onChange={(e) => setAssetSerial(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Location Tag</Label>
-              <Input
-                className="h-9 text-xs"
-                placeholder="Floor 2 Stairwell"
-                value={assetLocation}
-                onChange={(e) => setAssetLocation(e.target.value)}
+                className="h-9 font-mono text-xs tabular-nums"
+                value={editContractValue}
+                onChange={(e) => setEditContractValue(e.target.value)}
               />
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">
-                Refill / Hydro-Test Due
+                Default Technician
               </Label>
-              <Input
-                type="date"
-                className="h-9 text-xs font-mono"
-                value={assetRefillDate}
-                onChange={(e) => setAssetRefillDate(e.target.value)}
+              <SearchableSelect
+                value={editDefaultTechId}
+                onValueChange={setEditDefaultTechId}
+                options={[
+                  { value: 'none', label: 'Unassigned' },
+                  ...usersList.map((u) => ({ value: u.id, label: u.name })),
+                ]}
+                placeholder="Choose technician..."
+                searchPlaceholder="Search technician..."
+                triggerClassName="h-9 text-xs"
               />
             </div>
-          </div>
-          <DialogFooter>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Terms & Notes</Label>
+              <Textarea
+                rows={3}
+                className="text-xs"
+                value={editTermsNotes}
+                onChange={(e) => setEditTermsNotes(e.target.value)}
+              />
+            </div>
+          </SheetBody>
+          <SheetFooter>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-9 text-xs"
-              onClick={() => setAddAssetOpen(false)}
+              onClick={() => setEditContractOpen(false)}
             >
               Cancel
             </Button>
             <Button
               type="button"
               size="sm"
-              className="h-9 text-xs"
-              disabled={addAssetMutation.isPending || !assetName.trim()}
-              onClick={() => addAssetMutation.mutate()}
+              disabled={
+                updateContractMutation.isPending || editEndDate <= editStartDate
+              }
+              onClick={() => updateContractMutation.mutate()}
             >
-              Save Asset
+              {updateContractMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
+              Save Changes
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
-      {/* Renew AMC Dialog */}
-      <Dialog open={renewOpen} onOpenChange={setRenewOpen}>
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
-              Renew {contract.amcNumber}
-            </DialogTitle>
-            <DialogDescription className="text-xs">
-              Creates a next-term draft AMC pre-filled with customer, site, and
-              all active installed assets.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2 py-2">
-            <Label className="text-xs font-semibold">
-              Proposed Renewal Value (INR)
-            </Label>
-            <Input
-              className="h-9 text-xs font-mono tabular-nums"
-              value={renewValue}
-              onChange={(e) => setRenewValue(e.target.value)}
-            />
-          </div>
-          <DialogFooter>
+      {/* Cancel Contract Sheet */}
+      <Sheet open={cancelContractOpen} onOpenChange={setCancelContractOpen}>
+        <SheetContent side="right" size="sm">
+          <SheetHeader>
+            <SheetTitle>Cancel {contract.amcNumber}</SheetTitle>
+            <SheetDescription>
+              Cancels future scheduled PM visits and pending billing schedules.
+            </SheetDescription>
+          </SheetHeader>
+          <SheetBody className="space-y-4">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">
+                Cancellation Reason *
+              </Label>
+              <Textarea
+                rows={3}
+                className="text-xs"
+                placeholder="Customer terminated contract early..."
+                value={cancelContractReason}
+                onChange={(e) => setCancelContractReason(e.target.value)}
+              />
+            </div>
+            <div className="flex items-start gap-2 rounded-xl border p-3">
+              <Checkbox
+                id="force-cancel-amc"
+                checked={forceCancelContract}
+                onCheckedChange={(v) => setForceCancelContract(Boolean(v))}
+              />
+              <Label
+                htmlFor="force-cancel-amc"
+                className="text-xs leading-snug font-normal"
+              >
+                Override cancellation blockers (in-flight visits, open tickets,
+                or uninvoiced spares).
+              </Label>
+            </div>
+          </SheetBody>
+          <SheetFooter>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-9 text-xs"
+              onClick={() => setCancelContractOpen(false)}
+            >
+              Keep Contract
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={
+                cancelContractMutation.isPending ||
+                cancelContractReason.trim().length < 3
+              }
+              onClick={() => cancelContractMutation.mutate()}
+            >
+              {cancelContractMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
+              Confirm Cancel
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      {/* Add / Edit Installed Asset Sheet */}
+      <Sheet open={assetSheetOpen} onOpenChange={setAssetSheetOpen}>
+        <SheetContent side="right" size="lg">
+          <SheetHeader>
+            <SheetTitle>
+              {editingAsset
+                ? 'Edit / Decommission Site Equipment'
+                : 'Add Covered Site Equipment'}
+            </SheetTitle>
+            <SheetDescription>
+              Register fire safety assets covered under {contract.amcNumber}.
+            </SheetDescription>
+          </SheetHeader>
+          <SheetBody className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label className="text-xs font-semibold">
+                  Catalogue Item (Optional)
+                </Label>
+                <SearchableSelect
+                  value={assetItemId}
+                  onValueChange={(v) => {
+                    setAssetItemId(v);
+                    const found = itemsList.find((i) => i.id === v);
+                    if (found && !assetName) setAssetName(found.name);
+                  }}
+                  options={[
+                    { value: 'none', label: 'Custom / Unlisted Equipment' },
+                    ...itemsList.map((i) => ({
+                      value: i.id,
+                      label: `${i.code} — ${i.name}`,
+                    })),
+                  ]}
+                  placeholder="Select catalogue item..."
+                  searchPlaceholder="Search catalogue..."
+                  triggerClassName="h-9 text-xs"
+                />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label className="text-xs font-semibold">Asset Name *</Label>
+                <Input
+                  className="h-9 text-xs"
+                  placeholder="6kg ABC Fire Extinguisher"
+                  value={assetName}
+                  onChange={(e) => setAssetName(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">Category</Label>
+                <Select
+                  value={assetCategory}
+                  onValueChange={(v) =>
+                    setAssetCategory(v as AmcAssetCategory)
+                  }
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="extinguishers" className="text-xs">
+                      Extinguishers
+                    </SelectItem>
+                    <SelectItem value="fire_alarm" className="text-xs">
+                      Fire Alarm
+                    </SelectItem>
+                    <SelectItem value="hydrant_piping" className="text-xs">
+                      Hydrant Piping
+                    </SelectItem>
+                    <SelectItem value="sprinkler_system" className="text-xs">
+                      Sprinkler System
+                    </SelectItem>
+                    <SelectItem value="fire_pump" className="text-xs">
+                      Fire Pump
+                    </SelectItem>
+                    <SelectItem value="general" className="text-xs">
+                      General
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">Quantity</Label>
+                <Input
+                  className="h-9 font-mono text-xs tabular-nums"
+                  value={assetQty}
+                  onChange={(e) => setAssetQty(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">Brand / Make</Label>
+                <Input
+                  className="h-9 text-xs"
+                  value={assetBrandMake}
+                  onChange={(e) => setAssetBrandMake(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Serial / Model No.
+                </Label>
+                <Input
+                  className="h-9 font-mono text-xs"
+                  value={assetSerial}
+                  onChange={(e) => setAssetSerial(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label className="text-xs font-semibold">Location Tag</Label>
+                <Input
+                  className="h-9 text-xs"
+                  placeholder="Floor 2 Stairwell"
+                  value={assetLocation}
+                  onChange={(e) => setAssetLocation(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Warranty End Date
+                </Label>
+                <Input
+                  type="date"
+                  className="h-9 font-mono text-xs"
+                  value={assetWarrantyDate}
+                  onChange={(e) => setAssetWarrantyDate(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Refill / Hydro-Test Due
+                </Label>
+                <Input
+                  type="date"
+                  className="h-9 font-mono text-xs"
+                  value={assetRefillDate}
+                  onChange={(e) => setAssetRefillDate(e.target.value)}
+                />
+              </div>
+              {editingAsset && (
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label className="text-xs font-semibold">Asset Status</Label>
+                  <Select
+                    value={assetStatus}
+                    onValueChange={(v) =>
+                      setAssetStatus(v as 'active' | 'decommissioned')
+                    }
+                  >
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="active" className="text-xs">
+                        Active
+                      </SelectItem>
+                      <SelectItem value="decommissioned" className="text-xs">
+                        Decommissioned
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+            </div>
+          </SheetBody>
+          <SheetFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setAssetSheetOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={saveAssetMutation.isPending || !assetName.trim()}
+              onClick={() => saveAssetMutation.mutate()}
+            >
+              {saveAssetMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
+              {editingAsset ? 'Update Asset' : 'Save Asset'}
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      {/* Renew AMC Sheet */}
+      <Sheet open={renewOpen} onOpenChange={setRenewOpen}>
+        <SheetContent side="right" size="sm">
+          <SheetHeader>
+            <SheetTitle>Renew {contract.amcNumber}</SheetTitle>
+            <SheetDescription>
+              Creates a next-term draft AMC pre-filled with customer, site, and
+              all active installed assets.
+            </SheetDescription>
+          </SheetHeader>
+          <SheetBody className="space-y-3">
+            <Label className="text-xs font-semibold">
+              Proposed Renewal Value (INR)
+            </Label>
+            <Input
+              className="h-9 font-mono text-xs tabular-nums"
+              value={renewValue}
+              onChange={(e) => setRenewValue(e.target.value)}
+            />
+          </SheetBody>
+          <SheetFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
               onClick={() => setRenewOpen(false)}
             >
               Cancel
@@ -1464,7 +2464,6 @@ export function AmcContractWorkspacePage() {
             <Button
               type="button"
               size="sm"
-              className="h-9 text-xs"
               disabled={renewMutation.isPending}
               onClick={() => renewMutation.mutate()}
             >
@@ -1473,41 +2472,74 @@ export function AmcContractWorkspacePage() {
               )}
               Create Renewal Draft
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
-      {/* Assign PM Visit Technician Dialog */}
-      <Dialog
+      {/* Assign / Reschedule PM Visit Sheet */}
+      <Sheet
         open={Boolean(assignVisitTarget)}
         onOpenChange={(o) => !o && setAssignVisitTarget(null)}
       >
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
-              Assign Technician ({assignVisitTarget?.visitNumber})
-            </DialogTitle>
-          </DialogHeader>
-          <div className="space-y-2 py-1">
-            <Label className="text-xs font-semibold">Technician</Label>
-            <SearchableSelect
-              value={assignTechId}
-              onValueChange={setAssignTechId}
-              options={usersList.map((u) => ({
-                value: u.id,
-                label: u.name,
-              }))}
-              placeholder="Choose technician..."
-              searchPlaceholder="Search technician..."
-              triggerClassName="h-9 text-xs"
-            />
-          </div>
-          <DialogFooter>
+        <SheetContent side="right" size="md">
+          <SheetHeader>
+            <SheetTitle>
+              Assign / Reschedule ({assignVisitTarget?.visitNumber})
+            </SheetTitle>
+            <SheetDescription>
+              Assign a technician, update the scheduled date (resets missed
+              visits back to scheduled), and pre-attach a checking template.
+            </SheetDescription>
+          </SheetHeader>
+          <SheetBody className="space-y-3">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Technician *</Label>
+              <SearchableSelect
+                value={assignTechId}
+                onValueChange={setAssignTechId}
+                options={usersList.map((u) => ({
+                  value: u.id,
+                  label: u.name,
+                }))}
+                placeholder="Choose technician..."
+                searchPlaceholder="Search technician..."
+                triggerClassName="h-9 text-xs"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Scheduled Date</Label>
+              <Input
+                type="date"
+                className="h-9 font-mono text-xs"
+                value={assignScheduledDate}
+                onChange={(e) => setAssignScheduledDate(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">
+                Checklist Template (Optional)
+              </Label>
+              <SearchableSelect
+                value={assignTemplateId}
+                onValueChange={setAssignTemplateId}
+                options={[
+                  { value: 'none', label: 'Standard PM Safety Check' },
+                  ...templates.map((t) => ({
+                    value: t.id,
+                    label: `${t.code} — ${t.title}`,
+                  })),
+                ]}
+                placeholder="Select template..."
+                searchPlaceholder="Search templates..."
+                triggerClassName="h-9 text-xs"
+              />
+            </div>
+          </SheetBody>
+          <SheetFooter>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-9 text-xs"
               onClick={() => setAssignVisitTarget(null)}
             >
               Cancel
@@ -1515,113 +2547,189 @@ export function AmcContractWorkspacePage() {
             <Button
               type="button"
               size="sm"
-              className="h-9 text-xs"
               disabled={assignVisitMutation.isPending || !assignTechId}
               onClick={() => assignVisitMutation.mutate()}
             >
-              Assign
+              {assignVisitMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
+              Save Assignment
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
-      {/* Complete PM Visit Sheet */}
+      {/* Return PM Visit Sheet */}
+      <Sheet
+        open={Boolean(returnVisitTarget)}
+        onOpenChange={(o) => !o && setReturnVisitTarget(null)}
+      >
+        <SheetContent side="right" size="sm">
+          <SheetHeader>
+            <SheetTitle>
+              Return Visit for Rework ({returnVisitTarget?.visitNumber})
+            </SheetTitle>
+          </SheetHeader>
+          <SheetBody className="space-y-2">
+            <Label className="text-xs font-semibold">
+              Rejection / Rework Remarks *
+            </Label>
+            <Textarea
+              rows={4}
+              className="text-xs"
+              placeholder="Explain what needs to be re-checked or uploaded..."
+              value={returnRemarks}
+              onChange={(e) => setReturnRemarks(e.target.value)}
+            />
+          </SheetBody>
+          <SheetFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setReturnVisitTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={
+                returnVisitMutation.isPending || returnRemarks.trim().length < 3
+              }
+              onClick={() => returnVisitMutation.mutate()}
+            >
+              Return Visit
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      {/* Cancel Visit Sheet */}
+      <Sheet
+        open={Boolean(cancelVisitTarget)}
+        onOpenChange={(o) => !o && setCancelVisitTarget(null)}
+      >
+        <SheetContent side="right" size="sm">
+          <SheetHeader>
+            <SheetTitle>
+              Cancel PM Visit ({cancelVisitTarget?.visitNumber})
+            </SheetTitle>
+          </SheetHeader>
+          <SheetBody className="space-y-2">
+            <Label className="text-xs font-semibold">
+              Cancellation Reason *
+            </Label>
+            <Textarea
+              rows={3}
+              className="text-xs"
+              value={cancelVisitReason}
+              onChange={(e) => setCancelVisitReason(e.target.value)}
+            />
+          </SheetBody>
+          <SheetFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setCancelVisitTarget(null)}
+            >
+              Keep Visit
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={
+                cancelVisitMutation.isPending ||
+                cancelVisitReason.trim().length < 3
+              }
+              onClick={() => cancelVisitMutation.mutate()}
+            >
+              Cancel Visit
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      {/* Complete PM Visit Sheet (Sectioned Checklist Runner) */}
       <Sheet
         open={Boolean(completeVisitTarget)}
         onOpenChange={(o) => !o && setCompleteVisitTarget(null)}
       >
-        <SheetContent className="flex w-full flex-col sm:max-w-xl">
+        <SheetContent side="right" size="2xl">
           <SheetHeader>
-            <SheetTitle className="flex items-center gap-2 text-base font-semibold">
+            <SheetTitle className="flex items-center gap-2">
               <CalendarCheck2 className="size-4 text-primary" />
               Complete PM Visit ({completeVisitTarget?.visitNumber})
             </SheetTitle>
-            <SheetDescription className="text-xs">
-              Run inspection checks, consume any replacement spare parts, and
-              upload site proof photos.
+            <SheetDescription>
+              Run sectioned inspection checks, consume replacement spares, and
+              upload site proof photos (PDF/JPG/PNG/WebP).
             </SheetDescription>
           </SheetHeader>
 
-          <div className="flex-1 space-y-4 overflow-y-auto py-3 pr-1">
+          <SheetBody className="space-y-5">
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">
-                Checklist Template (Optional)
-              </Label>
-              <Select
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-xs font-semibold">
+                  Checking Report Template
+                </Label>
+                {canManageContract && (
+                  <Link
+                    to="/amc/templates"
+                    className="text-xs font-medium text-primary hover:underline"
+                  >
+                    Manage templates →
+                  </Link>
+                )}
+              </div>
+              <SearchableSelect
                 value={visitTemplateId}
                 onValueChange={(id) => {
                   setVisitTemplateId(id);
-                  if (id !== 'none') {
+                  if (id === 'none') {
+                    setVisitChecklist([...STANDARD_FALLBACK_CHECKLIST]);
+                  } else {
                     const tpl = templates.find((t) => t.id === id);
                     if (tpl) {
                       setVisitChecklist(
-                        tpl.items.map((it) => ({
-                          itemKey: it.itemKey,
-                          title: it.title,
-                          status: 'pass',
-                          remarks: '',
-                        })),
+                        buildDefaultChecklistFromTemplate(tpl.items),
                       );
                     }
                   }
                 }}
-              >
-                <SelectTrigger className="h-9 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none" className="text-xs">
-                    Standard PM Safety Check
-                  </SelectItem>
-                  {templates.map((t) => (
-                    <SelectItem key={t.id} value={t.id} className="text-xs">
-                      {t.code} — {t.title}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                options={[
+                  { value: 'none', label: 'Standard PM Safety Check' },
+                  ...templates.map((t) => ({
+                    value: t.id,
+                    label: `${t.code} — ${t.title}`,
+                  })),
+                ]}
+                placeholder="Select checking template..."
+                searchPlaceholder="Search checking templates..."
+                triggerClassName="h-9 text-xs"
+              />
             </div>
 
-            <div className="space-y-2">
-              <Label className="text-xs font-semibold">Checklist Items</Label>
-              {visitChecklist.map((row, idx) => (
-                <div
-                  key={row.itemKey}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2 text-xs"
-                >
-                  <span className="flex-1 font-medium">{row.title}</span>
-                  <Select
-                    value={row.status}
-                    onValueChange={(val) => {
-                      const next = [...visitChecklist];
-                      next[idx] = {
-                        ...row,
-                        status: val as AmcVisitChecklistResult['status'],
-                      };
-                      setVisitChecklist(next);
-                    }}
-                  >
-                    <SelectTrigger className="h-7 w-24 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="pass" className="text-xs">
-                        Pass
-                      </SelectItem>
-                      <SelectItem value="fail" className="text-xs">
-                        Fail
-                      </SelectItem>
-                      <SelectItem value="na" className="text-xs">
-                        N/A
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              ))}
-            </div>
+            <SectionedChecklistRunner
+              results={visitChecklist}
+              templateItems={activeCompleteTemplateItems}
+              onChange={setVisitChecklist}
+            />
 
             {completeVisitTarget &&
-              renderSpareConsumerBox({ visitId: completeVisitTarget.id })}
+              canConsumeSpares &&
+              contract.status === 'active' && (
+                <SpareConsumerFields
+                  contractId={contract.id}
+                  contractType={contract.contractType}
+                  target={{ visitId: completeVisitTarget.id }}
+                  warehouses={warehousesList}
+                  items={itemsList}
+                  resetKey={`visit-${completeVisitTarget.id}`}
+                />
+              )}
 
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Findings Summary *</Label>
@@ -1648,17 +2756,50 @@ export function AmcContractWorkspacePage() {
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">
-                  Site Photos / Signed Sheet (PDF/JPG/PNG)
+                  Site Photos / Signed Sheet (PDF/JPG/PNG/WebP)
                 </Label>
-                <Input
-                  type="file"
-                  multiple
-                  accept=".pdf,image/jpeg,image/png"
-                  className="h-9 text-xs"
-                  onChange={(e) =>
-                    setVisitPhotos(Array.from(e.target.files ?? []))
-                  }
-                />
+                <label className="flex h-9 cursor-pointer items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-xs text-muted-foreground transition-colors hover:bg-muted/30">
+                  <span className="flex items-center gap-1.5 truncate">
+                    <Upload className="size-3.5 text-primary" />
+                    {visitPhotos.length > 0
+                      ? `${visitPhotos.length} file${visitPhotos.length === 1 ? '' : 's'} attached`
+                      : 'Attach photos or signed report…'}
+                  </span>
+                  <input
+                    type="file"
+                    multiple
+                    accept=".pdf,image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    onChange={(e) =>
+                      setVisitPhotos(Array.from(e.target.files ?? []))
+                    }
+                  />
+                </label>
+                {visitPhotos.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {visitPhotos.map((file, idx) => (
+                      <Badge
+                        key={`${file.name}-${idx}`}
+                        variant="secondary"
+                        className="gap-1 text-xs"
+                      >
+                        <span className="max-w-36 truncate">{file.name}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVisitPhotos((prev) =>
+                              prev.filter((_, i) => i !== idx),
+                            )
+                          }
+                          aria-label={`Remove ${file.name}`}
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          <X className="size-3" />
+                        </button>
+                      </Badge>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1678,14 +2819,13 @@ export function AmcContractWorkspacePage() {
                 onRetry={() => completeVisitMutation.mutate()}
               />
             )}
-          </div>
+          </SheetBody>
 
-          <SheetFooter className="border-t pt-3">
+          <SheetFooter>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-9 text-xs"
               onClick={() => setCompleteVisitTarget(null)}
             >
               Cancel
@@ -1693,7 +2833,6 @@ export function AmcContractWorkspacePage() {
             <Button
               type="button"
               size="sm"
-              className="h-9 text-xs"
               disabled={
                 completeVisitMutation.isPending ||
                 visitFindings.trim().length < 3 ||
@@ -1710,15 +2849,13 @@ export function AmcContractWorkspacePage() {
         </SheetContent>
       </Sheet>
 
-      {/* Log Ticket Dialog */}
-      <Dialog open={logTicketOpen} onOpenChange={setLogTicketOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
-              Log Breakdown Ticket ({contract.amcNumber})
-            </DialogTitle>
-          </DialogHeader>
-          <div className="space-y-3 py-1">
+      {/* Log Breakdown Ticket Sheet */}
+      <Sheet open={logTicketOpen} onOpenChange={setLogTicketOpen}>
+        <SheetContent side="right" size="md">
+          <SheetHeader>
+            <SheetTitle>Log Breakdown Ticket ({contract.amcNumber})</SheetTitle>
+          </SheetHeader>
+          <SheetBody className="space-y-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Priority</Label>
@@ -1733,16 +2870,16 @@ export function AmcContractWorkspacePage() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="critical" className="text-xs">
-                      Critical
+                      Critical (2h / 8h SLA)
                     </SelectItem>
                     <SelectItem value="high" className="text-xs">
-                      High
+                      High (4h / 24h SLA)
                     </SelectItem>
                     <SelectItem value="medium" className="text-xs">
-                      Medium
+                      Medium (8h / 48h SLA)
                     </SelectItem>
                     <SelectItem value="low" className="text-xs">
-                      Low
+                      Low (24h / 96h SLA)
                     </SelectItem>
                   </SelectContent>
                 </Select>
@@ -1776,21 +2913,22 @@ export function AmcContractWorkspacePage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Issue Description *</Label>
+              <Label className="text-xs font-semibold">
+                Issue Description *
+              </Label>
               <Textarea
-                rows={3}
+                rows={4}
                 className="text-xs"
                 value={ticketIssue}
                 onChange={(e) => setTicketIssue(e.target.value)}
               />
             </div>
-          </div>
-          <DialogFooter>
+          </SheetBody>
+          <SheetFooter>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-9 text-xs"
               onClick={() => setLogTicketOpen(false)}
             >
               Cancel
@@ -1798,7 +2936,6 @@ export function AmcContractWorkspacePage() {
             <Button
               type="button"
               size="sm"
-              className="h-9 text-xs"
               disabled={
                 logTicketMutation.isPending ||
                 ticketReporter.trim().length < 2 ||
@@ -1808,30 +2945,87 @@ export function AmcContractWorkspacePage() {
             >
               Create Ticket
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      {/* Cancel Ticket Sheet */}
+      <Sheet
+        open={Boolean(cancelTicketTarget)}
+        onOpenChange={(o) => !o && setCancelTicketTarget(null)}
+      >
+        <SheetContent side="right" size="sm">
+          <SheetHeader>
+            <SheetTitle>
+              Cancel Ticket ({cancelTicketTarget?.ticketNumber})
+            </SheetTitle>
+          </SheetHeader>
+          <SheetBody className="space-y-2">
+            <Label className="text-xs font-semibold">
+              Cancellation Reason *
+            </Label>
+            <Textarea
+              rows={3}
+              className="text-xs"
+              value={cancelTicketReason}
+              onChange={(e) => setCancelTicketReason(e.target.value)}
+            />
+          </SheetBody>
+          <SheetFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setCancelTicketTarget(null)}
+            >
+              Keep Ticket
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={
+                cancelTicketMutation.isPending ||
+                cancelTicketReason.trim().length < 3
+              }
+              onClick={() => cancelTicketMutation.mutate()}
+            >
+              Cancel Ticket
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
 
       {/* Resolve Ticket & Consume Spares Sheet */}
       <Sheet
         open={Boolean(resolveTicketTarget)}
         onOpenChange={(o) => !o && setResolveTicketTarget(null)}
       >
-        <SheetContent className="flex w-full flex-col sm:max-w-lg">
+        <SheetContent side="right" size="lg">
           <SheetHeader>
-            <SheetTitle className="flex items-center gap-2 text-base font-semibold">
+            <SheetTitle className="flex items-center gap-2">
               <Wrench className="size-4 text-primary" />
               Resolve Ticket ({resolveTicketTarget?.ticketNumber})
             </SheetTitle>
-            <SheetDescription className="text-xs">
+            <SheetDescription>
               Log root cause, consume replacement spares from warehouse stock,
               and submit resolution notes.
             </SheetDescription>
           </SheetHeader>
 
-          <div className="flex-1 space-y-4 overflow-y-auto py-3 pr-1">
+          <SheetBody className="space-y-4">
             {resolveTicketTarget &&
-              renderSpareConsumerBox({ ticketId: resolveTicketTarget.id })}
+              canConsumeSpares &&
+              contract.status === 'active' && (
+                <SpareConsumerFields
+                  contractId={contract.id}
+                  contractType={contract.contractType}
+                  target={{ ticketId: resolveTicketTarget.id }}
+                  warehouses={warehousesList}
+                  items={itemsList}
+                  resetKey={`ticket-${resolveTicketTarget.id}`}
+                />
+              )}
 
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Root Cause *</Label>
@@ -1845,7 +3039,9 @@ export function AmcContractWorkspacePage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Resolution Notes *</Label>
+              <Label className="text-xs font-semibold">
+                Resolution Notes *
+              </Label>
               <Textarea
                 rows={3}
                 className="text-xs"
@@ -1865,14 +3061,13 @@ export function AmcContractWorkspacePage() {
                 onChange={(e) => setTicketSignatory(e.target.value)}
               />
             </div>
-          </div>
+          </SheetBody>
 
-          <SheetFooter className="border-t pt-3">
+          <SheetFooter>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-9 text-xs"
               onClick={() => setResolveTicketTarget(null)}
             >
               Cancel
@@ -1880,7 +3075,6 @@ export function AmcContractWorkspacePage() {
             <Button
               type="button"
               size="sm"
-              className="h-9 text-xs"
               disabled={
                 resolveTicketMutation.isPending ||
                 ticketRootCause.trim().length < 3 ||
@@ -1897,31 +3091,102 @@ export function AmcContractWorkspacePage() {
         </SheetContent>
       </Sheet>
 
-      {/* Generate Invoice from AMC Billing Schedule Dialog */}
-      <Dialog
-        open={Boolean(invoiceScheduleTarget)}
-        onOpenChange={(o) => !o && setInvoiceScheduleTarget(null)}
+      {/* Dedicated Consume Spare Sheet */}
+      <ConsumeSpareSheet
+        open={Boolean(spareSheetTarget)}
+        onOpenChange={(o) => !o && setSpareSheetTarget(null)}
+        contractId={contract.id}
+        contractType={contract.contractType}
+        targetLabel={spareSheetTarget?.label ?? ''}
+        target={spareSheetTarget?.target ?? null}
+        warehouses={warehousesList}
+        items={itemsList}
+      />
+
+      {/* Return Spare Sheet */}
+      <Sheet
+        open={Boolean(returnSpareTarget)}
+        onOpenChange={(o) => !o && setReturnSpareTarget(null)}
       >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
-              Generate Finance Invoice (Installment #
-              {invoiceScheduleTarget?.installmentNumber})
-            </DialogTitle>
-            <DialogDescription className="text-xs">
-              Creates a Phase 9 draft Customer Invoice combining installment (
-              {invoiceScheduleTarget
-                ? formatAmcInr(invoiceScheduleTarget.amount)
-                : ''}
-              ) plus any unbilled non-comprehensive spares.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 py-1">
+        <SheetContent side="right" size="sm">
+          <SheetHeader>
+            <SheetTitle>Return Spare to Warehouse</SheetTitle>
+            <SheetDescription>
+              Reverses {returnSpareTarget?.quantity}{' '}
+              {returnSpareTarget?.unitSymbol} of {returnSpareTarget?.itemName}{' '}
+              back into MAIN location stock.
+            </SheetDescription>
+          </SheetHeader>
+          <SheetBody className="space-y-2">
+            <Label className="text-xs font-semibold">Return Reason *</Label>
+            <Textarea
+              rows={3}
+              className="text-xs"
+              placeholder="Part unused / wrong size issued..."
+              value={returnSpareReason}
+              onChange={(e) => setReturnSpareReason(e.target.value)}
+            />
+          </SheetBody>
+          <SheetFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setReturnSpareTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={
+                returnSpareMutation.isPending ||
+                returnSpareReason.trim().length < 3
+              }
+              onClick={() => returnSpareMutation.mutate()}
+            >
+              {returnSpareMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
+              Return Stock
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      {/* Generate Invoice Sheet (Installment or Standalone Unbilled Spares) */}
+      <Sheet
+        open={Boolean(invoiceScheduleTarget) || invoiceSparesMode}
+        onOpenChange={(o) => {
+          if (!o) {
+            setInvoiceScheduleTarget(null);
+            setInvoiceSparesMode(false);
+          }
+        }}
+      >
+        <SheetContent side="right" size="md">
+          <SheetHeader>
+            <SheetTitle>
+              {invoiceSparesMode
+                ? `Invoice Unbilled Spares (${unbilledSparesCount})`
+                : `Generate Finance Invoice (Installment #${invoiceScheduleTarget?.installmentNumber})`}
+            </SheetTitle>
+            <SheetDescription>
+              {invoiceSparesMode
+                ? 'Creates a standalone draft Customer Invoice containing all unbilled non-comprehensive spare consumptions.'
+                : `Creates a draft Customer Invoice combining installment (${
+                    invoiceScheduleTarget
+                      ? formatAmcInr(invoiceScheduleTarget.amount)
+                      : ''
+                  }) plus any unbilled non-comprehensive spares.`}
+            </SheetDescription>
+          </SheetHeader>
+          <SheetBody className="space-y-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Tax %</Label>
                 <Input
-                  className="h-9 text-xs font-mono"
+                  className="h-9 font-mono text-xs"
                   value={invoiceTaxPct}
                   onChange={(e) => setInvoiceTaxPct(e.target.value)}
                 />
@@ -1929,7 +3194,7 @@ export function AmcContractWorkspacePage() {
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">SAC / HSN</Label>
                 <Input
-                  className="h-9 text-xs font-mono"
+                  className="h-9 font-mono text-xs"
                   value={invoiceHsn}
                   onChange={(e) => setInvoiceHsn(e.target.value)}
                 />
@@ -1945,26 +3210,27 @@ export function AmcContractWorkspacePage() {
             </div>
             <Alert>
               <ShieldAlert className="size-4" />
-              <AlertDescription className="text-[11px]">
+              <AlertDescription className="text-xs">
                 Once created, review and issue this invoice from Finance →
                 Invoices (non-admin independent approval enforced).
               </AlertDescription>
             </Alert>
-          </div>
-          <DialogFooter>
+          </SheetBody>
+          <SheetFooter>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-9 text-xs"
-              onClick={() => setInvoiceScheduleTarget(null)}
+              onClick={() => {
+                setInvoiceScheduleTarget(null);
+                setInvoiceSparesMode(false);
+              }}
             >
               Cancel
             </Button>
             <Button
               type="button"
               size="sm"
-              className="h-9 text-xs"
               disabled={generateInvoiceMutation.isPending}
               onClick={() => generateInvoiceMutation.mutate()}
             >
@@ -1973,9 +3239,9 @@ export function AmcContractWorkspacePage() {
               )}
               Create Draft Invoice
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+    </main>
   );
 }

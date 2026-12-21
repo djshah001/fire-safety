@@ -76,6 +76,20 @@ const amcRefillDuePayloadSchema = z.object({
   assetName: z.string().min(1),
   dueDate: z.string().min(1),
 });
+const amcVisitReportEmailPayloadSchema = z.object({
+  visitId: z.uuid(),
+  visitNumber: z.string().min(1),
+  amcContractId: z.uuid(),
+  amcNumber: z.string().min(1),
+  customerName: z.string().min(1),
+  siteName: z.string().min(1),
+  recipientName: z.string().optional().default('Customer'),
+  recipientEmail: z.email(),
+  pdfStorageName: z.string().min(1),
+  pdfChecksumSha256: z.string().min(1),
+  actualVisitDate: z.string().min(1),
+  healthScorePct: z.string().optional(),
+});
 const adminOverrideAlertPayloadSchema = z.object({
   companyId: z.uuid(),
   auditEventId: z.string().nullable().optional(),
@@ -211,6 +225,41 @@ export async function handleOutboxJob(job: ClaimedJob, options: OutboxHandlerOpt
   }
   if (job.type === 'amc.refill_due_alert') {
     amcRefillDuePayloadSchema.parse(job.payload);
+    return;
+  }
+  if (job.type === 'amc.visit_report_email') {
+    const payload = amcVisitReportEmailPayloadSchema.parse(job.payload);
+    const mode = options.mailDeliveryMode ?? env.MAIL_DELIVERY_MODE;
+    if (mode !== 'disabled') {
+      const companyName =
+        options.companyDisplayName?.trim() ||
+        activeCompanyProfile.defaults.defaultTradeName;
+      await deliverMail(
+        job.id,
+        {
+          to: payload.recipientEmail,
+          subject: `${companyName}: Verified PM Service Report ${payload.visitNumber} (${payload.amcNumber})`.replace(
+            /[\r\n]+/g,
+            ' ',
+          ),
+          text: [
+            `Dear ${payload.recipientName},`,
+            '',
+            `Your preventive maintenance (PM) visit ${payload.visitNumber} under AMC ${payload.amcNumber} at ${payload.siteName} (${payload.actualVisitDate}) has been verified.`,
+            payload.healthScorePct
+              ? `Overall System Health Score: ${payload.healthScorePct}%`
+              : '',
+            `Report Checksum (SHA-256): ${payload.pdfChecksumSha256}`,
+            '',
+            `Regards,`,
+            companyName,
+          ]
+            .filter((line) => line !== undefined)
+            .join('\n'),
+        },
+        { ...options, mode },
+      );
+    }
     return;
   }
   if (job.type === 'hr.payslip.generate_batch') {

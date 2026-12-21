@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, ChevronsUpDown, Plus } from "lucide-react";
+import { Check, ChevronsUpDown, Layers, PackagePlus, Plus } from "lucide-react";
 
 import { boqCatalogQuery, type BoqCatalogItem } from "@/api/engineering";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -14,14 +14,6 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -29,6 +21,15 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import {
+  Sheet,
+  SheetBody,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 
 export function BoqAddItemDialog({
@@ -52,46 +53,50 @@ export function BoqAddItemDialog({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<BoqCatalogItem | null>(null);
   const [section, setSection] = useState("");
-  const [quantity, setQuantity] = useState("0");
+  const [quantity, setQuantity] = useState("1");
 
   const resetAndClose = () => {
     setSelectedItem(null);
     setSection("");
-    setQuantity("0");
+    setQuantity("1");
     setPickerOpen(false);
     onClose();
   };
 
   return (
-    <Dialog
+    <Sheet
       open={open}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) resetAndClose();
       }}
     >
-      <DialogContent className="sm:max-w-xl">
+      <SheetContent side="right" size="md">
         <form
+          className="flex h-full min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
             if (!selectedItem) return;
             onAdd({
               itemId: selectedItem.id,
               section: section.trim() || selectedItem.categoryName,
-              quantity: quantity.trim() || "0",
+              quantity: quantity.trim() || "1",
             });
           }}
         >
-          <DialogHeader>
-            <DialogTitle>Add Catalogue Item to BOQ</DialogTitle>
-            <DialogDescription>
+          <SheetHeader>
+            <SheetTitle className="flex items-center gap-2">
+              <PackagePlus className="size-4 text-primary" />
+              Add Catalogue Item to BOQ
+            </SheetTitle>
+            <SheetDescription>
               Search active master items by code, name, category, or family and
-              assign a BOQ section.
-            </DialogDescription>
-          </DialogHeader>
+              assign a BOQ section with initial quantity.
+            </SheetDescription>
+          </SheetHeader>
 
-          <div className="mt-4 space-y-4">
+          <SheetBody className="space-y-5">
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Catalogue Item</Label>
+              <Label className="text-xs font-semibold">Catalogue Item *</Label>
               <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
                 <PopoverTrigger asChild>
                   <Button
@@ -99,11 +104,11 @@ export function BoqAddItemDialog({
                     variant="outline"
                     role="combobox"
                     aria-expanded={pickerOpen}
-                    className="w-full justify-between font-normal text-sm h-9"
+                    className="h-10 w-full justify-between text-sm font-normal"
                   >
                     {selectedItem ? (
                       <span className="truncate">
-                        <span className="font-mono text-xs text-muted-foreground mr-2">
+                        <span className="mr-2 font-mono text-xs text-muted-foreground">
                           {selectedItem.code}
                         </span>
                         {selectedItem.name}
@@ -113,13 +118,16 @@ export function BoqAddItemDialog({
                         Search item by code, name, or category…
                       </span>
                     )}
-                    <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                    <ChevronsUpDown className="ml-2 size-4 shrink-0 opacity-50" />
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent className="w-[460px] p-0" align="start">
+                <PopoverContent
+                  className="w-[var(--radix-popover-trigger-width)] max-w-[calc(100vw-3rem)] p-0"
+                  align="start"
+                >
                   <Command>
                     <CommandInput placeholder="Search item code, name, family…" />
-                    <CommandList>
+                    <CommandList className="max-h-72">
                       <CommandEmpty>
                         {catalog.isPending
                           ? "Loading catalogue items…"
@@ -138,7 +146,7 @@ export function BoqAddItemDialog({
                           >
                             <Check
                               className={cn(
-                                "mr-2 h-4 w-4 shrink-0",
+                                "mr-2 size-4 shrink-0",
                                 selectedItem?.id === item.id
                                   ? "opacity-100"
                                   : "opacity-0",
@@ -149,11 +157,11 @@ export function BoqAddItemDialog({
                                 <span className="font-mono text-xs text-muted-foreground">
                                   {item.code}
                                 </span>
-                                <span className="text-sm font-medium truncate">
+                                <span className="truncate text-sm font-medium">
                                   {item.name}
                                 </span>
                               </div>
-                              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                                 <span>{item.categoryName}</span>
                                 {item.familyName && (
                                   <>
@@ -164,10 +172,7 @@ export function BoqAddItemDialog({
                                 <span>·</span>
                                 <span className="font-mono">{item.unitSymbol}</span>
                                 {!item.allowFractional && (
-                                  <Badge
-                                    variant="outline"
-                                    className="text-[10px] h-4 px-1"
-                                  >
+                                  <Badge variant="outline" className="h-5 px-1.5 text-xs">
                                     Whole
                                   </Badge>
                                 )}
@@ -181,6 +186,37 @@ export function BoqAddItemDialog({
                 </PopoverContent>
               </Popover>
             </div>
+
+            {selectedItem && (
+              <div className="rounded-xl border bg-muted/30 p-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="outline" className="font-mono text-xs">
+                      {selectedItem.code}
+                    </Badge>
+                    <Badge variant="secondary" className="text-xs">
+                      {selectedItem.unitSymbol}
+                    </Badge>
+                    {!selectedItem.allowFractional && (
+                      <Badge variant="outline" className="text-xs">
+                        Whole numbers only
+                      </Badge>
+                    )}
+                  </div>
+                  <span className="text-muted-foreground">
+                    {selectedItem.categoryName}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-sm font-medium text-foreground">
+                  {selectedItem.name}
+                </p>
+                {selectedItem.specification && (
+                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                    {selectedItem.specification}
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
@@ -212,30 +248,53 @@ export function BoqAddItemDialog({
                   value={quantity}
                   onChange={(e) => setQuantity(e.target.value)}
                   inputMode="decimal"
-                  placeholder="0"
-                  className="h-9 text-sm font-mono tabular-nums"
+                  placeholder="1"
+                  className="h-9 font-mono text-sm tabular-nums"
                 />
               </div>
             </div>
+
+            {existingSections.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <Layers className="size-3.5" />
+                  Quick-assign existing section
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {existingSections.slice(0, 8).map((sec) => (
+                    <Button
+                      key={sec}
+                      type="button"
+                      size="sm"
+                      variant={section === sec ? "secondary" : "outline"}
+                      className="h-7 px-2.5 text-xs"
+                      onClick={() => setSection(sec)}
+                    >
+                      {sec}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {error && (
               <Alert variant="destructive">
                 <AlertDescription className="text-xs">{error}</AlertDescription>
               </Alert>
             )}
-          </div>
+          </SheetBody>
 
-          <DialogFooter className="mt-6">
-            <Button type="button" variant="outline" onClick={resetAndClose}>
+          <SheetFooter>
+            <Button type="button" variant="outline" size="sm" onClick={resetAndClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={busy || !selectedItem}>
-              <Plus className="mr-1.5 h-4 w-4" />
+            <Button type="submit" size="sm" disabled={busy || !selectedItem}>
+              <Plus className="mr-1.5 size-4" />
               Add to BOQ
             </Button>
-          </DialogFooter>
+          </SheetFooter>
         </form>
-      </DialogContent>
-    </Dialog>
+      </SheetContent>
+    </Sheet>
   );
 }

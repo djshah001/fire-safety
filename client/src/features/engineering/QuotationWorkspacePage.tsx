@@ -103,6 +103,7 @@ import {
 } from "@/components/ui/command";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -128,8 +129,10 @@ import {
 import { Separator } from "@/components/ui/separator";
 import {
   Sheet,
+  SheetBody,
   SheetContent,
   SheetDescription,
+  SheetFooter,
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
@@ -3301,20 +3304,20 @@ export function QuotationWorkspacePage() {
 
         {showLivePreview && !isDesktopXl && livePreviewDocumentData && (
           <Sheet open={showLivePreview} onOpenChange={setShowLivePreview}>
-            <SheetContent side="right" className="w-full sm:max-w-3xl overflow-y-auto">
+            <SheetContent side="right" size="xl">
               <SheetHeader>
                 <SheetTitle>Live Quotation Document Preview</SheetTitle>
                 <SheetDescription>
                   Switch between Professional and Local layouts cleanly before exporting.
                 </SheetDescription>
               </SheetHeader>
-              <div className="px-4 pb-6">
+              <SheetBody className="bg-muted/20 p-4">
                 <LiveDocumentPreview
                   data={livePreviewDocumentData}
                   template={effectivePdfTemplate}
                   documentBranding={workspace.data?.documentBranding}
                 />
-              </div>
+              </SheetBody>
             </SheetContent>
           </Sheet>
         )}
@@ -3846,9 +3849,31 @@ function QuotationDialog({
   onClose: () => void;
   onSubmit: (form: FormData) => void;
 }) {
+  const [cashPctDraft, setCashPctDraft] = useState(
+    revision?.paymentPlan?.cashPercentage ?? "",
+  );
+  const [nonCashPctDraft, setNonCashPctDraft] = useState(
+    revision?.paymentPlan?.nonCashPercentage ?? "",
+  );
+
+  useEffect(() => {
+    if (modal === "payment") {
+      setCashPctDraft(revision?.paymentPlan?.cashPercentage ?? "");
+      setNonCashPctDraft(revision?.paymentPlan?.nonCashPercentage ?? "");
+    }
+  }, [modal, revision?.paymentPlan?.cashPercentage, revision?.paymentPlan?.nonCashPercentage]);
+
   const revisionSections = [
     ...new Set((revision?.lines ?? []).map((l) => l.section)),
   ].sort();
+
+  const isSheetModal =
+    modal === "document" ||
+    modal === "create" ||
+    modal === "header" ||
+    modal === "payment" ||
+    modal === "bulk-markup" ||
+    modal === "bulk-edit-lines";
 
   const title =
     modal === "document"
@@ -3867,43 +3892,40 @@ function QuotationDialog({
                   ? "Return Quotation for Revision"
                   : `Record Customer ${modal === "accepted" ? "Acceptance" : "Rejection"}`;
 
-  return (
-    <Dialog
-      open={Boolean(modal)}
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
-        <DialogHeader className="shrink-0 border-b p-5 pb-3">
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription className="text-xs">
-            {modal === "create"
-              ? "All approved technical lines from the chosen BOQ will be snapshotted into this revision."
-              : modal === "payment"
-                ? "Cash and non-cash percentages must total exactly 100%. This is an internal forecast, not a receipt."
-                : modal === "bulk-markup"
-                  ? "Apply a percentage markup across selected lines, a section, or all quotation lines while keeping master defaults intact."
-                  : modal === "bulk-edit-lines"
-                    ? "Fill only the fields you want to overwrite across all selected lines; blank fields stay unchanged."
-                    : modal === "header"
-                      ? "Taxes and adjustments recalculate billable amounts using authoritative intermediate decimals."
-                      : modal === "return"
-                        ? "The submitted revision remains immutable; corrective work creates a fresh numbered revision."
-                        : modal === "document"
-                          ? "Preserve configurable sender and customer letterhead details for generated PDFs."
-                          : "Identify traceable proof of the customer's decision (3–1,000 characters required)."}
-          </DialogDescription>
-        </DialogHeader>
+  const description =
+    modal === "create"
+      ? "All approved technical lines from the chosen BOQ will be snapshotted into this revision."
+      : modal === "payment"
+        ? "Cash and non-cash percentages must total exactly 100%. This is an internal forecast, not a receipt."
+        : modal === "bulk-markup"
+          ? "Apply a percentage markup across selected lines, a section, or all quotation lines while keeping master defaults intact."
+          : modal === "bulk-edit-lines"
+            ? "Fill only the fields you want to overwrite across all selected lines; blank fields stay unchanged."
+            : modal === "header"
+              ? "Taxes and adjustments recalculate billable amounts using authoritative intermediate decimals."
+              : modal === "return"
+                ? "The submitted revision remains immutable; corrective work creates a fresh numbered revision."
+                : modal === "document"
+                  ? "Preserve configurable sender and customer letterhead details for generated PDFs."
+                  : "Identify traceable proof of the customer's decision (3–1,000 characters required).";
 
-        <form
-          className="flex min-h-0 flex-1 flex-col"
-          onSubmit={(event) => {
-            event.preventDefault();
-            onSubmit(new FormData(event.currentTarget));
-          }}
-        >
-          <div className="flex-1 space-y-4 overflow-y-auto p-5">
+  const parsedCash = Number(cashPctDraft || "0");
+  const parsedNonCash = Number(nonCashPctDraft || "0");
+  const paymentSum =
+    Number.isFinite(parsedCash) && Number.isFinite(parsedNonCash)
+      ? parsedCash + parsedNonCash
+      : 0;
+  const paymentReconciled = Math.abs(paymentSum - 100) < 0.0001;
+  const grandTotalNum = Number(revision?.grandTotal ?? "0");
+  const cashAmountPreview = Number.isFinite(grandTotalNum)
+    ? ((grandTotalNum * (Number.isFinite(parsedCash) ? parsedCash : 0)) / 100).toFixed(2)
+    : "0.00";
+  const nonCashAmountPreview = Number.isFinite(grandTotalNum)
+    ? ((grandTotalNum * (Number.isFinite(parsedNonCash) ? parsedNonCash : 0)) / 100).toFixed(2)
+    : "0.00";
+
+  const bodyFields = (
+    <div className="space-y-4">
             {modal === "bulk-markup" && revision && (
               <>
                 <SelectField
@@ -4272,23 +4294,94 @@ function QuotationDialog({
             {modal === "payment" && revision && (
               <>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <Field
-                    label="Cash Plan Percentage (%)"
-                    name="cashPercentage"
-                    inputMode="decimal"
-                    placeholder="e.g. 30"
-                    required
-                    defaultValue={revision.paymentPlan?.cashPercentage ?? ""}
-                  />
-                  <Field
-                    label="Non-Cash Percentage (%)"
-                    name="nonCashPercentage"
-                    inputMode="decimal"
-                    placeholder="e.g. 70"
-                    required
-                    defaultValue={revision.paymentPlan?.nonCashPercentage ?? ""}
-                  />
+                  <div className="space-y-1.5">
+                    <Label htmlFor="quote-cashPercentage" className="text-xs font-semibold">
+                      Cash Plan Percentage (%)
+                    </Label>
+                    <Input
+                      id="quote-cashPercentage"
+                      name="cashPercentage"
+                      inputMode="decimal"
+                      placeholder="e.g. 30"
+                      required
+                      value={cashPctDraft}
+                      onChange={(e) => {
+                        setCashPctDraft(e.target.value);
+                        const num = Number(e.target.value);
+                        if (e.target.value.trim() !== "" && Number.isFinite(num) && num >= 0 && num <= 100) {
+                          setNonCashPctDraft(String(Math.round((100 - num) * 100) / 100));
+                        }
+                      }}
+                      className="h-9 font-mono text-sm tabular-nums"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="quote-nonCashPercentage" className="text-xs font-semibold">
+                      Non-Cash Percentage (%)
+                    </Label>
+                    <Input
+                      id="quote-nonCashPercentage"
+                      name="nonCashPercentage"
+                      inputMode="decimal"
+                      placeholder="e.g. 70"
+                      required
+                      value={nonCashPctDraft}
+                      onChange={(e) => {
+                        setNonCashPctDraft(e.target.value);
+                        const num = Number(e.target.value);
+                        if (e.target.value.trim() !== "" && Number.isFinite(num) && num >= 0 && num <= 100) {
+                          setCashPctDraft(String(Math.round((100 - num) * 100) / 100));
+                        }
+                      }}
+                      className="h-9 font-mono text-sm tabular-nums"
+                    />
+                  </div>
                 </div>
+
+                <div
+                  className={cn(
+                    "space-y-2.5 rounded-xl border p-4 text-xs",
+                    paymentReconciled
+                      ? "border-emerald-500/30 bg-emerald-500/5"
+                      : "border-rose-500/30 bg-rose-500/5",
+                  )}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold">Live Split Reconciliation</span>
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "font-mono text-xs",
+                        paymentReconciled
+                          ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                          : "border-rose-500/40 text-rose-700 dark:text-rose-300",
+                      )}
+                    >
+                      Total: {paymentSum.toFixed(2)}%
+                    </Badge>
+                  </div>
+                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="bg-amber-500 transition-all duration-150"
+                      style={{ width: `${Math.max(0, Math.min(100, Number.isFinite(parsedCash) ? parsedCash : 0))}%` }}
+                    />
+                    <div
+                      className="bg-primary transition-all duration-150"
+                      style={{ width: `${Math.max(0, Math.min(100, Number.isFinite(parsedNonCash) ? parsedNonCash : 0))}%` }}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 pt-1 font-mono tabular-nums">
+                    <div>
+                      <p className="font-sans text-xs text-muted-foreground">Cash Portion</p>
+                      <p className="font-semibold">{money(revision.currency, cashAmountPreview)}</p>
+                    </div>
+                    <div>
+                      <p className="font-sans text-xs text-muted-foreground">Non-Cash Portion</p>
+                      <p className="font-semibold">{money(revision.currency, nonCashAmountPreview)}</p>
+                    </div>
+                  </div>
+                </div>
+
                 <Alert className="border-amber-500/20 bg-amber-500/10">
                   <AlertDescription className="text-xs text-muted-foreground">
                     Cash + Non-cash percentages must sum to 100%. The plan
@@ -4349,7 +4442,7 @@ function QuotationDialog({
                     </Label>
                     <span
                       className={cn(
-                        "font-mono text-[10px]",
+                        "font-mono text-xs",
                         evidenceText.length >= 3 && evidenceText.length <= 1000
                           ? "text-muted-foreground"
                           : "font-semibold text-destructive",
@@ -4369,7 +4462,7 @@ function QuotationDialog({
                     maxLength={1000}
                     required
                   />
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     Required: 3–1,000 characters identifying proof of response
                     for this exact revision.
                   </p>
@@ -4389,7 +4482,7 @@ function QuotationDialog({
                     >
                       Decision Notes (optional)
                     </Label>
-                    <span className="font-mono text-[10px] text-muted-foreground">
+                    <span className="font-mono text-xs text-muted-foreground">
                       {notesText.length}/1000
                     </span>
                   </div>
@@ -4412,28 +4505,110 @@ function QuotationDialog({
                 <AlertDescription className="text-xs">{error}</AlertDescription>
               </Alert>
             )}
-          </div>
+    </div>
+  );
 
-          <DialogFooter className="shrink-0 border-t bg-card p-4">
+  const submitDisabled =
+    busy ||
+    (modal === "create" && !boqRevisionId) ||
+    (modal === "payment" && !paymentReconciled) ||
+    ((modal === "accepted" || modal === "declined") &&
+      evidenceText.trim().length < 3);
+
+  const submitLabel =
+    modal === "create"
+      ? "Create Quotation"
+      : modal === "bulk-markup"
+        ? "Apply Markup"
+        : modal === "bulk-edit-lines"
+          ? "Apply Line Updates"
+          : modal === "return"
+            ? "Return Quotation"
+            : modal === "accepted"
+              ? "Record Acceptance"
+              : modal === "declined"
+                ? "Record Rejection"
+                : "Save Changes";
+
+  if (isSheetModal) {
+    return (
+      <Sheet
+        open={Boolean(modal)}
+        onOpenChange={(open) => {
+          if (!open) onClose();
+        }}
+      >
+        <SheetContent side="right" size="lg">
+          <form
+            className="flex h-full min-h-0 flex-col"
+            onSubmit={(event) => {
+              event.preventDefault();
+              onSubmit(new FormData(event.currentTarget));
+            }}
+          >
+            <SheetHeader>
+              <SheetTitle>{title}</SheetTitle>
+              <SheetDescription>{description}</SheetDescription>
+            </SheetHeader>
+            <SheetBody>{bodyFields}</SheetBody>
+            <SheetFooter>
+              <Button type="button" variant="outline" size="sm" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={submitDisabled}>
+                {busy ? (
+                  <>
+                    <Loader2 className="mr-1.5 size-3.5 animate-spin" /> Saving…
+                  </>
+                ) : (
+                  submitLabel
+                )}
+              </Button>
+            </SheetFooter>
+          </form>
+        </SheetContent>
+      </Sheet>
+    );
+  }
+
+  return (
+    <Dialog
+      open={Boolean(modal)}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent size="md" className="gap-0 overflow-hidden p-0">
+        <form
+          className="flex min-h-0 flex-col"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onSubmit(new FormData(event.currentTarget));
+          }}
+        >
+          <DialogHeader className="border-b border-border/80 px-6 py-4">
+            <DialogTitle>{title}</DialogTitle>
+            <DialogDescription>{description}</DialogDescription>
+          </DialogHeader>
+
+          <DialogBody>{bodyFields}</DialogBody>
+
+          <DialogFooter className="bg-muted/25 px-6 py-3.5">
             <Button type="button" variant="outline" size="sm" onClick={onClose}>
               Cancel
             </Button>
             <Button
               type="submit"
               size="sm"
-              disabled={
-                busy ||
-                (modal === "create" && !boqRevisionId) ||
-                ((modal === "accepted" || modal === "declined") &&
-                  evidenceText.trim().length < 3)
-              }
+              variant={modal === "declined" ? "destructive" : "default"}
+              disabled={submitDisabled}
             >
               {busy ? (
                 <>
                   <Loader2 className="mr-1.5 size-3.5 animate-spin" /> Saving…
                 </>
               ) : (
-                "Save Changes"
+                submitLabel
               )}
             </Button>
           </DialogFooter>

@@ -130,6 +130,7 @@ const pageTitles: Record<string, string> = {
   "/amc/contracts": "AMC Contracts",
   "/amc/visits": "PM Visits",
   "/amc/tickets": "Breakdown Tickets",
+  "/amc/templates": "Checking Templates",
   "/hr/employees": "HR Employee Directory",
   "/hr/masters": "HR Departments, Designations & Shifts",
   "/hr/my-attendance": "My Attendance & Field Check-In",
@@ -728,6 +729,15 @@ export function AppShell({ user }: { user: CurrentUser }) {
         isModuleEnabled("amc") &&
         (user.permissions.includes("system.access.all") ||
           user.permissions.includes("amc.ticket.read")),
+    },
+    {
+      to: "/amc/templates",
+      label: "Checking Templates",
+      icon: ClipboardCheck,
+      visible:
+        isModuleEnabled("amc") &&
+        (user.permissions.includes("system.access.all") ||
+          user.permissions.includes("amc.contract.read")),
     },
   ];
 

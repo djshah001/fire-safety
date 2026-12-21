@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Plus, Wrench } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -25,14 +25,6 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SearchableSelect } from '@/components/ui/searchable-select';
@@ -43,6 +35,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  Sheet,
+  SheetBody,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
 import { Textarea } from '@/components/ui/textarea';
 import { useHotkeys } from '@/hooks/useHotkeys';
 import { cn } from '@/lib/utils';
@@ -50,7 +51,9 @@ import {
   amcPriorityTone,
   amcStatusTone,
   formatAmcLabel,
+  getTicketSlaBadge,
 } from './amcFormat';
+import { AmcModuleNav } from './AmcModuleNav';
 
 type Sort = 'reportedAt' | 'ticketNumber' | 'priority' | 'status';
 
@@ -80,10 +83,20 @@ export function AmcTicketsPage() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [contractId, setContractId] = useState('');
+  const [contractSearch, setContractSearch] = useState('');
+  const [debouncedContractSearch, setDebouncedContractSearch] = useState('');
   const [ticketPriority, setTicketPriority] =
     useState<AmcTicketPriority>('high');
   const [reportedByName, setReportedByName] = useState('');
   const [issueDescription, setIssueDescription] = useState('');
+
+  useEffect(() => {
+    const handle = window.setTimeout(
+      () => setDebouncedContractSearch(contractSearch.trim()),
+      250,
+    );
+    return () => window.clearTimeout(handle);
+  }, [contractSearch]);
 
   const ticketsQuery = useQuery(
     amcTicketsQuery({
@@ -98,7 +111,11 @@ export function AmcTicketsPage() {
   );
 
   const activeContractsQuery = useQuery({
-    ...amcContractsQuery({ status: 'active', limit: 100 }),
+    ...amcContractsQuery({
+      status: 'active',
+      limit: 25,
+      search: debouncedContractSearch || undefined,
+    }),
     enabled: createOpen,
   });
 
@@ -114,6 +131,8 @@ export function AmcTicketsPage() {
       queryClient.invalidateQueries({ queryKey: ['amc'] });
       toast.success(`Logged breakdown ticket ${ticket.ticketNumber}.`);
       setCreateOpen(false);
+      setContractId('');
+      setContractSearch('');
       setReportedByName('');
       setIssueDescription('');
       navigate(`/amc/contracts/${ticket.amcContractId}?tab=tickets`);
@@ -170,11 +189,11 @@ export function AmcTicketsPage() {
             <span className="font-mono text-xs font-semibold">
               {item.ticketNumber}
             </span>
-            <Badge variant="outline" className="font-mono text-[10px]">
+            <Badge variant="outline" className="font-mono text-xs">
               {item.amcNumber}
             </Badge>
           </div>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {item.customerName} · {item.siteName}
           </p>
         </div>
@@ -186,7 +205,7 @@ export function AmcTicketsPage() {
       cell: (item) => (
         <div className="max-w-sm space-y-0.5">
           <p className="truncate text-xs font-medium">{item.issueDescription}</p>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Reported by {item.reportedByName}
             {item.assetName ? ` · ${item.assetName}` : ''}
           </p>
@@ -195,19 +214,32 @@ export function AmcTicketsPage() {
     },
     {
       key: 'priority',
-      label: 'Priority',
+      label: 'Priority & SLA',
       sort: 'priority',
-      cell: (item) => (
-        <Badge
-          variant="outline"
-          className={cn(
-            'text-[11px] font-medium',
-            amcPriorityTone[item.priority] ?? '',
-          )}
-        >
-          {formatAmcLabel(item.priority)}
-        </Badge>
-      ),
+      cell: (item) => {
+        const sla = getTicketSlaBadge(item);
+        return (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge
+              variant="outline"
+              className={cn(
+                'text-xs font-medium',
+                amcPriorityTone[item.priority] ?? '',
+              )}
+            >
+              {formatAmcLabel(item.priority)}
+            </Badge>
+            {sla && (
+              <Badge
+                variant="outline"
+                className={cn('font-mono text-xs', sla.tone)}
+              >
+                {sla.label}
+              </Badge>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: 'technician',
@@ -228,7 +260,7 @@ export function AmcTicketsPage() {
         <Badge
           variant="outline"
           className={cn(
-            'text-[11px] font-medium',
+            'text-xs font-medium',
             amcStatusTone[item.status] ?? '',
           )}
         >
@@ -239,15 +271,15 @@ export function AmcTicketsPage() {
   ];
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 sm:p-6 lg:p-8">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">
-            Breakdown & Service Tickets
+            Breakdown &amp; Service Tickets
           </h1>
           <p className="text-xs text-muted-foreground">
-            Reactive emergency breakdowns, fault diagnosis, spare parts
-            replacements, and customer sign-offs.
+            Reactive emergency breakdowns, SLA countdowns, fault diagnosis,
+            spare parts replacements, and customer sign-offs.
           </p>
         </div>
         {canManage && (
@@ -261,6 +293,8 @@ export function AmcTicketsPage() {
           </Button>
         )}
       </div>
+
+      <AmcModuleNav active="tickets" />
 
       <ListToolbar
         search={search}
@@ -282,6 +316,7 @@ export function AmcTicketsPage() {
               { label: 'All', value: undefined },
               { label: 'Open', value: 'open' as AmcTicketStatus },
               { label: 'Assigned', value: 'assigned' as AmcTicketStatus },
+              { label: 'In Progress', value: 'in_progress' as AmcTicketStatus },
               { label: 'Resolved', value: 'resolved' as AmcTicketStatus },
               { label: 'Closed', value: 'closed' as AmcTicketStatus },
             ].map((item) => (
@@ -290,7 +325,7 @@ export function AmcTicketsPage() {
                 type="button"
                 size="sm"
                 variant={status === item.value ? 'secondary' : 'ghost'}
-                className="h-7 px-2.5 text-[11px]"
+                className="h-7 px-2.5 text-xs"
                 onClick={() => updateParams({ status: item.value })}
               >
                 {item.label}
@@ -348,7 +383,7 @@ export function AmcTicketsPage() {
               {ticketsQuery.data?.total ?? 0} tickets matching filters
             </CardDescription>
           </div>
-          <Badge variant="outline" className="font-mono text-[11px]">
+          <Badge variant="outline" className="font-mono text-xs">
             Page {page}
           </Badge>
         </CardHeader>
@@ -378,7 +413,8 @@ export function AmcTicketsPage() {
                 <Wrench className="size-8 text-muted-foreground/60" />
                 <p className="text-sm font-semibold">No service tickets found</p>
                 <p className="max-w-sm text-xs text-muted-foreground">
-                  Log a breakdown call or open an AMC workspace to manage site complaints.
+                  Log a breakdown call or open an AMC workspace to manage site
+                  complaints.
                 </p>
               </div>
             }
@@ -386,20 +422,34 @@ export function AmcTicketsPage() {
         </CardContent>
       </Card>
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold">
+      <Sheet open={createOpen} onOpenChange={setCreateOpen}>
+        <SheetContent side="right" size="md">
+          <SheetHeader>
+            <SheetTitle className="flex items-center gap-2">
+              <Wrench className="size-4 text-primary" />
               Log AMC Breakdown Ticket
-            </DialogTitle>
-            <DialogDescription className="text-xs">
-              Assign a reactive breakdown ticket to an active AMC contract.
-            </DialogDescription>
-          </DialogHeader>
+            </SheetTitle>
+            <SheetDescription>
+              Search and select any active AMC contract to log a reactive
+              service complaint with automatic SLA tracking.
+            </SheetDescription>
+          </SheetHeader>
 
-          <div className="space-y-3 py-1">
+          <SheetBody className="space-y-4">
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">AMC Contract</Label>
+              <Label className="text-xs font-semibold">
+                Filter Active AMC Contracts
+              </Label>
+              <Input
+                className="h-9 text-xs"
+                placeholder="Type AMC number, customer, or site to search server..."
+                value={contractSearch}
+                onChange={(e) => setContractSearch(e.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">AMC Contract *</Label>
               <SearchableSelect
                 value={contractId}
                 onValueChange={setContractId}
@@ -407,10 +457,19 @@ export function AmcTicketsPage() {
                   value: c.id,
                   label: `${c.amcNumber} — ${c.customerName} (${c.siteName})`,
                 }))}
-                placeholder="Select active AMC contract..."
-                searchPlaceholder="Search AMC contract or customer..."
+                placeholder={
+                  activeContractsQuery.isFetching
+                    ? 'Searching active contracts...'
+                    : 'Select active AMC contract...'
+                }
+                searchPlaceholder="Narrow loaded results..."
                 triggerClassName="h-9 text-xs"
               />
+              <p className="text-xs text-muted-foreground">
+                Showing {activeContractsQuery.data?.items.length ?? 0} of{' '}
+                {activeContractsQuery.data?.total ?? 0} matching active
+                contracts.
+              </p>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
@@ -427,23 +486,23 @@ export function AmcTicketsPage() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="critical" className="text-xs">
-                      Critical
+                      Critical (2h resp / 8h res)
                     </SelectItem>
                     <SelectItem value="high" className="text-xs">
-                      High
+                      High (4h resp / 24h res)
                     </SelectItem>
                     <SelectItem value="medium" className="text-xs">
-                      Medium
+                      Medium (8h resp / 48h res)
                     </SelectItem>
                     <SelectItem value="low" className="text-xs">
-                      Low
+                      Low (24h resp / 96h res)
                     </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">
-                  Reported By (Client Contact)
+                  Reported By (Client Contact) *
                 </Label>
                 <Input
                   className="h-9 text-xs"
@@ -455,23 +514,35 @@ export function AmcTicketsPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Issue Description</Label>
+              <Label className="text-xs font-semibold">
+                Issue Description *
+              </Label>
               <Textarea
-                rows={3}
+                rows={4}
                 className="text-xs"
                 placeholder="Jockey pump pressure drop, zone 2 fault beep..."
                 value={issueDescription}
                 onChange={(e) => setIssueDescription(e.target.value)}
               />
             </div>
-          </div>
 
-          <DialogFooter>
+            {createMutation.isError && (
+              <Alert variant="destructive">
+                <AlertDescription className="text-xs">
+                  {getApiErrorMessage(
+                    createMutation.error,
+                    'Could not create breakdown ticket.',
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+          </SheetBody>
+
+          <SheetFooter>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-9 text-xs"
               onClick={() => setCreateOpen(false)}
             >
               Cancel
@@ -479,7 +550,6 @@ export function AmcTicketsPage() {
             <Button
               type="button"
               size="sm"
-              className="h-9 text-xs"
               disabled={
                 createMutation.isPending ||
                 !contractId ||
@@ -493,9 +563,9 @@ export function AmcTicketsPage() {
               )}
               Log Ticket
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+    </main>
   );
 }

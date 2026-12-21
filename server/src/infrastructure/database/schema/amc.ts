@@ -68,6 +68,7 @@ export const amcBillingStatusEnum = pgEnum('amc_billing_status', [
   'pending',
   'ready_for_invoicing',
   'invoiced',
+  'cancelled',
 ]);
 
 export const amcVisitStatusEnum = pgEnum('amc_visit_status', [
@@ -101,10 +102,27 @@ export const amcSpareBillingStatusEnum = pgEnum('amc_spare_billing_status', [
   'invoiced',
 ]);
 
+export type AmcChecklistItemType =
+  | 'boolean_status'
+  | 'numeric_reading'
+  | 'select'
+  | 'text';
+
 export type AmcVisitChecklistResult = {
   itemKey: string;
+  sectionKey?: string | null;
+  sectionTitle?: string | null;
+  itemType?: AmcChecklistItemType;
   title: string;
   status: 'pass' | 'fail' | 'na';
+  numericValue?: number | null;
+  unit?: string | null;
+  minValue?: number | null;
+  maxValue?: number | null;
+  selectedOption?: string | null;
+  outOfRange?: boolean;
+  isMandatory?: boolean;
+  requirePhotoOnFail?: boolean;
   remarks?: string | null;
 };
 
@@ -164,6 +182,8 @@ export const amcContracts = pgTable(
     createdByUserId: uuid('created_by_user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'restrict' }),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    cancellationReason: text('cancellation_reason'),
     rowVersion: integer('row_version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
@@ -327,7 +347,9 @@ export const amcVisits = pgTable(
       .default([]),
     findingsSummary: text('findings_summary'),
     clientSignatoryName: varchar('client_signatory_name', { length: 160 }),
+    clientSignatureDataUrl: text('client_signature_data_url'),
     clientRemarks: text('client_remarks'),
+    healthScorePct: numeric('health_score_pct', { precision: 5, scale: 2 }),
     photoStorageNamesJson: jsonb('photo_storage_names_json')
       .$type<AmcVisitPhotoFile[]>()
       .notNull()
@@ -337,6 +359,7 @@ export const amcVisits = pgTable(
       length: 64,
     }),
     status: amcVisitStatusEnum('status').notNull().default('scheduled'),
+    startedAt: timestamp('started_at', { withTimezone: true }),
     completedByUserId: uuid('completed_by_user_id').references(() => users.id, {
       onDelete: 'restrict',
     }),
@@ -345,6 +368,9 @@ export const amcVisits = pgTable(
       onDelete: 'restrict',
     }),
     verifiedAt: timestamp('verified_at', { withTimezone: true }),
+    rejectionRemarks: text('rejection_remarks'),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    cancellationReason: text('cancellation_reason'),
     rowVersion: integer('row_version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
@@ -387,11 +413,17 @@ export const amcServiceTickets = pgTable(
     assetId: uuid('asset_id').references(() => amcInstalledAssets.id, {
       onDelete: 'set null',
     }),
+    sourceVisitId: uuid('source_visit_id').references(() => amcVisits.id, {
+      onDelete: 'set null',
+    }),
     priority: amcTicketPriorityEnum('priority').notNull().default('medium'),
     reportedByName: varchar('reported_by_name', { length: 160 }).notNull(),
     reportedAt: timestamp('reported_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
+    respondedAt: timestamp('responded_at', { withTimezone: true }),
+    slaResponseDueAt: timestamp('sla_response_due_at', { withTimezone: true }),
+    slaResolutionDueAt: timestamp('sla_resolution_due_at', { withTimezone: true }),
     issueDescription: text('issue_description').notNull(),
     assignedTechnicianUserId: uuid('assigned_technician_user_id').references(
       () => users.id,
@@ -401,11 +433,16 @@ export const amcServiceTickets = pgTable(
     resolutionNotes: text('resolution_notes'),
     clientSignatoryName: varchar('client_signatory_name', { length: 160 }),
     status: amcTicketStatusEnum('status').notNull().default('open'),
+    resolvedByUserId: uuid('resolved_by_user_id').references(() => users.id, {
+      onDelete: 'restrict',
+    }),
     resolvedAt: timestamp('resolved_at', { withTimezone: true }),
     closedByUserId: uuid('closed_by_user_id').references(() => users.id, {
       onDelete: 'restrict',
     }),
     closedAt: timestamp('closed_at', { withTimezone: true }),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    cancellationReason: text('cancellation_reason'),
     rowVersion: integer('row_version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
@@ -486,6 +523,15 @@ export const amcSpareConsumptions = pgTable(
       () => stockLedgerEntries.id,
       { onDelete: 'set null' },
     ),
+    returnLedgerEntryId: uuid('return_ledger_entry_id').references(
+      () => stockLedgerEntries.id,
+      { onDelete: 'set null' },
+    ),
+    returnedByUserId: uuid('returned_by_user_id').references(() => users.id, {
+      onDelete: 'restrict',
+    }),
+    returnedAt: timestamp('returned_at', { withTimezone: true }),
+    returnReason: text('return_reason'),
     consumedByUserId: uuid('consumed_by_user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'restrict' }),

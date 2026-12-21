@@ -152,6 +152,44 @@ export function createFinanceRouter() {
   );
 
   router.post(
+    '/invoices/from-amc-spares/:contractId',
+    requireCsrf,
+    requirePermission('finance.invoice.manage'),
+    async (req, res, next) => {
+      try {
+        const created = await invoiceService.createInvoiceFromAmcSpares(
+          getPrincipal(req),
+          req.params.contractId as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, created, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/invoices/:id/cancel',
+    requireCsrf,
+    requirePermission('finance.invoice.manage'),
+    async (req, res, next) => {
+      try {
+        const invoice = await invoiceService.cancelInvoice(
+          getPrincipal(req),
+          req.params.id as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, { invoice });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
     '/invoices/:id/approve-and-issue',
     requireCsrf,
     requirePermission('finance.invoice.approve'),

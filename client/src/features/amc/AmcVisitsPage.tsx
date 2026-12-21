@@ -1,13 +1,14 @@
 import { useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { CalendarCheck2, ExternalLink } from 'lucide-react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { CalendarCheck2, ClipboardCheck, ExternalLink } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   amcVisitPdfUrl,
   amcVisitsQuery,
   type AmcVisitItem,
   type AmcVisitStatus,
 } from '@/api/amc';
+import { currentUserQuery } from '@/api/auth';
 import { getApiErrorMessage } from '@/api/client';
 import {
   ListToolbar,
@@ -25,6 +26,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useHotkeys } from '@/hooks/useHotkeys';
 import { cn } from '@/lib/utils';
 import { amcStatusTone, formatAmcLabel } from './amcFormat';
+import { AmcModuleNav } from './AmcModuleNav';
 
 type Sort = 'scheduledDate' | 'visitNumber' | 'status';
 
@@ -32,6 +34,11 @@ export function AmcVisitsPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const userQuery = useQuery(currentUserQuery);
+  const canManageTemplates =
+    userQuery.data?.permissions.includes('system.access.all') ||
+    userQuery.data?.permissions.includes('amc.contract.manage');
 
   const page = Number(params.get('page') ?? 1) || 1;
   const search = params.get('search') ?? '';
@@ -90,11 +97,11 @@ export function AmcVisitsPage() {
             <span className="font-mono text-xs font-semibold">
               {item.visitNumber}
             </span>
-            <Badge variant="outline" className="font-mono text-[10px]">
+            <Badge variant="outline" className="font-mono text-xs">
               {item.amcNumber}
             </Badge>
           </div>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {item.customerName} · {item.siteName}
           </p>
         </div>
@@ -108,7 +115,7 @@ export function AmcVisitsPage() {
         <div className="space-y-0.5 font-mono text-xs tabular-nums">
           <p>{item.scheduledDate}</p>
           {item.actualVisitDate && (
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Executed {item.actualVisitDate}
             </p>
           )}
@@ -128,18 +135,35 @@ export function AmcVisitsPage() {
     },
     {
       key: 'status',
-      label: 'Status',
+      label: 'Status & Health',
       sort: 'status',
       cell: (item) => (
-        <Badge
-          variant="outline"
-          className={cn(
-            'text-[11px] font-medium',
-            amcStatusTone[item.status] ?? '',
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge
+            variant="outline"
+            className={cn(
+              'text-xs font-medium',
+              amcStatusTone[item.status] ?? '',
+            )}
+          >
+            {formatAmcLabel(item.status)}
+          </Badge>
+          {item.healthScorePct && (
+            <Badge
+              variant="outline"
+              className={cn(
+                'font-mono text-xs tabular-nums',
+                Number(item.healthScorePct) >= 90
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : Number(item.healthScorePct) >= 70
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300',
+              )}
+            >
+              {Number(item.healthScorePct).toFixed(0)}% Health
+            </Badge>
           )}
-        >
-          {formatAmcLabel(item.status)}
-        </Badge>
+        </div>
       ),
     },
     {
@@ -173,22 +197,39 @@ export function AmcVisitsPage() {
   ];
 
   return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">
-          Preventive Maintenance Visits
-        </h1>
-        <p className="text-xs text-muted-foreground">
-          Scheduled PM inspections across active AMC contracts. Click any row
-          to open the AMC workspace for execution, checklist sign-off, and PDF
-          verification.
-        </p>
+    <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 sm:p-6 lg:p-8">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">
+            Preventive Maintenance Visits
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            Scheduled PM inspections across active AMC contracts. Click any row
+            to open the AMC workspace for execution, checklist sign-off, and PDF
+            verification.
+          </p>
+        </div>
+        {canManageTemplates && (
+          <Button
+            asChild
+            size="sm"
+            variant="outline"
+            className="h-9 gap-1.5 text-xs"
+          >
+            <Link to="/amc/templates">
+              <ClipboardCheck className="size-3.5 text-primary" />
+              Checking Templates
+            </Link>
+          </Button>
+        )}
       </div>
+
+      <AmcModuleNav active="visits" />
 
       <ListToolbar
         search={search}
         searchInputRef={searchInputRef}
-        searchPlaceholder="Search visit number, AMC number, or customer..."
+        searchPlaceholder="Search visit number, AMC number, or customer... (f)"
         onSearch={(value) => updateParams({ search: value || undefined })}
         activeFilters={activeChips.length}
         activeChips={activeChips}
@@ -198,16 +239,18 @@ export function AmcVisitsPage() {
             {[
               { label: 'All', value: undefined },
               { label: 'Scheduled', value: 'scheduled' as AmcVisitStatus },
+              { label: 'In Progress', value: 'in_progress' as AmcVisitStatus },
               { label: 'Completed', value: 'completed' as AmcVisitStatus },
               { label: 'Verified', value: 'verified' as AmcVisitStatus },
               { label: 'Missed', value: 'missed' as AmcVisitStatus },
+              { label: 'Cancelled', value: 'cancelled' as AmcVisitStatus },
             ].map((item) => (
               <Button
                 key={item.label}
                 type="button"
                 size="sm"
                 variant={status === item.value ? 'secondary' : 'ghost'}
-                className="h-7 px-2.5 text-[11px]"
+                className="h-7 px-2.5 text-xs"
                 onClick={() => updateParams({ status: item.value })}
               >
                 {item.label}
@@ -236,7 +279,7 @@ export function AmcVisitsPage() {
               {visitsQuery.data?.total ?? 0} scheduled or completed visits
             </CardDescription>
           </div>
-          <Badge variant="outline" className="font-mono text-[11px]">
+          <Badge variant="outline" className="font-mono text-xs">
             Page {page}
           </Badge>
         </CardHeader>
@@ -273,6 +316,6 @@ export function AmcVisitsPage() {
           />
         </CardContent>
       </Card>
-    </div>
+    </main>
   );
 }

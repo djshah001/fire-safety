@@ -129,6 +129,8 @@ const AmcContractsPage = lazy(() => import('@/features/amc/AmcContractsPage').th
 const AmcContractWorkspacePage = lazy(() => import('@/features/amc/AmcContractWorkspacePage').then((module) => ({ default: module.AmcContractWorkspacePage })));
 const AmcVisitsPage = lazy(() => import('@/features/amc/AmcVisitsPage').then((module) => ({ default: module.AmcVisitsPage })));
 const AmcTicketsPage = lazy(() => import('@/features/amc/AmcTicketsPage').then((module) => ({ default: module.AmcTicketsPage })));
+const AmcChecklistTemplatesPage = lazy(() => import('@/features/amc/AmcChecklistTemplatesPage').then((module) => ({ default: module.AmcChecklistTemplatesPage })));
+const AmcChecklistTemplateBuilderPage = lazy(() => import('@/features/amc/AmcChecklistTemplateBuilderPage').then((module) => ({ default: module.AmcChecklistTemplateBuilderPage })));
 const PublicVendorRegistrationPage = lazy(() => import('@/features/masters/PublicVendorRegistrationPage').then((module) => ({ default: module.PublicVendorRegistrationPage })));
 const PublicPriceSubmissionPage = lazy(() => import('@/features/procurement/PublicPriceSubmissionPage').then((module) => ({ default: module.PublicPriceSubmissionPage })));
 const HrEmployeesPage = lazy(() => import('@/features/hr/HrEmployeesPage').then((module) => ({ default: module.HrEmployeesPage })));
@@ -222,6 +224,7 @@ const router = createBrowserRouter([
           { path: "/procurement/substitution-reviews/:requisitionId", element: <ModuleRoute module="procurement"><SubstitutionReviewWorkspacePage /></ModuleRoute> },
           { path: "/inventory", element: <ModuleRoute module="inventory"><InventoryStockPage /></ModuleRoute> },
           { path: "/finance/invoices", element: <ModuleRoute module="finance"><FinanceInvoicesPage /></ModuleRoute> },
+          { path: "/finance/invoices/:invoiceId", element: <ModuleRoute module="finance"><FinanceInvoicesPage /></ModuleRoute> },
           { path: "/finance/receipts", element: <ModuleRoute module="finance"><FinanceReceiptsPage /></ModuleRoute> },
           { path: "/finance/vendor-bills", element: <ModuleRoute module="finance"><FinanceVendorBillsPage /></ModuleRoute> },
           { path: "/finance/tally-exports", element: <ModuleRoute module="finance"><TallyExportPage /></ModuleRoute> },
@@ -229,6 +232,9 @@ const router = createBrowserRouter([
           { path: "/amc/contracts/:contractId", element: <ModuleRoute module="amc"><AmcContractWorkspacePage /></ModuleRoute> },
           { path: "/amc/visits", element: <ModuleRoute module="amc"><AmcVisitsPage /></ModuleRoute> },
           { path: "/amc/tickets", element: <ModuleRoute module="amc"><AmcTicketsPage /></ModuleRoute> },
+          { path: "/amc/templates", element: <ModuleRoute module="amc"><AmcChecklistTemplatesPage /></ModuleRoute> },
+          { path: "/amc/templates/new", element: <ModuleRoute module="amc"><AmcChecklistTemplateBuilderPage /></ModuleRoute> },
+          { path: "/amc/templates/:templateId/edit", element: <ModuleRoute module="amc"><AmcChecklistTemplateBuilderPage /></ModuleRoute> },
           { path: "/hr/employees", element: <ModuleRoute module="hr"><HrEmployeesPage /></ModuleRoute> },
           { path: "/hr/masters", element: <ModuleRoute module="hr"><HrMastersPage /></ModuleRoute> },
           { path: "/hr/my-attendance", element: <ModuleRoute module="hr"><MyAttendancePage /></ModuleRoute> },

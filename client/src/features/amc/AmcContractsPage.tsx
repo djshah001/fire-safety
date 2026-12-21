@@ -54,6 +54,7 @@ import {
 } from "@/components/ui/select";
 import {
   Sheet,
+  SheetBody,
   SheetContent,
   SheetDescription,
   SheetFooter,
@@ -69,6 +70,7 @@ import {
   formatAmcInr,
   formatAmcLabel,
 } from "./amcFormat";
+import { AmcModuleNav } from "./AmcModuleNav";
 
 type Sort =
   | "amcNumber"
@@ -277,12 +279,12 @@ export function AmcContractsPage() {
               {item.amcNumber}
             </span>
             {item.sourceProjectNumber && (
-              <Badge variant="outline" className="text-[10px] font-mono">
+              <Badge variant="outline" className="text-xs font-mono">
                 {item.sourceProjectNumber}
               </Badge>
             )}
           </div>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {item.customerName} · {item.siteName}
           </p>
         </div>
@@ -293,10 +295,10 @@ export function AmcContractsPage() {
       label: "Coverage & Schedule",
       cell: (item) => (
         <div className="space-y-0.5">
-          <Badge variant="secondary" className="text-[11px] font-medium">
+          <Badge variant="secondary" className="text-xs font-medium">
             {formatAmcLabel(item.contractType)}
           </Badge>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {formatAmcLabel(item.visitFrequency)} PM ·{" "}
             {formatAmcLabel(item.billingFrequency)} Billing
           </p>
@@ -317,7 +319,7 @@ export function AmcContractsPage() {
             {item.status === "active" && remaining <= 60 && (
               <p
                 className={cn(
-                  "text-[11px] font-sans font-medium",
+                  "text-xs font-sans font-medium",
                   remaining <= 30
                     ? "text-rose-600 dark:text-rose-400"
                     : "text-amber-600 dark:text-amber-400",
@@ -340,7 +342,7 @@ export function AmcContractsPage() {
         <Badge
           variant="outline"
           className={cn(
-            "text-[11px] font-medium",
+            "text-xs font-medium",
             amcStatusTone[item.status] ?? "",
           )}
         >
@@ -365,12 +367,23 @@ export function AmcContractsPage() {
     (s) => !watchedCustomerId || s.customerId === watchedCustomerId,
   );
 
+  const pageRows = contractsQuery.data?.items ?? [];
+  const totalContracts = contractsQuery.data?.total ?? 0;
+  const activeOnPage = pageRows.filter((c) => c.status === "active").length;
+  const expiringSoonOnPage = pageRows.filter(
+    (c) => c.status === "active" && daysUntilDate(c.endDate) <= 60,
+  ).length;
+  const pageValueInr = pageRows.reduce(
+    (acc, c) => acc + (Number(c.contractValue) || 0),
+    0,
+  );
+
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <main className="mx-auto w-full max-w-[1800px] space-y-5 p-4 sm:p-6 lg:p-8">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">
-            AMC Contracts & Service Agreements
+            AMC Contracts &amp; Service Agreements
           </h1>
           <p className="text-xs text-muted-foreground">
             Manage post-handover and standalone Annual Maintenance Contracts,
@@ -405,6 +418,42 @@ export function AmcContractsPage() {
         </div>
       </div>
 
+      <AmcModuleNav active="contracts" />
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="rounded-xl border bg-card px-4 py-3">
+          <p className="text-xs text-muted-foreground">Matching Contracts</p>
+          <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums">
+            {totalContracts}
+          </p>
+        </div>
+        <div className="rounded-xl border bg-card px-4 py-3">
+          <p className="text-xs text-muted-foreground">Active (This View)</p>
+          <p className="mt-0.5 font-mono text-lg font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
+            {activeOnPage}
+          </p>
+        </div>
+        <div className="rounded-xl border bg-card px-4 py-3">
+          <p className="text-xs text-muted-foreground">Expiring Within 60d</p>
+          <p
+            className={cn(
+              "mt-0.5 font-mono text-lg font-semibold tabular-nums",
+              expiringSoonOnPage > 0
+                ? "text-amber-600 dark:text-amber-400"
+                : "text-foreground",
+            )}
+          >
+            {expiringSoonOnPage}
+          </p>
+        </div>
+        <div className="rounded-xl border bg-card px-4 py-3">
+          <p className="text-xs text-muted-foreground">Page Contract Value</p>
+          <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums">
+            {formatAmcInr(pageValueInr)}
+          </p>
+        </div>
+      </div>
+
       <ListToolbar
         search={search}
         searchInputRef={searchInputRef}
@@ -433,7 +482,7 @@ export function AmcContractsPage() {
                 type="button"
                 size="sm"
                 variant={status === item.value ? "secondary" : "ghost"}
-                className="h-7 px-2.5 text-[11px]"
+                className="h-7 px-2.5 text-xs"
                 onClick={() => updateParams({ status: item.value })}
               >
                 {item.label}
@@ -490,7 +539,7 @@ export function AmcContractsPage() {
               {contractsQuery.data?.total ?? 0} total contracts matching filters
             </CardDescription>
           </div>
-          <Badge variant="outline" className="font-mono text-[11px]">
+          <Badge variant="outline" className="font-mono text-xs">
             Page {page}
           </Badge>
         </CardHeader>
@@ -528,271 +577,276 @@ export function AmcContractsPage() {
       </Card>
 
       <Sheet open={createOpen} onOpenChange={setCreateOpen}>
-        <SheetContent className="flex w-full flex-col sm:max-w-lg">
+        <SheetContent side="right" size="lg">
           <SheetHeader>
-            <SheetTitle className="flex items-center gap-2 text-base font-semibold">
+            <SheetTitle className="flex items-center gap-2">
               <ShieldCheck className="size-4 text-primary" />
               Create AMC Contract
             </SheetTitle>
-            <SheetDescription className="text-xs">
+            <SheetDescription>
               Create a standalone service agreement or import installed
               equipment from a handed-over project.
             </SheetDescription>
           </SheetHeader>
 
-          <form
-            id="amc-create-form"
-            className="flex-1 space-y-4 overflow-y-auto py-3 pr-1"
-            onSubmit={form.handleSubmit((vals) => createMutation.mutate(vals))}
-          >
-            <div className="grid grid-cols-2 gap-2">
-              <Button
-                type="button"
-                variant={watchedMode === "standalone" ? "default" : "outline"}
-                size="sm"
-                className="h-9 gap-1.5 text-xs"
-                onClick={() => form.setValue("mode", "standalone")}
-              >
-                <Building2 className="size-3.5" />
-                Standalone Client
-              </Button>
-              <Button
-                type="button"
-                variant={watchedMode === "project" ? "default" : "outline"}
-                size="sm"
-                className="h-9 gap-1.5 text-xs"
-                onClick={() => form.setValue("mode", "project")}
-              >
-                <FileCheck2 className="size-3.5" />
-                From Completed Project
-              </Button>
-            </div>
-
-            {watchedMode === "project" ? (
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">
-                  Operationally Completed Project
-                </Label>
-                <SearchableSelect
-                  value={form.watch("sourceProjectId") || ""}
-                  onValueChange={(v) => form.setValue("sourceProjectId", v)}
-                  options={(lookupsQuery.data?.completedProjects ?? []).map((p) => ({
-                    value: p.id,
-                    label: `${p.projectNumber} — ${p.title}`,
-                  }))}
-                  placeholder="Select handed-over project..."
-                  searchPlaceholder="Search completed projects..."
-                  triggerClassName="h-9 text-xs"
-                />
-                {form.formState.errors.sourceProjectId && (
-                  <p className="text-[11px] text-destructive">
-                    {form.formState.errors.sourceProjectId.message}
-                  </p>
-                )}
+          <SheetBody>
+            <form
+              id="amc-create-form"
+              className="space-y-4"
+              onSubmit={form.handleSubmit((vals) => createMutation.mutate(vals))}
+            >
+              <div className="grid grid-cols-2 gap-2 rounded-xl border bg-muted/25 p-1">
+                <Button
+                  type="button"
+                  variant={watchedMode === "standalone" ? "default" : "ghost"}
+                  size="sm"
+                  className="h-9 gap-1.5 text-xs"
+                  onClick={() => form.setValue("mode", "standalone")}
+                >
+                  <Building2 className="size-3.5" />
+                  Standalone Client
+                </Button>
+                <Button
+                  type="button"
+                  variant={watchedMode === "project" ? "default" : "ghost"}
+                  size="sm"
+                  className="h-9 gap-1.5 text-xs"
+                  onClick={() => form.setValue("mode", "project")}
+                >
+                  <FileCheck2 className="size-3.5" />
+                  From Completed Project
+                </Button>
               </div>
-            ) : (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label className="text-xs font-semibold">Customer</Label>
-                  <SearchableSelect
-                    value={form.watch("customerId") || ""}
-                    onValueChange={(v) => {
-                      form.setValue("customerId", v);
-                      form.setValue("siteId", "");
-                    }}
-                    options={(lookupsQuery.data?.customers ?? []).map((c) => ({
-                      value: c.id,
-                      label: c.displayName,
-                    }))}
-                    placeholder="Select customer..."
-                    searchPlaceholder="Search customers..."
-                    triggerClassName="h-9 text-xs"
-                  />
-                </div>
 
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label className="text-xs font-semibold">Site Location</Label>
+              {watchedMode === "project" ? (
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">
+                    Operationally Completed Project
+                  </Label>
                   <SearchableSelect
-                    value={form.watch("siteId") || ""}
-                    onValueChange={(v) => form.setValue("siteId", v)}
-                    options={availableSites.map((s) => ({
-                      value: s.id,
-                      label: s.name,
-                    }))}
-                    placeholder="Select site..."
-                    searchPlaceholder="Search site locations..."
+                    value={form.watch("sourceProjectId") || ""}
+                    onValueChange={(v) => form.setValue("sourceProjectId", v)}
+                    options={(lookupsQuery.data?.completedProjects ?? []).map(
+                      (p) => ({
+                        value: p.id,
+                        label: `${p.projectNumber} — ${p.title}`,
+                      }),
+                    )}
+                    placeholder="Select handed-over project..."
+                    searchPlaceholder="Search completed projects..."
                     triggerClassName="h-9 text-xs"
                   />
-                  {form.formState.errors.siteId && (
-                    <p className="text-[11px] text-destructive">
-                      {form.formState.errors.siteId.message}
+                  {form.formState.errors.sourceProjectId && (
+                    <p className="text-xs text-destructive">
+                      {form.formState.errors.sourceProjectId.message}
                     </p>
                   )}
                 </div>
-              </div>
-            )}
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label className="text-xs font-semibold">Customer</Label>
+                    <SearchableSelect
+                      value={form.watch("customerId") || ""}
+                      onValueChange={(v) => {
+                        form.setValue("customerId", v);
+                        form.setValue("siteId", "");
+                      }}
+                      options={(lookupsQuery.data?.customers ?? []).map((c) => ({
+                        value: c.id,
+                        label: c.displayName,
+                      }))}
+                      placeholder="Select customer..."
+                      searchPlaceholder="Search customers..."
+                      triggerClassName="h-9 text-xs"
+                    />
+                  </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label className="text-xs font-semibold">Coverage Type</Label>
-                <Select
-                  value={form.watch("contractType")}
-                  onValueChange={(v) =>
-                    form.setValue("contractType", v as AmcContractType)
-                  }
-                >
-                  <SelectTrigger className="h-9 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="comprehensive" className="text-xs">
-                      Comprehensive (PM + Breakdown + Spares Included)
-                    </SelectItem>
-                    <SelectItem value="non_comprehensive" className="text-xs">
-                      Non-Comprehensive (PM & Labour Only; Spares Billable)
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label className="text-xs font-semibold">
+                      Site Location
+                    </Label>
+                    <SearchableSelect
+                      value={form.watch("siteId") || ""}
+                      onValueChange={(v) => form.setValue("siteId", v)}
+                      options={availableSites.map((s) => ({
+                        value: s.id,
+                        label: s.name,
+                      }))}
+                      placeholder="Select site..."
+                      searchPlaceholder="Search site locations..."
+                      triggerClassName="h-9 text-xs"
+                    />
+                    {form.formState.errors.siteId && (
+                      <p className="text-xs text-destructive">
+                        {form.formState.errors.siteId.message}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
 
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Start Date</Label>
-                <Input
-                  type="date"
-                  className="h-9 text-xs font-mono"
-                  {...form.register("startDate")}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">End Date</Label>
-                <Input
-                  type="date"
-                  className="h-9 text-xs font-mono"
-                  {...form.register("endDate")}
-                />
-                {form.formState.errors.endDate && (
-                  <p className="text-[11px] text-destructive">
-                    {form.formState.errors.endDate.message}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Visit Frequency</Label>
-                <Select
-                  value={form.watch("visitFrequency")}
-                  onValueChange={(v) =>
-                    form.setValue(
-                      "visitFrequency",
-                      v as ContractFormValues["visitFrequency"],
-                    )
-                  }
-                >
-                  <SelectTrigger className="h-9 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="monthly" className="text-xs">
-                      Monthly
-                    </SelectItem>
-                    <SelectItem value="quarterly" className="text-xs">
-                      Quarterly
-                    </SelectItem>
-                    <SelectItem value="half_yearly" className="text-xs">
-                      Half-Yearly
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">
-                  Billing Frequency
-                </Label>
-                <Select
-                  value={form.watch("billingFrequency")}
-                  onValueChange={(v) =>
-                    form.setValue(
-                      "billingFrequency",
-                      v as ContractFormValues["billingFrequency"],
-                    )
-                  }
-                >
-                  <SelectTrigger className="h-9 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="upfront" className="text-xs">
-                      Upfront
-                    </SelectItem>
-                    <SelectItem value="quarterly" className="text-xs">
-                      Quarterly
-                    </SelectItem>
-                    <SelectItem value="half_yearly" className="text-xs">
-                      Half-Yearly
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">
-                  Contract Value (INR)
-                </Label>
-                <Input
-                  className="h-9 text-xs font-mono tabular-nums"
-                  {...form.register("contractValue")}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">
-                  Default Technician
-                </Label>
-                <Select
-                  value={form.watch("defaultTechnicianUserId") || "none"}
-                  onValueChange={(v) =>
-                    form.setValue(
-                      "defaultTechnicianUserId",
-                      v === "none" ? "" : v,
-                    )
-                  }
-                >
-                  <SelectTrigger className="h-9 text-xs">
-                    <SelectValue placeholder="Assign later..." />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none" className="text-xs">
-                      Unassigned
-                    </SelectItem>
-                    {(lookupsQuery.data?.users ?? []).map((u) => (
-                      <SelectItem key={u.id} value={u.id} className="text-xs">
-                        {u.name}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label className="text-xs font-semibold">Coverage Type</Label>
+                  <Select
+                    value={form.watch("contractType")}
+                    onValueChange={(v) =>
+                      form.setValue("contractType", v as AmcContractType)
+                    }
+                  >
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="comprehensive" className="text-xs">
+                        Comprehensive (PM + Breakdown + Spares Included)
                       </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+                      <SelectItem value="non_comprehensive" className="text-xs">
+                        Non-Comprehensive (PM &amp; Labour Only; Spares Billable)
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
 
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label className="text-xs font-semibold">Terms & Notes</Label>
-                <Textarea
-                  rows={2}
-                  className="text-xs"
-                  placeholder="Response SLA, consumables exclusions..."
-                  {...form.register("termsNotes")}
-                />
-              </div>
-            </div>
-          </form>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">Start Date</Label>
+                  <Input
+                    type="date"
+                    className="h-9 font-mono text-xs"
+                    {...form.register("startDate")}
+                  />
+                </div>
 
-          <SheetFooter className="border-t pt-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">End Date</Label>
+                  <Input
+                    type="date"
+                    className="h-9 font-mono text-xs"
+                    {...form.register("endDate")}
+                  />
+                  {form.formState.errors.endDate && (
+                    <p className="text-xs text-destructive">
+                      {form.formState.errors.endDate.message}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">
+                    Visit Frequency
+                  </Label>
+                  <Select
+                    value={form.watch("visitFrequency")}
+                    onValueChange={(v) =>
+                      form.setValue(
+                        "visitFrequency",
+                        v as ContractFormValues["visitFrequency"],
+                      )
+                    }
+                  >
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="monthly" className="text-xs">
+                        Monthly
+                      </SelectItem>
+                      <SelectItem value="quarterly" className="text-xs">
+                        Quarterly
+                      </SelectItem>
+                      <SelectItem value="half_yearly" className="text-xs">
+                        Half-Yearly
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">
+                    Billing Frequency
+                  </Label>
+                  <Select
+                    value={form.watch("billingFrequency")}
+                    onValueChange={(v) =>
+                      form.setValue(
+                        "billingFrequency",
+                        v as ContractFormValues["billingFrequency"],
+                      )
+                    }
+                  >
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="upfront" className="text-xs">
+                        Upfront
+                      </SelectItem>
+                      <SelectItem value="quarterly" className="text-xs">
+                        Quarterly
+                      </SelectItem>
+                      <SelectItem value="half_yearly" className="text-xs">
+                        Half-Yearly
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">
+                    Contract Value (INR)
+                  </Label>
+                  <Input
+                    className="h-9 font-mono text-xs tabular-nums"
+                    {...form.register("contractValue")}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">
+                    Default Technician
+                  </Label>
+                  <SearchableSelect
+                    value={form.watch("defaultTechnicianUserId") || "none"}
+                    onValueChange={(v) =>
+                      form.setValue(
+                        "defaultTechnicianUserId",
+                        v === "none" ? "" : v,
+                      )
+                    }
+                    options={[
+                      { value: "none", label: "Unassigned" },
+                      ...(lookupsQuery.data?.users ?? []).map((u) => ({
+                        value: u.id,
+                        label: u.name,
+                      })),
+                    ]}
+                    placeholder="Assign later..."
+                    searchPlaceholder="Search technicians..."
+                    triggerClassName="h-9 text-xs"
+                  />
+                </div>
+
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label className="text-xs font-semibold">
+                    Terms &amp; Notes
+                  </Label>
+                  <Textarea
+                    rows={3}
+                    className="text-xs"
+                    placeholder="Response SLA, consumables exclusions..."
+                    {...form.register("termsNotes")}
+                  />
+                </div>
+              </div>
+            </form>
+          </SheetBody>
+
+          <SheetFooter>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="h-9 text-xs"
               onClick={() => setCreateOpen(false)}
             >
               Cancel
@@ -801,7 +855,6 @@ export function AmcContractsPage() {
               type="submit"
               form="amc-create-form"
               size="sm"
-              className="h-9 text-xs"
               disabled={createMutation.isPending}
             >
               {createMutation.isPending && (
@@ -812,6 +865,6 @@ export function AmcContractsPage() {
           </SheetFooter>
         </SheetContent>
       </Sheet>
-    </div>
+    </main>
   );
 }

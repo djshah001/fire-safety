@@ -57,6 +57,7 @@ import {
 } from "@/components/ui/card";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -69,8 +70,10 @@ import { Label } from "@/components/ui/label";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Sheet,
+  SheetBody,
   SheetContent,
   SheetDescription,
+  SheetFooter,
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
@@ -925,20 +928,20 @@ export function BoqWorkspacePage() {
 
         {showLivePreview && !isDesktopXl && previewDocumentData && (
           <Sheet open={showLivePreview} onOpenChange={setShowLivePreview}>
-            <SheetContent side="right" className="w-full sm:max-w-3xl overflow-y-auto">
+            <SheetContent side="right" size="xl">
               <SheetHeader>
                 <SheetTitle>Live BOQ Document Preview</SheetTitle>
                 <SheetDescription>
                   Switch between Professional and Local layouts cleanly before exporting.
                 </SheetDescription>
               </SheetHeader>
-              <div className="px-4 pb-6">
+              <SheetBody className="bg-muted/20 p-4">
                 <LiveDocumentPreview
                   data={previewDocumentData}
                   template={effectivePdfTemplate}
                   documentBranding={workspace.data?.documentBranding}
                 />
-              </div>
+              </SheetBody>
             </SheetContent>
           </Sheet>
         )}
@@ -1034,6 +1037,8 @@ function BoqDialog({
   onSubmit: (form: FormData) => void;
 }) {
   const returning = modal === "return-design-head";
+  const isSheetModal = modal === "create" || modal === "switch-template";
+  const selectedTemplate = templates.find((t) => t.id === switchTemplateId);
   const titleMap: Record<Exclude<Modal, "add-item">, string> = {
     create: "Create Technical BOQ from Template",
     "switch-template": "Switch or Append BOQ Template",
@@ -1042,6 +1047,194 @@ function BoqDialog({
     "bulk-delete": `Remove ${selectedCount} Selected Item(s)?`,
     "return-design-head": "Return BOQ to Designer",
   };
+  const description =
+    modal === "create"
+      ? "The lead market sector selects the initial template for technical scope and quantities."
+      : modal === "switch-template"
+        ? "Choose an active company BOQ template to replace current draft lines or append missing items."
+        : returning
+          ? "The submitted revision remains immutable; the designer can create a corrected revision."
+          : "Server-side decimal validation and optimistic version checks apply.";
+
+  const fieldsContent = (
+    <div className="space-y-4">
+      {modal === "create" && (
+        <>
+          <SelectField
+            label="Customer-approved Design *"
+            value={designRevisionId}
+            onValueChange={setDesignRevisionId}
+            items={eligible.map((item) => ({
+              value: item.id,
+              label: `R${item.revisionNumber} · ${item.title}`,
+            }))}
+          />
+          <Field
+            label="BOQ Title *"
+            name="title"
+            placeholder="e.g. Main Building Fire Protection BOQ"
+            required
+          />
+          <TextField
+            label="Change Summary *"
+            name="changeSummary"
+            placeholder="Initial technical scope from approved design baseline…"
+            required
+          />
+        </>
+      )}
+
+      {modal === "switch-template" && (
+        <>
+          <SelectField
+            label="Target Template *"
+            value={switchTemplateId}
+            onValueChange={setSwitchTemplateId}
+            items={templates.map((t) => ({
+              value: t.id,
+              label: `${t.sectorName} · ${t.name} (${t.itemCount} items)`,
+            }))}
+          />
+          {selectedTemplate && (
+            <div className="rounded-xl border bg-muted/30 p-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-semibold text-foreground">
+                  {selectedTemplate.name}
+                </p>
+                <span className="font-mono text-xs text-muted-foreground">
+                  {selectedTemplate.itemCount} items
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Sector: {selectedTemplate.sectorName}
+              </p>
+            </div>
+          )}
+          <SelectField
+            label="Application Mode"
+            value={switchMode}
+            onValueChange={(v) => setSwitchMode(v as "append" | "replace")}
+            items={[
+              {
+                value: "append",
+                label: "Append missing items (keep existing quantities)",
+              },
+              {
+                value: "replace",
+                label: "Replace existing items (reset draft lines)",
+              },
+            ]}
+          />
+          {switchMode === "replace" && (
+            <Alert variant="destructive">
+              <AlertTriangle className="size-4" />
+              <AlertTitle className="text-xs font-semibold">
+                Replace deletes current draft lines
+              </AlertTitle>
+              <AlertDescription className="text-xs">
+                All current quantities in this draft revision will be cleared
+                and replaced with the selected template items at 0 quantity.
+              </AlertDescription>
+            </Alert>
+          )}
+        </>
+      )}
+
+      {modal === "bulk-section" && (
+        <Field
+          label="Section / Group Name"
+          name="sectionName"
+          placeholder="e.g. Pump house, Hydrant riser"
+          required
+        />
+      )}
+
+      {modal === "bulk-quantity" && (
+        <Field
+          label="Quantity (enter 0 to clear)"
+          name="quantity"
+          inputMode="decimal"
+          defaultValue="0"
+          required
+        />
+      )}
+
+      {modal === "bulk-delete" && (
+        <Alert variant="destructive">
+          <AlertDescription className="text-xs">
+            This removes {selectedCount} item(s) from this draft BOQ and
+            renumbers remaining rows sequentially.
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {returning && (
+        <TextField
+          label="Return Reason *"
+          name="reason"
+          placeholder="Specify technical points to revise…"
+          minLength={3}
+          required
+        />
+      )}
+
+      {error && (
+        <Alert variant="destructive">
+          <AlertDescription className="text-xs">{error}</AlertDescription>
+        </Alert>
+      )}
+    </div>
+  );
+
+  const submitLabel = returning
+    ? "Return BOQ"
+    : modal === "bulk-delete"
+      ? "Remove Selected"
+      : modal === "switch-template"
+        ? "Apply Template"
+        : modal === "create"
+          ? "Create BOQ"
+          : "Save";
+
+  const submitDisabled =
+    busy ||
+    (modal === "create" && !designRevisionId) ||
+    (modal === "switch-template" && !switchTemplateId);
+
+  if (isSheetModal) {
+    return (
+      <Sheet
+        open={Boolean(modal)}
+        onOpenChange={(open) => {
+          if (!open) onClose();
+        }}
+      >
+        <SheetContent side="right" size="lg">
+          <form
+            className="flex h-full min-h-0 flex-col"
+            onSubmit={(event) => {
+              event.preventDefault();
+              onSubmit(new FormData(event.currentTarget));
+            }}
+          >
+            <SheetHeader>
+              <SheetTitle>{modal ? titleMap[modal] : ""}</SheetTitle>
+              <SheetDescription>{description}</SheetDescription>
+            </SheetHeader>
+            <SheetBody>{fieldsContent}</SheetBody>
+            <SheetFooter>
+              <Button type="button" variant="outline" size="sm" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={submitDisabled}>
+                {submitLabel}
+              </Button>
+            </SheetFooter>
+          </form>
+        </SheetContent>
+      </Sheet>
+    );
+  }
 
   return (
     <Dialog
@@ -1050,155 +1243,32 @@ function BoqDialog({
         if (!open) onClose();
       }}
     >
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+      <DialogContent size="md" className="gap-0 overflow-hidden p-0">
         <form
+          className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
             onSubmit(new FormData(event.currentTarget));
           }}
         >
-          <DialogHeader>
+          <DialogHeader className="border-b border-border/80 px-6 py-4">
             <DialogTitle>{modal ? titleMap[modal] : ""}</DialogTitle>
-            <DialogDescription>
-              {modal === "create"
-                ? "The lead market sector selects the initial template for technical scope and quantities."
-                : modal === "switch-template"
-                  ? "Choose an active company BOQ template to replace current draft lines or append missing items."
-                  : returning
-                    ? "The submitted revision remains immutable; the designer can create a corrected revision."
-                    : "Server-side decimal validation and optimistic version checks apply."}
-            </DialogDescription>
+            <DialogDescription>{description}</DialogDescription>
           </DialogHeader>
 
-          <div className="mt-5 space-y-4">
-            {modal === "create" && (
-              <>
-                <SelectField
-                  label="Customer-approved Design"
-                  value={designRevisionId}
-                  onValueChange={setDesignRevisionId}
-                  items={eligible.map((item) => ({
-                    value: item.id,
-                    label: `R${item.revisionNumber} · ${item.title}`,
-                  }))}
-                />
-                <Field label="BOQ Title" name="title" required />
-                <TextField
-                  label="Change Summary"
-                  name="changeSummary"
-                  required
-                />
-              </>
-            )}
+          <DialogBody>{fieldsContent}</DialogBody>
 
-            {modal === "switch-template" && (
-              <>
-                <SelectField
-                  label="Target Template"
-                  value={switchTemplateId}
-                  onValueChange={setSwitchTemplateId}
-                  items={templates.map((t) => ({
-                    value: t.id,
-                    label: `${t.sectorName} · ${t.name} (${t.itemCount} items)`,
-                  }))}
-                />
-                <SelectField
-                  label="Application Mode"
-                  value={switchMode}
-                  onValueChange={(v) =>
-                    setSwitchMode(v as "append" | "replace")
-                  }
-                  items={[
-                    {
-                      value: "append",
-                      label: "Append missing items (keep existing quantities)",
-                    },
-                    {
-                      value: "replace",
-                      label: "Replace existing items (reset draft lines)",
-                    },
-                  ]}
-                />
-                {switchMode === "replace" && (
-                  <Alert variant="destructive">
-                    <AlertTriangle className="h-4 w-4" />
-                    <AlertTitle className="text-xs font-semibold">
-                      Replace deletes current draft lines
-                    </AlertTitle>
-                    <AlertDescription className="text-xs">
-                      All current quantities in this draft revision will be
-                      cleared and replaced with the selected template items at 0
-                      quantity.
-                    </AlertDescription>
-                  </Alert>
-                )}
-              </>
-            )}
-
-            {modal === "bulk-section" && (
-              <Field
-                label="Section / Group Name"
-                name="sectionName"
-                placeholder="e.g. Pump house, Hydrant riser"
-                required
-              />
-            )}
-
-            {modal === "bulk-quantity" && (
-              <Field
-                label="Quantity (enter 0 to clear)"
-                name="quantity"
-                inputMode="decimal"
-                defaultValue="0"
-                required
-              />
-            )}
-
-            {modal === "bulk-delete" && (
-              <Alert variant="destructive">
-                <AlertDescription className="text-xs">
-                  This removes {selectedCount} item(s) from this draft BOQ and
-                  renumbers remaining rows sequentially.
-                </AlertDescription>
-              </Alert>
-            )}
-
-            {returning && (
-              <TextField
-                label="Return Reason"
-                name="reason"
-                minLength={3}
-                required
-              />
-            )}
-
-            {error && (
-              <Alert variant="destructive">
-                <AlertDescription className="text-xs">{error}</AlertDescription>
-              </Alert>
-            )}
-          </div>
-
-          <DialogFooter className="mt-6">
-            <Button type="button" variant="outline" onClick={onClose}>
+          <DialogFooter className="bg-muted/25 px-6 py-3.5">
+            <Button type="button" variant="outline" size="sm" onClick={onClose}>
               Cancel
             </Button>
             <Button
               type="submit"
+              size="sm"
               variant={modal === "bulk-delete" ? "destructive" : "default"}
-              disabled={
-                busy ||
-                (modal === "create" && !designRevisionId) ||
-                (modal === "switch-template" && !switchTemplateId)
-              }
+              disabled={submitDisabled}
             >
-              {returning
-                ? "Return BOQ"
-                : modal === "bulk-delete"
-                  ? "Remove Selected"
-                  : modal === "switch-template"
-                    ? "Apply Template"
-                    : "Save"}
+              {submitLabel}
             </Button>
           </DialogFooter>
         </form>

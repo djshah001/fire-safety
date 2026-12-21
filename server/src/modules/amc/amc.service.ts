@@ -8,7 +8,6 @@ import {
   normalizeEmail,
   normalizePhone,
 } from '../../core/text/normalize.js';
-import { isAdministrator } from '../../core/security/administrator.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { createCrmRepository } from '../crm/crm.repository.js';
 import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
@@ -16,6 +15,7 @@ import { getBusinessDayString } from '../platform/platform.businessDays.js';
 import { AmcRepository } from './amc.repository.js';
 import {
   activateAmcContractSchema,
+  cancelAmcContractSchema,
   createAmcAssetInputSchema,
   createAmcContractSchema,
   createAmcFromProjectSchema,
@@ -28,6 +28,7 @@ import {
 import {
   assertAmcContractScope,
   assertAmcPermission,
+  assertNonSelfAmcAction,
   hasCompanyAmcVisibility,
 } from './amcScope.js';
 
@@ -57,17 +58,44 @@ function addOneDayUtc(isoDate: string): string {
   return dt.toISOString().slice(0, 10);
 }
 
+const MAX_SCHEDULE_OCCURRENCES = 120;
+const MAX_CONTRACT_DAYS = 3660; // ~10 years
+
 export function generateScheduleDates(
   startDate: string,
   endDate: string,
   stepMonths: number,
 ): string[] {
+  if (endDate <= startDate) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      'End date must be strictly after start date.',
+      422,
+    );
+  }
+  const durationDays =
+    (new Date(`${endDate}T00:00:00Z`).getTime() -
+      new Date(`${startDate}T00:00:00Z`).getTime()) /
+    86_400_000;
+  if (durationDays > MAX_CONTRACT_DAYS) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      'AMC contract duration cannot exceed 10 years (3,660 days).',
+      422,
+    );
+  }
   const dates: string[] = [];
   let cursor = startDate;
   while (cursor < endDate || dates.length === 0) {
+    if (dates.length >= MAX_SCHEDULE_OCCURRENCES) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        `AMC schedule exceeds the maximum allowed limit of ${MAX_SCHEDULE_OCCURRENCES} occurrences. Shorten the contract term or reduce visit frequency.`,
+        422,
+      );
+    }
     dates.push(cursor);
     cursor = addMonthsUtc(startDate, dates.length * stepMonths);
-    if (dates.length >= 60) break;
   }
   return dates;
 }
@@ -251,6 +279,41 @@ export class AmcService {
     return this.repo.findContractDetail(principal.companyId, contractId);
   }
 
+  async previewAssetsFromProject(
+    principal: AuthenticatedPrincipal,
+    projectId: string,
+  ) {
+    assertAmcPermission(principal, 'amc.contract.manage');
+    const source = await this.repo.findProjectHandoverImportSource(
+      principal.companyId,
+      projectId,
+    );
+    if (!source) throw new NotFoundError('Project not found.');
+    return {
+      project: {
+        id: source.project.id,
+        projectNumber: source.project.projectNumber,
+        title: source.project.title,
+        customerId: source.project.customerId,
+        siteId: source.project.siteId,
+        handoverStatus: source.project.handoverStatus,
+      },
+      assets: source.quoteLines.map((line) => ({
+        itemId: line.itemId,
+        assetName: line.itemName,
+        assetCategory: mapCategoryCodeToAssetCategory(
+          line.categoryCode ?? line.categoryName,
+          line.itemName,
+        ),
+        brandMake: line.makeSnapshot ?? null,
+        modelSerialNo: line.modelSnapshot ?? null,
+        locationTag: null,
+        quantity: Number(line.quantity) > 0 ? Number(line.quantity) : 1,
+        unitSymbol: line.unitSymbol ?? null,
+      })),
+    };
+  }
+
   async createFromProject(
     principal: AuthenticatedPrincipal,
     projectId: string,
@@ -280,6 +343,43 @@ export class AmcService {
     const managerId = parsed.assignedManagerUserId ?? principal.userId;
     const manager = await this.repo.findActiveUser(principal.companyId, managerId);
     if (!manager) throw new AppError('VALIDATION_ERROR', 'Assigned manager must be an active employee.', 422);
+
+    if (parsed.defaultTechnicianUserId) {
+      const tech = await this.repo.findActiveUser(
+        principal.companyId,
+        parsed.defaultTechnicianUserId,
+      );
+      if (!tech) {
+        throw new AppError('VALIDATION_ERROR', 'Default technician must be an active employee.', 422);
+      }
+    }
+
+    const assetsToCreate = parsed.assets
+      ? parsed.assets.map((asset) => ({
+          itemId: asset.itemId ?? null,
+          assetName: asset.assetName,
+          assetCategory: asset.assetCategory,
+          brandMake: asset.brandMake ?? null,
+          modelSerialNo: asset.modelSerialNo ?? null,
+          locationTag: asset.locationTag ?? null,
+          quantity: new Decimal(asset.quantity).toFixed(4),
+          warrantyEndDate: asset.warrantyEndDate ?? null,
+          nextRefillOrHydrotestDate: asset.nextRefillOrHydrotestDate ?? null,
+        }))
+      : quoteLines.map((line) => ({
+          itemId: line.itemId,
+          assetName: line.itemName,
+          assetCategory: mapCategoryCodeToAssetCategory(
+            line.categoryCode ?? line.categoryName,
+            line.itemName,
+          ),
+          brandMake: line.makeSnapshot ?? null,
+          modelSerialNo: line.modelSnapshot ?? null,
+          locationTag: null,
+          quantity: new Decimal(line.quantity).toFixed(4),
+          warrantyEndDate: null,
+          nextRefillOrHydrotestDate: null,
+        }));
 
     const contractId = await this.repo.withTransaction(async (tx) => {
       const amcNumber = await this.repo.allocateDocumentNumber(
@@ -315,24 +415,13 @@ export class AmcService {
         tx,
       );
 
-      if (quoteLines.length > 0) {
+      if (assetsToCreate.length > 0) {
         await this.repo.createAssets(
-          quoteLines.map((line) => ({
+          assetsToCreate.map((asset) => ({
             companyId: principal.companyId,
             amcContractId: created.id,
             siteId: project.siteId,
-            itemId: line.itemId,
-            assetName: line.itemName,
-            assetCategory: mapCategoryCodeToAssetCategory(
-              line.categoryCode ?? line.categoryName,
-              line.itemName,
-            ),
-            brandMake: line.makeSnapshot ?? null,
-            modelSerialNo: line.modelSnapshot ?? null,
-            locationTag: null,
-            quantity: new Decimal(line.quantity).toFixed(4),
-            warrantyEndDate: null,
-            nextRefillOrHydrotestDate: null,
+            ...asset,
             status: 'active',
           })),
           tx,
@@ -350,7 +439,7 @@ export class AmcService {
           metadata: {
             amcNumber,
             sourceProjectId: project.id,
-            importedAssetCount: quoteLines.length,
+            importedAssetCount: assetsToCreate.length,
           },
         },
         tx,
@@ -391,12 +480,33 @@ export class AmcService {
 
       const nextStart = parsed.startDate ?? existing.startDate;
       const nextEnd = parsed.endDate ?? existing.endDate;
-      if (nextEnd < nextStart) {
+      if (nextEnd <= nextStart) {
         throw new AppError(
           'VALIDATION_ERROR',
-          'End date must be on or after start date.',
+          'End date must be strictly after start date.',
           422,
         );
+      }
+
+      if (parsed.assignedManagerUserId) {
+        const manager = await this.repo.findActiveUser(
+          principal.companyId,
+          parsed.assignedManagerUserId,
+          tx,
+        );
+        if (!manager) {
+          throw new AppError('VALIDATION_ERROR', 'Assigned manager must be an active employee.', 422);
+        }
+      }
+      if (parsed.defaultTechnicianUserId) {
+        const tech = await this.repo.findActiveUser(
+          principal.companyId,
+          parsed.defaultTechnicianUserId,
+          tx,
+        );
+        if (!tech) {
+          throw new AppError('VALIDATION_ERROR', 'Default technician must be an active employee.', 422);
+        }
       }
 
       const updated = await this.repo.updateContract(
@@ -632,7 +742,7 @@ export class AmcService {
         true,
       );
       if (!contract) throw new NotFoundError('AMC contract not found.');
-      if (contract.status === 'cancelled' || contract.status === 'renewed') {
+      if (contract.status !== 'draft' && contract.status !== 'active') {
         throw new ConflictError(`Cannot add assets to a ${contract.status} AMC contract.`);
       }
 
@@ -686,6 +796,19 @@ export class AmcService {
     const parsed = updateAmcAssetInputSchema.parse(payload ?? {});
 
     return this.repo.withTransaction(async (tx) => {
+      const contract = await this.repo.findContractById(
+        principal.companyId,
+        contractId,
+        tx,
+        true,
+      );
+      if (!contract) throw new NotFoundError('AMC contract not found.');
+      if (contract.status !== 'draft' && contract.status !== 'active') {
+        throw new ConflictError(
+          `Cannot update assets on a ${contract.status} AMC contract.`,
+        );
+      }
+
       const updated = await this.repo.updateAsset(
         principal.companyId,
         contractId,
@@ -735,6 +858,150 @@ export class AmcService {
     });
   }
 
+  async deleteAsset(
+    principal: AuthenticatedPrincipal,
+    contractId: string,
+    assetId: string,
+    requestId = 'amc-asset-delete',
+  ) {
+    assertAmcPermission(principal, 'amc.contract.manage');
+
+    return this.repo.withTransaction(async (tx) => {
+      const contract = await this.repo.findContractById(
+        principal.companyId,
+        contractId,
+        tx,
+        true,
+      );
+      if (!contract) throw new NotFoundError('AMC contract not found.');
+      if (contract.status !== 'draft') {
+        throw new ConflictError(
+          'Installed assets can only be deleted while the AMC contract is in draft status. Decommission the asset instead.',
+        );
+      }
+
+      const deleted = await this.repo.deleteAsset(
+        principal.companyId,
+        contractId,
+        assetId,
+        tx,
+      );
+      if (!deleted) throw new NotFoundError('Installed AMC asset not found.');
+
+      await this.repo.appendAuditEvent(
+        {
+          companyId: principal.companyId,
+          actorUserId: principal.userId,
+          action: 'amc.asset_deleted',
+          targetType: 'amc_installed_asset',
+          targetId: assetId,
+          requestId,
+          metadata: { amcContractId: contractId, assetName: deleted.assetName },
+        },
+        tx,
+      );
+      return deleted;
+    });
+  }
+
+  async cancelContract(
+    principal: AuthenticatedPrincipal,
+    contractId: string,
+    payload: unknown,
+    requestId = 'amc-cancel',
+  ) {
+    assertAmcPermission(principal, 'amc.contract.manage');
+    const parsed = cancelAmcContractSchema.parse(payload ?? {});
+
+    await this.repo.withTransaction(async (tx) => {
+      const contract = await this.repo.findContractById(
+        principal.companyId,
+        contractId,
+        tx,
+        true,
+      );
+      if (!contract) throw new NotFoundError('AMC contract not found.');
+      if (contract.status !== 'draft' && contract.status !== 'active') {
+        throw new ConflictError(
+          `Only draft or active AMC contracts can be cancelled (current status: ${contract.status}).`,
+        );
+      }
+      if (
+        parsed.expectedVersion !== undefined &&
+        parsed.expectedVersion !== contract.rowVersion
+      ) {
+        throw new ConflictError('AMC contract was modified concurrently.');
+      }
+
+      const blockers = await this.repo.findContractCancelBlockers(
+        principal.companyId,
+        contractId,
+        tx,
+      );
+      const hasBlockers =
+        blockers.invoicedSchedulesCount > 0 ||
+        blockers.inFlightVisitsCount > 0 ||
+        blockers.uninvoicedSparesCount > 0 ||
+        blockers.openTicketsCount > 0;
+
+      if (hasBlockers && !parsed.forceCancel) {
+        throw new AppError(
+          'AMC_CANCEL_BLOCKED',
+          `Cannot cancel ${contract.amcNumber} without explicit override: ${blockers.invoicedSchedulesCount} invoiced/linked installment(s), ${blockers.inFlightVisitsCount} active/completed/verified visit(s), ${blockers.uninvoicedSparesCount} uninvoiced spare(s), ${blockers.openTicketsCount} open ticket(s).`,
+          409,
+        );
+      }
+
+      const cancelledVisits = await this.repo.cancelFutureScheduledVisits(
+        principal.companyId,
+        contractId,
+        parsed.reason,
+        parsed.forceCancel,
+        tx,
+      );
+      const cancelledSchedules = await this.repo.cancelPendingBillingSchedules(
+        principal.companyId,
+        contractId,
+        tx,
+      );
+
+      const updated = await this.repo.updateContract(
+        principal.companyId,
+        contractId,
+        {
+          status: 'cancelled',
+          cancelledAt: new Date(),
+          cancellationReason: parsed.reason,
+        },
+        contract.rowVersion,
+        tx,
+      );
+      if (!updated) throw new ConflictError('Concurrent AMC modification detected.');
+
+      await this.repo.appendAuditEvent(
+        {
+          companyId: principal.companyId,
+          actorUserId: principal.userId,
+          action: 'amc.contract_cancelled',
+          targetType: 'amc_contract',
+          targetId: contractId,
+          requestId,
+          metadata: {
+            amcNumber: contract.amcNumber,
+            previousStatus: contract.status,
+            reason: parsed.reason,
+            forceCancel: parsed.forceCancel,
+            cancelledVisitsCount: cancelledVisits.length,
+            cancelledSchedulesCount: cancelledSchedules.length,
+          },
+        },
+        tx,
+      );
+    });
+
+    return this.repo.findContractDetail(principal.companyId, contractId);
+  }
+
   async activateContract(
     principal: AuthenticatedPrincipal,
     contractId: string,
@@ -776,8 +1043,12 @@ export class AmcService {
         );
       }
 
-      const isSelfActivationOverride =
-        isAdministrator(principal) && contract.createdByUserId === principal.userId;
+      const { administratorOverride: isSelfActivationOverride } =
+        assertNonSelfAmcAction(
+          principal,
+          contract.createdByUserId,
+          'activate',
+        );
       let countersignId: string | null = null;
       if (isSelfActivationOverride) {
         const dualApproval = await assertAdminDualApprovalInTx(tx, {
@@ -924,13 +1195,28 @@ export class AmcService {
       const defaultStart = addOneDayUtc(existing.endDate);
       const startDate = parsed.startDate ?? defaultStart;
       const endDate = parsed.endDate ?? addYearsMinusOneDayUtc(startDate);
-      if (endDate < startDate) {
+      if (endDate <= startDate) {
         throw new AppError(
           'VALIDATION_ERROR',
-          'Renewal end date must be on or after renewal start date.',
+          'Renewal end date must be strictly after renewal start date.',
           422,
         );
       }
+
+      const activeManager = existing.assignedManagerUserId
+        ? await this.repo.findActiveUser(
+            principal.companyId,
+            existing.assignedManagerUserId,
+            tx,
+          )
+        : null;
+      const activeDefaultTech = existing.defaultTechnicianUserId
+        ? await this.repo.findActiveUser(
+            principal.companyId,
+            existing.defaultTechnicianUserId,
+            tx,
+          )
+        : null;
 
       const amcNumber = await this.repo.allocateDocumentNumber(
         principal.companyId,
@@ -959,8 +1245,8 @@ export class AmcService {
               ? new Decimal(parsed.contractValue).toFixed(2)
               : existing.contractValue,
           currency: existing.currency,
-          assignedManagerUserId: existing.assignedManagerUserId,
-          defaultTechnicianUserId: existing.defaultTechnicianUserId,
+          assignedManagerUserId: activeManager?.id ?? principal.userId,
+          defaultTechnicianUserId: activeDefaultTech?.id ?? null,
           termsNotes:
             parsed.termsNotes !== undefined ? parsed.termsNotes : existing.termsNotes,
           createdByUserId: principal.userId,

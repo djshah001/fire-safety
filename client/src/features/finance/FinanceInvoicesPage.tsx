@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, Loader2, Plus, ReceiptText } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { currentUserQuery } from '@/api/auth';
 import { getApiErrorMessage } from '@/api/client';
@@ -69,6 +69,7 @@ const invoiceStatuses: InvoiceStatus[] = [
 ];
 
 export function FinanceInvoicesPage() {
+  const { invoiceId: routeInvoiceId } = useParams();
   const [params, setParams] = useSearchParams();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
@@ -78,7 +79,9 @@ export function FinanceInvoicesPage() {
     userQuery.data?.permissions.includes('system.access.all') ||
     userQuery.data?.permissions.includes('finance.invoice.manage');
 
-  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(
+    routeInvoiceId ?? params.get('selectedId') ?? null,
+  );
   const [createOpen, setCreateOpen] = useState(false);
 
   const [projectId, setProjectId] = useState('');

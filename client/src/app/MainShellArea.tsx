@@ -67,6 +67,7 @@ const routeLabels: Record<string, string> = {
   contracts: "AMC Contracts",
   visits: "PM Visits",
   tickets: "Breakdown Tickets",
+  templates: "Checking Templates",
   admin: "Administration",
   employees: "Employees",
   roles: "Roles & Permissions",

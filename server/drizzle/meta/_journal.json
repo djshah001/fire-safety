@@ -470,6 +470,20 @@
       "when": 1797794387078,
       "tag": "0066_structured_family_variant_merging",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1797821065490,
+      "tag": "0067_amc_upgrade_and_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1797821115094,
+      "tag": "0068_amc_billing_status_cancelled",
+      "breakpoints": true
     }
   ]
 }

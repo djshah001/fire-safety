@@ -45,7 +45,8 @@ export type StockLedgerSourceType =
   | "site_return_in"
   | "site_consumption"
   | "site_consumption_reversal"
-  | "amc_spare_issue";
+  | "amc_spare_issue"
+  | "amc_spare_return";
 
 export class InventoryRepository {
   constructor(private readonly db: NodePgDatabase<Record<string, unknown>>) {}

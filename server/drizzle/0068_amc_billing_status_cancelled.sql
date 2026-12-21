@@ -1,0 +1,1 @@
+ALTER TYPE "public"."amc_billing_status" ADD VALUE 'cancelled';

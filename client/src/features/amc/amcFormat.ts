@@ -49,3 +49,61 @@ export function daysUntilDate(isoDate: string): number {
   );
   return Math.ceil((target - todayUtc) / 86_400_000);
 }
+
+export function getTicketSlaBadge(ticket: {
+  status: string;
+  slaResponseDueAt?: string | null;
+  slaResolutionDueAt?: string | null;
+  respondedAt?: string | null;
+  resolvedAt?: string | null;
+}): { label: string; tone: string; breached: boolean } | null {
+  if (ticket.status === 'closed' || ticket.status === 'cancelled') return null;
+
+  const now = Date.now();
+  const targetIso =
+    ticket.status === 'open' || ticket.status === 'assigned'
+      ? ticket.slaResponseDueAt ?? ticket.slaResolutionDueAt
+      : ticket.slaResolutionDueAt;
+  if (!targetIso) return null;
+
+  if (ticket.status === 'resolved') {
+    if (ticket.resolvedAt && ticket.slaResolutionDueAt) {
+      const ok =
+        new Date(ticket.resolvedAt).getTime() <=
+        new Date(ticket.slaResolutionDueAt).getTime();
+      return {
+        label: ok ? 'SLA Met' : 'SLA Breached',
+        tone: ok
+          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+          : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300',
+        breached: !ok,
+      };
+    }
+    return null;
+  }
+
+  const diffMs = new Date(targetIso).getTime() - now;
+  const kind =
+    ticket.status === 'open' || ticket.status === 'assigned' ? 'Resp' : 'Res';
+  if (diffMs <= 0) {
+    const overdueHrs = Math.max(1, Math.ceil(Math.abs(diffMs) / 3_600_000));
+    return {
+      label: `${kind} SLA -${overdueHrs}h`,
+      tone: 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300',
+      breached: true,
+    };
+  }
+  const remHrs = Math.ceil(diffMs / 3_600_000);
+  if (remHrs <= 4) {
+    return {
+      label: `${kind} SLA ${remHrs}h`,
+      tone: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+      breached: false,
+    };
+  }
+  return {
+    label: `${kind} SLA ${remHrs}h`,
+    tone: 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300',
+    breached: false,
+  };
+}

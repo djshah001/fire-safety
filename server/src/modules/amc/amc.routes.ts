@@ -14,10 +14,12 @@ import {
 } from '../auth/auth.middleware.js';
 import { getPrincipal } from '../auth/auth.types.js';
 import { AmcService } from './amc.service.js';
+import { AmcTemplateService } from './amcTemplate.service.js';
 import { AmcTicketService } from './amcTicket.service.js';
 import { AmcVisitService, type UploadedAmcPhoto } from './amcVisit.service.js';
 
 const amcService = new AmcService();
+const amcTemplateService = new AmcTemplateService();
 const amcVisitService = new AmcVisitService();
 const amcTicketService = new AmcTicketService();
 
@@ -57,6 +59,113 @@ export function createAmcRouter() {
       try {
         const data = await amcService.getLookups(getPrincipal(req));
         sendData(req, res, data);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Checklist Templates
+  router.get(
+    '/checklist-templates',
+    requirePermission('amc.contract.read'),
+    async (req, res, next) => {
+      try {
+        const data = await amcTemplateService.listTemplates(
+          getPrincipal(req),
+          req.query,
+        );
+        sendData(req, res, data);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/checklist-templates/:templateId',
+    requirePermission('amc.contract.read'),
+    async (req, res, next) => {
+      try {
+        const template = await amcTemplateService.getTemplate(
+          getPrincipal(req),
+          req.params.templateId as string,
+        );
+        sendData(req, res, { template });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/checklist-templates',
+    requireCsrf,
+    requirePermission('amc.contract.manage'),
+    async (req, res, next) => {
+      try {
+        const template = await amcTemplateService.createTemplate(
+          getPrincipal(req),
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, { template }, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.put(
+    '/checklist-templates/:templateId',
+    requireCsrf,
+    requirePermission('amc.contract.manage'),
+    async (req, res, next) => {
+      try {
+        const template = await amcTemplateService.updateTemplate(
+          getPrincipal(req),
+          req.params.templateId as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, { template });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/checklist-templates/:templateId/status',
+    requireCsrf,
+    requirePermission('amc.contract.manage'),
+    async (req, res, next) => {
+      try {
+        const template = await amcTemplateService.setTemplateStatus(
+          getPrincipal(req),
+          req.params.templateId as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, { template });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/checklist-templates/:templateId/clone',
+    requireCsrf,
+    requirePermission('amc.contract.manage'),
+    async (req, res, next) => {
+      try {
+        const template = await amcTemplateService.cloneTemplate(
+          getPrincipal(req),
+          req.params.templateId as string,
+          getRequestId(req),
+        );
+        sendData(req, res, { template }, 201);
       } catch (err) {
         next(err);
       }
@@ -111,6 +220,22 @@ export function createAmcRouter() {
     },
   );
 
+  router.get(
+    '/contracts/from-project/:projectId/preview',
+    requirePermission('amc.contract.manage'),
+    async (req, res, next) => {
+      try {
+        const data = await amcService.previewAssetsFromProject(
+          getPrincipal(req),
+          req.params.projectId as string,
+        );
+        sendData(req, res, data);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   router.post(
     '/contracts/from-project/:projectId',
     requireCsrf,
@@ -156,6 +281,25 @@ export function createAmcRouter() {
     async (req, res, next) => {
       try {
         const contract = await amcService.activateContract(
+          getPrincipal(req),
+          req.params.id as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, { contract });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/contracts/:id/cancel',
+    requireCsrf,
+    requirePermission('amc.contract.manage'),
+    async (req, res, next) => {
+      try {
+        const contract = await amcService.cancelContract(
           getPrincipal(req),
           req.params.id as string,
           req.body,
@@ -262,6 +406,25 @@ export function createAmcRouter() {
     },
   );
 
+  router.delete(
+    '/contracts/:id/assets/:assetId',
+    requireCsrf,
+    requirePermission('amc.contract.manage'),
+    async (req, res, next) => {
+      try {
+        const asset = await amcService.deleteAsset(
+          getPrincipal(req),
+          req.params.id as string,
+          req.params.assetId as string,
+          getRequestId(req),
+        );
+        sendData(req, res, { asset });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   // PM Visits
   router.get(
     '/visits',
@@ -305,6 +468,82 @@ export function createAmcRouter() {
           getRequestId(req),
         );
         sendData(req, res, { visit });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/visits/:visitId/start',
+    requireCsrf,
+    requirePermission('amc.visit.execute'),
+    async (req, res, next) => {
+      try {
+        const visit = await amcVisitService.startVisit(
+          getPrincipal(req),
+          req.params.visitId as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, { visit });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/visits/:visitId/return',
+    requireCsrf,
+    requirePermission('amc.visit.verify'),
+    async (req, res, next) => {
+      try {
+        const visit = await amcVisitService.returnVisit(
+          getPrincipal(req),
+          req.params.visitId as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, { visit });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/visits/:visitId/cancel',
+    requireCsrf,
+    requirePermission('amc.contract.manage'),
+    async (req, res, next) => {
+      try {
+        const visit = await amcVisitService.cancelVisit(
+          getPrincipal(req),
+          req.params.visitId as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, { visit });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/visits/:visitId/create-ticket',
+    requireCsrf,
+    requirePermission('amc.ticket.manage'),
+    async (req, res, next) => {
+      try {
+        const ticket = await amcTicketService.createTicketFromVisit(
+          getPrincipal(req),
+          req.params.visitId as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, { ticket }, 201);
       } catch (err) {
         next(err);
       }
@@ -455,6 +694,44 @@ export function createAmcRouter() {
   );
 
   router.post(
+    '/tickets/:ticketId/start',
+    requireCsrf,
+    requirePermission('amc.ticket.manage'),
+    async (req, res, next) => {
+      try {
+        const ticket = await amcTicketService.startTicket(
+          getPrincipal(req),
+          req.params.ticketId as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, { ticket });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/tickets/:ticketId/cancel',
+    requireCsrf,
+    requirePermission('amc.ticket.manage'),
+    async (req, res, next) => {
+      try {
+        const ticket = await amcTicketService.cancelTicket(
+          getPrincipal(req),
+          req.params.ticketId as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, { ticket });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
     '/tickets/:ticketId/resolve',
     requireCsrf,
     requirePermission('amc.ticket.manage'),
@@ -492,7 +769,23 @@ export function createAmcRouter() {
     },
   );
 
-  // Spare parts consumption
+  // Spare parts consumption & availability
+  router.get(
+    '/spares/stock-availability',
+    requirePermission('amc.contract.read'),
+    async (req, res, next) => {
+      try {
+        const data = await amcTicketService.getStockAvailability(
+          getPrincipal(req),
+          req.query,
+        );
+        sendData(req, res, data);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   router.post(
     '/spares/consume',
     requireCsrf,
@@ -505,6 +798,25 @@ export function createAmcRouter() {
           getRequestId(req),
         );
         sendData(req, res, { consumption }, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/spares/:consumptionId/return',
+    requireCsrf,
+    requirePermission('amc.spares.consume'),
+    async (req, res, next) => {
+      try {
+        const consumption = await amcTicketService.returnSparePart(
+          getPrincipal(req),
+          req.params.consumptionId as string,
+          req.body,
+          getRequestId(req),
+        );
+        sendData(req, res, { consumption });
       } catch (err) {
         next(err);
       }

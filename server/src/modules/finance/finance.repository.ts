@@ -400,8 +400,9 @@ export class FinanceRepository {
     companyId: string,
     scheduleId: string,
     executor: TxOrDb = this.database,
+    lock = false,
   ) {
-    const [row] = await executor
+    const query = executor
       .select({
         schedule: amcBillingSchedules,
         amcNumber: amcContracts.amcNumber,
@@ -429,6 +430,44 @@ export class FinanceRepository {
         ),
       )
       .limit(1);
+    const [row] = await (lock && typeof (query as any).for === 'function'
+      ? (query as any).for('update', { of: amcBillingSchedules })
+      : query);
+    return row ?? null;
+  }
+
+  async findAmcContractForSpareInvoicing(
+    companyId: string,
+    amcContractId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    const [row] = await executor
+      .select({
+        id: amcContracts.id,
+        amcNumber: amcContracts.amcNumber,
+        contractType: amcContracts.contractType,
+        contractStatus: amcContracts.status,
+        customerId: amcContracts.customerId,
+        siteId: amcContracts.siteId,
+        sourceProjectId: amcContracts.sourceProjectId,
+        currency: amcContracts.currency,
+        companyName: companies.name,
+        customerDisplayName: customers.displayName,
+        customerLegalName: customers.legalName,
+        customerGstin: customers.gstin,
+        customerBillingAddress: sql<string>`concat_ws(', ', ${sites.addressLine1}, ${sites.city}, ${sites.state})`,
+      })
+      .from(amcContracts)
+      .innerJoin(companies, eq(companies.id, amcContracts.companyId))
+      .innerJoin(customers, eq(customers.id, amcContracts.customerId))
+      .innerJoin(sites, eq(sites.id, amcContracts.siteId))
+      .where(
+        and(
+          eq(amcContracts.companyId, companyId),
+          eq(amcContracts.id, amcContractId),
+        ),
+      )
+      .limit(1);
     return row ?? null;
   }
 
@@ -437,18 +476,29 @@ export class FinanceRepository {
     amcContractId: string,
     spareIds?: string[],
     executor: TxOrDb = this.database,
-  ) {
+    lock = false,
+  ): Promise<
+    Array<{
+      id: string;
+      itemCode: string;
+      itemName: string;
+      unitSymbol: string;
+      quantity: string;
+      unitRate: string;
+    }>
+  > {
     const filters: any[] = [
       eq(amcSpareConsumptions.companyId, companyId),
       eq(amcSpareConsumptions.amcContractId, amcContractId),
       eq(amcSpareConsumptions.isBillable, true),
       eq(amcSpareConsumptions.billingStatus, 'ready_for_invoicing'),
       sql`${amcSpareConsumptions.linkedInvoiceId} is null`,
+      sql`${amcSpareConsumptions.returnedAt} is null`,
     ];
     if (spareIds && spareIds.length > 0) {
       filters.push(inArray(amcSpareConsumptions.id, spareIds));
     }
-    return executor
+    const query = executor
       .select({
         id: amcSpareConsumptions.id,
         itemCode: items.code,
@@ -462,24 +512,36 @@ export class FinanceRepository {
       .innerJoin(units, eq(units.id, items.unitId))
       .where(and(...filters))
       .orderBy(asc(amcSpareConsumptions.createdAt));
+    return (await (lock && typeof (query as any).for === 'function'
+      ? (query as any).for('update', { of: amcSpareConsumptions })
+      : query)) as Array<{
+      id: string;
+      itemCode: string;
+      itemName: string;
+      unitSymbol: string;
+      quantity: string;
+      unitRate: string;
+    }>;
   }
 
   async linkAmcBillingDraftToInvoice(
     companyId: string,
-    scheduleId: string,
+    scheduleId: string | null,
     spareIds: string[],
     invoiceId: string,
     executor: TxOrDb = this.database,
   ) {
-    await executor
-      .update(amcBillingSchedules)
-      .set({ linkedInvoiceId: invoiceId, updatedAt: new Date() })
-      .where(
-        and(
-          eq(amcBillingSchedules.companyId, companyId),
-          eq(amcBillingSchedules.id, scheduleId),
-        ),
-      );
+    if (scheduleId) {
+      await executor
+        .update(amcBillingSchedules)
+        .set({ linkedInvoiceId: invoiceId, updatedAt: new Date() })
+        .where(
+          and(
+            eq(amcBillingSchedules.companyId, companyId),
+            eq(amcBillingSchedules.id, scheduleId),
+          ),
+        );
+    }
     if (spareIds.length > 0) {
       await executor
         .update(amcSpareConsumptions)
@@ -491,6 +553,47 @@ export class FinanceRepository {
           ),
         );
     }
+  }
+
+  async reopenAmcBillingOnInvoiceCancelOrCreditNote(
+    companyId: string,
+    invoiceId: string,
+    executor: TxOrDb = this.database,
+  ) {
+    const [reopenedSchedules, reopenedSpares] = await Promise.all([
+      executor
+        .update(amcBillingSchedules)
+        .set({
+          linkedInvoiceId: null,
+          billingStatus: 'ready_for_invoicing',
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(amcBillingSchedules.companyId, companyId),
+            eq(amcBillingSchedules.linkedInvoiceId, invoiceId),
+          ),
+        )
+        .returning({ id: amcBillingSchedules.id }),
+      executor
+        .update(amcSpareConsumptions)
+        .set({
+          linkedInvoiceId: null,
+          billingStatus: 'ready_for_invoicing',
+        })
+        .where(
+          and(
+            eq(amcSpareConsumptions.companyId, companyId),
+            eq(amcSpareConsumptions.linkedInvoiceId, invoiceId),
+            sql`${amcSpareConsumptions.returnedAt} is null`,
+          ),
+        )
+        .returning({ id: amcSpareConsumptions.id }),
+    ]);
+    return {
+      reopenedScheduleIds: reopenedSchedules.map((r) => r.id),
+      reopenedSpareIds: reopenedSpares.map((r) => r.id),
+    };
   }
 
   async markAmcBillingInvoiced(
