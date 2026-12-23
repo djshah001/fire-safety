@@ -49,6 +49,9 @@ export type PurchaseOrderLine = {
   acceptedQuantity: string;
   rejectedQuantity: string;
   shortClosedQuantity: string;
+  destinationType?: 'warehouse' | 'direct_to_site';
+  inTransitDirectQty?: string;
+  remainingDirectDispatchableQty?: string;
   requisitionLineId: string | null;
   createdAt: string;
 };
@@ -107,7 +110,48 @@ export type GoodsReceipt = {
   notes: string | null;
   rowVersion: number;
   createdAt: string;
+  isPostedToInventory?: boolean;
+  linkedDcId?: string | null;
+  linkedDcNumber?: string | null;
   lines: GoodsReceiptLine[];
+};
+
+export type DirectDeliveryChallanLine = {
+  id: string;
+  dcId: string;
+  purchaseOrderLineId: string | null;
+  lineNumber: number;
+  itemId: string;
+  itemCode: string | null;
+  itemName: string | null;
+  unitSymbol: string;
+  dispatchedQty: string;
+  verifiedReceivedQty: string;
+  damagedOrShortQty: string;
+};
+
+export type DirectDeliveryChallanSummary = {
+  id: string;
+  dcNumber: string;
+  sourceType: 'po_direct';
+  purchaseOrderId: string | null;
+  goodsReceiptId: string | null;
+  vendorChallanNumber: string | null;
+  projectId: string;
+  status: 'dispatched' | 'verified' | 'discrepancy_pending' | 'resolved' | 'cancelled';
+  dispatchedByUserId: string;
+  dispatchedByName: string;
+  dispatchedAt: string;
+  transporterName: string | null;
+  vehicleNumber: string | null;
+  receiverName: string | null;
+  hasPdf: boolean;
+  hasPodPhoto: boolean;
+  verifiedAt: string | null;
+  verificationNotes: string | null;
+  rowVersion: number;
+  createdAt: string;
+  lines: DirectDeliveryChallanLine[];
 };
 
 export type PurchaseOrder = {
@@ -209,6 +253,7 @@ export type PurchaseOrderWorkspace = {
   revisions: PurchaseOrderRevision[];
   lines: PurchaseOrderLine[];
   goodsReceipts: GoodsReceipt[];
+  directDeliveryChallans?: DirectDeliveryChallanSummary[];
   vendorContact: { name: string; email: string | null; phone: string | null } | null;
   dispatches: PurchaseOrderDispatch[];
   supplierReturns: SupplierReturn[];
@@ -221,6 +266,8 @@ export type PurchaseOrderWorkspace = {
     canShortClose: boolean;
     canDispatchVendor: boolean;
     canReceive: boolean;
+    canCreateDirectDc?: boolean;
+    canCancelDirectDc?: boolean;
     canInspect: boolean;
     canApproveOverdelivery: boolean;
     canCreateRtv: boolean;

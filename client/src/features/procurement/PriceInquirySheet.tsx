@@ -62,6 +62,11 @@ import {
   STAGGER_ITEM,
   TRANSITION_FAST,
 } from "@/lib/motion";
+import {
+  buildRfqInquiryMessage,
+  buildWhatsAppInquiryUrl,
+  copyTextWithFallback,
+} from "@/lib/rfqInquiryMessage";
 import { cn } from "@/lib/utils";
 import {
   masterLookupsQuery,
@@ -325,13 +330,35 @@ export function PriceInquirySheet({
   }
 
   async function copyLink(url: string, token: string) {
-    try {
-      await navigator.clipboard.writeText(url);
+    const ok = await copyTextWithFallback(url);
+    if (ok) {
       setCopiedToken(token);
       toast.success("Submission link copied to clipboard!");
       setTimeout(() => setCopiedToken(null), 2500);
-    } catch {
+    } else {
       toast.error("Could not copy to clipboard.");
+    }
+  }
+
+  async function copyInquiryMessage(submissionUrl?: string | null, token?: string) {
+    if (!createdInquiry) return;
+    const msg = buildRfqInquiryMessage({
+      companyName: createdInquiry.companyName,
+      inquiryCode: createdInquiry.inquiryCode,
+      requiredByDate: createdInquiry.requiredByDate ?? createdInquiry.responseDueDate,
+      deliveryCity: createdInquiry.deliveryCity,
+      items: (createdInquiry.items as InquiryItem[]) ?? [],
+      submissionUrl,
+    });
+    const ok = await copyTextWithFallback(msg);
+    if (ok) {
+      if (token) {
+        setCopiedToken(`msg:${token}`);
+        setTimeout(() => setCopiedToken(null), 2500);
+      }
+      toast.success("Inquiry message copied to clipboard!");
+    } else {
+      toast.error("Could not copy inquiry message.");
     }
   }
 
@@ -349,18 +376,20 @@ export function PriceInquirySheet({
   }
 
   function openWhatsAppWeb(
-    vendorName: string,
+    _vendorName: string,
     phone: string | null | undefined,
-    url: string,
+    url?: string | null,
   ) {
-    const text = encodeURIComponent(
-      `Hello ${vendorName}, please provide your best prices for the items requested in our inquiry: ${url}`,
-    );
-    const cleanPhone = phone ? phone.replace(/\D/g, "") : "";
-    const href = cleanPhone
-      ? `https://wa.me/${cleanPhone}?text=${text}`
-      : `https://wa.me/?text=${text}`;
-    window.open(href, "_blank", "noopener,noreferrer");
+    if (!createdInquiry) return;
+    const message = buildRfqInquiryMessage({
+      companyName: createdInquiry.companyName,
+      inquiryCode: createdInquiry.inquiryCode,
+      requiredByDate: createdInquiry.requiredByDate ?? createdInquiry.responseDueDate,
+      deliveryCity: createdInquiry.deliveryCity,
+      items: (createdInquiry.items as InquiryItem[]) ?? [],
+      submissionUrl: url,
+    });
+    window.open(buildWhatsAppInquiryUrl(phone, message), "_blank", "noopener,noreferrer");
   }
 
   return (
@@ -742,15 +771,43 @@ export function PriceInquirySheet({
             >
               {/* Summary card */}
               {createdInquiry && (
-                <div className="rounded-xl bg-primary/5 border border-primary/20 p-4 space-y-1.5">
-                  <div className="flex items-center justify-between">
+                <div className="rounded-xl bg-primary/5 border border-primary/20 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-foreground text-sm flex items-center gap-1.5">
                       <Sparkles className="h-4 w-4 text-primary" />
                       Inquiry Code: {createdInquiry.inquiryCode}
                     </span>
-                    <Badge variant="outline" className="text-xs">
-                      {(createdInquiry.items as InquiryItem[]).length} Item(s)
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="outline" className="text-xs">
+                        {(createdInquiry.items as InquiryItem[]).length} Item(s)
+                      </Badge>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2.5 text-xs"
+                        onClick={() => void copyInquiryMessage(null)}
+                      >
+                        <Copy className="mr-1 size-3" />
+                        Copy Inquiry Message
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2.5 text-xs text-emerald-700 border-emerald-500/40 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950"
+                        onClick={() =>
+                          openWhatsAppWeb(
+                            selectedVendor?.displayName ?? "Vendor",
+                            whatsappNumber || selectedVendor?.primaryContact?.phone,
+                            null,
+                          )
+                        }
+                      >
+                        <MessageSquare className="mr-1 size-3" />
+                        Open in WhatsApp
+                      </Button>
+                    </div>
                   </div>
                   <p className="text-xs text-muted-foreground">
                     Title: <strong>{createdInquiry.title}</strong>
@@ -964,6 +1021,38 @@ export function PriceInquirySheet({
                                   variant="outline"
                                   size="sm"
                                   onClick={() =>
+                                    void copyInquiryMessage(
+                                      submissionUrl,
+                                      invitation.token,
+                                    )
+                                  }
+                                  className="h-8 px-2.5 text-xs"
+                                >
+                                  {copiedToken === `msg:${invitation.token}` ? (
+                                    <>
+                                      <CheckCircle2 className="mr-1 size-3.5 text-emerald-600" />{" "}
+                                      Message Copied
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="mr-1 size-3.5" /> Copy
+                                      Inquiry Message
+                                    </>
+                                  )}
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                Copy ready-to-paste inquiry message with vendor link
+                              </TooltipContent>
+                            </Tooltip>
+
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() =>
                                     copyLink(submissionUrl, invitation.token)
                                   }
                                   className="h-8 px-2.5 text-xs"
@@ -993,11 +1082,13 @@ export function PriceInquirySheet({
                                   variant="ghost"
                                   size="icon"
                                   className="size-8 text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950"
-                                  aria-label="Open in WhatsApp Web"
+                                  aria-label="Open in WhatsApp"
                                   onClick={() =>
                                     openWhatsAppWeb(
                                       vendorName,
-                                      invitation.whatsappNumber,
+                                      invitation.whatsappNumber ??
+                                        vendorList.find((v) => v.id === invitation.vendorId)
+                                          ?.primaryContact?.phone,
                                       submissionUrl,
                                     )
                                   }
@@ -1006,7 +1097,7 @@ export function PriceInquirySheet({
                                 </Button>
                               </TooltipTrigger>
                               <TooltipContent>
-                                Open chat in WhatsApp Web
+                                Open in WhatsApp
                               </TooltipContent>
                             </Tooltip>
 

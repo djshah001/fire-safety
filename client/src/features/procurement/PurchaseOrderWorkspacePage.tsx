@@ -13,7 +13,9 @@ import {
   Download,
   FileCheck2,
   FileEdit,
+  FileText,
   History,
+  Image as ImageIcon,
   Loader2,
   Mail,
   MessageSquare,
@@ -27,6 +29,13 @@ import {
 } from "lucide-react";
 
 import { getApiErrorMessage } from "@/api/client";
+import {
+  backfillPoDirectDcFromGrn,
+  cancelPoDirectDc,
+  createPoDirectDc,
+  deliveryChallanPdfUrl,
+  deliveryChallanPodPhotoUrl,
+} from "@/api/inventory";
 import {
   amendPurchaseOrder,
   approvePoRevision,
@@ -43,6 +52,7 @@ import {
   shortClosePurchaseOrder,
   submitPoRevision,
   supplierReturnPdfUrl,
+  type DirectDeliveryChallanSummary,
   type GoodsReceipt,
   type SupplierReturn,
 } from "@/api/purchaseOrders";
@@ -279,6 +289,16 @@ export function PurchaseOrderWorkspacePage() {
     null,
   );
   const [rtvCreditRef, setRtvCreditRef] = useState("");
+  const [directDcSheetOpen, setDirectDcSheetOpen] = useState(false);
+  const [directDcVendorChallan, setDirectDcVendorChallan] = useState("");
+  const [directDcTransporter, setDirectDcTransporter] = useState("");
+  const [directDcVehicle, setDirectDcVehicle] = useState("");
+  const [directDcReceiver, setDirectDcReceiver] = useState("");
+  const [directDcNotes, setDirectDcNotes] = useState("");
+  const [directDcQtys, setDirectDcQtys] = useState<Record<string, string>>({});
+  const [cancelDirectDcTarget, setCancelDirectDcTarget] =
+    useState<DirectDeliveryChallanSummary | null>(null);
+  const [cancelDirectDcReason, setCancelDirectDcReason] = useState("");
 
   const handleTabChange = (value: string) => {
     setSearchParams(
@@ -298,6 +318,8 @@ export function PurchaseOrderWorkspacePage() {
     queryClient.invalidateQueries({
       queryKey: ["procurement", "purchase-orders"],
     });
+    queryClient.invalidateQueries({ queryKey: ["inventory"] });
+    queryClient.invalidateQueries({ queryKey: ["projects"] });
   };
 
   const submitMutation = useMutation({
@@ -588,6 +610,93 @@ export function PurchaseOrderWorkspacePage() {
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
+  const createDirectDcMutation = useMutation({
+    mutationFn: async () => {
+      if (!poId) throw new Error("PO missing");
+      const selectedLines = Object.entries(directDcQtys)
+        .map(([purchaseOrderLineId, qty]) => ({
+          purchaseOrderLineId,
+          dispatchedQty: qty.trim(),
+        }))
+        .filter((l) => Number(l.dispatchedQty) > 0);
+      if (selectedLines.length === 0) {
+        throw new Error("Enter a positive dispatch quantity on at least one direct-to-site line.");
+      }
+      return createPoDirectDc({
+        purchaseOrderId: poId,
+        vendorChallanNumber: directDcVendorChallan.trim() || undefined,
+        transporterName: directDcTransporter.trim() || undefined,
+        vehicleNumber: directDcVehicle.trim() || undefined,
+        receiverName: directDcReceiver.trim() || undefined,
+        notes: directDcNotes.trim() || undefined,
+        lines: selectedLines,
+      });
+    },
+    onSuccess: (challan) => {
+      toast.success(`Company Site DC ${challan.dcNumber} generated.`, {
+        action: challan.hasPdf
+          ? {
+              label: "Open PDF",
+              onClick: () =>
+                window.open(
+                  deliveryChallanPdfUrl(challan.id),
+                  "_blank",
+                  "noopener,noreferrer",
+                ),
+            }
+          : undefined,
+      });
+      setDirectDcSheetOpen(false);
+      setDirectDcVendorChallan("");
+      setDirectDcTransporter("");
+      setDirectDcVehicle("");
+      setDirectDcReceiver("");
+      setDirectDcNotes("");
+      setDirectDcQtys({});
+      handleTabChange("site-dcs");
+      invalidate();
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const backfillDirectDcMutation = useMutation({
+    mutationFn: async (grnId: string) => backfillPoDirectDcFromGrn(grnId, {}),
+    onSuccess: (challan) => {
+      toast.success(`Company DC ${challan.dcNumber} generated from GRN.`, {
+        action: challan.hasPdf
+          ? {
+              label: "Open PDF",
+              onClick: () =>
+                window.open(
+                  deliveryChallanPdfUrl(challan.id),
+                  "_blank",
+                  "noopener,noreferrer",
+                ),
+            }
+          : undefined,
+      });
+      invalidate();
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const cancelDirectDcMutation = useMutation({
+    mutationFn: async () => {
+      if (!cancelDirectDcTarget) throw new Error("DC not selected");
+      return cancelPoDirectDc(cancelDirectDcTarget.id, {
+        rowVersion: cancelDirectDcTarget.rowVersion,
+        reason: cancelDirectDcReason.trim(),
+      });
+    },
+    onSuccess: (challan) => {
+      toast.success(`Direct Site DC ${challan.dcNumber} cancelled.`);
+      setCancelDirectDcTarget(null);
+      setCancelDirectDcReason("");
+      invalidate();
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
   if (workspace.isPending) {
     return (
       <main className="mx-auto w-full max-w-[1800px] space-y-6 p-4 sm:p-6 lg:p-8">
@@ -626,11 +735,33 @@ export function PurchaseOrderWorkspacePage() {
     revisions,
     lines,
     goodsReceipts,
+    directDeliveryChallans = [],
     vendorContact,
     dispatches,
     supplierReturns,
     capabilities,
   } = workspace.data;
+
+  const directSiteLines = lines.filter(
+    (l) => l.destinationType === "direct_to_site",
+  );
+
+  const openGenerateDirectDcSheet = () => {
+    const initial: Record<string, string> = {};
+    for (const line of directSiteLines) {
+      const rem = Number(line.remainingDirectDispatchableQty ?? 0);
+      if (rem > 0) {
+        initial[line.id] = line.remainingDirectDispatchableQty ?? "0";
+      }
+    }
+    setDirectDcQtys(initial);
+    setDirectDcVendorChallan("");
+    setDirectDcTransporter("");
+    setDirectDcVehicle("");
+    setDirectDcReceiver("");
+    setDirectDcNotes("");
+    setDirectDcSheetOpen(true);
+  };
 
   const hasOverflowActions =
     capabilities.canAmend ||
@@ -649,6 +780,12 @@ export function PurchaseOrderWorkspacePage() {
       label: "GRNs",
       icon: Truck,
       count: goodsReceipts.length,
+    },
+    {
+      value: "site-dcs",
+      label: "Site DCs",
+      icon: FileText,
+      count: directDeliveryChallans.length,
     },
     {
       value: "dispatches",
@@ -785,6 +922,17 @@ export function PurchaseOrderWorkspacePage() {
                 <FileCheck2 className="size-3.5" />
               )}
               {issueMutation.isPending ? "Issuing PDF…" : "Issue PO"}
+            </Button>
+          )}
+
+          {capabilities.canCreateDirectDc && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 gap-1.5 text-xs"
+              onClick={openGenerateDirectDcSheet}
+            >
+              <FileText className="size-3.5" /> Generate Site DC
             </Button>
           )}
 
@@ -1212,6 +1360,52 @@ export function PurchaseOrderWorkspacePage() {
                             Inspect Shipment
                           </Button>
                         )}
+                        {grn.linkedDcId ? (
+                          <Button
+                            asChild
+                            size="sm"
+                            variant="outline"
+                            className="h-8 gap-1.5 text-xs"
+                          >
+                            <a
+                              href={deliveryChallanPdfUrl(grn.linkedDcId)}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              <FileText className="size-3.5" />
+                              Company DC ({grn.linkedDcNumber ?? "PDF"})
+                            </a>
+                          </Button>
+                        ) : (
+                          capabilities.canCancelDirectDc &&
+                          grn.isPostedToInventory &&
+                          grn.lines.some((gl) => {
+                            const poLine = lines.find(
+                              (pl) => pl.id === gl.purchaseOrderLineId,
+                            );
+                            return (
+                              poLine?.destinationType === "direct_to_site" &&
+                              Number(gl.acceptedQuantity) > 0
+                            );
+                          }) && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 gap-1.5 text-xs"
+                              disabled={backfillDirectDcMutation.isPending}
+                              onClick={() =>
+                                backfillDirectDcMutation.mutate(grn.id)
+                              }
+                            >
+                              {backfillDirectDcMutation.isPending ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <FileText className="size-3.5" />
+                              )}
+                              Generate Company DC (PDF)
+                            </Button>
+                          )
+                        )}
                         {capabilities.canCreateRtv &&
                           grn.lines.some(
                             (l) => Number(l.rejectedQuantity) > 0,
@@ -1322,6 +1516,177 @@ export function PurchaseOrderWorkspacePage() {
                               </TableRow>
                             );
                           })}
+                        </TableBody>
+                      </Table>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </motion.div>
+        </TabsContent>
+
+        {/* Tab 2b: Direct-to-Site Delivery Challans */}
+        <TabsContent value="site-dcs" className="mt-0 space-y-4">
+          <motion.div
+            key="tab-site-dcs"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={TRANSITION_FAST}
+            className="space-y-4"
+          >
+            {directDeliveryChallans.length === 0 ? (
+              <Card className="border-dashed">
+                <CardContent className="flex flex-col items-center justify-center p-8 text-center">
+                  <div className="grid size-12 place-items-center rounded-full bg-muted">
+                    <FileText className="size-6 text-muted-foreground" />
+                  </div>
+                  <h3 className="mt-4 text-sm font-semibold">
+                    No Direct-to-Site Delivery Challans Yet
+                  </h3>
+                  <p className="mt-1 max-w-md text-xs text-muted-foreground">
+                    Generate an official Company Delivery Challan for
+                    direct-to-site lines so the Site Engineer can verify POD
+                    without seeing vendor identity or PO rates.
+                  </p>
+                  {capabilities.canCreateDirectDc && (
+                    <Button
+                      onClick={openGenerateDirectDcSheet}
+                      className="mt-4 h-8 gap-1.5 text-xs"
+                      size="sm"
+                    >
+                      <FileText className="size-3.5" /> Generate Site DC
+                    </Button>
+                  )}
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="space-y-4">
+                {directDeliveryChallans.map((dc) => (
+                  <Card key={dc.id} className="overflow-hidden shadow-xs">
+                    <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b bg-card/60 p-4 pb-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <CardTitle className="font-mono text-sm font-bold">
+                            {dc.dcNumber}
+                          </CardTitle>
+                          <StatusBadge status={dc.status} />
+                          <Badge variant="secondary" className="text-xs font-normal">
+                            Direct Delivery
+                          </Badge>
+                        </div>
+                        <CardDescription className="mt-1 text-xs">
+                          {dc.vendorChallanNumber && (
+                            <>
+                              Vendor Challan:{" "}
+                              <strong className="font-mono">
+                                {dc.vendorChallanNumber}
+                              </strong>{" "}
+                              ·{" "}
+                            </>
+                          )}
+                          Dispatched by {dc.dispatchedByName} on{" "}
+                          <span className="font-mono tabular-nums">
+                            {new Date(dc.dispatchedAt).toLocaleDateString("en-IN")}
+                          </span>
+                          {dc.vehicleNumber && <> · Vehicle: {dc.vehicleNumber}</>}
+                          {dc.transporterName && <> · {dc.transporterName}</>}
+                        </CardDescription>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {dc.hasPdf && (
+                          <Button
+                            asChild
+                            size="sm"
+                            variant="outline"
+                            className="h-8 gap-1.5 text-xs"
+                          >
+                            <a
+                              href={deliveryChallanPdfUrl(dc.id)}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              <Download className="size-3.5" />
+                              Company DC PDF
+                            </a>
+                          </Button>
+                        )}
+                        {dc.hasPodPhoto && (
+                          <Button
+                            asChild
+                            size="sm"
+                            variant="outline"
+                            className="h-8 gap-1.5 text-xs"
+                          >
+                            <a
+                              href={deliveryChallanPodPhotoUrl(dc.id)}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              <ImageIcon className="size-3.5" />
+                              POD Photo
+                            </a>
+                          </Button>
+                        )}
+                        {dc.status === "dispatched" &&
+                          capabilities.canCancelDirectDc && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 gap-1.5 text-xs text-destructive hover:text-destructive"
+                              onClick={() => {
+                                setCancelDirectDcTarget(dc);
+                                setCancelDirectDcReason("");
+                              }}
+                            >
+                              <XCircle className="size-3.5" />
+                              Cancel DC
+                            </Button>
+                          )}
+                      </div>
+                    </CardHeader>
+                    <CardContent className="overflow-x-auto p-0">
+                      <Table>
+                        <TableHeader className="bg-muted/40">
+                          <TableRow>
+                            <TableHead className="w-12 text-center text-xs">
+                              #
+                            </TableHead>
+                            <TableHead className="text-xs">Item</TableHead>
+                            <TableHead className="text-right text-xs">
+                              Dispatched
+                            </TableHead>
+                            <TableHead className="text-right text-xs">
+                              Site Verified
+                            </TableHead>
+                            <TableHead className="text-right text-xs">
+                              Damaged / Short
+                            </TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {dc.lines.map((l) => (
+                            <TableRow key={l.id}>
+                              <TableCell className="py-2 text-center font-mono text-xs tabular-nums">
+                                {l.lineNumber}
+                              </TableCell>
+                              <TableCell className="py-2 text-xs">
+                                <span className="font-mono font-medium">
+                                  {l.itemCode}
+                                </span>{" "}
+                                — {l.itemName}
+                              </TableCell>
+                              <TableCell className="py-2 text-right font-mono text-xs tabular-nums">
+                                {l.dispatchedQty} {l.unitSymbol}
+                              </TableCell>
+                              <TableCell className="py-2 text-right font-mono text-xs text-emerald-600 tabular-nums dark:text-emerald-400">
+                                {l.verifiedReceivedQty} {l.unitSymbol}
+                              </TableCell>
+                              <TableCell className="py-2 text-right font-mono text-xs text-destructive tabular-nums">
+                                {l.damagedOrShortQty} {l.unitSymbol}
+                              </TableCell>
+                            </TableRow>
+                          ))}
                         </TableBody>
                       </Table>
                     </CardContent>
@@ -1684,6 +2049,243 @@ export function PurchaseOrderWorkspacePage() {
           </motion.div>
         </TabsContent>
       </Tabs>
+
+      {/* Generate Direct-to-Site Company DC Sheet */}
+      <Sheet open={directDcSheetOpen} onOpenChange={setDirectDcSheetOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-0 p-0 sm:max-w-3xl"
+        >
+          <SheetHeader className="shrink-0 border-b bg-card px-6 py-4 pr-12">
+            <SheetTitle className="text-base font-semibold">
+              Generate Site Delivery Challan — {purchaseOrder.poNumber}
+            </SheetTitle>
+            <SheetDescription className="text-xs">
+              Issue a Company Delivery Challan for direct-to-site PO lines. The
+              generated PDF shows company branding &amp; item quantities only
+              (vendor identity and PO pricing are omitted).
+            </SheetDescription>
+          </SheetHeader>
+
+          <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Vendor Challan # (Internal Audit Ref)
+                </Label>
+                <Input
+                  className="h-9 font-mono text-xs"
+                  placeholder="Optional supplier challan / LR slip #"
+                  value={directDcVendorChallan}
+                  onChange={(e) => setDirectDcVendorChallan(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Vehicle Number (Optional)
+                </Label>
+                <Input
+                  className="h-9 font-mono text-xs"
+                  placeholder="e.g. GJ-01-XX-9001"
+                  value={directDcVehicle}
+                  onChange={(e) => setDirectDcVehicle(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Transporter / LR # (Optional)
+                </Label>
+                <Input
+                  className="h-9 text-xs"
+                  placeholder="Transporter name or LR number"
+                  value={directDcTransporter}
+                  onChange={(e) => setDirectDcTransporter(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Site Receiver Name (Optional)
+                </Label>
+                <Input
+                  className="h-9 text-xs"
+                  placeholder="Assigned Site Engineer name"
+                  value={directDcReceiver}
+                  onChange={(e) => setDirectDcReceiver(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">
+                Delivery Notes / Gate Instructions (Optional)
+              </Label>
+              <Textarea
+                rows={2}
+                className="text-sm"
+                placeholder="Unloading instructions or site remarks..."
+                value={directDcNotes}
+                onChange={(e) => setDirectDcNotes(e.target.value)}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label className="text-xs font-semibold">
+                Direct-to-Site PO Lines *
+              </Label>
+              <div className="overflow-x-auto rounded-lg border">
+                <Table>
+                  <TableHeader className="bg-muted/40">
+                    <TableRow>
+                      <TableHead className="text-xs">Item</TableHead>
+                      <TableHead className="text-right text-xs">
+                        Ordered
+                      </TableHead>
+                      <TableHead className="text-right text-xs">
+                        Remaining
+                      </TableHead>
+                      <TableHead className="w-36 text-right text-xs">
+                        Dispatch Qty
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {directSiteLines
+                      .filter(
+                        (l) =>
+                          Number(l.remainingDirectDispatchableQty ?? 0) > 0,
+                      )
+                      .map((line) => {
+                        const rem = Number(
+                          line.remainingDirectDispatchableQty ?? 0,
+                        );
+                        const val = directDcQtys[line.id] ?? "";
+                        const invalid =
+                          val !== "" && (Number(val) < 0 || Number(val) > rem);
+                        return (
+                          <TableRow key={line.id}>
+                            <TableCell className="py-2.5 text-xs">
+                              <span className="font-mono font-semibold">
+                                {line.itemCode}
+                              </span>{" "}
+                              — {line.itemName}
+                            </TableCell>
+                            <TableCell className="py-2.5 text-right font-mono text-xs tabular-nums">
+                              {line.quantity} {line.unitSymbol}
+                            </TableCell>
+                            <TableCell className="py-2.5 text-right font-mono text-xs font-medium tabular-nums">
+                              {line.remainingDirectDispatchableQty}{" "}
+                              {line.unitSymbol}
+                            </TableCell>
+                            <TableCell className="py-2.5 text-right">
+                              <Input
+                                type="number"
+                                min="0"
+                                max={rem}
+                                step="0.0001"
+                                className={cn(
+                                  "h-8 font-mono text-xs tabular-nums text-right",
+                                  invalid && "border-destructive",
+                                )}
+                                value={val}
+                                onChange={(e) =>
+                                  setDirectDcQtys((prev) => ({
+                                    ...prev,
+                                    [line.id]: e.target.value,
+                                  }))
+                                }
+                              />
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+          </div>
+
+          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t bg-card px-6 py-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setDirectDcSheetOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={
+                createDirectDcMutation.isPending ||
+                !Object.values(directDcQtys).some((q) => Number(q) > 0)
+              }
+              onClick={() => createDirectDcMutation.mutate()}
+            >
+              {createDirectDcMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
+              Generate Company DC &amp; PDF
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      {/* Cancel Direct Site DC Dialog */}
+      <Dialog
+        open={Boolean(cancelDirectDcTarget)}
+        onOpenChange={(open) => {
+          if (!open) setCancelDirectDcTarget(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="font-mono text-base font-semibold">
+              Cancel Site DC — {cancelDirectDcTarget?.dcNumber}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Cancelling an unverified Direct-to-Site Delivery Challan releases
+              its in-transit hold cleanly so quantities return to open demand.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="cancelDirectReason" className="text-xs font-semibold">
+              Cancellation Reason *
+            </Label>
+            <Textarea
+              id="cancelDirectReason"
+              rows={3}
+              className="text-sm"
+              placeholder="Explain why this direct dispatch is being cancelled…"
+              value={cancelDirectDcReason}
+              onChange={(e) => setCancelDirectDcReason(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCancelDirectDcTarget(null)}
+            >
+              Keep DC
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={
+                cancelDirectDcMutation.isPending ||
+                cancelDirectDcReason.trim().length < 3
+              }
+              onClick={() => cancelDirectDcMutation.mutate()}
+            >
+              {cancelDirectDcMutation.isPending && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
+              Confirm Cancel DC
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Goods Receipt Sheet */}
       <GoodsReceiptSheet

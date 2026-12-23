@@ -191,21 +191,36 @@ export const fromFulfillmentPlanSchema = z.object({
   deliveryLocation: z.string().trim().min(3).max(500).optional(),
   notes: z.string().trim().max(2_000).optional(),
   lines: z.array(z.object({
-    quotationLineId: uuid,
+    quotationLineId: uuid.optional().nullable(),
+    variationLineId: uuid.optional().nullable(),
     projectAllocationQty: z.string().regex(/^\d+(?:\.\d{1,4})?$/),
     storeReplenishmentQty: z.string().regex(/^\d+(?:\.\d{1,4})?$/),
     destinationType: z.enum(['warehouse', 'direct_to_site']),
   })).min(1).max(200),
 }).superRefine((value, ctx) => {
-  for (const line of value.lines) {
+  for (let i = 0; i < value.lines.length; i++) {
+    const line = value.lines[i]!;
+    if (!line.quotationLineId && !line.variationLineId) {
+      ctx.addIssue({ code: 'custom', path: ['lines', i, 'quotationLineId'], message: 'Each fulfillment line must reference a quotation line or an approved variation line.' });
+    }
     const project = new Decimal(line.projectAllocationQty);
     const store = new Decimal(line.storeReplenishmentQty);
-    if (project.add(store).lte(0)) ctx.addIssue({ code: 'custom', path: ['lines'], message: 'At least one allocation quantity must be greater than zero.' });
+    if (project.add(store).lte(0)) ctx.addIssue({ code: 'custom', path: ['lines', i], message: 'At least one allocation quantity must be greater than zero.' });
   }
 });
 
 export const fromSrrSchema = z.object({
   srrIds: z.array(uuid).min(1).max(100),
+  purchaseManagerUserId: uuid.optional(),
+  title: z.string().trim().min(2).max(200).optional(),
+  requiredBy: date.optional(),
+  deliveryLocation: z.string().trim().min(3).max(500).optional(),
+  notes: z.string().trim().max(2_000).optional(),
+});
+
+export const fromConsumableMirSchema = z.object({
+  mirId: uuid,
+  lineIds: z.array(uuid).min(1).max(200).optional(),
   purchaseManagerUserId: uuid.optional(),
   title: z.string().trim().min(2).max(200).optional(),
   requiredBy: date.optional(),

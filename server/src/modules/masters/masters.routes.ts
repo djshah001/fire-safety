@@ -6,7 +6,7 @@ import {
   createPrivateUpload,
   sendPrivateFile,
 } from '../../infrastructure/storage/localFileStorage.js';
-import { requireAuthentication, requireCsrf, requirePermission } from '../auth/auth.middleware.js';
+import { requireAnyPermission, requireAuthentication, requireCsrf, requirePermission } from '../auth/auth.middleware.js';
 import { getPrincipal } from '../auth/auth.types.js';
 import {
   archiveVendorSchema,
@@ -22,6 +22,7 @@ import {
   itemDefaultAccessoriesPutSchema,
   itemFamilyCreateSchema,
   itemFamilyUpdateSchema,
+  itemFamilyVariantParamsSchema,
   itemOfferingCreateSchema,
   itemOfferingParamsSchema,
   itemOfferingUpdateSchema,
@@ -29,6 +30,8 @@ import {
   itemUpdateSchema,
   masterIdParamsSchema,
   masterListQuerySchema,
+  matchVariantQuerySchema,
+  resolveVariantBodySchema,
   unitCreateSchema,
   unitUpdateSchema,
   vendorBankAccountParamsSchema,
@@ -39,7 +42,9 @@ import {
   vendorPriceListUpdateSchema,
   verifyVendorBankAccountSchema,
   vendorUpdateSchema,
+  versionedMasterSchema,
 } from './masters.schemas.js';
+import type { VariantSpecsInputMap } from './variantSpec.js';
 import { mastersService } from './masters.service.js';
 
 const vendorDocUpload = createPrivateUpload({
@@ -136,6 +141,36 @@ export function createMastersRouter() {
     const family = await mastersService.deactivateItemFamily(getPrincipal(request), id, input.expectedVersion, input.reason, getRequestId(request));
     sendData(request, response, { family });
   });
+  router.get(
+    '/item-families/:familyId/match-variant',
+    requireAnyPermission('procurement.item.read', 'engineering.design.write', 'engineering.boq.template.manage'),
+    async (request, response) => {
+      const { familyId } = itemFamilyVariantParamsSchema.parse(request.params);
+      const { specs } = matchVariantQuerySchema.parse(request.query);
+      const result = await mastersService.matchFamilyVariant(
+        getPrincipal(request),
+        familyId,
+        specs as VariantSpecsInputMap,
+      );
+      sendData(request, response, result);
+    },
+  );
+  router.post(
+    '/item-families/:familyId/resolve-variant',
+    requireCsrf,
+    requireAnyPermission('procurement.item.manage', 'engineering.design.write', 'engineering.boq.template.manage'),
+    async (request, response) => {
+      const { familyId } = itemFamilyVariantParamsSchema.parse(request.params);
+      const { specs } = resolveVariantBodySchema.parse(request.body);
+      const result = await mastersService.resolveFamilyVariant(
+        getPrincipal(request),
+        familyId,
+        specs as VariantSpecsInputMap,
+        getRequestId(request),
+      );
+      sendData(request, response, result, result.created ? 201 : 200);
+    },
+  );
   router.post('/items', requireCsrf, requirePermission('procurement.item.manage'), async (request, response) => {
     const item = await mastersService.createItem(getPrincipal(request), itemCreateSchema.parse(request.body), getRequestId(request));
     sendData(request, response, { item }, 201);
@@ -149,6 +184,12 @@ export function createMastersRouter() {
     const { id } = masterIdParamsSchema.parse(request.params);
     const input = deactivateMasterSchema.parse(request.body);
     const item = await mastersService.deactivateItem(getPrincipal(request), id, input.expectedVersion, input.reason, getRequestId(request));
+    sendData(request, response, { item });
+  });
+  router.post('/items/:id/reactivate', requireCsrf, requirePermission('procurement.item.manage'), async (request, response) => {
+    const { id } = masterIdParamsSchema.parse(request.params);
+    const input = versionedMasterSchema.parse(request.body);
+    const item = await mastersService.reactivateItem(getPrincipal(request), id, input.expectedVersion, getRequestId(request));
     sendData(request, response, { item });
   });
   router.get('/items/:id/offerings', requirePermission('procurement.item.read'), async (request, response) => {

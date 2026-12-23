@@ -20,11 +20,13 @@ import { assertProjectWritable } from '../projects/projectWriteLock.js';
 import { createProcurementRepository } from './procurement.repository.js';
 import {
   approveRequisitionSchema,
+  fromConsumableMirSchema,
   fromFulfillmentPlanSchema,
   fromSrrSchema,
 } from "./procurement.schemas.js";
-import { computeProjectConsumablesBudgetInTx } from "../finance/consumablesBudget.js";
-import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { canViewCommercialFields } from "../inventory/boqStatus.service.js";
+import { acquireProjectBoqLock, boqScopeKey } from "../inventory/boqBalance.service.js";
 import {
   customers,
   quotations,
@@ -36,13 +38,19 @@ import {
   warehouseItemThresholds,
   materialIssueRequests,
   materialIssueRequestLines,
+  deliveryChallans,
   deliveryChallanLines,
   purchaseOrders,
   purchaseOrderLines,
   procurementRequisitions,
   procurementRequisitionLines,
   projectCommercialBaselines,
+  projectMembers,
   projects,
+  projectVariations,
+  projectVariationLines,
+  siteReturns,
+  siteReturnLines,
   warehouses,
   items,
   units,
@@ -258,7 +266,6 @@ export class ProcurementService {
         selectedWarehouseId,
         selectedProjectId: null,
         acceptedQuotation: null,
-        consumablesBudgetSummary: null,
         activeCatalogItems,
         lines: [],
       };
@@ -270,11 +277,6 @@ export class ProcurementService {
         "The started project is outside your assigned scope.",
       );
     }
-    const consumablesBudgetSummary = await computeProjectConsumablesBudgetInTx(
-      this.database,
-      principal.companyId,
-      selectedProject.id,
-    );
     if (!selectedProject.acceptedQuotation) {
       return {
         projects: [...projectMap.values()],
@@ -282,7 +284,6 @@ export class ProcurementService {
         selectedWarehouseId,
         selectedProjectId: selectedProject.id,
         acceptedQuotation: null,
-        consumablesBudgetSummary,
         activeCatalogItems,
         lines: [],
       };
@@ -641,7 +642,6 @@ export class ProcurementService {
       selectedWarehouseId,
       selectedProjectId: selectedProject.id,
       acceptedQuotation: selectedProject.acceptedQuotation,
-      consumablesBudgetSummary,
       activeCatalogItems,
       lines: enrichedLines,
     };
@@ -806,17 +806,11 @@ export class ProcurementService {
           }),
         );
 
-        const consumablesBudgetSummary = await computeProjectConsumablesBudgetInTx(
-          transaction,
-          principal.companyId,
-          input.projectId,
-        );
-
         await createNotificationRepository(transaction).create({
           companyId: principal.companyId,
           recipientUserId: input.purchaseManagerUserId,
           type: "procurement.requisition_pending_approval",
-          severity: consumablesBudgetSummary.willExceedAllowance ? "warning" : "info",
+          severity: "info",
           title: "Site Consumable Requisition Awaiting Approval",
           message: `${requisition.requisitionNumber} requests site consumables and requires approval before RFQ.`,
           link: `/procurement/requisitions/${requisition.id}`,
@@ -857,7 +851,7 @@ export class ProcurementService {
             purchaseManagerUserId: input.purchaseManagerUserId,
           },
         });
-        return { ...requisition, consumablesBudgetSummary };
+        return requisition;
       }
 
       const quotationRevision = await repository.findProjectQuotationRevision(
@@ -1022,7 +1016,7 @@ export class ProcurementService {
           purchaseManagerUserId: input.purchaseManagerUserId,
         },
       });
-      return { ...requisition, consumablesBudgetSummary: null };
+      return requisition;
     });
   }
 
@@ -1200,18 +1194,10 @@ export class ProcurementService {
       requisition.buyerUserId === principal.userId || isAdministrator(principal)
         ? await repository.listActiveVendors(principal.companyId)
         : [];
-    const consumablesBudgetSummary = requisition.projectId
-      ? await computeProjectConsumablesBudgetInTx(
-          this.database,
-          principal.companyId,
-          requisition.projectId,
-        )
-      : null;
     const rfq = await repository.findRfq(principal.companyId, requisitionId);
     if (!rfq)
       return {
         requisition,
-        consumablesBudgetSummary,
         lines,
         activeVendors,
         priceInquiries: linkedInquiries,
@@ -1273,7 +1259,6 @@ export class ProcurementService {
       : [];
     return {
       requisition,
-      consumablesBudgetSummary,
       lines,
       activeVendors,
       priceInquiries: linkedInquiries,
@@ -2310,6 +2295,19 @@ export class ProcurementService {
     });
   }
 
+  private hasCompanyFulfillmentVisibility(
+    principal: AuthenticatedPrincipal,
+  ): boolean {
+    if (isAdministrator(principal)) return true;
+    return (
+      hasPermission(principal, "procurement.sourcing.read") ||
+      hasPermission(principal, "procurement.requisition.create") ||
+      hasPermission(principal, "inventory.dispatch.execute") ||
+      hasPermission(principal, "inventory.warehouse.manage") ||
+      hasPermission(principal, "inventory.receipt.post")
+    );
+  }
+
   async listAcceptedQuotations(principal: AuthenticatedPrincipal) {
     if (
       !hasPermission(principal, "procurement.sourcing.read") &&
@@ -2319,7 +2317,12 @@ export class ProcurementService {
     ) {
       throw new ForbiddenError();
     }
-    return this.database
+    const companyWide = this.hasCompanyFulfillmentVisibility(principal);
+    const showCommercial =
+      canViewCommercialFields(principal) ||
+      hasPermission(principal, "engineering.quotation.read");
+
+    const rows = await this.database
       .select({
         quotationRevisionId: quotationRevisions.id,
         quotationId: quotations.id,
@@ -2352,9 +2355,418 @@ export class ProcurementService {
         and(
           eq(projectCommercialBaselines.companyId, principal.companyId),
           eq(quotationRevisions.status, "accepted"),
+          companyWide
+            ? sql`true`
+            : sql`exists (
+                select 1 from project_members pm
+                where pm.company_id = ${principal.companyId}
+                  and pm.project_id = ${projects.id}
+                  and pm.user_id = ${principal.userId}
+              )`,
         ),
       )
       .orderBy(desc(projectCommercialBaselines.acceptedAt));
+
+    return rows.map((row) => ({
+      ...row,
+      grandTotal: showCommercial ? row.grandTotal : null,
+    }));
+  }
+
+  private async computeQuotationFulfillmentContext(
+    tx: DatabaseExecutor,
+    companyId: string,
+    projectId: string,
+    quotationRevisionId: string,
+    itemScopeCounts: Map<string, number>,
+  ) {
+    const siteReturnRows = await tx
+      .select({
+        itemId: siteReturnLines.itemId,
+        brandOfferingId: siteReturnLines.brandOfferingId,
+        quantity: siteReturnLines.quantity,
+        returnCondition: siteReturnLines.returnCondition,
+      })
+      .from(siteReturnLines)
+      .innerJoin(siteReturns, eq(siteReturns.id, siteReturnLines.siteReturnId))
+      .where(
+        and(
+          eq(siteReturns.companyId, companyId),
+          eq(siteReturns.projectId, projectId),
+          eq(siteReturns.status, "accepted"),
+        ),
+      );
+    const usableReturnedByExactKey = new Map<string, Decimal>();
+    const usableReturnedByItem = new Map<string, Decimal>();
+    const damagedReturnedByExactKey = new Map<string, Decimal>();
+    const damagedReturnedByItem = new Map<string, Decimal>();
+    for (const ret of siteReturnRows) {
+      const key = `${ret.itemId}:${ret.brandOfferingId ?? ""}`;
+      if (ret.returnCondition === "damaged") {
+        damagedReturnedByExactKey.set(
+          key,
+          (damagedReturnedByExactKey.get(key) ?? new Decimal(0)).plus(ret.quantity),
+        );
+        if (!ret.brandOfferingId) {
+          damagedReturnedByItem.set(
+            ret.itemId,
+            (damagedReturnedByItem.get(ret.itemId) ?? new Decimal(0)).plus(ret.quantity),
+          );
+        }
+      } else {
+        usableReturnedByExactKey.set(
+          key,
+          (usableReturnedByExactKey.get(key) ?? new Decimal(0)).plus(ret.quantity),
+        );
+        if (!ret.brandOfferingId) {
+          usableReturnedByItem.set(
+            ret.itemId,
+            (usableReturnedByItem.get(ret.itemId) ?? new Decimal(0)).plus(ret.quantity),
+          );
+        }
+      }
+    }
+
+    const openReqRows = await tx
+      .select({
+        reqLineId: procurementRequisitionLines.id,
+        quotationLineId: procurementRequisitionLines.quotationLineId,
+        variationLineId: procurementRequisitionLines.variationLineId,
+        projectAllocationQty: procurementRequisitionLines.projectAllocationQty,
+        linkedPoId: purchaseOrderLines.id,
+        linkedPoStatus: purchaseOrders.status,
+      })
+      .from(procurementRequisitionLines)
+      .innerJoin(
+        procurementRequisitions,
+        eq(procurementRequisitions.id, procurementRequisitionLines.requisitionId),
+      )
+      .leftJoin(
+        purchaseOrderLines,
+        eq(purchaseOrderLines.requisitionLineId, procurementRequisitionLines.id),
+      )
+      .leftJoin(
+        purchaseOrders,
+        eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId),
+      )
+      .where(
+        and(
+          eq(procurementRequisitions.companyId, companyId),
+          eq(procurementRequisitions.quotationRevisionId, quotationRevisionId),
+          eq(procurementRequisitions.requestCategory, "boq_scope"),
+          inArray(procurementRequisitions.status, [
+            "pending_approval",
+            "open",
+            "sourcing",
+            "selected",
+          ]),
+        ),
+      );
+    const openReqProjectByQLine = new Map<string, Decimal>();
+    const openReqProjectByVLine = new Map<string, Decimal>();
+    const seenOpenReqLineIds = new Set<string>();
+    for (const req of openReqRows) {
+      if (seenOpenReqLineIds.has(req.reqLineId)) continue;
+      const hasActivePo =
+        Boolean(req.linkedPoId) && req.linkedPoStatus !== "cancelled";
+      seenOpenReqLineIds.add(req.reqLineId);
+      if (!hasActivePo) {
+        if (req.quotationLineId) {
+          openReqProjectByQLine.set(
+            req.quotationLineId,
+            (openReqProjectByQLine.get(req.quotationLineId) ?? new Decimal(0)).plus(
+              req.projectAllocationQty,
+            ),
+          );
+        } else if (req.variationLineId) {
+          openReqProjectByVLine.set(
+            req.variationLineId,
+            (openReqProjectByVLine.get(req.variationLineId) ?? new Decimal(0)).plus(
+              req.projectAllocationQty,
+            ),
+          );
+        }
+      }
+    }
+
+    const getReturnedQuantities = (itemId: string, offeringId: string | null) => {
+      const exactKey = `${itemId}:${offeringId ?? ""}`;
+      const isUniqueScope = (itemScopeCounts.get(itemId) ?? 0) === 1;
+      const usable =
+        usableReturnedByExactKey.get(exactKey) ??
+        (isUniqueScope
+          ? (usableReturnedByItem.get(itemId) ?? new Decimal(0))
+          : new Decimal(0));
+      const damaged =
+        damagedReturnedByExactKey.get(exactKey) ??
+        (isUniqueScope
+          ? (damagedReturnedByItem.get(itemId) ?? new Decimal(0))
+          : new Decimal(0));
+      return { usable, damaged, total: usable.plus(damaged) };
+    };
+
+    const getReturnedQty = (itemId: string, offeringId: string | null) =>
+      getReturnedQuantities(itemId, offeringId).total;
+
+    return { openReqProjectByQLine, openReqProjectByVLine, getReturnedQuantities, getReturnedQty };
+  }
+
+  private async computeQuotationLineMetrics(
+    tx: DatabaseExecutor,
+    companyId: string,
+    line: {
+      id: string | null;
+      variationLineIds?: string[];
+      quantity: string;
+      offeringId: string | null;
+      itemId: string;
+    },
+    returnedToStore: { usable: Decimal; damaged: Decimal; total: Decimal },
+    alreadyInRequisitionsQty: Decimal,
+  ) {
+    const quoted = Decimal.max(new Decimal(0), new Decimal(line.quantity));
+
+    const vIds = (line.variationLineIds ?? []).filter(Boolean);
+    const mirFilter =
+      line.id && vIds.length > 0
+        ? or(
+            eq(materialIssueRequestLines.quotationLineId, line.id),
+            inArray(materialIssueRequestLines.variationLineId, vIds),
+          )
+        : line.id
+          ? eq(materialIssueRequestLines.quotationLineId, line.id)
+          : inArray(materialIssueRequestLines.variationLineId, vIds);
+
+    const dcFilter =
+      line.id && vIds.length > 0
+        ? or(
+            eq(materialIssueRequestLines.quotationLineId, line.id),
+            inArray(materialIssueRequestLines.variationLineId, vIds),
+          )
+        : line.id
+          ? eq(materialIssueRequestLines.quotationLineId, line.id)
+          : inArray(materialIssueRequestLines.variationLineId, vIds);
+
+    const poFilter =
+      line.id && vIds.length > 0
+        ? or(
+            eq(purchaseOrderLines.quotationLineId, line.id),
+            inArray(purchaseOrderLines.variationLineId, vIds),
+          )
+        : line.id
+          ? eq(purchaseOrderLines.quotationLineId, line.id)
+          : inArray(purchaseOrderLines.variationLineId, vIds);
+
+    const mirRows = await tx
+      .select({
+        requestedQty: materialIssueRequestLines.requestedQty,
+        reservedQty: materialIssueRequestLines.reservedQty,
+        dispatchedQty: materialIssueRequestLines.dispatchedQty,
+        directFulfilledQty: materialIssueRequestLines.directFulfilledQty,
+        mirStatus: materialIssueRequests.status,
+      })
+      .from(materialIssueRequestLines)
+      .innerJoin(
+        materialIssueRequests,
+        eq(materialIssueRequests.id, materialIssueRequestLines.mirId),
+      )
+      .where(
+        and(
+          eq(materialIssueRequestLines.companyId, companyId),
+          mirFilter,
+          ne(materialIssueRequests.status, "cancelled"),
+        ),
+      );
+    const alreadyRequested = mirRows.reduce(
+      (sum, r) => sum.plus(r.requestedQty),
+      new Decimal(0),
+    );
+    const alreadyDispatched = mirRows.reduce(
+      (sum, r) => sum.plus(r.dispatchedQty),
+      new Decimal(0),
+    );
+    const coveredByStoreMirs = mirRows.reduce((sum, r) => {
+      if (r.mirStatus === "short_closed") {
+        return sum.plus(r.dispatchedQty ?? "0");
+      }
+      const reserved = new Decimal(r.reservedQty ?? r.dispatchedQty ?? "0");
+      const dispatched = new Decimal(r.dispatchedQty ?? "0");
+      return sum.plus(Decimal.max(reserved, dispatched));
+    }, new Decimal(0));
+    const awaitingStockMirQty = mirRows.reduce((sum, r) => {
+      if (r.mirStatus === "short_closed") {
+        return sum;
+      }
+      const reserved = new Decimal(r.reservedQty ?? r.dispatchedQty ?? "0");
+      const dispatched = new Decimal(r.dispatchedQty ?? "0");
+      const directFulfilled = new Decimal(r.directFulfilledQty ?? "0");
+      const unreservedWait = Decimal.max(
+        new Decimal(0),
+        new Decimal(r.requestedQty)
+          .minus(Decimal.max(reserved, dispatched))
+          .minus(directFulfilled),
+      );
+      return sum.plus(unreservedWait);
+    }, new Decimal(0));
+
+    const dcRows = await tx
+      .select({
+        dcStatus: deliveryChallans.status,
+        dispatchedQty: deliveryChallanLines.dispatchedQty,
+        qty: deliveryChallanLines.verifiedReceivedQty,
+        damagedOrShortQty: deliveryChallanLines.damagedOrShortQty,
+      })
+      .from(deliveryChallanLines)
+      .innerJoin(
+        deliveryChallans,
+        eq(deliveryChallans.id, deliveryChallanLines.dcId),
+      )
+      .innerJoin(
+        materialIssueRequestLines,
+        eq(materialIssueRequestLines.id, deliveryChallanLines.mirLineId),
+      )
+      .where(
+        and(
+          eq(deliveryChallanLines.companyId, companyId),
+          eq(deliveryChallanLines.mirLineId, materialIssueRequestLines.id),
+          dcFilter,
+          ne(deliveryChallans.status, "cancelled"),
+        ),
+      );
+    const verifiedFromDc = dcRows.reduce(
+      (sum, r) => sum.plus(r.qty ?? "0"),
+      new Decimal(0),
+    );
+    const dcInTransitQty = dcRows.reduce((sum, r) => {
+      if (r.dcStatus === "dispatched") {
+        return sum.plus(r.dispatchedQty ?? "0");
+      }
+      if (!r.dcStatus) {
+        return sum.plus(
+          Decimal.max(
+            new Decimal(0),
+            new Decimal(r.dispatchedQty ?? "0").minus(r.qty ?? "0"),
+          ),
+        );
+      }
+      return sum;
+    }, new Decimal(0));
+    const dcDisputedQty = dcRows.reduce((sum, r) => {
+      if (r.dcStatus === "discrepancy_pending") {
+        return sum.plus(r.damagedOrShortQty ?? "0");
+      }
+      return sum;
+    }, new Decimal(0));
+
+    const poRows = await tx
+      .select({
+        qty: purchaseOrderLines.projectAllocationQty,
+        allocatedReceived: purchaseOrderLines.allocatedReceivedQty,
+        shortClosed: purchaseOrderLines.shortClosedQuantity,
+        destinationType: purchaseOrderLines.destinationType,
+        poStatus: purchaseOrders.status,
+      })
+      .from(purchaseOrderLines)
+      .innerJoin(
+        purchaseOrders,
+        eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId),
+      )
+      .where(
+        and(
+          eq(purchaseOrderLines.companyId, companyId),
+          poFilter,
+          inArray(purchaseOrders.status, [
+            "pending_approval",
+            "approved",
+            "issued",
+            "partially_delivered",
+            "delivered",
+            "short_closed",
+          ]),
+        ),
+      );
+    const alreadyOrdered = poRows.reduce((sum, r) => {
+      const effectiveQty =
+        r.poStatus === "short_closed"
+          ? Decimal.max(new Decimal(0), new Decimal(r.qty).minus(r.shortClosed ?? "0"))
+          : new Decimal(r.qty);
+      return sum.plus(effectiveQty);
+    }, new Decimal(0));
+    const openPoProjectRemainingQty = poRows.reduce((sum, r) => {
+      if (
+        r.poStatus === "pending_approval" ||
+        r.poStatus === "approved" ||
+        r.poStatus === "issued" ||
+        r.poStatus === "partially_delivered"
+      ) {
+        return sum.plus(
+          Decimal.max(
+            new Decimal(0),
+            new Decimal(r.qty)
+              .minus(r.allocatedReceived ?? "0")
+              .minus(r.shortClosed ?? "0"),
+          ),
+        );
+      }
+      return sum;
+    }, new Decimal(0));
+    const directToSiteVerified = poRows
+      .filter((r) => r.destinationType === "direct_to_site")
+      .reduce((sum, r) => sum.plus(r.allocatedReceived ?? "0"), new Decimal(0));
+
+    const grossVerified = verifiedFromDc.plus(directToSiteVerified);
+    const alreadyVerified = Decimal.max(
+      new Decimal(0),
+      grossVerified.minus(returnedToStore.total),
+    );
+    const effectiveDeliveredForReopen = Decimal.max(
+      new Decimal(0),
+      grossVerified.minus(returnedToStore.usable),
+    );
+    const hasExplicitDcBreakdown = dcRows.some((r) => Boolean(r.dcStatus));
+    const inTransitFromStoreQty = hasExplicitDcBreakdown
+      ? dcInTransitQty
+      : Decimal.max(new Decimal(0), alreadyDispatched.minus(verifiedFromDc));
+    const reservedInMirQty = Decimal.max(
+      new Decimal(0),
+      coveredByStoreMirs.minus(alreadyDispatched),
+    );
+
+    const mirRequestableQty = Decimal.max(
+      new Decimal(0),
+      quoted
+        .minus(effectiveDeliveredForReopen)
+        .minus(inTransitFromStoreQty)
+        .minus(dcDisputedQty)
+        .minus(reservedInMirQty)
+        .minus(awaitingStockMirQty),
+    );
+    const remaining = Decimal.max(
+      new Decimal(0),
+      quoted
+        .minus(effectiveDeliveredForReopen)
+        .minus(inTransitFromStoreQty)
+        .minus(dcDisputedQty)
+        .minus(reservedInMirQty)
+        .minus(openPoProjectRemainingQty)
+        .minus(alreadyInRequisitionsQty),
+    );
+
+    return {
+      quoted,
+      alreadyRequested,
+      alreadyDispatched,
+      awaitingStockMirQty,
+      reservedInMirQty,
+      inTransitFromStoreQty,
+      dcDisputedQty,
+      alreadyVerified,
+      alreadyOrdered,
+      openPoProjectRemainingQty,
+      alreadyInRequisitionsQty,
+      mirRequestableQty,
+      remaining,
+    };
   }
 
   async getFulfillmentPlan(
@@ -2370,6 +2782,7 @@ export class ProcurementService {
     ) {
       throw new ForbiddenError();
     }
+    const companyWide = this.hasCompanyFulfillmentVisibility(principal);
     return this.database.transaction(async (tx) => {
       const [revision] = await tx
         .select({ revision: quotationRevisions, quotation: quotations })
@@ -2414,6 +2827,26 @@ export class ProcurementService {
         throw new ConflictError(
           "This accepted quotation has no project commercial baseline.",
         );
+
+      const projectId = projectCommercial[0].projectId;
+      if (!companyWide) {
+        const [member] = await tx
+          .select({ userId: projectMembers.userId })
+          .from(projectMembers)
+          .where(
+            and(
+              eq(projectMembers.companyId, principal.companyId),
+              eq(projectMembers.projectId, projectId),
+              eq(projectMembers.userId, principal.userId),
+            ),
+          )
+          .limit(1);
+        if (!member) {
+          throw new ForbiddenError(
+            "Forbidden: you do not have active assigned project access for this quotation.",
+          );
+        }
+      }
 
       const [whRow] = await tx
         .select({
@@ -2466,98 +2899,156 @@ export class ProcurementService {
         )
         .orderBy(quotationLines.sortOrder, quotationLines.id);
 
+      const itemScopeCounts = new Map<string, number>();
+      for (const row of lines) {
+        itemScopeCounts.set(
+          row.boqLine.itemId,
+          (itemScopeCounts.get(row.boqLine.itemId) ?? 0) + 1,
+        );
+      }
+      const { openReqProjectByQLine, openReqProjectByVLine, getReturnedQuantities } =
+        await this.computeQuotationFulfillmentContext(
+          tx,
+          principal.companyId,
+          projectId,
+          quotationRevisionId,
+          itemScopeCounts,
+        );
+
+      const approvedVarRows = await tx
+        .select({
+          variationLineId: projectVariationLines.id,
+          itemId: projectVariationLines.itemId,
+          brandOfferingId: projectVariationLines.brandOfferingId,
+          unitId: sql<string>`coalesce(${projectVariationLines.unitId}, ${items.unitId})`,
+          quantity: projectVariationLines.quantity,
+          itemCode: items.code,
+          itemName: items.name,
+          itemSpecification: items.specification,
+          unitSymbol: units.symbol,
+          brandName: brands.name,
+        })
+        .from(projectVariationLines)
+        .innerJoin(
+          projectVariations,
+          eq(projectVariations.id, projectVariationLines.variationId),
+        )
+        .innerJoin(items, eq(items.id, projectVariationLines.itemId))
+        .innerJoin(
+          units,
+          eq(units.id, sql`coalesce(${projectVariationLines.unitId}, ${items.unitId})`),
+        )
+        .leftJoin(
+          itemBrandOfferings,
+          eq(itemBrandOfferings.id, projectVariationLines.brandOfferingId),
+        )
+        .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
+        .where(
+          and(
+            eq(projectVariations.companyId, principal.companyId),
+            eq(projectVariations.projectId, projectId),
+            eq(projectVariations.status, "customer_approved"),
+          ),
+        )
+        .orderBy(asc(projectVariationLines.lineNumber), asc(projectVariationLines.id));
+
+      const qLineByScope = new Map<string, string>();
+      for (const row of lines) {
+        const k = boqScopeKey(row.boqLine.itemId, row.quotationLine.offeringId ?? null);
+        if (!qLineByScope.has(k)) qLineByScope.set(k, row.quotationLine.id);
+      }
+      const variationDeltaByQLine = new Map<string, Decimal>();
+      const variationOnlyScopes = new Map<
+        string,
+        {
+          variationLineIds: string[];
+          primaryVariationLineId: string;
+          itemId: string;
+          brandOfferingId: string | null;
+          unitId: string;
+          itemCode: string;
+          itemName: string;
+          specification: string;
+          unitSymbol: string;
+          brandName: string | null;
+          quantity: Decimal;
+        }
+      >();
+      for (const vRow of approvedVarRows) {
+        const exactKey = boqScopeKey(vRow.itemId, vRow.brandOfferingId ?? null);
+        let matchedQLineId = qLineByScope.get(exactKey) ?? null;
+        if (!matchedQLineId && !vRow.brandOfferingId && (itemScopeCounts.get(vRow.itemId) ?? 0) === 1) {
+          const singleRow = lines.find((l) => l.boqLine.itemId === vRow.itemId);
+          matchedQLineId = singleRow?.quotationLine.id ?? null;
+        }
+        if (matchedQLineId) {
+          variationDeltaByQLine.set(
+            matchedQLineId,
+            (variationDeltaByQLine.get(matchedQLineId) ?? new Decimal(0)).plus(vRow.quantity),
+          );
+        } else {
+          const existingVar = variationOnlyScopes.get(exactKey);
+          if (existingVar) {
+            existingVar.variationLineIds.push(vRow.variationLineId);
+            existingVar.quantity = existingVar.quantity.plus(vRow.quantity);
+          } else {
+            variationOnlyScopes.set(exactKey, {
+              variationLineIds: [vRow.variationLineId],
+              primaryVariationLineId: vRow.variationLineId,
+              itemId: vRow.itemId,
+              brandOfferingId: vRow.brandOfferingId ?? null,
+              unitId: vRow.unitId,
+              itemCode: vRow.itemCode,
+              itemName: vRow.itemName,
+              specification: vRow.itemSpecification ?? vRow.itemName,
+              unitSymbol: vRow.unitSymbol,
+              brandName: vRow.brandName ?? null,
+              quantity: new Decimal(vRow.quantity),
+            });
+          }
+        }
+      }
+
       const planLines = [];
       for (const row of lines) {
         const line = row.quotationLine;
         const boqLine = row.boqLine;
-        const quoted = new Decimal(line.quantity);
-
-        const mirRows = await tx
-          .select({
-            requestedQty: materialIssueRequestLines.requestedQty,
-            dispatchedQty: materialIssueRequestLines.dispatchedQty,
-          })
-          .from(materialIssueRequestLines)
-          .innerJoin(
-            materialIssueRequests,
-            eq(materialIssueRequests.id, materialIssueRequestLines.mirId),
-          )
-          .where(
-            and(
-              eq(materialIssueRequestLines.companyId, principal.companyId),
-              eq(materialIssueRequestLines.quotationLineId, line.id),
-              ne(materialIssueRequests.status, "cancelled"),
-            ),
-          );
-        const alreadyRequested = mirRows.reduce(
-          (sum, r) => sum.plus(r.requestedQty),
-          new Decimal(0),
+        const returnedQuantities = getReturnedQuantities(
+          boqLine.itemId,
+          line.offeringId,
         );
-        const alreadyDispatched = mirRows.reduce(
-          (sum, r) => sum.plus(r.dispatchedQty),
+        const returnedToStoreQty = returnedQuantities.total;
+        const variationApprovedQty =
+          variationDeltaByQLine.get(line.id) ?? new Decimal(0);
+        const effectiveApprovedQty = Decimal.max(
           new Decimal(0),
+          new Decimal(line.quantity).plus(variationApprovedQty),
         );
-
-        const dcRows = await tx
-          .select({ qty: deliveryChallanLines.verifiedReceivedQty })
-          .from(deliveryChallanLines)
-          .innerJoin(
-            materialIssueRequestLines,
-            eq(materialIssueRequestLines.id, deliveryChallanLines.mirLineId),
-          )
-          .where(
-            and(
-              eq(deliveryChallanLines.companyId, principal.companyId),
-              eq(deliveryChallanLines.mirLineId, materialIssueRequestLines.id),
-              eq(materialIssueRequestLines.quotationLineId, line.id),
-            ),
-          );
-        const verifiedFromDc = dcRows.reduce(
-          (sum, r) => sum.plus(r.qty),
-          new Decimal(0),
-        );
-
-        const poRows = await tx
-          .select({
-            qty: purchaseOrderLines.projectAllocationQty,
-            allocatedReceived: purchaseOrderLines.allocatedReceivedQty,
-            shortClosed: purchaseOrderLines.shortClosedQuantity,
-            destinationType: purchaseOrderLines.destinationType,
-            poStatus: purchaseOrders.status,
-          })
-          .from(purchaseOrderLines)
-          .innerJoin(
-            purchaseOrders,
-            eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId),
-          )
-          .where(
-            and(
-              eq(purchaseOrderLines.companyId, principal.companyId),
-              eq(purchaseOrderLines.quotationLineId, line.id),
-              inArray(purchaseOrders.status, [
-                "approved",
-                "issued",
-                "partially_delivered",
-                "delivered",
-                "short_closed",
-              ]),
-            ),
-          );
-        const alreadyOrdered = poRows.reduce((sum, r) => {
-          const effectiveQty =
-            r.poStatus === "short_closed"
-              ? Decimal.max(new Decimal(0), new Decimal(r.qty).minus(r.shortClosed ?? "0"))
-              : new Decimal(r.qty);
-          return sum.plus(effectiveQty);
-        }, new Decimal(0));
-        const directToSiteVerified = poRows
-          .filter((r) => r.destinationType === "direct_to_site")
-          .reduce((sum, r) => sum.plus(r.allocatedReceived), new Decimal(0));
-        const alreadyVerified = verifiedFromDc.plus(directToSiteVerified);
-
-        const remaining = Decimal.max(
-          new Decimal(0),
-          quoted.minus(alreadyRequested).minus(alreadyOrdered),
+        const {
+          quoted,
+          alreadyRequested,
+          alreadyDispatched,
+          awaitingStockMirQty,
+          reservedInMirQty,
+          inTransitFromStoreQty,
+          dcDisputedQty,
+          alreadyVerified,
+          alreadyOrdered,
+          openPoProjectRemainingQty,
+          alreadyInRequisitionsQty,
+          mirRequestableQty,
+          remaining,
+        } = await this.computeQuotationLineMetrics(
+          tx,
+          principal.companyId,
+          {
+            id: line.id,
+            quantity: effectiveApprovedQty.toFixed(4),
+            offeringId: line.offeringId,
+            itemId: boqLine.itemId,
+          },
+          returnedQuantities,
+          openReqProjectByQLine.get(line.id) ?? new Decimal(0),
         );
 
         const balanceRows = await tx
@@ -2600,6 +3091,7 @@ export class ProcurementService {
                 ? eq(purchaseOrderLines.brandOfferingId, line.offeringId)
                 : isNull(purchaseOrderLines.brandOfferingId),
               inArray(purchaseOrders.status, [
+                "pending_approval",
                 "approved",
                 "issued",
                 "partially_delivered",
@@ -2631,7 +3123,10 @@ export class ProcurementService {
         const minStock = new Decimal(threshold[0]?.minStock ?? "0");
         const maxStock = new Decimal(threshold[0]?.maxStock ?? "0");
 
-        const suggestedIssue = Decimal.min(remaining, free);
+        const suggestedIssue = Decimal.min(
+          Decimal.min(remaining, mirRequestableQty),
+          free,
+        );
         const shortage = Decimal.max(
           new Decimal(0),
           remaining.minus(suggestedIssue),
@@ -2644,6 +3139,8 @@ export class ProcurementService {
 
         planLines.push({
           quotationLineId: line.id,
+          variationLineId: null as string | null,
+          isVariationOnly: false,
           parentLineId: line.parentLineId ?? null,
           lineVisibility: (line.lineVisibility as "customer" | "internal_bundled") ?? "customer",
           bundlePricingMode: (line.bundlePricingMode as "rollup_children" | "lump_sum_parent") ?? "rollup_children",
@@ -2654,11 +3151,189 @@ export class ProcurementService {
           brandName: row.brandName ?? null,
           unitId: boqLine.unitId,
           unitSymbol: line.unitSymbolSnapshot,
+          baseQuotedQty: new Decimal(line.quantity).toFixed(4),
+          variationApprovedQty: variationApprovedQty.toFixed(4),
           quotedQty: quoted.toFixed(4),
           alreadyRequestedFromStoreQty: alreadyRequested.toFixed(4),
+          awaitingStockMirQty: awaitingStockMirQty.toFixed(4),
+          reservedInMirQty: reservedInMirQty.toFixed(4),
+          inTransitFromStoreQty: inTransitFromStoreQty.toFixed(4),
+          disputedDeliveryQty: dcDisputedQty.toFixed(4),
+          returnedToStoreQty: returnedToStoreQty.toFixed(4),
           alreadyDispatchedQty: alreadyDispatched.toFixed(4),
           alreadyVerifiedAtSiteQty: alreadyVerified.toFixed(4),
           alreadyOrderedForProjectQty: alreadyOrdered.toFixed(4),
+          openPoProjectRemainingQty: openPoProjectRemainingQty.toFixed(4),
+          alreadyInRequisitionsQty: alreadyInRequisitionsQty.toFixed(4),
+          mirRequestableQty: mirRequestableQty.toFixed(4),
+          remainingProjectNeed: remaining.toFixed(4),
+          warehouseOnHand: onHand.toFixed(4),
+          warehouseReserved: reserved.toFixed(4),
+          freeAvailable: free.toFixed(4),
+          incomingStoreOpenPoQty: incoming.toFixed(4),
+          minStock: minStock.toFixed(4),
+          maxStock: maxStock.toFixed(4),
+          suggestedStoreIssueQty: suggestedIssue.toFixed(4),
+          projectShortageQty: shortage.toFixed(4),
+          projectedStoreAfterIssue: projectedStore.toFixed(4),
+          suggestedStoreReplenishmentQty: replenishment.toFixed(4),
+          suggestedTotalPoQty: shortage.plus(replenishment).toFixed(4),
+        });
+      }
+
+      for (const vScope of variationOnlyScopes.values()) {
+        if (vScope.quantity.lte(0)) continue;
+        const returnedQuantities = getReturnedQuantities(
+          vScope.itemId,
+          vScope.brandOfferingId,
+        );
+        const returnedToStoreQty = returnedQuantities.total;
+        const openReqForVar = vScope.variationLineIds.reduce(
+          (sum, vId) => sum.plus(openReqProjectByVLine.get(vId) ?? 0),
+          new Decimal(0),
+        );
+        const {
+          quoted,
+          alreadyRequested,
+          alreadyDispatched,
+          awaitingStockMirQty,
+          reservedInMirQty,
+          inTransitFromStoreQty,
+          dcDisputedQty,
+          alreadyVerified,
+          alreadyOrdered,
+          openPoProjectRemainingQty,
+          alreadyInRequisitionsQty,
+          mirRequestableQty,
+          remaining,
+        } = await this.computeQuotationLineMetrics(
+          tx,
+          principal.companyId,
+          {
+            id: null,
+            variationLineIds: vScope.variationLineIds,
+            quantity: vScope.quantity.toFixed(4),
+            offeringId: vScope.brandOfferingId,
+            itemId: vScope.itemId,
+          },
+          returnedQuantities,
+          openReqForVar,
+        );
+
+        const balanceRows = await tx
+          .select({
+            onHand: stockBalances.quantityOnHand,
+            reserved: stockBalances.quantityReserved,
+          })
+          .from(stockBalances)
+          .where(
+            and(
+              eq(stockBalances.companyId, principal.companyId),
+              eq(stockBalances.warehouseId, warehouseId),
+              eq(stockBalances.locationId, mainLocation.id),
+              eq(stockBalances.itemId, vScope.itemId),
+              vScope.brandOfferingId
+                ? eq(stockBalances.brandOfferingId, vScope.brandOfferingId)
+                : isNull(stockBalances.brandOfferingId),
+            ),
+          )
+          .limit(1);
+        const onHand = new Decimal(balanceRows[0]?.onHand ?? "0");
+        const reserved = new Decimal(balanceRows[0]?.reserved ?? "0");
+        const free = Decimal.max(new Decimal(0), onHand.minus(reserved));
+
+        const incomingRows = await tx
+          .select({
+            qty: purchaseOrderLines.storeReplenishmentQty,
+            received: purchaseOrderLines.storeReceivedQty,
+          })
+          .from(purchaseOrderLines)
+          .innerJoin(
+            purchaseOrders,
+            eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId),
+          )
+          .where(
+            and(
+              eq(purchaseOrderLines.companyId, principal.companyId),
+              eq(purchaseOrderLines.itemId, vScope.itemId),
+              vScope.brandOfferingId
+                ? eq(purchaseOrderLines.brandOfferingId, vScope.brandOfferingId)
+                : isNull(purchaseOrderLines.brandOfferingId),
+              inArray(purchaseOrders.status, [
+                "pending_approval",
+                "approved",
+                "issued",
+                "partially_delivered",
+              ]),
+            ),
+          );
+        const incoming = incomingRows.reduce(
+          (sum, r) =>
+            sum.plus(
+              Decimal.max(new Decimal(0), new Decimal(r.qty).minus(r.received)),
+            ),
+          new Decimal(0),
+        );
+
+        const threshold = await tx
+          .select()
+          .from(warehouseItemThresholds)
+          .where(
+            and(
+              eq(warehouseItemThresholds.companyId, principal.companyId),
+              eq(warehouseItemThresholds.warehouseId, warehouseId),
+              eq(warehouseItemThresholds.itemId, vScope.itemId),
+              vScope.brandOfferingId
+                ? eq(warehouseItemThresholds.brandOfferingId, vScope.brandOfferingId)
+                : isNull(warehouseItemThresholds.brandOfferingId),
+            ),
+          )
+          .limit(1);
+        const minStock = new Decimal(threshold[0]?.minStock ?? "0");
+        const maxStock = new Decimal(threshold[0]?.maxStock ?? "0");
+        const suggestedIssue = Decimal.min(
+          Decimal.min(remaining, mirRequestableQty),
+          free,
+        );
+        const shortage = Decimal.max(
+          new Decimal(0),
+          remaining.minus(suggestedIssue),
+        );
+        const projectedStore = free.minus(suggestedIssue).plus(incoming);
+        const replenishment =
+          maxStock.gt(0) && projectedStore.lt(maxStock)
+            ? Decimal.max(new Decimal(0), maxStock.minus(projectedStore))
+            : new Decimal(0);
+
+        planLines.push({
+          quotationLineId: null,
+          variationLineId: vScope.primaryVariationLineId,
+          isVariationOnly: true,
+          parentLineId: null,
+          lineVisibility: "customer" as const,
+          bundlePricingMode: "rollup_children" as const,
+          itemId: vScope.itemId,
+          itemCode: vScope.itemCode,
+          itemName: vScope.itemName,
+          brandOfferingId: vScope.brandOfferingId,
+          brandName: vScope.brandName,
+          unitId: vScope.unitId,
+          unitSymbol: vScope.unitSymbol,
+          baseQuotedQty: "0.0000",
+          variationApprovedQty: vScope.quantity.toFixed(4),
+          quotedQty: quoted.toFixed(4),
+          alreadyRequestedFromStoreQty: alreadyRequested.toFixed(4),
+          awaitingStockMirQty: awaitingStockMirQty.toFixed(4),
+          reservedInMirQty: reservedInMirQty.toFixed(4),
+          inTransitFromStoreQty: inTransitFromStoreQty.toFixed(4),
+          disputedDeliveryQty: dcDisputedQty.toFixed(4),
+          returnedToStoreQty: returnedToStoreQty.toFixed(4),
+          alreadyDispatchedQty: alreadyDispatched.toFixed(4),
+          alreadyVerifiedAtSiteQty: alreadyVerified.toFixed(4),
+          alreadyOrderedForProjectQty: alreadyOrdered.toFixed(4),
+          openPoProjectRemainingQty: openPoProjectRemainingQty.toFixed(4),
+          alreadyInRequisitionsQty: alreadyInRequisitionsQty.toFixed(4),
+          mirRequestableQty: mirRequestableQty.toFixed(4),
           remainingProjectNeed: remaining.toFixed(4),
           warehouseOnHand: onHand.toFixed(4),
           warehouseReserved: reserved.toFixed(4),
@@ -2677,7 +3352,7 @@ export class ProcurementService {
       return {
         quotationRevisionId,
         quotationNumber: revision.quotation.quotationNumber,
-        projectId: projectCommercial[0]!.projectId,
+        projectId,
         projectNumber: projectCommercial[0]!.projectNumber,
         projectTitle: projectCommercial[0]!.projectTitle,
         warehouseId,
@@ -2788,6 +3463,308 @@ export class ProcurementService {
           "Accepted quotation is not linked to this project.",
         );
       assertProjectWritable(projectCommercial[0].projectStatus, "procurement_project_create");
+      await acquireProjectBoqLock(tx, principal.companyId, parsed.projectId);
+
+      const seenLineKeys = new Set<string>();
+      for (const l of parsed.lines) {
+        const key = l.quotationLineId
+          ? `q:${l.quotationLineId}`
+          : `v:${l.variationLineId}`;
+        if (seenLineKeys.has(key)) {
+          throw new AppError(
+            "VALIDATION_ERROR",
+            "Duplicate line in fulfillment requisition payload.",
+            422,
+          );
+        }
+        seenLineKeys.add(key);
+      }
+
+      const allQLineScopes = await tx
+        .select({ itemId: boqLines.itemId })
+        .from(quotationLines)
+        .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
+        .where(
+          and(
+            eq(quotationLines.companyId, principal.companyId),
+            eq(quotationLines.quotationRevisionId, parsed.quotationRevisionId),
+          ),
+        );
+      const itemScopeCounts = new Map<string, number>();
+      for (const s of allQLineScopes) {
+        itemScopeCounts.set(s.itemId, (itemScopeCounts.get(s.itemId) ?? 0) + 1);
+      }
+      const { openReqProjectByQLine, openReqProjectByVLine, getReturnedQuantities } =
+        await this.computeQuotationFulfillmentContext(
+          tx,
+          principal.companyId,
+          parsed.projectId,
+          parsed.quotationRevisionId,
+          itemScopeCounts,
+        );
+
+      const approvedVarRowsForReq = await tx
+        .select({
+          variationLineId: projectVariationLines.id,
+          itemId: projectVariationLines.itemId,
+          brandOfferingId: projectVariationLines.brandOfferingId,
+          quantity: projectVariationLines.quantity,
+        })
+        .from(projectVariationLines)
+        .innerJoin(
+          projectVariations,
+          eq(projectVariations.id, projectVariationLines.variationId),
+        )
+        .where(
+          and(
+            eq(projectVariations.companyId, principal.companyId),
+            eq(projectVariations.projectId, parsed.projectId),
+            eq(projectVariations.status, "customer_approved"),
+          ),
+        );
+      const variationQtyByItemBrand = new Map<string, Decimal>();
+      const variationIdsByItemBrand = new Map<string, string[]>();
+      for (const vRow of approvedVarRowsForReq) {
+        const key = boqScopeKey(vRow.itemId, vRow.brandOfferingId ?? null);
+        variationQtyByItemBrand.set(
+          key,
+          (variationQtyByItemBrand.get(key) ?? new Decimal(0)).plus(vRow.quantity),
+        );
+        const list = variationIdsByItemBrand.get(key) ?? [];
+        list.push(vRow.variationLineId);
+        variationIdsByItemBrand.set(key, list);
+      }
+
+      const resolvedMatches: Array<{
+        inputLine: (typeof parsed.lines)[number];
+        projectAllocation: Decimal;
+        storeReplenishment: Decimal;
+        total: Decimal;
+        itemId: string;
+        boqLineId: string | null;
+        quotationLineId: string | null;
+        variationLineId: string | null;
+        brandOfferingId: string | null;
+        itemCodeSnapshot: string;
+        itemNameSnapshot: string;
+        specificationSnapshot: string;
+        unitId: string;
+        unitSymbolSnapshot: string;
+        brandName: string | null;
+        offeringModel: string | null;
+        offeringSku: string | null;
+      }> = [];
+
+      for (const inputLine of parsed.lines) {
+        const projectAllocation = new Decimal(inputLine.projectAllocationQty);
+        const storeReplenishment = new Decimal(inputLine.storeReplenishmentQty);
+        const total = projectAllocation.plus(storeReplenishment);
+        if (total.lte(0))
+          throw new AppError(
+            "VALIDATION_ERROR",
+            "Fulfillment line quantity must be greater than zero.",
+            422,
+          );
+        if (
+          inputLine.destinationType === "direct_to_site" &&
+          storeReplenishment.gt(0)
+        ) {
+          throw new AppError(
+            "VALIDATION_ERROR",
+            "Store replenishment quantity must be 0 when delivery destination is Direct to Site.",
+            422,
+          );
+        }
+
+        if (inputLine.quotationLineId) {
+          const [match] = await tx
+            .select({
+              line: quotationLines,
+              boqLine: boqLines,
+              brandName: brands.name,
+              offeringModel: itemBrandOfferings.manufacturerModel,
+              offeringSku: itemBrandOfferings.manufacturerSku,
+            })
+            .from(quotationLines)
+            .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
+            .leftJoin(
+              itemBrandOfferings,
+              eq(itemBrandOfferings.id, quotationLines.offeringId),
+            )
+            .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
+            .where(
+              and(
+                eq(quotationLines.companyId, principal.companyId),
+                eq(
+                  quotationLines.quotationRevisionId,
+                  parsed.quotationRevisionId,
+                ),
+                eq(quotationLines.id, inputLine.quotationLineId),
+              ),
+            )
+            .limit(1);
+          if (!match)
+            throw new AppError(
+              "VALIDATION_ERROR",
+              "Quotation line not found in fulfillment requisition.",
+              422,
+            );
+
+          if (projectAllocation.gt(0)) {
+            const exactVarDelta =
+              variationQtyByItemBrand.get(
+                boqScopeKey(match.boqLine.itemId, match.line.offeringId ?? null),
+              ) ??
+              (!match.line.offeringId
+                ? new Decimal(0)
+                : (itemScopeCounts.get(match.boqLine.itemId) === 1
+                    ? (variationQtyByItemBrand.get(boqScopeKey(match.boqLine.itemId, null)) ??
+                      new Decimal(0))
+                    : new Decimal(0)));
+            const effectiveQty = Decimal.max(
+              new Decimal(0),
+              new Decimal(match.line.quantity).plus(exactVarDelta),
+            );
+            const lineMetrics = await this.computeQuotationLineMetrics(
+              tx,
+              principal.companyId,
+              {
+                id: match.line.id,
+                quantity: effectiveQty.toFixed(4),
+                offeringId: match.line.offeringId,
+                itemId: match.boqLine.itemId,
+              },
+              getReturnedQuantities(match.boqLine.itemId, match.line.offeringId),
+              openReqProjectByQLine.get(match.line.id) ?? new Decimal(0),
+            );
+            if (projectAllocation.gt(lineMetrics.remaining)) {
+              throw new ConflictError(
+                `Requested project allocation (${projectAllocation.toFixed(4)}) exceeds remaining un-ordered shortage (${lineMetrics.remaining.toFixed(4)}) for ${match.line.itemCodeSnapshot} - ${match.line.itemNameSnapshot}.`,
+              );
+            }
+          }
+
+          resolvedMatches.push({
+            inputLine,
+            projectAllocation,
+            storeReplenishment,
+            total,
+            itemId: match.boqLine.itemId,
+            boqLineId: match.boqLine.id,
+            quotationLineId: match.line.id,
+            variationLineId: null,
+            brandOfferingId: match.line.offeringId,
+            itemCodeSnapshot: match.line.itemCodeSnapshot,
+            itemNameSnapshot: match.line.itemNameSnapshot,
+            specificationSnapshot: match.line.specificationSnapshot,
+            unitId: match.boqLine.unitId,
+            unitSymbolSnapshot: match.line.unitSymbolSnapshot,
+            brandName: match.line.brandNameSnapshot ?? match.brandName ?? null,
+            offeringModel: match.line.manufacturerModelSnapshot ?? match.offeringModel,
+            offeringSku: match.line.manufacturerSkuSnapshot ?? match.offeringSku,
+          });
+        } else {
+          if (!inputLine.variationLineId) {
+            throw new AppError(
+              "VALIDATION_ERROR",
+              "Fulfillment line must reference a quotation line or approved variation line.",
+              422,
+            );
+          }
+          const [vMatch] = await tx
+            .select({
+              id: projectVariationLines.id,
+              itemId: projectVariationLines.itemId,
+              brandOfferingId: projectVariationLines.brandOfferingId,
+              unitId: sql<string>`coalesce(${projectVariationLines.unitId}, ${items.unitId})`,
+              itemCode: items.code,
+              itemName: items.name,
+              itemSpecification: items.specification,
+              unitSymbol: units.symbol,
+              brandName: brands.name,
+              offeringModel: itemBrandOfferings.manufacturerModel,
+              offeringSku: itemBrandOfferings.manufacturerSku,
+            })
+            .from(projectVariationLines)
+            .innerJoin(
+              projectVariations,
+              eq(projectVariations.id, projectVariationLines.variationId),
+            )
+            .innerJoin(items, eq(items.id, projectVariationLines.itemId))
+            .innerJoin(
+              units,
+              eq(units.id, sql`coalesce(${projectVariationLines.unitId}, ${items.unitId})`),
+            )
+            .leftJoin(
+              itemBrandOfferings,
+              eq(itemBrandOfferings.id, projectVariationLines.brandOfferingId),
+            )
+            .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
+            .where(
+              and(
+                eq(projectVariations.companyId, principal.companyId),
+                eq(projectVariations.projectId, parsed.projectId),
+                eq(projectVariations.status, "customer_approved"),
+                eq(projectVariationLines.id, inputLine.variationLineId),
+              ),
+            )
+            .limit(1);
+          if (!vMatch) {
+            throw new AppError(
+              "VALIDATION_ERROR",
+              "Approved variation line not found on this project.",
+              422,
+            );
+          }
+          const vKey = boqScopeKey(vMatch.itemId, vMatch.brandOfferingId ?? null);
+          const vApprovedQty = variationQtyByItemBrand.get(vKey) ?? new Decimal(0);
+          const vScopeIds = variationIdsByItemBrand.get(vKey) ?? [vMatch.id];
+          if (projectAllocation.gt(0)) {
+            const openReqForVar = vScopeIds.reduce(
+              (sum, vId) => sum.plus(openReqProjectByVLine.get(vId) ?? 0),
+              new Decimal(0),
+            );
+            const lineMetrics = await this.computeQuotationLineMetrics(
+              tx,
+              principal.companyId,
+              {
+                id: null,
+                variationLineIds: vScopeIds,
+                quantity: vApprovedQty.toFixed(4),
+                offeringId: vMatch.brandOfferingId,
+                itemId: vMatch.itemId,
+              },
+              getReturnedQuantities(vMatch.itemId, vMatch.brandOfferingId),
+              openReqForVar,
+            );
+            if (projectAllocation.gt(lineMetrics.remaining)) {
+              throw new ConflictError(
+                `Requested project allocation (${projectAllocation.toFixed(4)}) exceeds remaining un-ordered shortage (${lineMetrics.remaining.toFixed(4)}) for ${vMatch.itemCode} - ${vMatch.itemName}.`,
+              );
+            }
+          }
+
+          resolvedMatches.push({
+            inputLine,
+            projectAllocation,
+            storeReplenishment,
+            total,
+            itemId: vMatch.itemId,
+            boqLineId: null,
+            quotationLineId: null,
+            variationLineId: vMatch.id,
+            brandOfferingId: vMatch.brandOfferingId,
+            itemCodeSnapshot: vMatch.itemCode,
+            itemNameSnapshot: vMatch.itemName,
+            specificationSnapshot: vMatch.itemSpecification ?? vMatch.itemName,
+            unitId: vMatch.unitId,
+            unitSymbolSnapshot: vMatch.unitSymbol,
+            brandName: vMatch.brandName ?? null,
+            offeringModel: vMatch.offeringModel ?? null,
+            offeringSku: vMatch.offeringSku ?? null,
+          });
+        }
+      }
 
       const purchaseManagerUserId = await this.resolveDistinctPurchaseManager(
         tx,
@@ -2820,79 +3797,32 @@ export class ProcurementService {
       if (!requisition)
         throw new ConflictError("Failed to create fulfillment requisition.");
 
-      for (let index = 0; index < parsed.lines.length; index++) {
-        const inputLine = parsed.lines[index]!;
-        const projectAllocation = new Decimal(inputLine.projectAllocationQty);
-        const storeReplenishment = new Decimal(inputLine.storeReplenishmentQty);
-        const total = projectAllocation.plus(storeReplenishment);
-        if (total.lte(0))
-          throw new AppError(
-            "VALIDATION_ERROR",
-            "Fulfillment line quantity must be greater than zero.",
-            422,
-          );
-
-        const [match] = await tx
-          .select({
-            line: quotationLines,
-            boqLine: boqLines,
-            brandName: brands.name,
-            offeringModel: itemBrandOfferings.manufacturerModel,
-            offeringSku: itemBrandOfferings.manufacturerSku,
-          })
-          .from(quotationLines)
-          .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
-          .leftJoin(
-            itemBrandOfferings,
-            eq(itemBrandOfferings.id, quotationLines.offeringId),
-          )
-          .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
-          .where(
-            and(
-              eq(quotationLines.companyId, principal.companyId),
-              eq(
-                quotationLines.quotationRevisionId,
-                parsed.quotationRevisionId,
-              ),
-              eq(quotationLines.id, inputLine.quotationLineId),
-            ),
-          )
-          .limit(1);
-        if (!match)
-          throw new AppError(
-            "VALIDATION_ERROR",
-            "Quotation line not found in fulfillment requisition.",
-            422,
-          );
-
-        const brandName = match.line.brandNameSnapshot ?? match.brandName ?? null;
+      for (let index = 0; index < resolvedMatches.length; index++) {
+        const match = resolvedMatches[index]!;
         const modelSku =
-          [
-            match.line.manufacturerModelSnapshot ?? match.offeringModel,
-            match.line.manufacturerSkuSnapshot ?? match.offeringSku,
-          ]
-            .filter(Boolean)
-            .join(" · ") || null;
+          [match.offeringModel, match.offeringSku].filter(Boolean).join(" · ") ||
+          null;
 
         await tx.insert(procurementRequisitionLines).values({
           companyId: principal.companyId,
           requisitionId: requisition.id,
-          boqLineId: match.boqLine.id,
+          boqLineId: match.boqLineId,
           lineNumber: index + 1,
-          itemId: match.boqLine.itemId,
-          brandOfferingId: match.line.offeringId,
-          quotationLineId: match.line.id,
-          brandNameSnapshot: brandName,
+          itemId: match.itemId,
+          brandOfferingId: match.brandOfferingId,
+          quotationLineId: match.quotationLineId,
+          variationLineId: match.variationLineId,
+          brandNameSnapshot: match.brandName,
           modelSkuSnapshot: modelSku,
-          itemCodeSnapshot: match.line.itemCodeSnapshot,
-          itemNameSnapshot: match.line.itemNameSnapshot,
-          specificationSnapshot: match.line.specificationSnapshot,
-          unitId: match.boqLine.unitId,
-          unitSymbolSnapshot: match.line.unitSymbolSnapshot,
-          quantity: total.toFixed(4),
-          projectAllocationQty: projectAllocation.toFixed(4),
-          storeReplenishmentQty: storeReplenishment.toFixed(4),
-          destinationType: inputLine.destinationType,
+          itemCodeSnapshot: match.itemCodeSnapshot,
+          itemNameSnapshot: match.itemNameSnapshot,
+          specificationSnapshot: match.specificationSnapshot,
+          unitId: match.unitId,
+          unitSymbolSnapshot: match.unitSymbolSnapshot,
+          quantity: match.total.toFixed(4),
+          projectAllocationQty: match.projectAllocation.toFixed(4),
+          storeReplenishmentQty: match.storeReplenishment.toFixed(4),
+          destinationType: match.inputLine.destinationType,
         });
       }
 
@@ -3045,6 +3975,310 @@ export class ProcurementService {
         targetId: requisition.id,
         requestId,
         metadata: { srrIds: parsed.srrIds },
+      });
+
+      return {
+        requisitionId: requisition.id,
+        requisitionNumber: requisition.requisitionNumber,
+      };
+    });
+  }
+
+  async createRequisitionFromConsumableMir(
+    principal: AuthenticatedPrincipal,
+    input: unknown,
+    requestId: string,
+  ) {
+    this.assert(principal, "procurement.requisition.create");
+    const parsed = fromConsumableMirSchema.parse(input);
+    return this.database.transaction(async (tx) => {
+      const [mir] = await tx
+        .select()
+        .from(materialIssueRequests)
+        .where(
+          and(
+            eq(materialIssueRequests.companyId, principal.companyId),
+            eq(materialIssueRequests.id, parsed.mirId),
+          ),
+        )
+        .for("update")
+        .limit(1);
+      if (!mir) {
+        throw new NotFoundError("Material issue request not found.");
+      }
+      if (mir.requestCategory !== "site_consumable") {
+        throw new ConflictError(
+          "Only site_consumable MIRs can use the consumable shortage requisition converter.",
+        );
+      }
+      if (
+        mir.status !== "awaiting_stock" &&
+        mir.status !== "partially_dispatched_awaiting_stock"
+      ) {
+        throw new ConflictError(
+          `Only awaiting-stock consumable MIRs can be converted to a requisition (current status: ${mir.status}).`,
+        );
+      }
+
+      const [projectRow] = await tx
+        .select({
+          id: projects.id,
+          projectNumber: projects.projectNumber,
+          status: projects.status,
+        })
+        .from(projects)
+        .where(
+          and(
+            eq(projects.companyId, principal.companyId),
+            eq(projects.id, mir.projectId),
+          ),
+        )
+        .limit(1);
+      if (!projectRow) {
+        throw new NotFoundError("Project not found.");
+      }
+      assertProjectWritable(projectRow.status, "procurement_project_create");
+      await acquireProjectBoqLock(tx, principal.companyId, mir.projectId);
+
+      const [whRow] = await tx
+        .select({ id: warehouses.id, name: warehouses.name })
+        .from(warehouses)
+        .where(
+          and(
+            eq(warehouses.companyId, principal.companyId),
+            eq(warehouses.id, mir.warehouseId),
+          ),
+        )
+        .limit(1);
+
+      const mirLines = await tx
+        .select({
+          mirLine: materialIssueRequestLines,
+          itemCode: items.code,
+          itemName: items.name,
+          specification: items.specification,
+          unitId: items.unitId,
+          unitSymbol: units.symbol,
+          brandName: brands.name,
+          offeringModel: itemBrandOfferings.manufacturerModel,
+          offeringSku: itemBrandOfferings.manufacturerSku,
+        })
+        .from(materialIssueRequestLines)
+        .innerJoin(items, eq(items.id, materialIssueRequestLines.itemId))
+        .innerJoin(units, eq(units.id, items.unitId))
+        .leftJoin(
+          itemBrandOfferings,
+          eq(itemBrandOfferings.id, materialIssueRequestLines.brandOfferingId),
+        )
+        .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
+        .where(
+          and(
+            eq(materialIssueRequestLines.companyId, principal.companyId),
+            eq(materialIssueRequestLines.mirId, mir.id),
+            ...(parsed.lineIds
+              ? [inArray(materialIssueRequestLines.id, parsed.lineIds)]
+              : []),
+          ),
+        )
+        .orderBy(asc(materialIssueRequestLines.lineNumber));
+
+      if (mirLines.length === 0) {
+        throw new NotFoundError("No matching MIR lines found to convert.");
+      }
+
+      const itemIds = Array.from(new Set(mirLines.map((l) => l.mirLine.itemId)));
+      const openReqRows = await tx
+        .select({
+          reqLineId: procurementRequisitionLines.id,
+          itemId: procurementRequisitionLines.itemId,
+          brandOfferingId: procurementRequisitionLines.brandOfferingId,
+          quantity: procurementRequisitionLines.quantity,
+          poLineId: purchaseOrderLines.id,
+          poStatus: purchaseOrders.status,
+          poProjectAlloc: purchaseOrderLines.projectAllocationQty,
+          poAllocRec: purchaseOrderLines.allocatedReceivedQty,
+          poShortClosed: purchaseOrderLines.shortClosedQuantity,
+        })
+        .from(procurementRequisitionLines)
+        .innerJoin(
+          procurementRequisitions,
+          eq(procurementRequisitions.id, procurementRequisitionLines.requisitionId),
+        )
+        .leftJoin(
+          purchaseOrderLines,
+          eq(purchaseOrderLines.requisitionLineId, procurementRequisitionLines.id),
+        )
+        .leftJoin(
+          purchaseOrders,
+          eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId),
+        )
+        .where(
+          and(
+            eq(procurementRequisitions.companyId, principal.companyId),
+            eq(procurementRequisitions.projectId, mir.projectId),
+            eq(procurementRequisitions.requestCategory, "site_consumable"),
+            sql`${procurementRequisitions.status}::text in ('pending_approval', 'open', 'sourcing', 'selected')`,
+            inArray(procurementRequisitionLines.itemId, itemIds),
+          ),
+        );
+
+      const poolByKey = new Map<string, Decimal>();
+      const seenReqLines = new Set<string>();
+      for (const r of openReqRows) {
+        if (seenReqLines.has(r.reqLineId)) continue;
+        seenReqLines.add(r.reqLineId);
+        let openQty: Decimal;
+        if (!r.poLineId || r.poStatus === "cancelled") {
+          openQty = new Decimal(r.quantity);
+        } else if (r.poStatus === "delivered" || r.poStatus === "short_closed") {
+          openQty = new Decimal(0);
+        } else {
+          openQty = Decimal.max(
+            new Decimal(0),
+            new Decimal(r.poProjectAlloc ?? "0")
+              .minus(r.poAllocRec ?? "0")
+              .minus(r.poShortClosed ?? "0"),
+          );
+        }
+        if (openQty.gt(0)) {
+          const key = `${r.itemId}:${r.brandOfferingId ?? ""}`;
+          poolByKey.set(key, (poolByKey.get(key) ?? new Decimal(0)).plus(openQty));
+        }
+      }
+
+      const linesToOrder: Array<{
+        row: (typeof mirLines)[number];
+        qtyToOrder: Decimal;
+      }> = [];
+      for (const row of mirLines) {
+        const ml = row.mirLine;
+        const covered = Decimal.max(
+          new Decimal(ml.reservedQty),
+          new Decimal(ml.dispatchedQty),
+        ).plus(ml.directFulfilledQty ?? "0");
+        const shortfall = Decimal.max(
+          new Decimal(0),
+          new Decimal(ml.requestedQty).minus(covered),
+        );
+        if (shortfall.lte(0)) continue;
+
+        const key = `${ml.itemId}:${ml.brandOfferingId ?? ""}`;
+        const existingOpen = poolByKey.get(key) ?? new Decimal(0);
+        const alreadyCovered = Decimal.min(shortfall, existingOpen);
+        poolByKey.set(key, Decimal.max(new Decimal(0), existingOpen.minus(alreadyCovered)));
+        const netShortfall = shortfall.minus(alreadyCovered);
+        if (netShortfall.gt(0)) {
+          linesToOrder.push({ row, qtyToOrder: netShortfall });
+        }
+      }
+
+      if (linesToOrder.length === 0) {
+        throw new ConflictError(
+          `Waiting consumable MIR ${mir.mirNumber} already has active purchase requisitions or open POs covering the shortfall.`,
+        );
+      }
+
+      const purchaseManagerUserId = await this.resolveDistinctPurchaseManager(
+        tx,
+        principal,
+        parsed.purchaseManagerUserId,
+        mir.projectId,
+      );
+      const requisitionNumber = await createProcurementRepository(
+        tx,
+      ).allocateNumber(principal.companyId, "REQUISITION", "REQ", new Date());
+      const reasonText =
+        mir.reason?.trim() || `Approved site consumable shortage for ${mir.mirNumber}`;
+
+      const [requisition] = await tx
+        .insert(procurementRequisitions)
+        .values({
+          companyId: principal.companyId,
+          requisitionNumber,
+          projectId: mir.projectId,
+          boqRevisionId: null,
+          quotationRevisionId: null,
+          requestCategory: "site_consumable",
+          status: "open",
+          reason: reasonText,
+          nonConsumableExceptionBy: mir.nonConsumableExceptionBy,
+          nonConsumableExceptionReason: mir.nonConsumableExceptionReason,
+          approvedByUserId: mir.approvedByUserId,
+          approvedAt: mir.approvedAt,
+          title:
+            parsed.title ??
+            `Site Consumable Shortage · ${mir.mirNumber} (${projectRow.projectNumber})`,
+          buyerUserId: principal.userId,
+          purchaseManagerUserId,
+          requiredBy:
+            parsed.requiredBy ??
+            new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
+          deliveryLocation:
+            parsed.deliveryLocation ??
+            whRow?.name ??
+            "Central Warehouse / Site Store",
+          notes:
+            parsed.notes ??
+            `Converted from approved waiting consumable MIR ${mir.mirNumber}`,
+        })
+        .returning();
+      if (!requisition) {
+        throw new ConflictError("Failed to create consumable shortage requisition.");
+      }
+
+      await tx.insert(procurementRequisitionLines).values(
+        linesToOrder.map(({ row, qtyToOrder }, idx) => ({
+          companyId: principal.companyId,
+          requisitionId: requisition.id,
+          boqLineId: null,
+          lineNumber: idx + 1,
+          requestCategory: "site_consumable",
+          itemId: row.mirLine.itemId,
+          brandOfferingId: row.mirLine.brandOfferingId,
+          quotationLineId: null,
+          srrId: null,
+          brandNameSnapshot: row.brandName ?? null,
+          modelSkuSnapshot:
+            [row.offeringModel, row.offeringSku].filter(Boolean).join(" · ") ||
+            null,
+          itemCodeSnapshot: row.itemCode,
+          itemNameSnapshot: row.itemName,
+          specificationSnapshot: row.specification ?? row.itemName,
+          unitId: row.unitId,
+          unitSymbolSnapshot: row.unitSymbol,
+          quantity: qtyToOrder.toFixed(4),
+          projectAllocationQty: qtyToOrder.toFixed(4),
+          storeReplenishmentQty: "0.0000",
+          destinationType: "warehouse" as const,
+        })),
+      );
+
+      await createNotificationRepository(tx).create({
+        companyId: principal.companyId,
+        recipientUserId: purchaseManagerUserId,
+        type: "procurement.requisition_created",
+        severity: "info",
+        title: "Consumable shortage requisition created",
+        message: `${requisition.requisitionNumber} was created from approved waiting MIR ${mir.mirNumber}.`,
+        link: `/procurement/requisitions/${requisition.id}`,
+        targetType: "procurement_requisition",
+        targetId: requisition.id,
+        dedupKey: `procurement-requisition:${requisition.id}`,
+      });
+
+      await createAuthRepository(tx).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: "procurement.requisition_from_consumable_mir",
+        targetType: "procurement_requisition",
+        targetId: requisition.id,
+        requestId,
+        metadata: {
+          mirId: mir.id,
+          mirNumber: mir.mirNumber,
+          projectId: mir.projectId,
+          lineCount: linesToOrder.length,
+        },
       });
 
       return {

@@ -22,7 +22,7 @@ Policy: deny by default. Every API endpoint and job enforces action permission, 
 | `boq_admin_approver` | BOQ Admin Approver | 2 | ASSIGNED BOQ final review (legacy/optional) |
 | `receiver` | Receiver | 19 | WAREHOUSE + linked delivery scope |
 | `storekeeper` | Storekeeper | 28 | WAREHOUSE (stock, opening stock, reservations, dispatches, SRR) |
-| `site_engineer` | Site Engineer | 26 | ASSIGNED projects, POD verify, AMC field visits/tickets |
+| `site_engineer` | Site Engineer | 27 | ASSIGNED projects, POD verify, AMC field visits/tickets |
 | `project_manager` | Project Manager | 56 | ASSIGNED projects, execution, quality, handover & AMC |
 | `accountant` | Accountant | 41 | COMPANY / PORTFOLIO finance scope (invoices, receipts, vendor bills, Tally export) |
 | `hr_manager` | HR Manager | 32 | COMPANY HR profiles, masters, KYC documents & HR data exchange (excludes bank verification) |
@@ -110,7 +110,7 @@ Policy: deny by default. Every API endpoint and job enforces action permission, 
 | `inventory.site_return.create` | Return unused or defective stock from project sites back to warehouse. | `system_admin`, `receiver`, `storekeeper`, `site_engineer`, `project_manager` |
 | `inventory.adjustment.manage` | Perform stock adjustments and write-offs with mandatory business reasons. | `system_admin`, `receiver`, `storekeeper` |
 | `inventory.threshold.manage` | Configure warehouse item minimum and maximum stock thresholds. | `system_admin`, `purchase_manager`, `receiver`, `storekeeper` |
-| `inventory.request.create` | Submit material issue requests against available warehouse stock for accepted quotations. | `system_admin`, `purchase_executive`, `purchase_manager` |
+| `inventory.request.create` | Submit material issue requests against available warehouse stock for accepted quotations. | `system_admin`, `purchase_executive`, `purchase_manager`, `site_engineer` |
 | `inventory.dispatch.execute` | Dispatch material issue requests and generate delivery challans. | `system_admin`, `receiver`, `storekeeper` |
 | `inventory.pod.verify` | Verify site delivery challans and upload proof of delivery. | `system_admin`, `site_engineer`, `project_manager` |
 | `inventory.discrepancy.resolve` | Resolve transit and delivery challan discrepancies. | `system_admin`, `management`, `purchase_manager`, `project_manager` |

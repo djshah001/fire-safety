@@ -66,6 +66,8 @@ export interface LiveDocumentPreviewProps {
   template?: PdfTemplateStyle;
   headerMode?: PdfHeaderMode;
   sectionBandColor?: string;
+  subSectionBandColor?: string;
+  totalRowColor?: string;
   documentBranding?: DocumentBrandingPreviewConfig;
   className?: string;
 }
@@ -82,6 +84,8 @@ export function LiveDocumentPreview({
   template,
   headerMode,
   sectionBandColor,
+  subSectionBandColor,
+  totalRowColor,
   documentBranding,
   className,
 }: LiveDocumentPreviewProps) {
@@ -160,6 +164,14 @@ export function LiveDocumentPreview({
         sectionBandColor ??
         deferredData.sectionBandColor ??
         documentBranding?.sectionBandColor,
+      subSectionBandColor:
+        subSectionBandColor ??
+        deferredData.subSectionBandColor ??
+        documentBranding?.subSectionBandColor,
+      totalRowColor:
+        totalRowColor ??
+        deferredData.totalRowColor ??
+        documentBranding?.totalRowColor,
       pdfColumns: deferredData.pdfColumns ?? documentBranding?.pdfColumns,
       showFooterBanner:
         deferredData.showFooterBanner ?? documentBranding?.showFooterBanner,
@@ -207,6 +219,8 @@ export function LiveDocumentPreview({
     resolvedTemplate,
     headerMode,
     sectionBandColor,
+    subSectionBandColor,
+    totalRowColor,
     documentBranding,
     assetsQuery.data,
   ]);

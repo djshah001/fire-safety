@@ -67,7 +67,9 @@ describe('inventory & procurement role permission boundaries', () => {
     expect(storekeeperPermissionCodes).toContain('inventory.replenishment.request');
 
     expect(siteEngineerPermissionCodes).toContain('inventory.stock.read');
+    expect(siteEngineerPermissionCodes).toContain('inventory.request.create');
     expect(siteEngineerPermissionCodes).toContain('inventory.pod.verify');
+    expect(siteEngineerPermissionCodes).not.toContain('procurement.requisition.create');
 
     expect(projectManagerPermissionCodes).toContain('inventory.pod.verify');
     expect(projectManagerPermissionCodes).toContain('inventory.discrepancy.resolve');

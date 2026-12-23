@@ -17,10 +17,15 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { boqLines, quotationLines, quotationRevisions } from './engineering.js';
+import { projectVariationLines } from './execution.js';
 import { itemBrandOfferings, items, units } from './masters.js';
 import { users } from './identity.js';
 import { companies } from './organizations.js';
-import { purchaseOrders } from './procurement.js';
+import {
+  goodsReceipts,
+  purchaseOrderLines,
+  purchaseOrders,
+} from './procurement.js';
 import { projectPrivateFiles, projects } from './projects.js';
 
 export const warehouseTypeEnum = pgEnum('warehouse_type', [
@@ -70,6 +75,7 @@ export const stockLocationTypeEnum = pgEnum('stock_location_type', [
   'site',
   'staging',
   'discrepancy_quarantine',
+  'damaged',
 ]);
 
 export const stockLedgerSourceTypeEnum = pgEnum('stock_ledger_source_type', [
@@ -86,6 +92,8 @@ export const stockLedgerSourceTypeEnum = pgEnum('stock_ledger_source_type', [
   'dc_discrepancy_return',
   'dc_discrepancy_writeoff',
   'dc_discrepancy_restock',
+  'dc_picking_error_restock',
+  'dc_damaged_return',
   'site_return_out',
   'site_return_in',
   'site_consumption',
@@ -103,11 +111,20 @@ export const replenishmentRequestStatusEnum = pgEnum('replenishment_request_stat
 export const materialIssueRequestStatusEnum = pgEnum('material_issue_request_status', [
   'pending_approval',
   'open',
+  'ready_for_dispatch',
+  'awaiting_stock',
   'partially_dispatched',
+  'partially_dispatched_awaiting_stock',
   'dispatched',
+  'fulfilled_direct',
   'completed',
   'short_closed',
   'cancelled',
+]);
+
+export const siteReturnLineConditionEnum = pgEnum('site_return_line_condition', [
+  'usable',
+  'damaged',
 ]);
 
 export const deliveryChallanStatusEnum = pgEnum('delivery_challan_status', [
@@ -116,6 +133,12 @@ export const deliveryChallanStatusEnum = pgEnum('delivery_challan_status', [
   'discrepancy_pending',
   'resolved',
   'cancelled',
+]);
+
+export const deliveryChallanSourceTypeEnum = pgEnum('delivery_challan_source_type', [
+  'store_mir',
+  'discrepancy_replacement',
+  'po_direct',
 ]);
 
 export const siteReturnStatusEnum = pgEnum('site_return_status', [
@@ -445,6 +468,7 @@ export const materialIssueRequestLines = pgTable('material_issue_request_lines',
   lineNumber: integer('line_number').notNull(),
   requestCategory: varchar('request_category', { length: 30 }).notNull().default('boq_scope'),
   quotationLineId: uuid('quotation_line_id').references(() => quotationLines.id, { onDelete: 'restrict' }),
+  variationLineId: uuid('variation_line_id').references((): AnyPgColumn => projectVariationLines.id, { onDelete: 'set null' }),
   systemPackCode: text('system_pack_code'),
   itemId: uuid('item_id').notNull().references(() => items.id, { onDelete: 'restrict' }),
   brandOfferingId: uuid('brand_offering_id').references(() => itemBrandOfferings.id, { onDelete: 'restrict' }),
@@ -452,6 +476,8 @@ export const materialIssueRequestLines = pgTable('material_issue_request_lines',
   requestedQty: numeric('requested_qty', { precision: 18, scale: 4 }).notNull(),
   reservedQty: numeric('reserved_qty', { precision: 18, scale: 4 }).notNull().default('0.0000'),
   dispatchedQty: numeric('dispatched_qty', { precision: 18, scale: 4 }).notNull().default('0.0000'),
+  directInTransitQty: numeric('direct_in_transit_qty', { precision: 18, scale: 4 }).notNull().default('0.0000'),
+  directFulfilledQty: numeric('direct_fulfilled_qty', { precision: 18, scale: 4 }).notNull().default('0.0000'),
   verifiedReceivedQty: numeric('verified_received_qty', { precision: 18, scale: 4 }).notNull().default('0.0000'),
   damagedOrShortQty: numeric('damaged_or_short_qty', { precision: 18, scale: 4 }).notNull().default('0.0000'),
   reservationId: uuid('reservation_id').references(() => stockReservations.id, { onDelete: 'set null' }),
@@ -460,10 +486,11 @@ export const materialIssueRequestLines = pgTable('material_issue_request_lines',
 }, (table) => [
   uniqueIndex('material_issue_request_lines_mir_line_uidx').on(table.mirId, table.lineNumber),
   index('material_issue_request_lines_quotation_line_idx').on(table.companyId, table.quotationLineId),
+  index('material_issue_request_lines_variation_line_idx').on(table.companyId, table.variationLineId),
   check('material_issue_request_lines_number_positive', sql`${table.lineNumber} > 0`),
   check(
     'material_issue_request_lines_quantities_valid',
-    sql`${table.requestedQty} > 0 and ${table.reservedQty} >= 0 and ${table.dispatchedQty} >= 0 and ${table.dispatchedQty} <= ${table.requestedQty} and ${table.verifiedReceivedQty} >= 0 and ${table.damagedOrShortQty} >= 0 and ${table.verifiedReceivedQty} + ${table.damagedOrShortQty} <= ${table.dispatchedQty}`,
+    sql`${table.requestedQty} > 0 and ${table.reservedQty} >= 0 and ${table.dispatchedQty} >= 0 and ${table.directInTransitQty} >= 0 and ${table.directFulfilledQty} >= 0 and ${table.dispatchedQty} + ${table.directInTransitQty} + ${table.directFulfilledQty} <= ${table.requestedQty} and ${table.verifiedReceivedQty} >= 0 and ${table.damagedOrShortQty} >= 0 and ${table.verifiedReceivedQty} + ${table.damagedOrShortQty} <= ${table.dispatchedQty}`,
   ),
   check(
     'material_issue_request_lines_category_valid',
@@ -471,7 +498,7 @@ export const materialIssueRequestLines = pgTable('material_issue_request_lines',
   ),
   check(
     'material_issue_request_lines_scope_line_required',
-    sql`${table.requestCategory} = 'site_consumable' or ${table.quotationLineId} is not null`,
+    sql`${table.requestCategory} = 'site_consumable' or ${table.quotationLineId} is not null or ${table.variationLineId} is not null`,
   ),
 ]);
 
@@ -479,10 +506,14 @@ export const deliveryChallans = pgTable('delivery_challans', {
   id: uuid('id').primaryKey().defaultRandom(),
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   dcNumber: varchar('dc_number', { length: 50 }).notNull(),
-  mirId: uuid('mir_id').notNull().references(() => materialIssueRequests.id, { onDelete: 'restrict' }),
+  sourceType: deliveryChallanSourceTypeEnum('source_type').notNull().default('store_mir'),
+  mirId: uuid('mir_id').references(() => materialIssueRequests.id, { onDelete: 'restrict' }),
+  purchaseOrderId: uuid('purchase_order_id').references((): AnyPgColumn => purchaseOrders.id, { onDelete: 'restrict' }),
+  goodsReceiptId: uuid('goods_receipt_id').references((): AnyPgColumn => goodsReceipts.id, { onDelete: 'set null' }),
+  vendorChallanNumber: varchar('vendor_challan_number', { length: 100 }),
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'restrict' }),
-  warehouseId: uuid('warehouse_id').notNull().references(() => warehouses.id, { onDelete: 'restrict' }),
-  siteLocationId: uuid('site_location_id').notNull().references(() => stockLocations.id, { onDelete: 'restrict' }),
+  warehouseId: uuid('warehouse_id').references(() => warehouses.id, { onDelete: 'restrict' }),
+  siteLocationId: uuid('site_location_id').references(() => stockLocations.id, { onDelete: 'restrict' }),
   status: deliveryChallanStatusEnum('status').notNull().default('dispatched'),
   dispatchedByUserId: uuid('dispatched_by_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
   dispatchedAt: timestamp('dispatched_at', { withTimezone: true }).notNull().defaultNow(),
@@ -511,8 +542,11 @@ export const deliveryChallans = pgTable('delivery_challans', {
   uniqueIndex('delivery_challans_company_number_uidx').on(table.companyId, table.dcNumber),
   index('delivery_challans_project_status_idx').on(table.companyId, table.projectId, table.status),
   index('delivery_challans_mir_idx').on(table.companyId, table.mirId),
+  index('delivery_challans_po_idx').on(table.companyId, table.purchaseOrderId),
+  index('delivery_challans_grn_idx').on(table.companyId, table.goodsReceiptId),
   check('delivery_challans_row_version_positive', sql`${table.rowVersion} > 0`),
-  check('delivery_challans_resolution_type_valid', sql`${table.resolutionType} is null or ${table.resolutionType} in ('vendor_claim_rtv', 'write_off', 'replacement_dc')`),
+  check('delivery_challans_source_consistency', sql`(${table.sourceType} = 'po_direct' and ${table.purchaseOrderId} is not null) or (${table.sourceType} in ('store_mir', 'discrepancy_replacement') and ${table.mirId} is not null and ${table.warehouseId} is not null and ${table.siteLocationId} is not null)`),
+  check('delivery_challans_resolution_type_valid', sql`${table.resolutionType} is null or ${table.resolutionType} in ('picking_error', 'replacement_dc', 'write_off', 'return_damaged_to_store', 'vendor_claim_rtv')`),
 ]);
 
 export const discrepancyReports = pgTable('discrepancy_reports', {
@@ -520,7 +554,7 @@ export const discrepancyReports = pgTable('discrepancy_reports', {
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   dcId: uuid('dc_id').notNull().references(() => deliveryChallans.id, { onDelete: 'cascade' }),
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'restrict' }),
-  warehouseId: uuid('warehouse_id').notNull().references(() => warehouses.id, { onDelete: 'restrict' }),
+  warehouseId: uuid('warehouse_id').references(() => warehouses.id, { onDelete: 'restrict' }),
   ownerUserId: uuid('owner_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
   status: varchar('status', { length: 30 }).notNull().default('open'),
   resolutionType: varchar('resolution_type', { length: 30 }),
@@ -539,14 +573,16 @@ export const discrepancyReports = pgTable('discrepancy_reports', {
   index('discrepancy_reports_owner_status_idx').on(table.companyId, table.ownerUserId, table.status),
   index('discrepancy_reports_project_status_idx').on(table.companyId, table.projectId, table.status),
   check('discrepancy_reports_status_valid', sql`${table.status} in ('open', 'resolved')`),
-  check('discrepancy_reports_resolution_type_valid', sql`${table.resolutionType} is null or ${table.resolutionType} in ('vendor_claim_rtv', 'write_off', 'replacement_dc')`),
+  check('discrepancy_reports_resolution_type_valid', sql`${table.resolutionType} is null or ${table.resolutionType} in ('picking_error', 'replacement_dc', 'write_off', 'return_damaged_to_store', 'vendor_claim_rtv')`),
 ]);
 
 export const deliveryChallanLines = pgTable('delivery_challan_lines', {
   id: uuid('id').primaryKey().defaultRandom(),
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   dcId: uuid('dc_id').notNull().references(() => deliveryChallans.id, { onDelete: 'restrict' }),
-  mirLineId: uuid('mir_line_id').notNull().references(() => materialIssueRequestLines.id, { onDelete: 'restrict' }),
+  mirLineId: uuid('mir_line_id').references(() => materialIssueRequestLines.id, { onDelete: 'restrict' }),
+  purchaseOrderLineId: uuid('purchase_order_line_id').references((): AnyPgColumn => purchaseOrderLines.id, { onDelete: 'restrict' }),
+  directMirAllocationsJsonb: jsonb('direct_mir_allocations_jsonb').$type<Array<{ mirLineId: string; quantity: string }> | null>(),
   lineNumber: integer('line_number').notNull(),
   systemPackCode: text('system_pack_code'),
   itemId: uuid('item_id').notNull().references(() => items.id, { onDelete: 'restrict' }),
@@ -559,7 +595,9 @@ export const deliveryChallanLines = pgTable('delivery_challan_lines', {
 }, (table) => [
   uniqueIndex('delivery_challan_lines_dc_line_uidx').on(table.dcId, table.lineNumber),
   index('delivery_challan_lines_mir_line_idx').on(table.companyId, table.mirLineId),
+  index('delivery_challan_lines_po_line_idx').on(table.companyId, table.purchaseOrderLineId),
   check('delivery_challan_lines_number_positive', sql`${table.lineNumber} > 0`),
+  check('delivery_challan_lines_source_line_required', sql`${table.mirLineId} is not null or ${table.purchaseOrderLineId} is not null`),
   check(
     'delivery_challan_lines_quantities_valid',
     sql`${table.dispatchedQty} > 0 and ${table.verifiedReceivedQty} >= 0 and ${table.damagedOrShortQty} >= 0 and ${table.verifiedReceivedQty} + ${table.damagedOrShortQty} <= ${table.dispatchedQty}`,
@@ -601,6 +639,8 @@ export const siteReturnLines = pgTable('site_return_lines', {
   itemId: uuid('item_id').notNull().references(() => items.id, { onDelete: 'restrict' }),
   brandOfferingId: uuid('brand_offering_id').references(() => itemBrandOfferings.id, { onDelete: 'restrict' }),
   quantity: numeric('quantity', { precision: 18, scale: 4 }).notNull(),
+  returnCondition: siteReturnLineConditionEnum('return_condition').notNull().default('usable'),
+  damageNotes: varchar('damage_notes', { length: 1_000 }),
   conditionNotes: varchar('condition_notes', { length: 1_000 }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [

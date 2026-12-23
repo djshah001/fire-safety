@@ -5,34 +5,39 @@ import { z } from "zod";
 import {
   ArrowDown,
   ArrowUp,
-  Check,
-  ChevronsUpDown,
+  ArrowUpDown,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  CopyPlus,
   CornerDownRight,
   FolderPlus,
   GripVertical,
   Layers,
+  Lock,
   MessageSquare,
   PackagePlus,
   Pencil,
   Plus,
   Save,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
-import type { BoqCatalogItem, BoqLineVisibility, BoqSyncLineInput } from "@/api/engineering";
+import type {
+  BoqCatalogItem,
+  BoqLineVisibility,
+  BoqSyncLineInput,
+  ConfigurableFamilyInfo,
+} from "@/api/engineering";
+import { CatalogItemCombobox } from "@/components/shared/CatalogItemCombobox";
+import { InlineVariantConfigurator } from "@/components/shared/InlineVariantConfigurator";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
@@ -305,6 +310,9 @@ export interface InlineBoqGridProps {
   lines: InlineBoqLineValue[];
   resetKey: string;
   catalogItems: BoqCatalogItem[];
+  configurableFamilies?: readonly ConfigurableFamilyInfo[];
+  boqStatus?: string;
+  canReactivateInactive?: boolean;
   sections: string[];
   sectionOrder?: string[] | null;
   availableCategories?: ReadonlyArray<{ id: string; code: string; name: string; displayOrder?: number }>;
@@ -332,9 +340,11 @@ type ItemComboboxProps = {
   valueItemName: string;
   valueUnitSymbol: string;
   catalogItems: BoqCatalogItem[];
+  configurableFamilies?: readonly ConfigurableFamilyInfo[];
   disabled?: boolean;
   autoFocusTrigger?: boolean;
   onSelectItem: (item: BoqCatalogItem) => void;
+  onSelectConfigurableFamily?: (family: ConfigurableFamilyInfo) => void;
 };
 
 const ItemComboboxCell = memo(function ItemComboboxCell({
@@ -343,115 +353,25 @@ const ItemComboboxCell = memo(function ItemComboboxCell({
   valueItemName,
   valueUnitSymbol,
   catalogItems,
+  configurableFamilies,
   disabled,
   autoFocusTrigger,
   onSelectItem,
+  onSelectConfigurableFamily,
 }: ItemComboboxProps) {
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    if (autoFocusTrigger && !disabled) {
-      triggerRef.current?.focus();
-    }
-  }, [autoFocusTrigger, disabled]);
-
-  if (disabled) {
-    return (
-      <div className="min-w-0">
-        <p className="text-xs font-medium text-foreground truncate">{valueItemName || "Select item"}</p>
-        <div className="flex items-center gap-1.5 mt-0.5">
-          {valueItemCode && <span className="font-mono text-[10px] text-muted-foreground">{valueItemCode}</span>}
-          {valueUnitSymbol && (
-            <Badge variant="outline" className="h-4 px-1 text-[10px] font-normal">
-              {valueUnitSymbol}
-            </Badge>
-          )}
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          ref={triggerRef}
-          type="button"
-          variant="outline"
-          role="combobox"
-          aria-expanded={open}
-          className={cn(
-            "h-auto min-h-8 w-full justify-between px-2.5 py-1.5 text-left font-normal",
-            !valueItemId && "border-dashed text-muted-foreground",
-          )}
-        >
-          <div className="min-w-0 flex-1 pr-1">
-            {valueItemId ? (
-              <>
-                <p className="truncate text-xs font-medium text-foreground">{valueItemName}</p>
-                <p className="truncate font-mono text-[10px] text-muted-foreground">
-                  {valueItemCode} · {valueUnitSymbol}
-                </p>
-              </>
-            ) : (
-              <span className="text-xs">Search or choose item…</span>
-            )}
-          </div>
-          <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 opacity-50" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="w-[380px] p-0" align="start">
-        <Command>
-          <CommandInput placeholder="Search by code, name, category…" autoFocus />
-          <CommandList className="max-h-64">
-            <CommandEmpty>No active catalog items match.</CommandEmpty>
-            <CommandGroup>
-              {catalogItems.map((item) => {
-                const selected = item.id === valueItemId;
-                const accessoryCount = item.defaultAccessories?.length ?? 0;
-                return (
-                  <CommandItem
-                    key={item.id}
-                    value={`${item.code} ${item.name} ${item.categoryName} ${item.familyName ?? ""}`}
-                    onSelect={() => {
-                      onSelectItem(item);
-                      setOpen(false);
-                    }}
-                    className="flex items-start justify-between gap-2 py-2"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <Check className={cn("h-3.5 w-3.5 shrink-0", selected ? "opacity-100" : "opacity-0")} />
-                        <span className="font-mono text-[11px] font-semibold text-foreground">{item.code}</span>
-                        <Badge variant="outline" className="h-4 px-1 text-[9px]">
-                          {item.unitSymbol}
-                        </Badge>
-                        {item.itemType === "consumable" && (
-                          <Badge variant="secondary" className="h-4 px-1 text-[9px]">
-                            Consumable
-                          </Badge>
-                        )}
-                        {accessoryCount > 0 && (
-                          <Badge variant="secondary" className="h-4 px-1 text-[9px]">
-                            Kit +{accessoryCount}
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="pl-5 text-xs text-foreground truncate">{item.name}</p>
-                      <p className="pl-5 text-[10px] text-muted-foreground truncate">
-                        {item.categoryName}
-                        {item.familyName ? ` · ${item.familyName}` : ""}
-                      </p>
-                    </div>
-                  </CommandItem>
-                );
-              })}
-            </CommandGroup>
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
+    <CatalogItemCombobox
+      valueItemId={valueItemId}
+      valueItemCode={valueItemCode}
+      valueItemName={valueItemName}
+      valueUnitSymbol={valueUnitSymbol}
+      catalogItems={catalogItems}
+      configurableFamilies={configurableFamilies}
+      disabled={disabled}
+      autoFocusTrigger={autoFocusTrigger}
+      onSelectItem={onSelectItem}
+      onSelectConfigurableFamily={onSelectConfigurableFamily}
+    />
   );
 });
 
@@ -464,16 +384,28 @@ type GridRowProps = {
   rowData: InlineBoqLineValue;
   rowErrors?: FieldErrors<InlineBoqLineValue>;
   catalogItems: BoqCatalogItem[];
+  configurableFamilies?: readonly ConfigurableFamilyInfo[];
+  configurableFamily?: ConfigurableFamilyInfo;
+  specsLocked: boolean;
+  boqStatus?: string;
+  isConfiguratorOpen: boolean;
+  canReactivateInactive: boolean;
   readOnly: boolean;
   canDrag: boolean;
   isNoteOpen: boolean;
+  isSelected?: boolean;
   shouldFocusCombobox: boolean;
   isLastInSection: boolean;
   canMoveUp: boolean;
   canMoveDown: boolean;
   onDragStartRow: (index: number) => void;
   onDropRow: (index: number) => void;
+  onToggleSelect?: (clientId: string, checked: boolean) => void;
+  onDuplicateRow?: (index: number) => void;
   onSelectCatalogItem: (index: number, item: BoqCatalogItem) => void;
+  onOpenConfigurator: (clientId: string, family: ConfigurableFamilyInfo) => void;
+  onCloseConfigurator: () => void;
+  onApplyConfiguredVariant: (index: number, item: BoqCatalogItem) => void;
   onMoveRow: (index: number, delta: -1 | 1) => void;
   onAddAccessory: (parentIndex: number) => void;
   onToggleNotes: (clientId: string) => void;
@@ -490,16 +422,28 @@ const InlineBoqGridRow = memo(function InlineBoqGridRow({
   rowData,
   rowErrors,
   catalogItems,
+  configurableFamilies,
+  configurableFamily,
+  specsLocked,
+  boqStatus,
+  isConfiguratorOpen,
+  canReactivateInactive,
   readOnly,
   canDrag,
   isNoteOpen,
+  isSelected = false,
   shouldFocusCombobox,
   isLastInSection,
   canMoveUp,
   canMoveDown,
   onDragStartRow,
   onDropRow,
+  onToggleSelect,
+  onDuplicateRow,
   onSelectCatalogItem,
+  onOpenConfigurator,
+  onCloseConfigurator,
+  onApplyConfiguredVariant,
   onMoveRow,
   onAddAccessory,
   onToggleNotes,
@@ -537,10 +481,23 @@ const InlineBoqGridRow = memo(function InlineBoqGridRow({
         }}
         className={cn(
           "align-middle transition-colors",
-          isChild ? "bg-muted/30 hover:bg-muted/45" : "hover:bg-muted/25",
+          isSelected
+            ? "bg-primary/[0.06] hover:bg-primary/[0.09]"
+            : isChild
+              ? "bg-muted/30 hover:bg-muted/45"
+              : "hover:bg-muted/25",
           (invalidQty || rowErrors?.itemId || rowErrors?.quantity) && !readOnly && "bg-destructive/[0.04]",
         )}
       >
+        {!readOnly && (
+          <TableCell className="w-9 px-2.5 text-center">
+            <Checkbox
+              checked={isSelected}
+              aria-label={`Select ${rowData.itemName || `row ${displayNumber}`}`}
+              onCheckedChange={(checked) => onToggleSelect?.(rowData.clientId, Boolean(checked))}
+            />
+          </TableCell>
+        )}
         {/* Drag + Line Number */}
         <TableCell className="w-16 text-center font-mono text-xs text-muted-foreground whitespace-nowrap">
           <div className="inline-flex items-center justify-center gap-1">
@@ -583,9 +540,11 @@ const InlineBoqGridRow = memo(function InlineBoqGridRow({
                 valueItemName={rowData.itemName}
                 valueUnitSymbol={rowData.unitSymbol}
                 catalogItems={catalogItems}
+                configurableFamilies={configurableFamilies}
                 disabled={readOnly}
                 autoFocusTrigger={shouldFocusCombobox}
                 onSelectItem={(item) => onSelectCatalogItem(index, item)}
+                onSelectConfigurableFamily={(family) => onOpenConfigurator(rowData.clientId, family)}
               />
             </div>
           </div>
@@ -599,7 +558,7 @@ const InlineBoqGridRow = memo(function InlineBoqGridRow({
           <p className="line-clamp-2 text-[11px] text-muted-foreground" title={specText}>
             {specText}
           </p>
-          <div className="mt-0.5 flex items-center gap-1.5">
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
             {rowData.unitSymbol && (
               <Badge variant="outline" className="h-4 px-1 text-[10px] font-normal">
                 {rowData.unitSymbol}
@@ -607,6 +566,31 @@ const InlineBoqGridRow = memo(function InlineBoqGridRow({
             )}
             {!rowData.allowFractional && (
               <span className="text-[10px] text-muted-foreground">Whole units</span>
+            )}
+            {configurableFamily && (
+              <Button
+                type="button"
+                size="sm"
+                variant={isConfiguratorOpen ? "secondary" : "outline"}
+                disabled={specsLocked}
+                title={
+                  specsLocked
+                    ? `Specs locked (${boqStatus ? `BOQ is ${boqStatus}` : "read-only"})`
+                    : `Configure ${configurableFamily.name} specifications`
+                }
+                className="h-5 gap-1 px-1.5 text-[10px]"
+                onClick={() => {
+                  if (isConfiguratorOpen) onCloseConfigurator();
+                  else onOpenConfigurator(rowData.clientId, configurableFamily);
+                }}
+              >
+                {specsLocked ? (
+                  <Lock className="h-2.5 w-2.5" />
+                ) : (
+                  <SlidersHorizontal className="h-2.5 w-2.5" />
+                )}
+                Specs
+              </Button>
             )}
           </div>
         </TableCell>
@@ -676,6 +660,18 @@ const InlineBoqGridRow = memo(function InlineBoqGridRow({
                   +Accessory
                 </Button>
               )}
+              {onDuplicateRow && (
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="ghost"
+                  title="Duplicate line"
+                  aria-label={`Duplicate ${rowData.itemName || displayNumber}`}
+                  onClick={() => onDuplicateRow(index)}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                </Button>
+              )}
               <Button
                 type="button"
                 size="icon-sm"
@@ -710,9 +706,23 @@ const InlineBoqGridRow = memo(function InlineBoqGridRow({
         )}
       </TableRow>
 
+      {isConfiguratorOpen && configurableFamily && !specsLocked && (
+        <TableRow className="bg-background hover:bg-background">
+          <TableCell colSpan={readOnly ? 5 : 7} className="p-2.5">
+            <InlineVariantConfigurator
+              family={configurableFamily}
+              initialSpecValues={rowData.specificationValues}
+              canReactivateInactive={canReactivateInactive}
+              onApplyItem={(resolvedItem) => onApplyConfiguredVariant(index, resolvedItem)}
+              onCancel={onCloseConfigurator}
+            />
+          </TableCell>
+        </TableRow>
+      )}
+
       {(isNoteOpen || (readOnly && hasNotes)) && (
         <TableRow className="bg-muted/20 hover:bg-muted/20">
-          <TableCell colSpan={readOnly ? 5 : 6} className={cn("py-2", isChild ? "pl-16" : "pl-10")}>
+          <TableCell colSpan={readOnly ? 5 : 7} className={cn("py-2", isChild ? "pl-16" : "pl-10")}>
             {readOnly ? (
               <p className="text-[11px] text-muted-foreground">
                 <span className="font-medium text-foreground">Notes:</span> {rowData.notes}
@@ -755,6 +765,9 @@ export function InlineBoqGrid({
   lines,
   resetKey,
   catalogItems,
+  configurableFamilies = [],
+  boqStatus,
+  canReactivateInactive = false,
   sections,
   sectionOrder,
   availableCategories,
@@ -849,6 +862,11 @@ export function InlineBoqGrid({
   const [searchTerm, setSearchTerm] = useState("");
   const [sectionFilter, setSectionFilter] = useState("__all__");
   const [visibilityFilter, setVisibilityFilter] = useState<"all" | BoqLineVisibility>("all");
+  const [onlyInvalidQty, setOnlyInvalidQty] = useState(false);
+  const [selectedClientIds, setSelectedClientIds] = useState<Set<string>>(() => new Set());
+  const [bulkMoveSection, setBulkMoveSection] = useState<string>("");
+  const [bulkQtyInput, setBulkQtyInput] = useState<string>("");
+  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set());
   const [addSectionOpen, setAddSectionOpen] = useState(false);
   const [newSectionInput, setNewSectionInput] = useState("");
   const [renamingSectionKey, setRenamingSectionKey] = useState<string | null>(null);
@@ -859,10 +877,40 @@ export function InlineBoqGrid({
   const [kitPrompt, setKitPrompt] = useState<KitPromptState | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragSectionIdx, setDragSectionIdx] = useState<number | null>(null);
+  const [activeVariantConfig, setActiveVariantConfig] = useState<{
+    rowClientId: string;
+    family: ConfigurableFamilyInfo;
+  } | null>(null);
+  const [resolvedVariantCache, setResolvedVariantCache] = useState<BoqCatalogItem[]>([]);
+
+  useEffect(() => {
+    setSelectedClientIds(new Set());
+  }, [resetKey]);
+
+  const effectiveCatalogItems = useMemo(() => {
+    if (resolvedVariantCache.length === 0) return catalogItems;
+    const seen = new Set(catalogItems.map((i) => i.id));
+    const additions = resolvedVariantCache.filter((item) => !seen.has(item.id));
+    return additions.length > 0 ? [...additions, ...catalogItems] : catalogItems;
+  }, [catalogItems, resolvedVariantCache]);
+
+  const configurableFamilyById = useMemo(() => {
+    const map = new Map<string, ConfigurableFamilyInfo>();
+    for (const fam of configurableFamilies) {
+      if (fam.allowInlineVariantConfig) {
+        map.set(fam.id, fam);
+      }
+    }
+    return map;
+  }, [configurableFamilies]);
+
+  const specsLocked =
+    readOnly ||
+    (boqStatus !== undefined && boqStatus !== "draft" && boqStatus !== "returned");
 
   const catalogById = useMemo(
-    () => new Map(catalogItems.map((item) => [item.id, item])),
-    [catalogItems],
+    () => new Map(effectiveCatalogItems.map((item) => [item.id, item])),
+    [effectiveCatalogItems],
   );
 
   // Compute hierarchical numbers ordered by section card -> line order so # matches PDF Sr. No. flow
@@ -961,7 +1009,23 @@ export function InlineBoqGrid({
   }, [externalInsertRequest, form, defaultSection, replace, pushExternalSync]);
 
   const hasActiveFilter =
-    searchTerm.trim().length > 0 || sectionFilter !== "__all__" || visibilityFilter !== "all";
+    searchTerm.trim().length > 0 ||
+    sectionFilter !== "__all__" ||
+    visibilityFilter !== "all" ||
+    onlyInvalidQty;
+
+  const invalidQtyCount = useMemo(() => {
+    return watchedLines.filter((l) => {
+      const q = Number(l.quantity);
+      return (
+        !l.itemId ||
+        !l.quantity.trim() ||
+        !Number.isFinite(q) ||
+        q <= 0 ||
+        (!l.allowFractional && !Number.isInteger(q))
+      );
+    }).length;
+  }, [watchedLines]);
 
   const visibleIndicesSet = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -972,6 +1036,16 @@ export function InlineBoqGrid({
     watchedLines.forEach((line, idx) => {
       if (hasSec && normalizeSectionKey(line.section) !== normalizeSectionKey(sectionFilter)) return;
       if (visibilityFilter !== "all" && line.lineVisibility !== visibilityFilter) return;
+      if (onlyInvalidQty) {
+        const qtyNum = Number(line.quantity);
+        const isBad =
+          !line.itemId ||
+          !line.quantity.trim() ||
+          !Number.isFinite(qtyNum) ||
+          qtyNum <= 0 ||
+          (!line.allowFractional && !Number.isInteger(qtyNum));
+        if (!isBad) return;
+      }
       if (hasSearch) {
         const hay = `${line.itemCode} ${line.itemName} ${line.section} ${line.specification ?? ""} ${line.notes ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return;
@@ -979,7 +1053,7 @@ export function InlineBoqGrid({
       result.add(idx);
     });
     return result;
-  }, [watchedLines, searchTerm, sectionFilter, visibilityFilter]);
+  }, [watchedLines, searchTerm, sectionFilter, visibilityFilter, onlyInvalidQty]);
 
   const handleSave = useCallback(async () => {
     if (!onSave || readOnly) return;
@@ -1464,6 +1538,216 @@ export function InlineBoqGrid({
     [watchedLines, visibleIndicesSet, handleAddBlankParentRow],
   );
 
+  const handleToggleSelectRow = useCallback((clientId: string, checked: boolean) => {
+    setSelectedClientIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(clientId);
+      else next.delete(clientId);
+      return next;
+    });
+  }, []);
+
+  const handleToggleSelectSection = useCallback((clientIds: string[], checked: boolean) => {
+    setSelectedClientIds((prev) => {
+      const next = new Set(prev);
+      for (const id of clientIds) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }, []);
+
+  const cloneBlock = useCallback((lines: InlineBoqLineValue[], parentIndex: number): InlineBoqLineValue[] => {
+    const parent = lines[parentIndex]!;
+    const groupEnd = computeGroupEndIndex(lines, parentIndex);
+    const newParentCid = makeClientId();
+    const clonedParent: InlineBoqLineValue = {
+      ...parent,
+      id: null,
+      clientId: newParentCid,
+      parentLineId: null,
+      parentClientId: null,
+    };
+    const clonedChildren: InlineBoqLineValue[] = [];
+    for (let i = parentIndex + 1; i <= groupEnd; i++) {
+      clonedChildren.push({
+        ...lines[i]!,
+        id: null,
+        clientId: makeClientId(),
+        parentLineId: null,
+        parentClientId: newParentCid,
+      });
+    }
+    return [clonedParent, ...clonedChildren];
+  }, []);
+
+  const handleDuplicateRow = useCallback(
+    (rowIndex: number) => {
+      if (readOnly) return;
+      const current = form.getValues("lines");
+      const target = current[rowIndex];
+      if (!target) return;
+      const next = [...current];
+      if (target.lineVisibility === "customer") {
+        const groupEnd = computeGroupEndIndex(current, rowIndex);
+        const cloned = cloneBlock(current, rowIndex);
+        next.splice(groupEnd + 1, 0, ...cloned);
+      } else {
+        const clonedChild: InlineBoqLineValue = {
+          ...target,
+          id: null,
+          clientId: makeClientId(),
+        };
+        next.splice(rowIndex + 1, 0, clonedChild);
+      }
+      replace(next);
+      pushExternalSync(next, true);
+    },
+    [readOnly, form, cloneBlock, replace, pushExternalSync],
+  );
+
+  const handleBulkDuplicate = useCallback(() => {
+    if (readOnly || selectedClientIds.size === 0) return;
+    const current = form.getValues("lines");
+    const next: InlineBoqLineValue[] = [];
+    for (let i = 0; i < current.length; i++) {
+      const line = current[i]!;
+      next.push(line);
+      if (line.lineVisibility === "customer" && selectedClientIds.has(line.clientId)) {
+        const end = computeGroupEndIndex(current, i);
+        for (let j = i + 1; j <= end; j++) {
+          next.push(current[j]!);
+        }
+        next.push(...cloneBlock(current, i));
+        i = end;
+      } else if (
+        line.lineVisibility === "internal_bundled" &&
+        selectedClientIds.has(line.clientId) &&
+        !selectedClientIds.has(resolveLineParentKey(line) ?? "")
+      ) {
+        next.push({ ...line, id: null, clientId: makeClientId() });
+      }
+    }
+    replace(next);
+    setSelectedClientIds(new Set());
+    pushExternalSync(next, true);
+  }, [readOnly, selectedClientIds, form, cloneBlock, replace, pushExternalSync]);
+
+  const handleBulkDelete = useCallback(() => {
+    if (readOnly || selectedClientIds.size === 0) return;
+    const current = form.getValues("lines");
+    const deletedParentIds = new Set<string>();
+    for (const l of current) {
+      if (l.lineVisibility === "customer" && selectedClientIds.has(l.clientId)) {
+        deletedParentIds.add(l.clientId);
+        if (l.id) deletedParentIds.add(l.id);
+      }
+    }
+    const next = current.filter((l) => {
+      if (selectedClientIds.has(l.clientId)) return false;
+      if (l.lineVisibility === "internal_bundled") {
+        const pKey = resolveLineParentKey(l);
+        if (pKey && deletedParentIds.has(pKey)) return false;
+      }
+      return true;
+    });
+    replace(next);
+    setSelectedClientIds(new Set());
+    pushExternalSync(next, true);
+  }, [readOnly, selectedClientIds, form, replace, pushExternalSync]);
+
+  const handleBulkMoveSection = useCallback(
+    (targetSec: string) => {
+      if (readOnly || !targetSec.trim() || selectedClientIds.size === 0) return;
+      const trimmed = targetSec.trim();
+      const targetKey = normalizeSectionKey(trimmed);
+      let nextSections = displaySections;
+      if (!displaySections.some((s) => normalizeSectionKey(s) === targetKey)) {
+        nextSections = [...displaySections, trimmed];
+        setOrderedSections(nextSections);
+        setSectionOrderDirty(true);
+      }
+      const current = form.getValues("lines");
+      const movedParentKeys = new Set<string>();
+      for (const l of current) {
+        if (l.lineVisibility === "customer" && selectedClientIds.has(l.clientId)) {
+          movedParentKeys.add(l.clientId);
+          if (l.id) movedParentKeys.add(l.id);
+        }
+      }
+      const next = current.map((l) => {
+        const pKey = resolveLineParentKey(l);
+        const matches =
+          selectedClientIds.has(l.clientId) ||
+          (l.lineVisibility === "internal_bundled" && pKey && movedParentKeys.has(pKey));
+        return matches ? { ...l, section: trimmed } : l;
+      });
+      replace(next);
+      setSelectedClientIds(new Set());
+      setBulkMoveSection("");
+      pushExternalSync(next, true, nextSections);
+    },
+    [readOnly, selectedClientIds, displaySections, form, replace, pushExternalSync],
+  );
+
+  const handleBulkSetQuantity = useCallback(() => {
+    if (readOnly || selectedClientIds.size === 0) return;
+    const raw = bulkQtyInput.trim();
+    const num = Number(raw);
+    if (!/^\d{1,14}(?:\.\d{1,4})?$/.test(raw) || !Number.isFinite(num) || num <= 0) return;
+    const current = form.getValues("lines");
+    const next = current.map((l) => {
+      if (!selectedClientIds.has(l.clientId)) return l;
+      const q = !l.allowFractional && !Number.isInteger(num) ? String(Math.max(1, Math.ceil(num))) : raw;
+      return { ...l, quantity: q };
+    });
+    replace(next);
+    setBulkQtyInput("");
+    setSelectedClientIds(new Set());
+    pushExternalSync(next, true);
+  }, [readOnly, selectedClientIds, bulkQtyInput, form, replace, pushExternalSync]);
+
+  const handleSortSectionRows = useCallback(
+    (sectionName: string, mode: "code" | "name") => {
+      if (readOnly || hasActiveFilter) return;
+      const secKey = normalizeSectionKey(sectionName);
+      const current = form.getValues("lines");
+      const before: InlineBoqLineValue[] = [];
+      const inSecBlocks: Array<{ parent: InlineBoqLineValue; block: InlineBoqLineValue[] }> = [];
+      const after: InlineBoqLineValue[] = [];
+      let seenSec = false;
+
+      for (let i = 0; i < current.length; i++) {
+        const line = current[i]!;
+        if (normalizeSectionKey(line.section || "General") === secKey) {
+          seenSec = true;
+          if (line.lineVisibility === "customer") {
+            const end = computeGroupEndIndex(current, i);
+            inSecBlocks.push({ parent: line, block: current.slice(i, end + 1) });
+            i = end;
+          } else {
+            inSecBlocks.push({ parent: line, block: [line] });
+          }
+        } else if (!seenSec) {
+          before.push(line);
+        } else {
+          after.push(line);
+        }
+      }
+
+      inSecBlocks.sort((a, b) =>
+        mode === "code"
+          ? a.parent.itemCode.localeCompare(b.parent.itemCode)
+          : a.parent.itemName.localeCompare(b.parent.itemName),
+      );
+      const next = [...before, ...inSecBlocks.flatMap((b) => b.block), ...after];
+      replace(next);
+      pushExternalSync(next, true);
+    },
+    [readOnly, hasActiveFilter, form, replace, pushExternalSync],
+  );
+
   const parentCount = useMemo(
     () => watchedLines.filter((l) => l.lineVisibility !== "internal_bundled").length,
     [watchedLines],
@@ -1535,6 +1819,36 @@ export function InlineBoqGrid({
               <SelectItem value="internal_bundled">Bundled ({bundledCount})</SelectItem>
             </SelectContent>
           </Select>
+
+          {displaySections.length > 1 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 text-xs"
+              onClick={() => {
+                if (collapsedSections.size >= displaySections.length) {
+                  setCollapsedSections(new Set());
+                } else {
+                  setCollapsedSections(new Set(displaySections.map((s) => normalizeSectionKey(s))));
+                }
+              }}
+            >
+              {collapsedSections.size >= displaySections.length ? "Expand All" : "Collapse All"}
+            </Button>
+          )}
+
+          {!readOnly && (invalidQtyCount > 0 || onlyInvalidQty) && (
+            <Button
+              type="button"
+              size="sm"
+              variant={onlyInvalidQty ? "destructive" : "outline"}
+              className="h-8 text-xs"
+              onClick={() => setOnlyInvalidQty((prev) => !prev)}
+            >
+              {onlyInvalidQty ? "Show All" : `${invalidQtyCount} Qty Issue${invalidQtyCount === 1 ? "" : "s"}`}
+            </Button>
+          )}
         </div>
 
         {!readOnly && (
@@ -1642,6 +1956,80 @@ export function InlineBoqGrid({
         </Alert>
       )}
 
+      {/* Bulk Selection Action Bar */}
+      {!readOnly && selectedClientIds.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge className="font-mono text-xs">{selectedClientIds.size} selected</Badge>
+            <div className="flex items-center gap-1.5">
+              <Select
+                value={bulkMoveSection}
+                onValueChange={(sec) => handleBulkMoveSection(sec)}
+              >
+                <SelectTrigger className="h-7 w-40 bg-background text-xs">
+                  <SelectValue placeholder="Move to section…" />
+                </SelectTrigger>
+                <SelectContent>
+                  {displaySections.map((sec) => (
+                    <SelectItem key={sec} value={sec}>
+                      {sec}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center gap-1">
+              <Input
+                value={bulkQtyInput}
+                inputMode="decimal"
+                placeholder="Set qty"
+                onChange={(e) => setBulkQtyInput(e.target.value)}
+                className="h-7 w-20 bg-background text-right font-mono text-xs"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 px-2 text-xs"
+                disabled={!bulkQtyInput.trim() || Number(bulkQtyInput) <= 0}
+                onClick={handleBulkSetQuantity}
+              >
+                Apply Qty
+              </Button>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={handleBulkDuplicate}
+            >
+              <CopyPlus className="h-3.5 w-3.5" />
+              Duplicate
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={handleBulkDelete}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete Selected
+            </Button>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 text-xs text-muted-foreground"
+            onClick={() => setSelectedClientIds(new Set())}
+          >
+            Clear Selection
+          </Button>
+        </div>
+      )}
+
       {/* Reorderable Section Cards */}
       {displaySections.length === 0 ? (
         <div className="rounded-lg border border-dashed bg-card p-8 text-center space-y-3">
@@ -1688,6 +2076,13 @@ export function InlineBoqGrid({
             ).size;
             const isRenaming = renamingSectionKey === secKey;
             const isConfirmingDelete = confirmDeleteSectionKey === secKey;
+            const isCollapsed = collapsedSections.has(secKey) && !hasActiveFilter;
+            const visibleClientIdsInSec = visibleIndicesInSection
+              .map((idx) => watchedLines[idx]?.clientId)
+              .filter((cid): cid is string => Boolean(cid));
+            const allSectionSelected =
+              visibleClientIdsInSec.length > 0 &&
+              visibleClientIdsInSec.every((cid) => selectedClientIds.has(cid));
 
             return (
               <div
@@ -1711,6 +2106,25 @@ export function InlineBoqGrid({
                     {!readOnly && !hasActiveFilter && (
                       <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-muted-foreground/70" />
                     )}
+                    <button
+                      type="button"
+                      aria-label={`${isCollapsed ? "Expand" : "Collapse"} section ${secName}`}
+                      className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                      onClick={() => {
+                        setCollapsedSections((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(secKey)) next.delete(secKey);
+                          else next.add(secKey);
+                          return next;
+                        });
+                      }}
+                    >
+                      {isCollapsed ? (
+                        <ChevronRight className="h-4 w-4" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4" />
+                      )}
+                    </button>
                     <Badge className="font-mono text-xs px-2 py-0.5">{secLetter}</Badge>
                     {isRenaming ? (
                       <div className="flex items-center gap-1.5">
@@ -1762,6 +2176,19 @@ export function InlineBoqGrid({
 
                   {!readOnly && (
                     <div className="flex items-center gap-1">
+                      {!hasActiveFilter && sectionCustomerLines.length > 1 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-1.5 text-[11px] text-muted-foreground"
+                          title={`Sort items in ${secName} by item name`}
+                          onClick={() => handleSortSectionRows(secName, "name")}
+                        >
+                          <ArrowUpDown className="mr-1 h-3 w-3" />
+                          A–Z
+                        </Button>
+                      )}
                       {!isRenaming && (
                         <Button
                           type="button"
@@ -1844,22 +2271,35 @@ export function InlineBoqGrid({
                 </div>
 
                 {/* Section Card Body (Rows inside this section) */}
+                {!isCollapsed && (
                 <div className="overflow-x-auto">
                   <Table>
                     <TableHeader className="bg-muted/20 border-b">
                       <TableRow className="hover:bg-transparent">
+                        {!readOnly && (
+                          <TableHead className="w-9 px-2.5 text-center">
+                            <Checkbox
+                              checked={allSectionSelected}
+                              disabled={visibleClientIdsInSec.length === 0}
+                              aria-label={`Select all rows in ${secName}`}
+                              onCheckedChange={(checked) =>
+                                handleToggleSelectSection(visibleClientIdsInSec, Boolean(checked))
+                              }
+                            />
+                          </TableHead>
+                        )}
                         <TableHead className="w-16 text-center text-xs font-semibold">#</TableHead>
                         <TableHead className="w-32 text-xs font-semibold">Visibility</TableHead>
                         <TableHead className="min-w-[240px] text-xs font-semibold">Catalog Item</TableHead>
                         <TableHead className="min-w-[160px] text-xs font-semibold">Spec / UoM</TableHead>
                         <TableHead className="w-32 text-right text-xs font-semibold">Quantity</TableHead>
-                        {!readOnly && <TableHead className="w-40 text-right text-xs font-semibold">Actions</TableHead>}
+                        {!readOnly && <TableHead className="w-44 text-right text-xs font-semibold">Actions</TableHead>}
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {visibleIndicesInSection.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={readOnly ? 5 : 6} className="h-16 text-center text-xs text-muted-foreground">
+                          <TableCell colSpan={readOnly ? 5 : 7} className="h-16 text-center text-xs text-muted-foreground">
                             {allIndicesInSection.length === 0
                               ? `No items in "${secName}" yet. Click + Add Item below.`
                               : "No rows in this section match the current filter."}
@@ -1894,8 +2334,18 @@ export function InlineBoqGrid({
                                 resolveLineParentKey(watchedLines[rowIdx + 1]!) === resolveLineParentKey(rowData)
                               : lastCustomerInSec !== undefined && rowIdx < lastCustomerInSec);
 
-                          const variantInfo = variantLabels.get(rowData.clientId);
+      const variantInfo = variantLabels.get(rowData.clientId);
                           const pdfVariantBadge = variantInfo ? `PDF: ${variantInfo.subLabel}` : undefined;
+                          const matchedCatItem = rowData.itemId ? catalogById.get(rowData.itemId) : undefined;
+                          const effectiveFamilyId = rowData.familyId ?? matchedCatItem?.familyId ?? null;
+                          const rowConfigFamily =
+                            activeVariantConfig?.rowClientId === rowData.clientId
+                              ? activeVariantConfig.family
+                              : effectiveFamilyId
+                                ? configurableFamilyById.get(effectiveFamilyId)
+                                : undefined;
+                          const isConfiguratorOpen =
+                            activeVariantConfig?.rowClientId === rowData.clientId;
 
                           return (
                             <InlineBoqGridRow
@@ -1907,17 +2357,37 @@ export function InlineBoqGrid({
                               control={form.control}
                               rowData={rowData}
                               rowErrors={form.formState.errors.lines?.[rowIdx]}
-                              catalogItems={catalogItems}
+                              catalogItems={effectiveCatalogItems}
+                              configurableFamilies={configurableFamilies}
+                              configurableFamily={rowConfigFamily}
+                              specsLocked={specsLocked}
+                              boqStatus={boqStatus}
+                              isConfiguratorOpen={isConfiguratorOpen}
+                              canReactivateInactive={canReactivateInactive}
                               readOnly={readOnly}
                               canDrag={!hasActiveFilter}
                               isNoteOpen={expandedNotes.has(rowData.clientId)}
+                              isSelected={selectedClientIds.has(rowData.clientId)}
                               shouldFocusCombobox={focusClientId === rowData.clientId}
                               isLastInSection={posInSec === visibleIndicesInSection.length - 1}
                               canMoveUp={canMoveUp}
                               canMoveDown={canMoveDown}
                               onDragStartRow={setDragIndex}
                               onDropRow={handleDropRow}
+                              onToggleSelect={handleToggleSelectRow}
+                              onDuplicateRow={handleDuplicateRow}
                               onSelectCatalogItem={handleSelectCatalogItem}
+                              onOpenConfigurator={(clientId, fam) =>
+                                setActiveVariantConfig({ rowClientId: clientId, family: fam })
+                              }
+                              onCloseConfigurator={() => setActiveVariantConfig(null)}
+                              onApplyConfiguredVariant={(idx, resolvedItem) => {
+                                setResolvedVariantCache((prev) =>
+                                  prev.some((x) => x.id === resolvedItem.id) ? prev : [resolvedItem, ...prev],
+                                );
+                                handleSelectCatalogItem(idx, resolvedItem);
+                                setActiveVariantConfig(null);
+                              }}
                               onMoveRow={handleMoveRow}
                               onAddAccessory={handleAddAccessory}
                               onToggleNotes={handleToggleNotes}
@@ -1930,6 +2400,7 @@ export function InlineBoqGrid({
                     </TableBody>
                   </Table>
                 </div>
+                )}
 
                 {/* Section Card Footer */}
                 {!readOnly && (

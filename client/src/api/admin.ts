@@ -470,6 +470,7 @@ export type CompanyCommercialSettings = {
   documentNumberPrefix: string;
   defaultSupervisorUserId: string | null;
   adminOverrideDualApprovalThreshold: string | null;
+  defaultMarkupBasis?: 'supply_and_labour' | 'supply_only';
   rowVersion: number;
   updatedAt: string;
 };

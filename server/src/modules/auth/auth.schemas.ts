@@ -6,8 +6,8 @@ export const loginSchema = z.object({
 });
 
 export const passwordSchema = z.string()
-  .min(6, 'Password must be 6 to 8 characters long.')
-  .max(8, 'Password must be 6 to 8 characters long.')
+  .min(8, 'Password must be 8 to 128 characters long.')
+  .max(128, 'Password must be 8 to 128 characters long.')
   .refine((value) => /[a-z]/.test(value), 'Password must contain a lowercase letter.')
   .refine((value) => /[A-Z]/.test(value), 'Password must contain an uppercase letter.')
   .refine((value) => /\d/.test(value), 'Password must contain a number.');

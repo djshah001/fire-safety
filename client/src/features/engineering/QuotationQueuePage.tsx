@@ -1,13 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, FileText } from "lucide-react";
+import { ChevronDown, ExternalLink, FileSpreadsheet, FileText } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { getApiErrorMessage } from "@/api/client";
 import { designJobFilterOptionsQuery } from "@/api/engineering";
 import {
+  quotationQueueExcelUrl,
   quotationQueueQuery,
   type QuotationQueueItem,
-  type QuotationStatus,
+  type QuotationQueueSortField,
+  type QuotationQueueStatusFilter,
 } from "@/api/quotations";
 import {
   ListToolbar,
@@ -44,7 +46,8 @@ import {
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 
-const statuses: QuotationStatus[] = [
+const statuses: QuotationQueueStatusFilter[] = [
+  "not_prepared",
   "draft",
   "submitted",
   "returned",
@@ -61,14 +64,16 @@ const commercialStates = [
   "on_hold",
 ] as const;
 type CommercialState = (typeof commercialStates)[number];
-type Sort = "quotationNumber" | "title" | "status" | "updatedAt" | "grandTotal";
+type Sort = QuotationQueueSortField;
+
+const todayIsoDate = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
 export function QuotationQueuePage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const search = params.get("search") ?? "";
-  const status = statuses.includes(params.get("status") as QuotationStatus)
-    ? (params.get("status") as QuotationStatus)
+  const status = statuses.includes(params.get("status") as QuotationQueueStatusFilter)
+    ? (params.get("status") as QuotationQueueStatusFilter)
     : undefined;
   const commercialState = commercialStates.includes(
     params.get("commercialState") as CommercialState,
@@ -82,9 +87,15 @@ export function QuotationQueuePage() {
     ? Number(params.get("pageSize"))
     : 20;
   const sort = (
-    ["quotationNumber", "title", "status", "updatedAt", "grandTotal"].includes(
-      params.get("sort") ?? "",
-    )
+    [
+      "quotationNumber",
+      "title",
+      "status",
+      "commercialState",
+      "revisionNumber",
+      "updatedAt",
+      "grandTotal",
+    ].includes(params.get("sort") ?? "")
       ? params.get("sort")
       : "updatedAt"
   ) as Sort;
@@ -166,10 +177,20 @@ export function QuotationQueuePage() {
             </p>
             <p className="text-xs text-muted-foreground">
               Revision {row.revisionNumber}
+              {row.revisionCount && row.revisionCount > 1
+                ? ` (${row.revisionCount} total)`
+                : ""}
             </p>
           </div>
         ) : (
-          <Badge variant="outline">Not prepared</Badge>
+          <div className="space-y-0.5">
+            <Badge variant="outline">Not prepared</Badge>
+            <p className="text-[11px] text-muted-foreground">
+              {row.approvedBoqRevisionNumber
+                ? `BOQ R${row.approvedBoqRevisionNumber} ready`
+                : "Awaiting BOQ approval"}
+            </p>
+          </div>
         ),
     },
     {
@@ -192,16 +213,50 @@ export function QuotationQueuePage() {
       key: "status",
       label: "Quote status",
       sort: "status",
-      cell: (row) =>
-        row.status ? (
-          <StatusBadge status={row.status} />
-        ) : (
-          <span className="text-xs text-muted-foreground">Pending</span>
-        ),
+      cell: (row) => {
+        const isExpired =
+          row.status === "issued" &&
+          Boolean(row.validUntil) &&
+          row.validUntil! < todayIsoDate;
+        const zeroCount = row.zeroRateCount ?? 0;
+        const missingMake = row.missingOfferingCount ?? 0;
+        return (
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {row.status ? (
+                <StatusBadge status={row.status} />
+              ) : (
+                <Badge
+                  variant={row.approvedBoqRevisionNumber ? "secondary" : "outline"}
+                  className="text-xs"
+                >
+                  {row.approvedBoqRevisionNumber ? "Ready to Quote" : "Pending BOQ"}
+                </Badge>
+              )}
+              {isExpired && (
+                <Badge variant="destructive" className="text-[10px]">
+                  Expired
+                </Badge>
+              )}
+            </div>
+            {row.status ? (
+              <p className="text-[11px] text-muted-foreground tabular-nums">
+                {row.lineCount ?? 0} lines
+                {missingMake > 0 ? ` · ${missingMake} missing make` : ""}
+                {zeroCount > 0 ? ` · ${zeroCount} rate needed` : ""}
+                {row.validUntil && row.status === "issued"
+                  ? ` · Valid ${row.validUntil}`
+                  : ""}
+              </p>
+            ) : null}
+          </div>
+        );
+      },
     },
     {
       key: "commercial",
       label: "Commercial state",
+      sort: "commercialState",
       cell: (row) => <StatusBadge status={row.opportunityCommercialState} />,
     },
     {
@@ -219,10 +274,53 @@ export function QuotationQueuePage() {
       label: "Updated",
       sort: "updatedAt",
       className: "tabular-nums text-xs",
-      cell: (row) =>
-        row.updatedAt ? new Date(row.updatedAt).toLocaleDateString() : "—",
+      cell: (row) => {
+        const dt = row.updatedAt ?? row.jobUpdatedAt;
+        return dt ? new Date(dt).toLocaleDateString() : "—";
+      },
+    },
+    {
+      key: "action",
+      label: "",
+      className: "w-36 text-right",
+      cell: (row) => {
+        const cta =
+          !row.status && row.approvedBoqRevisionNumber
+            ? "Prepare"
+            : row.status === "submitted"
+              ? "Review"
+              : row.status === "approved"
+                ? "Issue"
+                : row.status === "issued"
+                  ? "Decision"
+                  : "Open";
+        return (
+          <Button
+            size="sm"
+            variant={!row.status && row.approvedBoqRevisionNumber ? "default" : "outline"}
+            onClick={(event) => {
+              event.stopPropagation();
+              navigate(`/engineering/design-jobs/${row.jobId}/quotations`);
+            }}
+          >
+            {cta} <ExternalLink className="ml-1.5 size-3.5" />
+          </Button>
+        );
+      },
     },
   ];
+
+  const queueExportUrl = quotationQueueExcelUrl({
+    search: search || undefined,
+    status,
+    commercialState,
+    sectorId,
+    assigneeUserId,
+    sort,
+    direction,
+  });
+
+  const qSummary = query.data?.quoteSummary;
 
   return (
     <main className="mx-auto w-full max-w-[1800px] p-4 sm:p-6 lg:p-8">
@@ -252,7 +350,40 @@ export function QuotationQueuePage() {
         </AlertDescription>
       </Alert>
 
-      <div className="mt-5">
+      <div className="mt-5 grid gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+        {([
+          ["not_prepared", "Ready to Quote", qSummary?.readyToQuote ?? 0, "Approved BOQ, no quote"],
+          ["draft", "Draft", qSummary?.draft ?? 0, "Pricing in progress"],
+          ["submitted", "In Review", qSummary?.submitted ?? 0, "Awaiting approval"],
+          ["returned", "Returned", qSummary?.returned ?? 0, "Needs commercial fix"],
+          ["issued", "Issued", qSummary?.issued ?? 0, "Sent to customer"],
+          ["accepted", "Accepted", qSummary?.accepted ?? 0, "Ready for project"],
+        ] as const).map(([statusKey, title, countVal, hint]) => {
+          const active = status === statusKey;
+          return (
+            <button
+              key={statusKey}
+              type="button"
+              onClick={() =>
+                update({ status: active ? undefined : statusKey })
+              }
+              className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
+                active
+                  ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                  : "border-border bg-card hover:bg-muted/40"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground">{title}</span>
+                <span className="font-mono text-base font-semibold tabular-nums">{countVal}</span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">{hint}</p>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="mt-4">
         <ListToolbar
           search={search}
           onSearch={(value) => update({ search: value })}
@@ -279,12 +410,13 @@ export function QuotationQueuePage() {
               </Button>
               {(
                 [
+                  "not_prepared",
                   "draft",
                   "submitted",
                   "approved",
                   "issued",
                   "accepted",
-                ] as QuotationStatus[]
+                ] as QuotationQueueStatusFilter[]
               ).map((quick) => (
                 <Button
                   key={quick}
@@ -295,7 +427,7 @@ export function QuotationQueuePage() {
                     update({ status: status === quick ? undefined : quick })
                   }
                 >
-                  {quick}
+                  {quick.replaceAll("_", " ")}
                 </Button>
               ))}
               <DropdownMenu>
@@ -436,20 +568,30 @@ export function QuotationQueuePage() {
       </div>
 
       <Card className="mt-4 overflow-hidden shadow-xs">
-        <CardHeader className="flex-row items-center justify-between border-b bg-card/60 p-4 pb-3">
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 border-b bg-card/60 p-4 pb-3">
           <div>
             <CardTitle className="text-sm font-semibold">
               Assigned Quotations
             </CardTitle>
             <CardDescription className="text-xs">
               {query.data
-                ? `${query.data.total} visible record${query.data.total === 1 ? "" : "s"}`
+                ? `${query.data.total} visible record${query.data.total === 1 ? "" : "s"}${
+                    qSummary ? ` · Active pipeline INR ${Number(qSummary.pipelineValue).toLocaleString("en-IN", { minimumFractionDigits: 2 })}` : ""
+                  }`
                 : "Loading quotations…"}
             </CardDescription>
           </div>
-          <Badge variant="outline" className="font-mono text-[11px]">
-            Page {page}
-          </Badge>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="outline" className="h-8 gap-1.5 text-xs" asChild>
+              <a href={queueExportUrl}>
+                <FileSpreadsheet className="size-3.5" />
+                Export Excel
+              </a>
+            </Button>
+            <Badge variant="outline" className="font-mono text-[11px]">
+              Page {page}
+            </Badge>
+          </div>
         </CardHeader>
 
         <CardContent className="p-0">

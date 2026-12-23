@@ -572,6 +572,7 @@ export async function certifyOperationalCompletion(
   projectId: string,
   payload: {
     completionNotes?: string | null;
+    confirmLeftoverSiteStock?: boolean;
   },
 ) {
   const response = await apiClient.post<ApiEnvelope<{ handover: ProjectHandoverRecord }>>(

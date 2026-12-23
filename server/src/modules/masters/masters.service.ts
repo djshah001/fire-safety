@@ -37,6 +37,16 @@ import type {
   VendorPriceListUpdateInput,
   VendorUpdateInput,
 } from './masters.schemas.js';
+import {
+  buildVariantItemCopy,
+  computeCanonicalVariantSpec,
+  nextSequentialVariantCode,
+  normalizeSpecUnit,
+  parseScalarAndUnitFromStoredValue,
+  resolveUnitOptionsForSpec,
+  type FamilySpecDefinition,
+  type VariantSpecsInputMap,
+} from './variantSpec.js';
 
 function validationError(message: string) {
   return new AppError('VALIDATION_ERROR', message, 422);
@@ -46,7 +56,10 @@ type SpecificationDefinition = {
   key: string;
   label: string;
   valueType: string;
+  unitLabel?: string | null;
+  unitOptionsJsonb?: Array<{ unit: string; toBaseFactor: number }> | null;
   isRequired: boolean;
+  sortOrder?: number;
 };
 
 export function normalizeSpecificationValues(
@@ -71,9 +84,39 @@ export function normalizeSpecificationValues(
       continue;
     }
     if (definition.valueType === 'number') {
+      const unitOptions = resolveUnitOptionsForSpec({
+        unitLabel: definition.unitLabel ?? null,
+        unitOptionsJsonb: definition.unitOptionsJsonb,
+      });
+      if (typeof value === 'string') {
+        const parsed = parseScalarAndUnitFromStoredValue(value);
+        if (parsed) {
+          if (parsed.unit && unitOptions.length > 0) {
+            const okUnit = unitOptions.some(
+              (opt) => opt.unit.toLowerCase() === parsed.unit!.toLowerCase(),
+            );
+            if (!okUnit) {
+              throw validationError(
+                `${definition.label}: unsupported unit "${parsed.unit}".`,
+              );
+            }
+          }
+          if (unitOptions.length > 1) {
+            const unit = normalizeSpecUnit(parsed.unit ?? definition.unitLabel) ?? unitOptions[0]!.unit;
+            normalized[definition.key] = `${parsed.scalar} ${unit}`;
+          } else {
+            normalized[definition.key] = parsed.scalar;
+          }
+          continue;
+        }
+      }
       const number = typeof value === 'number' ? value : Number(String(value).trim());
       if (!Number.isFinite(number)) throw validationError(`${definition.label} must be a finite number.`);
-      normalized[definition.key] = number;
+      if (unitOptions.length > 1 && definition.unitLabel) {
+        normalized[definition.key] = `${number} ${normalizeSpecUnit(definition.unitLabel) ?? definition.unitLabel}`;
+      } else {
+        normalized[definition.key] = number;
+      }
       continue;
     }
     if (definition.valueType === 'boolean') {
@@ -285,6 +328,10 @@ export class MastersService {
         groupVariantsInDocuments: groupVariants,
         groupVariantsInPdf: groupVariants,
         sharedBoqDescription: input.sharedBoqDescription ?? null,
+        allowInlineVariantConfig: input.allowInlineVariantConfig ?? false,
+        variantCodePrefix: input.variantCodePrefix ?? null,
+        variantNameTemplate: input.variantNameTemplate ?? null,
+        variantLabelTemplate: input.variantLabelTemplate ?? null,
         createdByUserId: principal.userId,
       });
       await repository.replaceItemFamilySpecifications(principal.companyId, family!.id, input.specifications);
@@ -309,6 +356,10 @@ export class MastersService {
         groupVariantsInDocuments: groupVariants,
         groupVariantsInPdf: groupVariants,
         sharedBoqDescription: input.sharedBoqDescription ?? null,
+        allowInlineVariantConfig: input.allowInlineVariantConfig ?? false,
+        variantCodePrefix: input.variantCodePrefix ?? null,
+        variantNameTemplate: input.variantNameTemplate ?? null,
+        variantLabelTemplate: input.variantLabelTemplate ?? null,
       }, new Date());
       if (!family) throw new ConflictError('The item family changed before this update. Refresh and try again.');
       await repository.replaceItemFamilySpecifications(principal.companyId, id, input.specifications);
@@ -367,11 +418,22 @@ export class MastersService {
     if (!unit || unit.status !== 'active') throw new NotFoundError('Active unit not found.');
     let categoryId = input.categoryId;
     let specificationValues: Record<string, string | number | boolean> = input.specificationValues ?? {};
+    let variantSpecKey: string | null = null;
     if (input.familyId) {
       const family = await repository.findItemFamily(principal.companyId, input.familyId);
       if (!family || family.status !== 'active') throw new NotFoundError('Choose an active item family.');
       categoryId = family.categoryId;
-      specificationValues = await this.normalizeSpecificationValues(repository, principal.companyId, input.familyId, specificationValues);
+      const definitions = await repository.listItemFamilySpecifications(principal.companyId, input.familyId);
+      specificationValues = normalizeSpecificationValues(definitions, specificationValues);
+      if (family.allowInlineVariantConfig) {
+        const computed = computeCanonicalVariantSpec(
+          definitions as FamilySpecDefinition[],
+          specificationValues as VariantSpecsInputMap,
+        );
+        if (computed.ok) {
+          variantSpecKey = computed.result.canonicalSpecKey;
+        }
+      }
     } else if (categoryId) {
       const category = await repository.findItemCategory(principal.companyId, categoryId);
       if (!category || category.status !== 'active') throw new NotFoundError('Active item category not found.');
@@ -390,6 +452,7 @@ export class MastersService {
       costingBrandId: input.costingBrandId ?? null,
       model: input.model,
       specificationValues,
+      variantSpecKey,
       categoryId,
       unitId: input.unitId,
       itemType: input.itemType ?? 'standard',
@@ -422,14 +485,28 @@ export class MastersService {
     if (!unit || unit.status !== 'active') throw new NotFoundError('Active unit not found.');
     let categoryId = input.categoryId;
     let specificationValues: Record<string, string | number | boolean> = input.specificationValues ?? {};
+    let variantSpecKey: string | null | undefined;
     if (input.familyId) {
       const family = await repository.findItemFamily(principal.companyId, input.familyId);
       if (!family || family.status !== 'active') throw new NotFoundError('Choose an active item family.');
       categoryId = family.categoryId;
-      specificationValues = await this.normalizeSpecificationValues(repository, principal.companyId, input.familyId, specificationValues);
+      const definitions = await repository.listItemFamilySpecifications(principal.companyId, input.familyId);
+      specificationValues = normalizeSpecificationValues(definitions, specificationValues);
+      if (family.allowInlineVariantConfig) {
+        const computed = computeCanonicalVariantSpec(
+          definitions as FamilySpecDefinition[],
+          specificationValues as VariantSpecsInputMap,
+        );
+        if (computed.ok) {
+          variantSpecKey = computed.result.canonicalSpecKey;
+        }
+      } else {
+        variantSpecKey = null;
+      }
     } else if (categoryId) {
       const category = await repository.findItemCategory(principal.companyId, categoryId);
       if (!category || category.status !== 'active') throw new NotFoundError('Active item category not found.');
+      variantSpecKey = null;
     } else {
       throw validationError('Category or item family is required.');
     }
@@ -444,6 +521,7 @@ export class MastersService {
       costingBrandId: input.costingBrandId ?? null,
       model: input.model,
       specificationValues,
+      ...(variantSpecKey !== undefined ? { variantSpecKey } : {}),
       categoryId,
       unitId: input.unitId,
       ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
@@ -560,6 +638,282 @@ export class MastersService {
       if (!item) throw new ConflictError('The item changed or is already inactive. Refresh and try again.');
       await this.audit(transaction, principal, requestId, 'master.item_deactivated', 'item', id, { reason });
       return item;
+    });
+  }
+
+  async reactivateItem(principal: AuthenticatedPrincipal, id: string, expectedVersion: number, requestId: string) {
+    return this.database.transaction(async (transaction) => {
+      const item = await createMastersRepository(transaction).reactivateItem(principal.companyId, id, expectedVersion, new Date());
+      if (!item) throw new ConflictError('The item changed or is already active. Refresh and try again.');
+      await this.audit(transaction, principal, requestId, 'master.item_reactivated', 'item', id, { code: item.code });
+      return item;
+    });
+  }
+
+  async matchFamilyVariant(
+    principal: AuthenticatedPrincipal,
+    familyId: string,
+    specsInput: VariantSpecsInputMap,
+  ) {
+    const repository = createMastersRepository(this.database);
+    const family = await repository.findItemFamily(principal.companyId, familyId);
+    if (!family || family.status !== 'active') {
+      throw new NotFoundError('Active item family not found.');
+    }
+    if (!family.allowInlineVariantConfig) {
+      throw new AppError(
+        'INLINE_VARIANT_NOT_ENABLED',
+        'Inline variant configuration is not enabled for this item family.',
+        422,
+      );
+    }
+
+    const definitions = await repository.listItemFamilySpecifications(principal.companyId, familyId);
+    const computed = computeCanonicalVariantSpec(
+      definitions as FamilySpecDefinition[],
+      specsInput,
+    );
+    if (!computed.ok) {
+      throw validationError(computed.message);
+    }
+
+    const { canonicalSpecKey } = computed.result;
+    const preview = buildVariantItemCopy(
+      family,
+      definitions as FamilySpecDefinition[],
+      computed.result,
+    );
+    const existing = await repository.findItemByFamilyVariantKey(
+      principal.companyId,
+      familyId,
+      canonicalSpecKey,
+    );
+
+    if (existing) {
+      const rateSummary = await repository.getItemRateSummary(principal.companyId, existing.id);
+      return {
+        status: existing.status === 'active' ? ('exact_match' as const) : ('inactive_match' as const),
+        item: {
+          ...existing,
+          ...rateSummary,
+        },
+        previewCode: existing.code,
+        previewName: existing.name,
+        previewVariantLabel: existing.variantLabel ?? preview.variantLabel,
+        canonicalSpecKey,
+      };
+    }
+
+    const prefix = (family.variantCodePrefix?.trim() || family.code).toUpperCase();
+    const existingCodes = await repository.listItemCodesByPrefix(principal.companyId, prefix);
+    const previewCode = nextSequentialVariantCode(prefix, existingCodes);
+
+    return {
+      status: 'new_variant' as const,
+      previewCode,
+      previewName: preview.name,
+      previewVariantLabel: preview.variantLabel,
+      canonicalSpecKey,
+    };
+  }
+
+  async resolveFamilyVariant(
+    principal: AuthenticatedPrincipal,
+    familyId: string,
+    specsInput: VariantSpecsInputMap,
+    requestId: string,
+  ) {
+    const preRepo = createMastersRepository(this.database);
+    const family = await preRepo.findItemFamily(principal.companyId, familyId);
+    if (!family || family.status !== 'active') {
+      throw new NotFoundError('Active item family not found.');
+    }
+    if (!family.allowInlineVariantConfig) {
+      throw new AppError(
+        'INLINE_VARIANT_NOT_ENABLED',
+        'Inline variant configuration is not enabled for this item family.',
+        422,
+      );
+    }
+
+    const definitions = await preRepo.listItemFamilySpecifications(principal.companyId, familyId);
+    const computed = computeCanonicalVariantSpec(
+      definitions as FamilySpecDefinition[],
+      specsInput,
+    );
+    if (!computed.ok) {
+      throw validationError(computed.message);
+    }
+
+    const { canonicalSpecKey, specificationValues } = computed.result;
+    const preview = buildVariantItemCopy(
+      family,
+      definitions as FamilySpecDefinition[],
+      computed.result,
+    );
+
+    const resolvedUnit =
+      (family.defaultUnitId ? await preRepo.findUnit(principal.companyId, family.defaultUnitId) : undefined) ??
+      (await preRepo.findUnitByCode(principal.companyId, 'NOS'));
+    if (!resolvedUnit || resolvedUnit.status !== 'active') {
+      throw validationError('Configure an active default unit on this pump family before creating variants.');
+    }
+    const category = await preRepo.findItemCategory(principal.companyId, family.categoryId);
+    if (!category || category.status !== 'active') {
+      throw validationError('Item family category must be active before creating variants.');
+    }
+
+    return this.database.transaction(async (transaction) => {
+      const txRepo = createMastersRepository(transaction);
+      const existing = await txRepo.findItemByFamilyVariantKey(
+        principal.companyId,
+        familyId,
+        canonicalSpecKey,
+      );
+      if (existing) {
+        const rateSummary = await txRepo.getItemRateSummary(principal.companyId, existing.id);
+        const enriched = { ...existing, ...rateSummary };
+        if (existing.status !== 'active') {
+          throw new AppError(
+            'VARIANT_INACTIVE',
+            `Matching variant ${existing.code} exists but is inactive. Reactivate it instead of creating a duplicate.`,
+            409,
+            { item: enriched, canonicalSpecKey },
+          );
+        }
+        return {
+          created: false,
+          canonicalSpecKey,
+          item: enriched,
+        };
+      }
+
+      const prefix = (family.variantCodePrefix?.trim() || family.code).toUpperCase().replace(/-+$/, '');
+
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const existingCodes = await txRepo.listItemCodesByPrefix(principal.companyId, prefix);
+        const baseCode = nextSequentialVariantCode(prefix, existingCodes);
+        const numMatch = baseCode.match(/-(\d+)$/);
+        const candidateCode =
+          attempt === 0 || !numMatch
+            ? baseCode
+            : `${prefix}-${String(Number(numMatch[1]) + attempt).padStart(3, '0')}`;
+
+        try {
+          const createdRow = await transaction.transaction(async (sp) => {
+            return createMastersRepository(sp).createItem({
+              companyId: principal.companyId,
+              code: candidateCode,
+              name: preview.name,
+              nameNormalized: normalizeName(preview.name),
+              specification: preview.specification,
+              variantLabel: preview.variantLabel,
+              familyId: family.id,
+              costingBrandId: null,
+              model: candidateCode,
+              specificationValues,
+              variantSpecKey: canonicalSpecKey,
+              createdVia: 'inline_variant',
+              categoryId: family.categoryId,
+              unitId: resolvedUnit.id,
+              itemType: 'standard',
+              defaultBoqVisibility: 'customer',
+              status: 'active',
+              createdByUserId: principal.userId,
+            });
+          });
+
+          const createdFull = await txRepo.findItemByFamilyVariantKey(
+            principal.companyId,
+            familyId,
+            canonicalSpecKey,
+          );
+          const itemDto = createdFull
+            ? { ...createdFull, activeOfferingCount: 0, rateCount: 0, hasRates: false }
+            : {
+                id: createdRow!.id,
+                companyId: createdRow!.companyId,
+                code: createdRow!.code,
+                name: createdRow!.name,
+                specification: createdRow!.specification,
+                variantLabel: createdRow!.variantLabel,
+                familyId: createdRow!.familyId,
+                familyName: family.name,
+                familyCode: family.code,
+                categoryId: createdRow!.categoryId,
+                categoryName: category.name,
+                unitId: resolvedUnit.id,
+                unitName: resolvedUnit.name,
+                unitSymbol: resolvedUnit.symbol,
+                allowFractional: resolvedUnit.allowFractional,
+                itemType: createdRow!.itemType,
+                defaultBoqVisibility: createdRow!.defaultBoqVisibility,
+                specificationValues: createdRow!.specificationValues,
+                variantSpecKey: createdRow!.variantSpecKey,
+                createdVia: createdRow!.createdVia,
+                status: createdRow!.status,
+                rowVersion: createdRow!.rowVersion,
+                activeOfferingCount: 0,
+                rateCount: 0,
+                hasRates: false,
+              };
+
+          await this.audit(
+            transaction,
+            principal,
+            requestId,
+            'master.variant_resolved_created',
+            'item',
+            itemDto.id,
+            {
+              familyId: family.id,
+              familyCode: family.code,
+              code: itemDto.code,
+              canonicalSpecKey,
+              specificationValues,
+              createdVia: 'inline_variant',
+            },
+          );
+
+          return {
+            created: true,
+            canonicalSpecKey,
+            item: itemDto,
+          };
+        } catch (error) {
+          const pgErr = (error as { cause?: { code?: string; constraint?: string }; code?: string; constraint?: string });
+          const pgCode = pgErr?.cause?.code ?? pgErr?.code;
+          if (pgCode !== '23505') {
+            throw error;
+          }
+
+          const concurrent = await txRepo.findItemByFamilyVariantKey(
+            principal.companyId,
+            familyId,
+            canonicalSpecKey,
+          );
+          if (concurrent) {
+            const rateSummary = await txRepo.getItemRateSummary(principal.companyId, concurrent.id);
+            const enriched = { ...concurrent, ...rateSummary };
+            if (concurrent.status !== 'active') {
+              throw new AppError(
+                'VARIANT_INACTIVE',
+                `Matching variant ${concurrent.code} exists but is inactive. Reactivate it instead of creating a duplicate.`,
+                409,
+                { item: enriched, canonicalSpecKey },
+              );
+            }
+            return {
+              created: false,
+              canonicalSpecKey,
+              item: enriched,
+            };
+          }
+          // Otherwise code collision happened first; retry with next sequence number on next loop turn
+        }
+      }
+
+      throw new ConflictError('Could not allocate a unique item code for this variant. Retry in a moment.');
     });
   }
 

@@ -188,7 +188,25 @@ export type VariationExtraMaterialItem = {
   brandOfferingId?: string | null;
   unitId?: string | null;
   deltaQty: string;
+  unitRate?: number | null;
   notes?: string;
+};
+
+export type VariationLineItem = {
+  id: string;
+  variationId: string;
+  lineNumber: number;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  brandOfferingId: string | null;
+  brandName: string | null;
+  unitId: string | null;
+  unitSymbol: string;
+  quantity: string;
+  unitRate?: string | null;
+  lineTotal?: string | null;
+  notes: string | null;
 };
 
 export type ProjectVariation = {
@@ -200,7 +218,7 @@ export type ProjectVariation = {
   reasonCategory: string;
   scopeDeltaSummary: string;
   scheduleImpactDays: number;
-  costImpactAmount: string;
+  costImpactAmount?: string;
   status: VariationStatus;
   initiatorUserId: string;
   initiatorName: string;
@@ -213,6 +231,7 @@ export type ProjectVariation = {
   revisedDesignRevisionId: string | null;
   baselineUpdatedAt: string | null;
   extraMaterialItems: VariationExtraMaterialItem[];
+  variationLines?: VariationLineItem[];
   materialPlanTriggeredAt: string | null;
   materialPlanStatusJsonb?: Array<{
     lineIndex: number;
@@ -610,7 +629,7 @@ export async function createProjectVariation(
     reasonCategory: string;
     scopeDeltaSummary: string;
     scheduleImpactDays?: number;
-    costImpactAmount?: number;
+    costImpactAmount?: number | null;
     extraMaterialItems?: VariationExtraMaterialItem[];
     idempotencyKey?: string;
   },

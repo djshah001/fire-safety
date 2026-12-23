@@ -9,6 +9,7 @@ import {
   auditEvents,
   deliveryChallanLines,
   deliveryChallans,
+  discrepancyReports,
   goodsReceiptLines,
   goodsReceipts,
   items,
@@ -16,6 +17,7 @@ import {
   materialIssueRequests,
   notifications,
   outboxJobs,
+  projectCommercialBaselines,
   projectMembers,
   projects,
   purchaseOrderLines,
@@ -351,6 +353,10 @@ describe('Store & Procurement integrated workflows', () => {
       [projects, { selectDefault: [{ id: PROJECT_ID, companyId: COMPANY_ID, status: 'started' }] }],
       [warehouses, { selectDefault: [{ id: WAREHOUSE_ID, companyId: COMPANY_ID, isActive: 1 }] }],
       [
+        projectCommercialBaselines,
+        { selectDefault: [{ companyId: COMPANY_ID, projectId: PROJECT_ID, quotationRevisionId: QUOTATION_REV_ID }] },
+      ],
+      [
         quotationRevisions,
         { selectDefault: [{ id: QUOTATION_REV_ID, companyId: COMPANY_ID, status: 'accepted' }] },
       ],
@@ -358,7 +364,7 @@ describe('Store & Procurement integrated workflows', () => {
         quotationLines,
         {
           selectQueue: [
-            // First test: Quotation specifies BRAND_A; requesting BRAND_B must be rejected
+            // First test: Quotation specifies BRAND_A; requesting BRAND_B must be rejected before BOQ check
             [
               {
                 qLine: { id: QUOTATION_LINE_ID, offeringId: BRAND_A, quantity: '10.0000' },
@@ -366,12 +372,28 @@ describe('Store & Procurement integrated workflows', () => {
                 boqLine: { id: 'boq-1', itemId: ITEM_ID, unitId: UNIT_ID },
               },
             ],
-            // Second test: Quotation specifies BRAND_B; warehouse only has stock for BRAND_A (BRAND_B = 0)
+            // Second test line match: Quotation specifies BRAND_B; MIR also passes BRAND_B
             [
               {
                 qLine: { id: QUOTATION_LINE_ID, offeringId: BRAND_B, quantity: '10.0000' },
                 quotationLine: { id: QUOTATION_LINE_ID, offeringId: BRAND_B, quantity: '10.0000' },
                 boqLine: { id: 'boq-1', itemId: ITEM_ID, unitId: UNIT_ID },
+              },
+            ],
+            // Second test BOQ balance lookup: returns 10 Nos of BRAND_B approved so it reaches warehouse stock check
+            [
+              {
+                quotationLineId: QUOTATION_LINE_ID,
+                itemId: ITEM_ID,
+                itemCode: 'ITM-01',
+                itemName: 'Sprinkler Head',
+                unitId: UNIT_ID,
+                unitSymbol: 'Nos',
+                brandOfferingId: BRAND_B,
+                brandId: null,
+                brandNameSnapshot: 'Brand B',
+                joinedBrandName: 'Brand B',
+                quantity: '10.0000',
               },
             ],
           ],
@@ -380,7 +402,7 @@ describe('Store & Procurement integrated workflows', () => {
       [stockBalances, { selectDefault: [{ id: 'bal-brand-check', quantityOnHand: '0.0000', quantityReserved: '0.0000' }] }],
       [users, { selectDefault: [] }],
     ]);
-    const { db } = createTableMockDb(handlers);
+    const { db, inserted } = createTableMockDb(handlers);
     const inventoryService = makeInventoryService(db, {
       ensureStockBalanceResult: (opts) => ({
         id: 'bal-brand-check',
@@ -407,23 +429,27 @@ describe('Store & Procurement integrated workflows', () => {
       }),
     ).rejects.toBeInstanceOf(ConflictError);
 
-    // 2. Quotation specifies BRAND_B, Store only stocks BRAND_A -> BRAND_B has 0 free stock -> 409 ConflictError
-    await expect(
-      inventoryService.createMir(purchaseExec, {
-        projectId: PROJECT_ID,
-        quotationRevisionId: QUOTATION_REV_ID,
-        warehouseId: WAREHOUSE_ID,
-        lines: [
-          {
-            quotationLineId: QUOTATION_LINE_ID,
-            itemId: ITEM_ID,
-            brandOfferingId: BRAND_B,
-            unitId: UNIT_ID,
-            requestedQty: '5',
-          },
-        ],
-      }),
-    ).rejects.toBeInstanceOf(ConflictError);
+    // 2. Quotation specifies BRAND_B, Store only stocks BRAND_A -> BRAND_B has 0 free stock -> awaiting_stock without reserving BRAND_A
+    const awaitingRes = await inventoryService.createMir(purchaseExec, {
+      projectId: PROJECT_ID,
+      quotationRevisionId: QUOTATION_REV_ID,
+      warehouseId: WAREHOUSE_ID,
+      lines: [
+        {
+          quotationLineId: QUOTATION_LINE_ID,
+          itemId: ITEM_ID,
+          brandOfferingId: BRAND_B,
+          unitId: UNIT_ID,
+          requestedQty: '5',
+        },
+      ],
+    });
+    expect(awaitingRes.status).toBe('awaiting_stock');
+    expect(inserted.get(stockReservations) ?? []).toHaveLength(0);
+    expect(inserted.get(materialIssueRequestLines)?.[0]).toMatchObject({
+      reservedQty: '0.0000',
+      reservationId: null,
+    });
   });
 
   it('deduplicates low-stock alerts and resets only when effective stock reaches minStock', async () => {
@@ -657,12 +683,27 @@ describe('Store & Procurement integrated workflows', () => {
         new Map<object, TableHandler>([
           [warehouses, { selectDefault: [{ id: WAREHOUSE_ID, companyId: COMPANY_ID, code: 'WH-1', name: 'Central Store', isActive: 1 }] }],
           [projects, { selectDefault: [{ id: PROJECT_ID, companyId: COMPANY_ID, projectNumber: 'PRJ-01', title: 'Plant Hydrant', status: 'started' }] }],
+          [
+            projectCommercialBaselines,
+            { selectDefault: [{ companyId: COMPANY_ID, projectId: PROJECT_ID, quotationRevisionId: QUOTATION_REV_ID }] },
+          ],
           [quotationRevisions, { selectDefault: [{ id: QUOTATION_REV_ID, companyId: COMPANY_ID, status: 'accepted' }] }],
           [
             quotationLines,
             {
               selectDefault: [
                 {
+                  quotationLineId: QUOTATION_LINE_ID,
+                  itemId: ITEM_ID,
+                  itemCode: 'ITM-01',
+                  itemName: 'Sprinkler Head',
+                  unitId: UNIT_ID,
+                  unitSymbol: 'Nos',
+                  brandOfferingId: BRAND_A,
+                  brandId: null,
+                  brandNameSnapshot: 'Brand A',
+                  joinedBrandName: 'Brand A',
+                  quantity: '10.0000',
                   qLine: { id: QUOTATION_LINE_ID, offeringId: BRAND_A, quantity: '10.0000' },
                   quotationLine: { id: QUOTATION_LINE_ID, offeringId: BRAND_A, quantity: '10.0000' },
                   boqLine: { id: 'boq-1', itemId: ITEM_ID, brandOfferingId: BRAND_A, unitId: UNIT_ID },
@@ -1446,29 +1487,161 @@ describe('Store & Procurement integrated workflows', () => {
       'inventory.stock.read',
     ]);
     await expect(
-      resolveSvc.resolveDiscrepancy(outsiderResolver, DC_ID, {
+      resolveSvc.resolveDeliveryDiscrepancy(outsiderResolver, DC_ID, {
         rowVersion: 2,
-        resolution: 'return_to_store',
+        resolutionType: 'picking_error',
         resolutionNotes: 'Non-member resolver check',
       }),
     ).rejects.toBeInstanceOf(ForbiddenError);
     await expect(
-      resolveSvc.resolveDiscrepancy(storekeeper, DC_ID, {
+      resolveSvc.resolveDeliveryDiscrepancy(storekeeper, DC_ID, {
         rowVersion: 2,
-        resolution: 'return_to_store',
+        resolutionType: 'picking_error',
         resolutionNotes: 'Unauthorized resolver check',
       }),
     ).rejects.toBeInstanceOf(ForbiddenError);
-    await resolveSvc.resolveDiscrepancy(resolver, DC_ID, {
+    await resolveSvc.resolveDeliveryDiscrepancy(resolver, DC_ID, {
       rowVersion: 2,
-      resolution: 'return_to_store',
-      resolutionNotes: '3 damaged valves returned to store quarantine bin',
+      resolutionType: 'picking_error',
+      resolutionNotes: '3 intact valves missed during loading, restocked to MAIN',
     });
-    expect(resolveMock.updated.get(deliveryChallans)?.[0]).toMatchObject({ status: 'resolved' });
+    expect(resolveMock.updated.get(deliveryChallans)?.[0]).toMatchObject({
+      status: 'resolved',
+      resolutionType: 'picking_error',
+    });
     const resolveLedger = resolveMock.inserted.get(stockLedgerEntries) ?? [];
     expect(resolveLedger).toHaveLength(2);
-    expect(resolveLedger[0]).toMatchObject({ sourceType: 'dc_discrepancy_return', direction: 'out', quantity: '3.0000' });
-    expect(resolveLedger[1]).toMatchObject({ sourceType: 'dc_discrepancy_return', direction: 'in', quantity: '3.0000' });
+    expect(resolveLedger[0]).toMatchObject({ sourceType: 'dc_picking_error_restock', direction: 'out', quantity: '3.0000' });
+    expect(resolveLedger[1]).toMatchObject({ sourceType: 'dc_picking_error_restock', direction: 'in', quantity: '3.0000' });
+  });
+
+  it('blocks site_engineer (403) and non-pending DCs (409) and routes return_damaged_to_store to DAMAGED bin only', async () => {
+    const DAMAGED_LOC_ID = '10000000-0000-4000-8000-000000000888';
+    const QUARANTINE_LOC_ID = '10000000-0000-4000-8000-000000000999';
+    const resolver = makePrincipal('10000000-0000-4000-8000-000000000004', [
+      'inventory.discrepancy.resolve',
+      'inventory.stock.read',
+    ]);
+    const siteEng = makePrincipal(SITE_ENG_ID, siteEngineerPermissionCodes);
+
+    const svc = makeInventoryService(createTableMockDb(new Map()).db);
+    await expect(
+      svc.resolveDeliveryDiscrepancy(siteEng, DC_ID, {
+        resolutionType: 'write_off',
+        resolutionNotes: 'Site engineer should not self-resolve',
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+
+    const verifiedMock = createTableMockDb(
+      new Map<object, TableHandler>([
+        [
+          deliveryChallans,
+          {
+            selectDefault: [
+              {
+                id: DC_ID,
+                dcNumber: 'DC-2026-00009',
+                mirId: MIR_ID,
+                companyId: COMPANY_ID,
+                projectId: PROJECT_ID,
+                warehouseId: WAREHOUSE_ID,
+                status: 'verified',
+                rowVersion: 2,
+              },
+            ],
+          },
+        ],
+        [projectMembers, { selectDefault: [{ userId: resolver.userId }] }],
+        [projects, { selectDefault: [{ id: PROJECT_ID, status: 'started' }] }],
+      ]),
+    );
+    const verifiedSvc = makeInventoryService(verifiedMock.db);
+    await expect(
+      verifiedSvc.resolveDeliveryDiscrepancy(resolver, DC_ID, {
+        resolutionType: 'write_off',
+        resolutionNotes: 'Verified DC cannot be resolved',
+      }),
+    ).rejects.toBeInstanceOf(ConflictError);
+
+    const damagedHandlers = new Map<object, TableHandler>([
+      [
+        deliveryChallans,
+        {
+          selectDefault: [
+            {
+              id: DC_ID,
+              dcNumber: 'DC-2026-00010',
+              mirId: MIR_ID,
+              companyId: COMPANY_ID,
+              projectId: PROJECT_ID,
+              warehouseId: WAREHOUSE_ID,
+              status: 'discrepancy_pending',
+              rowVersion: 2,
+            },
+          ],
+        },
+      ],
+      [discrepancyReports, { selectDefault: [] }],
+      [materialIssueRequests, { selectDefault: [{ id: MIR_ID, requestCategory: 'site_consumable' }] }],
+      [
+        deliveryChallanLines,
+        {
+          selectDefault: [
+            {
+              id: DC_LINE_ID,
+              dcId: DC_ID,
+              mirLineId: MIR_LINE_ID,
+              itemId: ITEM_ID,
+              brandOfferingId: BRAND_A,
+              dispatchedQty: '5.0000',
+              verifiedReceivedQty: '3.0000',
+              damagedOrShortQty: '2.0000',
+            },
+          ],
+        },
+      ],
+      [
+        stockLocations,
+        {
+          selectQueue: [
+            [{ id: QUARANTINE_LOC_ID, companyId: COMPANY_ID, warehouseId: WAREHOUSE_ID, locationType: 'discrepancy_quarantine' }],
+            [{ id: DAMAGED_LOC_ID, companyId: COMPANY_ID, warehouseId: WAREHOUSE_ID, locationType: 'damaged' }],
+          ],
+        },
+      ],
+      [
+        stockBalances,
+        {
+          selectQueue: [
+            [{ id: 'bal-q', quantityOnHand: '2.0000', quantityReserved: '0.0000' }],
+            [{ id: 'bal-damaged', quantityOnHand: '0.0000', quantityReserved: '0.0000' }],
+          ],
+        },
+      ],
+      [warehouseItemThresholds, { selectDefault: [] }],
+      [projectMembers, { selectDefault: [{ userId: resolver.userId }] }],
+      [projects, { selectDefault: [{ id: PROJECT_ID, status: 'started' }] }],
+      [warehouses, { selectDefault: [{ id: WAREHOUSE_ID, name: 'Central Store' }] }],
+    ]);
+    const damagedMock = createTableMockDb(damagedHandlers);
+    const damagedSvc = makeInventoryService(damagedMock.db, {
+      ensureStockBalanceResult: { id: 'bal-damaged', quantityOnHand: '0.0000', quantityReserved: '0.0000' },
+    });
+    const res = await damagedSvc.resolveDeliveryDiscrepancy(resolver, DC_ID, {
+      rowVersion: 2,
+      resolutionType: 'return_damaged_to_store',
+      resolutionNotes: 'Cracked nozzles returned to Store DAMAGED bin',
+    });
+    expect(res.challan).toBeDefined();
+    expect(damagedMock.updated.get(deliveryChallans)?.[0]).toMatchObject({
+      status: 'resolved',
+      resolutionType: 'return_damaged_to_store',
+    });
+    const ledgers = damagedMock.inserted.get(stockLedgerEntries) ?? [];
+    expect(ledgers).toHaveLength(2);
+    expect(ledgers[0]).toMatchObject({ sourceType: 'dc_damaged_return', locationId: QUARANTINE_LOC_ID, direction: 'out', quantity: '2.0000' });
+    expect(ledgers[1]).toMatchObject({ sourceType: 'dc_damaged_return', locationId: DAMAGED_LOC_ID, direction: 'in', quantity: '2.0000' });
+    expect(ledgers.some((entry) => entry.locationId === MAIN_LOC_ID)).toBe(false);
   });
 
   it('auto-reserves project allocation on Split-PO GRN and routes direct_to_site PO GRN to SITE', async () => {

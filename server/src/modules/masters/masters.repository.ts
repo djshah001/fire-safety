@@ -179,6 +179,10 @@ export function createMastersRepository(executor: DatabaseExecutor) {
             groupVariantsInDocuments: itemFamilies.groupVariantsInDocuments,
             groupVariantsInPdf: itemFamilies.groupVariantsInPdf,
             sharedBoqDescription: itemFamilies.sharedBoqDescription,
+            allowInlineVariantConfig: itemFamilies.allowInlineVariantConfig,
+            variantCodePrefix: itemFamilies.variantCodePrefix,
+            variantNameTemplate: itemFamilies.variantNameTemplate,
+            variantLabelTemplate: itemFamilies.variantLabelTemplate,
             status: itemFamilies.status,
             rowVersion: itemFamilies.rowVersion,
             updatedAt: itemFamilies.updatedAt,
@@ -270,6 +274,8 @@ export function createMastersRepository(executor: DatabaseExecutor) {
             costingBrandName: brands.name,
             model: items.model,
             specificationValues: items.specificationValues,
+            variantSpecKey: items.variantSpecKey,
+            createdVia: items.createdVia,
             categoryId: items.categoryId,
             categoryName: itemCategories.name,
             unitId: items.unitId,
@@ -667,6 +673,10 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         | "groupVariantsInDocuments"
         | "groupVariantsInPdf"
         | "sharedBoqDescription"
+        | "allowInlineVariantConfig"
+        | "variantCodePrefix"
+        | "variantNameTemplate"
+        | "variantLabelTemplate"
       >,
       now: Date,
     ) {
@@ -695,6 +705,7 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         label: string;
         valueType: "text" | "number" | "boolean";
         unitLabel?: string;
+        unitOptions?: Array<{ unit: string; toBaseFactor: number }> | null;
         isRequired: boolean;
       }>,
     ) {
@@ -710,8 +721,9 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         await executor
           .insert(itemFamilySpecifications)
           .values(
-            values.map((value, index) => ({
+            values.map(({ unitOptions, ...value }, index) => ({
               ...value,
+              unitOptionsJsonb: unitOptions ?? null,
               companyId,
               familyId,
               sortOrder: index + 1,
@@ -887,6 +899,125 @@ export function createMastersRepository(executor: DatabaseExecutor) {
       const [row] = await executor.insert(items).values(input).returning();
       return row;
     },
+    async findUnitByCode(companyId: string, code: string) {
+      const [row] = await executor
+        .select()
+        .from(units)
+        .where(and(eq(units.companyId, companyId), eq(units.code, code), eq(units.status, "active")))
+        .limit(1);
+      return row;
+    },
+    async findItemByFamilyVariantKey(
+      companyId: string,
+      familyId: string,
+      variantSpecKey: string,
+    ) {
+      const [row] = await executor
+        .select({
+          id: items.id,
+          companyId: items.companyId,
+          code: items.code,
+          name: items.name,
+          specification: items.specification,
+          variantLabel: items.variantLabel,
+          familyId: items.familyId,
+          familyName: itemFamilies.name,
+          familyCode: itemFamilies.code,
+          categoryId: items.categoryId,
+          categoryName: itemCategories.name,
+          unitId: items.unitId,
+          unitName: units.name,
+          unitSymbol: units.symbol,
+          allowFractional: units.allowFractional,
+          itemType: items.itemType,
+          defaultBoqVisibility: items.defaultBoqVisibility,
+          specificationValues: items.specificationValues,
+          variantSpecKey: items.variantSpecKey,
+          createdVia: items.createdVia,
+          status: items.status,
+          rowVersion: items.rowVersion,
+        })
+        .from(items)
+        .innerJoin(itemCategories, eq(itemCategories.id, items.categoryId))
+        .innerJoin(units, eq(units.id, items.unitId))
+        .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
+        .where(
+          and(
+            eq(items.companyId, companyId),
+            eq(items.familyId, familyId),
+            eq(items.variantSpecKey, variantSpecKey),
+          ),
+        )
+        .limit(1);
+      return row;
+    },
+    async listItemCodesByPrefix(companyId: string, prefix: string) {
+      const clean = prefix.trim().toUpperCase().replace(/-+$/, "");
+      const rows = await executor
+        .select({ code: items.code })
+        .from(items)
+        .where(
+          and(
+            eq(items.companyId, companyId),
+            ilike(items.code, `${clean}-%`),
+          ),
+        );
+      return rows.map((r) => r.code);
+    },
+    async getItemRateSummary(companyId: string, itemId: string) {
+      const [offeringStats, rateStats] = await Promise.all([
+        executor
+          .select({ count: count() })
+          .from(itemBrandOfferings)
+          .where(
+            and(
+              eq(itemBrandOfferings.companyId, companyId),
+              eq(itemBrandOfferings.itemId, itemId),
+              eq(itemBrandOfferings.status, "active"),
+            ),
+          ),
+        executor
+          .select({ count: count() })
+          .from(itemRateVersions)
+          .where(
+            and(
+              eq(itemRateVersions.companyId, companyId),
+              eq(itemRateVersions.itemId, itemId),
+            ),
+          ),
+      ]);
+      const activeOfferingCount = Number(offeringStats[0]?.count ?? 0);
+      const rateCount = Number(rateStats[0]?.count ?? 0);
+      return {
+        activeOfferingCount,
+        rateCount,
+        hasRates: rateCount > 0,
+      };
+    },
+    async reactivateItem(
+      companyId: string,
+      id: string,
+      expectedVersion: number,
+      now: Date,
+    ) {
+      const [row] = await executor
+        .update(items)
+        .set({
+          status: "active",
+          rowVersion: sql`${items.rowVersion} + 1`,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(items.companyId, companyId),
+            eq(items.id, id),
+            eq(items.rowVersion, expectedVersion),
+            eq(items.status, "inactive"),
+          ),
+        )
+        .returning();
+      return row;
+    },
     async clearPreferredOffering(companyId: string, itemId: string) {
       await executor
         .update(itemBrandOfferings)
@@ -982,7 +1113,11 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         | "unitId"
         | "itemType"
         | "defaultBoqVisibility"
-      > & { variantLabel?: string | null; status?: "active" | "inactive" },
+      > & {
+        variantLabel?: string | null;
+        variantSpecKey?: string | null;
+        status?: "active" | "inactive";
+      },
       now: Date,
     ) {
       const [row] = await executor

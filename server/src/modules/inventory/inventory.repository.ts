@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NotFoundError } from "../../core/errors/appError.js";
 import {
@@ -20,6 +20,7 @@ import {
   projects,
   goodsReceipts,
   goodsReceiptLines,
+  procurementRequisitions,
   purchaseOrderLines,
   purchaseOrders,
   documentCounters,
@@ -41,6 +42,8 @@ export type StockLedgerSourceType =
   | "dc_discrepancy_return"
   | "dc_discrepancy_writeoff"
   | "dc_discrepancy_restock"
+  | "dc_picking_error_restock"
+  | "dc_damaged_return"
   | "site_return_out"
   | "site_return_in"
   | "site_consumption"
@@ -129,6 +132,78 @@ export class InventoryRepository {
 
     const seq = String(counter.allocated).padStart(5, "0");
     return `${prefix}-${year}-${seq}`;
+  }
+
+  async allocateGrnNumber(
+    companyId: string,
+    executor: TxOrDb = this.db,
+    now: Date = new Date(),
+  ): Promise<string> {
+    const periodKey = String(now.getUTCFullYear());
+    const [counter] = await executor
+      .insert(documentCounters)
+      .values({
+        companyId,
+        documentType: "GRN",
+        periodKey,
+        nextValue: 2,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [
+          documentCounters.companyId,
+          documentCounters.documentType,
+          documentCounters.periodKey,
+        ],
+        set: { nextValue: sql`${documentCounters.nextValue} + 1`, updatedAt: now },
+      })
+      .returning({ allocated: sql<number>`${documentCounters.nextValue} - 1` });
+
+    if (!counter) {
+      throw new Error("Failed to allocate GRN number");
+    }
+    return `GRN-${periodKey}-${String(counter.allocated).padStart(4, "0")}`;
+  }
+
+  async resolveProjectSiteWarehouseId(
+    companyId: string,
+    projectId: string,
+    executor: TxOrDb = this.db,
+  ): Promise<string> {
+    const existingSiteWh = await executor
+      .select({ warehouseId: stockLocations.warehouseId })
+      .from(stockLocations)
+      .innerJoin(warehouses, eq(warehouses.id, stockLocations.warehouseId))
+      .where(
+        and(
+          eq(stockLocations.companyId, companyId),
+          eq(stockLocations.locationType, "site"),
+          eq(stockLocations.projectId, projectId),
+          eq(stockLocations.isActive, 1),
+          eq(warehouses.isActive, 1),
+        ),
+      )
+      .orderBy(asc(warehouses.createdAt))
+      .limit(1);
+    if (existingSiteWh[0]?.warehouseId) {
+      return existingSiteWh[0].warehouseId;
+    }
+
+    const activeWh = await executor
+      .select({ id: warehouses.id, warehouseType: warehouses.warehouseType })
+      .from(warehouses)
+      .where(and(eq(warehouses.companyId, companyId), eq(warehouses.isActive, 1)))
+      .orderBy(
+        sql`case when ${warehouses.warehouseType} = 'central_warehouse' then 0 when ${warehouses.warehouseType} = 'regional_depot' then 1 else 2 end`,
+        asc(warehouses.createdAt),
+      )
+      .limit(1);
+    if (!activeWh[0]?.id) {
+      throw new NotFoundError(
+        "No active warehouse exists to anchor project SITE stock balance.",
+      );
+    }
+    return activeWh[0].id;
   }
 
   async listWarehouses(
@@ -325,6 +400,55 @@ export class InventoryRepository {
       .limit(1);
     if (!created) {
       throw new Error(`Failed to ensure discrepancy_quarantine location for warehouse ${warehouseId}`);
+    }
+    return created;
+  }
+
+  async ensureDamagedLocation(
+    companyId: string,
+    warehouseId: string,
+    executor: TxOrDb = this.db,
+  ) {
+    const existing = await executor
+      .select()
+      .from(stockLocations)
+      .where(
+        and(
+          eq(stockLocations.warehouseId, warehouseId),
+          eq(stockLocations.locationType, "damaged"),
+        ),
+      )
+      .limit(1);
+    if (existing[0]) {
+      return existing[0];
+    }
+
+    await executor
+      .insert(stockLocations)
+      .values({
+        companyId,
+        warehouseId,
+        code: "DAMAGED",
+        name: "Damaged / Quarantine Store",
+        locationType: "damaged",
+        projectId: null,
+      })
+      .onConflictDoNothing({
+        target: [stockLocations.warehouseId, stockLocations.code],
+      });
+
+    const [created] = await executor
+      .select()
+      .from(stockLocations)
+      .where(
+        and(
+          eq(stockLocations.warehouseId, warehouseId),
+          eq(stockLocations.locationType, "damaged"),
+        ),
+      )
+      .limit(1);
+    if (!created) {
+      throw new Error(`Failed to ensure damaged location for warehouse ${warehouseId}`);
     }
     return created;
   }
@@ -853,7 +977,9 @@ export class InventoryRepository {
         purchaseOrderId: purchaseOrders.id,
         poNumber: purchaseOrders.poNumber,
         poProjectId: purchaseOrders.projectId,
+        poRequestCategory: procurementRequisitions.requestCategory,
         poLineId: purchaseOrderLines.id,
+        poLineQuotationLineId: purchaseOrderLines.quotationLineId,
         itemId: purchaseOrderLines.itemId,
         brandOfferingId: purchaseOrderLines.brandOfferingId,
         projectAllocationQty: purchaseOrderLines.projectAllocationQty,
@@ -877,6 +1003,10 @@ export class InventoryRepository {
       .innerJoin(
         purchaseOrders,
         eq(purchaseOrderLines.purchaseOrderId, purchaseOrders.id),
+      )
+      .leftJoin(
+        procurementRequisitions,
+        eq(procurementRequisitions.id, purchaseOrders.requisitionId),
       )
       .where(
         and(

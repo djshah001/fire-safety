@@ -266,10 +266,19 @@ export function createInventoryRouter() {
   });
 
   // MIR and Delivery Challans (store/POD workflows)
-  router.get('/consumables-budget', requirePermission('inventory.stock.read'), async (req, res, next) => {
+  router.get('/consumable-catalog', requirePermission('inventory.stock.read'), async (req, res, next) => {
     try {
-      const data = await inventoryService.getConsumablesBudget(getPrincipal(req), req.query);
+      const data = await inventoryService.listConsumableCatalog(getPrincipal(req));
       sendData(req, res, data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/site-consumable-shortages', requirePermission('procurement.sourcing.read'), async (req, res, next) => {
+    try {
+      const shortages = await inventoryService.listSiteConsumableShortages(getPrincipal(req));
+      sendData(req, res, { shortages });
     } catch (err) {
       next(err);
     }
@@ -315,6 +324,15 @@ export function createInventoryRouter() {
     }
   });
 
+  router.post('/material-issue-requests/:mirId/cancel', requireCsrf, async (req, res, next) => {
+    try {
+      const request = await inventoryService.cancelMir(getPrincipal(req), req.params.mirId as string, req.body, getRequestId(req));
+      sendData(req, res, { request });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/delivery-challans', requirePermission('inventory.stock.read'), async (req, res, next) => {
     try {
       const challans = await inventoryService.listDeliveryChallans(getPrincipal(req), {
@@ -322,6 +340,33 @@ export function createInventoryRouter() {
         status: req.query.status as string | undefined,
       });
       sendData(req, res, { challans });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/delivery-challans/from-po', requireCsrf, async (req, res, next) => {
+    try {
+      const challan = await inventoryService.createPoDirectDc(getPrincipal(req), req.body, getRequestId(req));
+      sendData(req, res, { challan }, 201);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/delivery-challans/from-grn/:grnId', requireCsrf, async (req, res, next) => {
+    try {
+      const challan = await inventoryService.backfillPoDirectDcFromGrn(getPrincipal(req), req.params.grnId as string, req.body, getRequestId(req));
+      sendData(req, res, { challan }, 201);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/delivery-challans/:dcId/cancel', requireCsrf, async (req, res, next) => {
+    try {
+      const challan = await inventoryService.cancelPoDirectDc(getPrincipal(req), req.params.dcId as string, req.body, getRequestId(req));
+      sendData(req, res, { challan });
     } catch (err) {
       next(err);
     }
@@ -409,8 +454,13 @@ export function createInventoryRouter() {
 
   router.post('/delivery-challans/:dcId/resolve-discrepancy', requireCsrf, requirePermission('inventory.discrepancy.resolve'), async (req, res, next) => {
     try {
-      const challan = await inventoryService.resolveDiscrepancy(getPrincipal(req), req.params.dcId as string, req.body, getRequestId(req));
-      sendData(req, res, { challan });
+      const result = await inventoryService.resolveDeliveryDiscrepancy(
+        getPrincipal(req),
+        req.params.dcId as string,
+        req.body,
+        getRequestId(req),
+      );
+      sendData(req, res, result);
     } catch (err) {
       next(err);
     }
@@ -430,13 +480,13 @@ export function createInventoryRouter() {
 
   router.post('/discrepancies/:id/resolve', requireCsrf, requirePermission('inventory.discrepancy.resolve'), async (req, res, next) => {
     try {
-      const discrepancy = await inventoryService.resolveDiscrepancyReport(
+      const result = await inventoryService.resolveDeliveryDiscrepancy(
         getPrincipal(req),
         req.params.id as string,
         req.body,
         getRequestId(req),
       );
-      sendData(req, res, { discrepancy });
+      sendData(req, res, result);
     } catch (err) {
       next(err);
     }

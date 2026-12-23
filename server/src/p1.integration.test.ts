@@ -8,13 +8,13 @@ import { processOneOutboxJob } from './infrastructure/jobs/outboxWorker.js';
 
 const origin = 'http://localhost:5173';
 const adminEmail = 'p1-admin@example.test';
-const initialAdminPassword = 'Adm1nP!';
-const changedAdminPassword = 'Adm2nP!';
+const initialAdminPassword = 'Adm1nP!8';
+const changedAdminPassword = 'Adm2nP!8';
 const employeeEmail = 'p1-sales@example.test';
-const employeeTemporaryPassword = 'Tmp1Ab!';
-const employeePassword = 'Sal2Cd!';
-const adminIssuedPassword = 'Rst3Ef!';
-const resetPassword = 'Fin4Gh!';
+const employeeTemporaryPassword = 'Tmp1Ab!8';
+const employeePassword = 'Sal2Cd!8';
+const adminIssuedPassword = 'Rst3Ef!8';
+const resetPassword = 'Fin4Gh!8';
 
 function csrfFrom(response: request.Response) {
   const setCookie = response.headers['set-cookie'];
@@ -127,7 +127,7 @@ describe('P1 database-backed employee access lifecycle', () => {
 
     const tooLongPassword = await admin.post('/api/v1/auth/password/change')
       .set('Origin', origin).set('X-CSRF-Token', adminCsrf)
-      .send({ currentPassword: initialAdminPassword, password: 'TooLongPassword123!' });
+      .send({ currentPassword: initialAdminPassword, password: `TooLong1${'a'.repeat(122)}` });
     expect(tooLongPassword.status).toBe(422);
 
     const passwordChange = await admin.post('/api/v1/auth/password/change')

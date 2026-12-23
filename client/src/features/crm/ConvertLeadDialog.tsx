@@ -67,11 +67,14 @@ const ALLOWED_MIME_TYPES = new Set([
   "image/jpeg",
   "image/png",
   "application/acad",
+  "application/x-acad",
+  "application/autocad_dwg",
   "application/x-autocad",
   "application/dwg",
   "image/vnd.dwg",
   "application/dxf",
   "image/vnd.dxf",
+  "application/octet-stream",
 ]);
 const ALLOWED_EXTENSIONS = new Set([".pdf", ".jpg", ".jpeg", ".png", ".dwg", ".dxf"]);
 

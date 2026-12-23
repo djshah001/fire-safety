@@ -2,10 +2,10 @@
 
 > **Auto-generated** from `server/src/infrastructure/database/schema/` by `server/src/scripts/generateDocs.ts`. Do not edit manually; run `npm run docs:generate`.
 
-- **Total PostgreSQL tables:** 185
-- **Total columns:** 2964
-- **Total foreign keys:** 792
-- **Total check constraints:** 525
+- **Total PostgreSQL tables:** 186
+- **Total columns:** 2998
+- **Total foreign keys:** 803
+- **Total check constraints:** 532
 
 ## Core Identity, Organizations, RBAC & Platform
 
@@ -167,6 +167,7 @@ erDiagram
 | `signature_storage_name` | `varchar(255)` | NULL | — |
 | `stamp_storage_name` | `varchar(255)` | NULL | — |
 | `quotation_settings_jsonb` | `jsonb` | NOT NULL | — |
+| `default_markup_basis` | `varchar(30)` | NOT NULL | — |
 | `is_production_commercial_enabled` | `boolean` | NOT NULL | — |
 | `document_number_prefix` | `varchar(12)` | NOT NULL | — |
 | `default_supervisor_user_id` | `uuid` | NULL | FK -> `users.id` |
@@ -741,6 +742,10 @@ erDiagram
 | `group_variants_in_pdf` | `boolean` | NOT NULL | — |
 | `group_variants_in_documents` | `boolean` | NOT NULL | — |
 | `shared_boq_description` | `text` | NULL | — |
+| `allow_inline_variant_config` | `boolean` | NOT NULL | — |
+| `variant_code_prefix` | `text` | NULL | — |
+| `variant_name_template` | `text` | NULL | — |
+| `variant_label_template` | `text` | NULL | — |
 | `status` | `master_status` | NOT NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
@@ -758,6 +763,7 @@ erDiagram
 | `label` | `varchar(100)` | NOT NULL | — |
 | `value_type` | `varchar(20)` | NOT NULL | — |
 | `unit_label` | `varchar(30)` | NULL | — |
+| `unit_options_jsonb` | `jsonb` | NULL | — |
 | `is_required` | `boolean` | NOT NULL | — |
 | `sort_order` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
@@ -794,6 +800,8 @@ erDiagram
 | `costing_brand_id` | `uuid` | NULL | FK -> `brands.id` |
 | `model` | `varchar(120)` | NULL | — |
 | `specification_values` | `jsonb` | NOT NULL | — |
+| `variant_spec_key` | `text` | NULL | — |
+| `created_via` | `text` | NOT NULL | — |
 | `category_id` | `uuid` | NOT NULL | FK -> `item_categories.id` |
 | `unit_id` | `uuid` | NOT NULL | FK -> `units.id` |
 | `item_type` | `varchar(20)` | NOT NULL | — |
@@ -1880,6 +1888,7 @@ erDiagram
 | `rounding_adjustment` | `numeric(20, 2)` | NOT NULL | — |
 | `section_order_jsonb` | `jsonb` | NULL | — |
 | `hide_miscellaneous` | `boolean` | NOT NULL | — |
+| `markup_basis` | `varchar(30)` | NOT NULL | — |
 | `pdf_columns_snapshot_jsonb` | `jsonb` | NULL | — |
 | `pdf_render_snapshot_jsonb` | `jsonb` | NULL | — |
 | `grand_total` | `numeric(20, 2)` | NOT NULL | — |
@@ -1984,6 +1993,7 @@ erDiagram
   DELIVERY_CHALLANS ||--o{ DELIVERY_CHALLAN_LINES : "dc_id"
   DELIVERY_CHALLANS ||--o{ DISCREPANCY_REPORTS : "dc_id"
   DELIVERY_CHALLANS ||--o{ DISCREPANCY_REPORTS : "replacement_dc_id"
+  GOODS_RECEIPTS ||--o{ DELIVERY_CHALLANS : "goods_receipt_id"
   GOODS_RECEIPTS ||--o{ GOODS_RECEIPT_LINES : "goods_receipt_id"
   GOODS_RECEIPTS ||--o{ SUPPLIER_RETURNS : "goods_receipt_id"
   GOODS_RECEIPT_LINES ||--o{ SUPPLIER_RETURN_LINES : "goods_receipt_line_id"
@@ -2036,7 +2046,11 @@ erDiagram
   PROJECTS ||--o{ SUPPLIER_RETURNS : "project_id"
   PROJECTS ||--o{ WAREHOUSES : "project_id"
   PROJECT_PRIVATE_FILES ||--o{ DELIVERY_CHALLANS : "pod_photo_file_id"
+  PROJECT_VARIATION_LINES ||--o{ MATERIAL_ISSUE_REQUEST_LINES : "variation_line_id"
+  PROJECT_VARIATION_LINES ||--o{ PROCUREMENT_REQUISITION_LINES : "variation_line_id"
+  PROJECT_VARIATION_LINES ||--o{ PURCHASE_ORDER_LINES : "variation_line_id"
   PURCHASE_COMPARISONS ||--o{ PROCUREMENT_SELECTION_DECISIONS : "comparison_id"
+  PURCHASE_ORDERS ||--o{ DELIVERY_CHALLANS : "purchase_order_id"
   PURCHASE_ORDERS ||--o{ GOODS_RECEIPTS : "purchase_order_id"
   PURCHASE_ORDERS ||--o{ PROCUREMENT_SELECTION_LINE_AWARDS : "generated_po_id"
   PURCHASE_ORDERS ||--o{ PURCHASE_ORDER_DISPATCHES : "purchase_order_id"
@@ -2044,6 +2058,7 @@ erDiagram
   PURCHASE_ORDERS ||--o{ PURCHASE_ORDER_REVISIONS : "purchase_order_id"
   PURCHASE_ORDERS ||--o{ STORE_REPLENISHMENT_REQUESTS : "linked_po_id"
   PURCHASE_ORDERS ||--o{ SUPPLIER_RETURNS : "purchase_order_id"
+  PURCHASE_ORDER_LINES ||--o{ DELIVERY_CHALLAN_LINES : "purchase_order_line_id"
   PURCHASE_ORDER_LINES ||--o{ GOODS_RECEIPT_LINES : "purchase_order_line_id"
   PURCHASE_ORDER_LINES ||--o{ SUPPLIER_RETURN_LINES : "purchase_order_line_id"
   PURCHASE_ORDER_REVISIONS ||--o{ PURCHASE_ORDER_DISPATCHES : "revision_id"
@@ -2129,7 +2144,9 @@ erDiagram
 | `id` | `uuid` | NOT NULL | PK |
 | `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
 | `dc_id` | `uuid` | NOT NULL | FK -> `delivery_challans.id` |
-| `mir_line_id` | `uuid` | NOT NULL | FK -> `material_issue_request_lines.id` |
+| `mir_line_id` | `uuid` | NULL | FK -> `material_issue_request_lines.id` |
+| `purchase_order_line_id` | `uuid` | NULL | FK -> `purchase_order_lines.id` |
+| `direct_mir_allocations_jsonb` | `jsonb` | NULL | — |
 | `line_number` | `integer` | NOT NULL | — |
 | `system_pack_code` | `text` | NULL | — |
 | `item_id` | `uuid` | NOT NULL | FK -> `items.id` |
@@ -2147,10 +2164,14 @@ erDiagram
 | `id` | `uuid` | NOT NULL | PK |
 | `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
 | `dc_number` | `varchar(50)` | NOT NULL | — |
-| `mir_id` | `uuid` | NOT NULL | FK -> `material_issue_requests.id` |
+| `source_type` | `delivery_challan_source_type` | NOT NULL | — |
+| `mir_id` | `uuid` | NULL | FK -> `material_issue_requests.id` |
+| `purchase_order_id` | `uuid` | NULL | FK -> `purchase_orders.id` |
+| `goods_receipt_id` | `uuid` | NULL | FK -> `goods_receipts.id` |
+| `vendor_challan_number` | `varchar(100)` | NULL | — |
 | `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
-| `warehouse_id` | `uuid` | NOT NULL | FK -> `warehouses.id` |
-| `site_location_id` | `uuid` | NOT NULL | FK -> `stock_locations.id` |
+| `warehouse_id` | `uuid` | NULL | FK -> `warehouses.id` |
+| `site_location_id` | `uuid` | NULL | FK -> `stock_locations.id` |
 | `status` | `delivery_challan_status` | NOT NULL | — |
 | `dispatched_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `dispatched_at` | `timestamp with time zone` | NOT NULL | — |
@@ -2184,7 +2205,7 @@ erDiagram
 | `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
 | `dc_id` | `uuid` | NOT NULL | FK -> `delivery_challans.id` |
 | `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
-| `warehouse_id` | `uuid` | NOT NULL | FK -> `warehouses.id` |
+| `warehouse_id` | `uuid` | NULL | FK -> `warehouses.id` |
 | `owner_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `status` | `varchar(30)` | NOT NULL | — |
 | `resolution_type` | `varchar(30)` | NULL | — |
@@ -2248,6 +2269,7 @@ erDiagram
 | `line_number` | `integer` | NOT NULL | — |
 | `request_category` | `varchar(30)` | NOT NULL | — |
 | `quotation_line_id` | `uuid` | NULL | FK -> `quotation_lines.id` |
+| `variation_line_id` | `uuid` | NULL | FK -> `project_variation_lines.id` |
 | `system_pack_code` | `text` | NULL | — |
 | `item_id` | `uuid` | NOT NULL | FK -> `items.id` |
 | `brand_offering_id` | `uuid` | NULL | FK -> `item_brand_offerings.id` |
@@ -2255,6 +2277,8 @@ erDiagram
 | `requested_qty` | `numeric(18, 4)` | NOT NULL | — |
 | `reserved_qty` | `numeric(18, 4)` | NOT NULL | — |
 | `dispatched_qty` | `numeric(18, 4)` | NOT NULL | — |
+| `direct_in_transit_qty` | `numeric(18, 4)` | NOT NULL | — |
+| `direct_fulfilled_qty` | `numeric(18, 4)` | NOT NULL | — |
 | `verified_received_qty` | `numeric(18, 4)` | NOT NULL | — |
 | `damaged_or_short_qty` | `numeric(18, 4)` | NOT NULL | — |
 | `reservation_id` | `uuid` | NULL | FK -> `stock_reservations.id` |
@@ -2298,6 +2322,7 @@ erDiagram
 | `item_id` | `uuid` | NOT NULL | FK -> `items.id` |
 | `brand_offering_id` | `uuid` | NULL | FK -> `item_brand_offerings.id` |
 | `quotation_line_id` | `uuid` | NULL | FK -> `quotation_lines.id` |
+| `variation_line_id` | `uuid` | NULL | FK -> `project_variation_lines.id` |
 | `srr_id` | `uuid` | NULL | FK -> `store_replenishment_requests.id` |
 | `item_code_snapshot` | `varchar(50)` | NOT NULL | — |
 | `item_name_snapshot` | `varchar(160)` | NOT NULL | — |
@@ -2456,6 +2481,7 @@ erDiagram
 | `item_id` | `uuid` | NOT NULL | FK -> `items.id` |
 | `brand_offering_id` | `uuid` | NULL | FK -> `item_brand_offerings.id` |
 | `quotation_line_id` | `uuid` | NULL | FK -> `quotation_lines.id` |
+| `variation_line_id` | `uuid` | NULL | FK -> `project_variation_lines.id` |
 | `srr_id` | `uuid` | NULL | FK -> `store_replenishment_requests.id` |
 | `item_code_snapshot` | `varchar(50)` | NOT NULL | — |
 | `item_name_snapshot` | `varchar(160)` | NOT NULL | — |
@@ -2815,6 +2841,7 @@ erDiagram
   COMPANIES ||--o{ PROJECT_SYSTEM_PACKS : "company_id"
   COMPANIES ||--o{ PROJECT_TASKS : "company_id"
   COMPANIES ||--o{ PROJECT_VARIATIONS : "company_id"
+  COMPANIES ||--o{ PROJECT_VARIATION_LINES : "company_id"
   COMPANIES ||--o{ QUALITY_CHECKLIST_TEMPLATES : "company_id"
   COMPANIES ||--o{ QUALITY_INSPECTIONS : "company_id"
   COMPANIES ||--o{ QUALITY_TEST_REPORTS : "company_id"
@@ -2825,7 +2852,9 @@ erDiagram
   DESIGN_PACKAGE_REVISIONS ||--o{ PROJECT_VARIATIONS : "revised_design_revision_id"
   INVOICES ||--o{ PROJECT_PAYMENT_MILESTONES : "invoice_id"
   ITEMS ||--o{ DAILY_REPORT_MATERIAL_CONSUMPTION : "item_id"
+  ITEMS ||--o{ PROJECT_VARIATION_LINES : "item_id"
   ITEM_BRAND_OFFERINGS ||--o{ DAILY_REPORT_MATERIAL_CONSUMPTION : "brand_offering_id"
+  ITEM_BRAND_OFFERINGS ||--o{ PROJECT_VARIATION_LINES : "brand_offering_id"
   PROJECTS ||--o{ DAILY_PROGRESS_REPORTS : "project_id"
   PROJECTS ||--o{ DAILY_REPORT_MATERIAL_CONSUMPTION : "project_id"
   PROJECTS ||--o{ PROJECT_APPLIED_PACKS : "project_id"
@@ -2868,6 +2897,7 @@ erDiagram
   PROJECT_TASKS ||--o{ PROJECT_DELAYS : "task_id"
   PROJECT_TASKS ||--o{ QUALITY_TEST_REPORTS : "linked_task_id"
   PROJECT_VARIATIONS ||--o{ PROJECT_PAYMENT_MILESTONES : "variation_id"
+  PROJECT_VARIATIONS ||--o{ PROJECT_VARIATION_LINES : "variation_id"
   QUALITY_CHECKLIST_TEMPLATES ||--o{ QUALITY_INSPECTIONS : "template_id"
   QUALITY_INSPECTIONS ||--o{ PROJECT_PUNCH_ITEMS : "inspection_id"
   QUALITY_INSPECTIONS ||--o{ PROJECT_PUNCH_ITEMS : "retest_inspection_id"
@@ -2876,6 +2906,7 @@ erDiagram
   QUALITY_TEST_REPORTS ||--o{ PROJECT_PUNCH_ITEMS : "retest_test_report_id"
   QUALITY_TEST_REPORTS ||--o{ PROJECT_PUNCH_ITEMS : "source_test_report_id"
   STOCK_LEDGER_ENTRIES ||--o{ DAILY_REPORT_MATERIAL_CONSUMPTION : "stock_ledger_entry_id"
+  UNITS ||--o{ PROJECT_VARIATION_LINES : "unit_id"
   USERS ||--o{ DAILY_PROGRESS_REPORTS : "cancelled_by"
   USERS ||--o{ DAILY_PROGRESS_REPORTS : "reviewed_by_user_id"
   USERS ||--o{ DAILY_PROGRESS_REPORTS : "site_engineer_user_id"
@@ -3364,6 +3395,23 @@ erDiagram
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `project_variation_lines`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `variation_id` | `uuid` | NOT NULL | FK -> `project_variations.id` |
+| `line_number` | `integer` | NOT NULL | — |
+| `item_id` | `uuid` | NOT NULL | FK -> `items.id` |
+| `brand_offering_id` | `uuid` | NULL | FK -> `item_brand_offerings.id` |
+| `unit_id` | `uuid` | NULL | FK -> `units.id` |
+| `quantity` | `numeric(18, 4)` | NOT NULL | — |
+| `unit_rate` | `numeric(14, 2)` | NULL | — |
+| `line_total` | `numeric(14, 2)` | NULL | — |
+| `notes` | `varchar(500)` | NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
 
 ### `project_variations`
 
@@ -4689,6 +4737,8 @@ erDiagram
 | `item_id` | `uuid` | NOT NULL | FK -> `items.id` |
 | `brand_offering_id` | `uuid` | NULL | FK -> `item_brand_offerings.id` |
 | `quantity` | `numeric(18, 4)` | NOT NULL | — |
+| `return_condition` | `site_return_line_condition` | NOT NULL | — |
+| `damage_notes` | `varchar(1000)` | NULL | — |
 | `condition_notes` | `varchar(1000)` | NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 

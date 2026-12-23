@@ -52,31 +52,89 @@ export async function seedReferenceCatalogue(client: PoolClient, companyId: stri
     `, [companyId, `DEMO-REF-${name.replaceAll(/[^A-Z0-9]/g, '')}`, name, actorId]));
   }
   const families = new Map<string, string>();
+  const demoPumpMeta: Record<string, { prefix: string; nameTemplate: string }> = {
+    'DEMO-REF-ELECTRIC-PUMP': {
+      prefix: 'PMP-ELCX',
+      nameTemplate: 'ELECTRIC DRIVEN MAIN PUMP {flow} {head}M HEAD {power} HP',
+    },
+    'DEMO-REF-DIESEL-PUMP': {
+      prefix: 'PMP-DSL',
+      nameTemplate: 'DIESEL ENGINE DRIVEN FIRE PUMP {flow} {head}M HEAD {power} HP',
+    },
+    'DEMO-REF-JOCKEY-PUMP': {
+      prefix: 'PMP-JCK',
+      nameTemplate: 'JOCKEY FIRE PUMP {flow} {head}M HEAD {power} HP',
+    },
+  };
   for (const product of referenceProducts) {
     if (!families.has(product.familyCode)) {
+      const pumpCfg = demoPumpMeta[product.familyCode];
       const familyId = await id(client, `
-        insert into item_families (company_id, category_id, code, name, name_normalized, scope_description, default_unit_id, created_by_user_id)
-        values ($1, $2, $3, $4::text, lower($4::text), $5, $6, $7)
-        on conflict (company_id, code) do update set code = item_families.code returning id
-      `, [companyId, categoryIds.get(product.categoryCode), product.familyCode, `${product.familyName} (BOQ demo)`,
-        product.scope, unitIds.get(product.unitCode), actorId]);
+        insert into item_families (
+          company_id, category_id, code, name, name_normalized, scope_description, default_unit_id,
+          allow_inline_variant_config, variant_code_prefix, variant_name_template, variant_label_template, created_by_user_id
+        )
+        values ($1, $2, $3, $4::text, lower($4::text), $5, $6, $7, $8, $9, $10, $11)
+        on conflict (company_id, code) do update
+          set allow_inline_variant_config = excluded.allow_inline_variant_config,
+              variant_code_prefix = coalesce(item_families.variant_code_prefix, excluded.variant_code_prefix),
+              variant_name_template = coalesce(item_families.variant_name_template, excluded.variant_name_template),
+              variant_label_template = coalesce(item_families.variant_label_template, excluded.variant_label_template)
+        returning id
+      `, [
+        companyId,
+        categoryIds.get(product.categoryCode),
+        product.familyCode,
+        `${product.familyName} (BOQ demo)`,
+        product.scope,
+        unitIds.get(product.unitCode),
+        Boolean(pumpCfg),
+        pumpCfg?.prefix ?? null,
+        pumpCfg?.nameTemplate ?? null,
+        pumpCfg ? '{flow} · {head}m · {power} HP' : null,
+        actorId,
+      ]);
       families.set(product.familyCode, familyId);
-      for (const [sortOrder, [key, value]] of Object.entries(product.specifications).entries()) {
-        if (value === undefined) continue;
-        const [label, unit] = labels[key] ?? [key[0]!.toUpperCase() + key.slice(1).replaceAll('_', ' '), null];
-        await client.query(`
-          insert into item_family_specifications (company_id, family_id, key, label, value_type, unit_label, is_required, sort_order)
-          values ($1, $2, $3, $4, $5, $6, true, $7) on conflict (family_id, key) do nothing
-        `, [companyId, familyId, key, label, typeof value === 'number' ? 'number' : 'text', unit, sortOrder + 1]);
+      if (pumpCfg) {
+        const flowOpts = JSON.stringify([{ unit: 'LPM', toBaseFactor: 1 }, { unit: 'm3/hr', toBaseFactor: 16.666667 }]);
+        const pumpSpecs: Array<[string, string, string, string | null, number]> = [
+          ['flow', 'Flow', 'LPM', flowOpts, 1],
+          ['head', 'Head', 'm', JSON.stringify([{ unit: 'm', toBaseFactor: 1 }]), 2],
+          ['power', 'Power', 'HP', JSON.stringify([{ unit: 'HP', toBaseFactor: 1 }]), 3],
+        ];
+        await client.query(`delete from item_family_specifications where family_id = $1 and key = 'discharge'`, [familyId]);
+        for (const [key, label, unit, unitOpts, sortOrder] of pumpSpecs) {
+          await client.query(`
+            insert into item_family_specifications (company_id, family_id, key, label, value_type, unit_label, unit_options_jsonb, is_required, sort_order)
+            values ($1, $2, $3, $4, 'number', $5, $6::jsonb, true, $7)
+            on conflict (family_id, key) do update
+              set label = excluded.label, value_type = 'number', unit_label = excluded.unit_label,
+                  unit_options_jsonb = excluded.unit_options_jsonb, is_required = true, sort_order = excluded.sort_order
+          `, [companyId, familyId, key, label, unit, unitOpts, sortOrder]);
+        }
+      } else {
+        for (const [sortOrder, [key, value]] of Object.entries(product.specifications).entries()) {
+          if (value === undefined) continue;
+          const [label, unit] = labels[key] ?? [key[0]!.toUpperCase() + key.slice(1).replaceAll('_', ' '), null];
+          await client.query(`
+            insert into item_family_specifications (company_id, family_id, key, label, value_type, unit_label, is_required, sort_order)
+            values ($1, $2, $3, $4, $5, $6, true, $7) on conflict (family_id, key) do nothing
+          `, [companyId, familyId, key, label, typeof value === 'number' ? 'number' : 'text', unit, sortOrder + 1]);
+        }
       }
     }
     const specification = referenceSpecification(product);
+    const normalizedSpecValues = demoPumpMeta[product.familyCode]
+      ? Object.fromEntries(
+          Object.entries(product.specifications).map(([k, v]) => [k === 'discharge' ? 'flow' : k, v]),
+        )
+      : product.specifications;
     const itemId = await id(client, `
       insert into items (company_id, code, name, name_normalized, specification, family_id, category_id, unit_id, specification_values, created_by_user_id)
       values ($1, $2, $3::text, lower($3::text), $4, $5, $6, $7, $8::jsonb, $9)
       on conflict (company_id, code) do update set code = items.code returning id
     `, [companyId, product.code, product.name, specification, families.get(product.familyCode),
-      categoryIds.get(product.categoryCode), unitIds.get(product.unitCode), JSON.stringify(product.specifications), actorId]);
+      categoryIds.get(product.categoryCode), unitIds.get(product.unitCode), JSON.stringify(normalizedSpecValues), actorId]);
     // IS standards are technical requirements. Services and standard-only rows stay unbranded.
     const brands: Array<string | null> = product.brands.length ? product.brands : [null];
     const options = brands.map((brand, index) => ({ brand, factor: new Decimal(1).plus(new Decimal(index).mul('0.12')), model: `DEMO-R${product.sourceRow}-BASE`, preferred: index === 0 }));

@@ -77,5 +77,19 @@ describe('engineering input validation', () => {
     ).toMatchObject({ status: 'paused', designerUserId: 'unassigned', deadlineState: 'overdue', sort: 'customerName' });
     expect(() => designJobListQuerySchema.parse({ designerUserId: 'bad-id' })).toThrow();
     expect(() => designJobListQuerySchema.parse({ deadlineState: 'unknown' })).toThrow();
+    expect(
+      designJobListQuerySchema.parse({
+        boqStatus: 'no_boq',
+        sort: 'boqStatus',
+        direction: 'asc',
+      }),
+    ).toMatchObject({ boqStatus: 'no_boq', sort: 'boqStatus', direction: 'asc' });
+    expect(
+      designJobListQuerySchema.parse({
+        boqStatus: 'approved',
+        sort: 'boqUpdatedAt',
+      }),
+    ).toMatchObject({ boqStatus: 'approved', sort: 'boqUpdatedAt' });
+    expect(() => designJobListQuerySchema.parse({ boqStatus: 'invalid_state' })).toThrow();
   });
 });

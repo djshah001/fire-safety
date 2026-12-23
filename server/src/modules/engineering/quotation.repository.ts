@@ -65,15 +65,33 @@ export function quotationAccessFilter(executor: DatabaseExecutor, access: { comp
 
 export function createQuotationRepository(executor: DatabaseExecutor) {
   return {
-    async listQueue(access: { companyId: string; userId: string }, input: { search?: string; status?: typeof quotationRevisions.$inferSelect.status; commercialState?: typeof opportunities.$inferSelect.commercialState; sectorId?: string; assigneeUserId?: string; limit: number; offset: number; sort: 'quotationNumber' | 'title' | 'status' | 'updatedAt' | 'grandTotal'; direction: 'asc' | 'desc' }) {
+    async listQueue(
+      access: { companyId: string; userId: string },
+      input: {
+        search?: string;
+        status?: 'not_prepared' | typeof quotationRevisions.$inferSelect.status;
+        commercialState?: typeof opportunities.$inferSelect.commercialState;
+        sectorId?: string;
+        assigneeUserId?: string;
+        limit: number;
+        offset: number;
+        sort: 'quotationNumber' | 'title' | 'status' | 'commercialState' | 'revisionNumber' | 'updatedAt' | 'grandTotal';
+        direction: 'asc' | 'desc';
+      },
+    ) {
       const latestNumbers = executor.select({
         quotationId: quotationRevisions.quotationId,
         revisionNumber: max(quotationRevisions.revisionNumber).as('latest_revision_number'),
       }).from(quotationRevisions).groupBy(quotationRevisions.quotationId).as('latest_quotation_numbers');
       const latest = alias(quotationRevisions, 'latest_quotation_revision');
       const accessFilter = quotationAccessFilter(executor, access);
+      const baseAccessWhere = and(eq(designJobs.companyId, access.companyId), accessFilter!);
       const filters = [eq(designJobs.companyId, access.companyId), accessFilter!];
-      if (input.status) filters.push(eq(latest.status, input.status));
+      if (input.status === 'not_prepared') {
+        filters.push(isNull(latest.id));
+      } else if (input.status) {
+        filters.push(eq(latest.status, input.status));
+      }
       if (input.commercialState) filters.push(eq(opportunities.commercialState, input.commercialState));
       if (input.sectorId) filters.push(eq(leads.sectorId, input.sectorId));
       if (input.assigneeUserId) {
@@ -85,9 +103,11 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
       const where = and(...filters);
       const sortColumn = input.sort === 'quotationNumber' ? quotations.quotationNumber
         : input.sort === 'title' ? designJobs.title
-          : input.sort === 'status' ? latest.status
-            : input.sort === 'grandTotal' ? latest.grandTotal
-              : latest.updatedAt;
+          : input.sort === 'status' ? sql<string>`coalesce(${latest.status}::text, 'not_prepared')`
+            : input.sort === 'commercialState' ? opportunities.commercialState
+              : input.sort === 'revisionNumber' ? sql<number>`coalesce(${latest.revisionNumber}, 0)`
+                : input.sort === 'grandTotal' ? latest.grandTotal
+                  : sql`coalesce(${latest.updatedAt}, ${designJobs.updatedAt})`;
       const order = input.direction === 'asc' ? asc(sortColumn) : desc(sortColumn);
       const baseFields = {
         jobId: designJobs.id,
@@ -102,9 +122,18 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
         revisionId: latest.id,
         revisionNumber: latest.revisionNumber,
         status: latest.status,
+        quotationStatusBucket: sql<string>`coalesce(${latest.status}::text, 'not_prepared')`,
         currency: latest.currency,
         grandTotal: latest.grandTotal,
+        validityDays: latest.validityDays,
+        issuedAt: latest.issuedAt,
         updatedAt: latest.updatedAt,
+        jobUpdatedAt: designJobs.updatedAt,
+        revisionCount: sql<number>`case when ${quotations.id} is null then 0 else (select count(*)::int from quotation_revisions qr where qr.company_id = ${designJobs.companyId} and qr.quotation_id = ${quotations.id}) end`,
+        lineCount: sql<number>`case when ${latest.id} is null then 0 else (select count(*)::int from quotation_lines ql where ql.company_id = ${designJobs.companyId} and ql.quotation_revision_id = ${latest.id}) end`,
+        missingOfferingCount: sql<number>`case when ${latest.id} is null then 0 else (select count(*)::int from quotation_lines ql where ql.company_id = ${designJobs.companyId} and ql.quotation_revision_id = ${latest.id} and ql.offering_id is null) end`,
+        zeroRateCount: sql<number>`case when ${latest.id} is null then 0 else (select count(*)::int from quotation_lines ql where ql.company_id = ${designJobs.companyId} and ql.quotation_revision_id = ${latest.id} and ql.quoted_unit_rate <= 0 and not (ql.line_visibility = 'internal_bundled' and exists (select 1 from quotation_lines qp where qp.id = ql.parent_line_id and qp.bundle_pricing_mode = 'lump_sum_parent'))) end`,
+        approvedBoqRevisionNumber: sql<number | null>`(select max(br.revision_number)::int from boq_revisions br where br.company_id = ${designJobs.companyId} and br.design_job_id = ${designJobs.id} and br.status = 'approved')`,
       };
       const from = () => executor.select(baseFields).from(designJobs)
         .innerJoin(leads, eq(leads.id, designJobs.leadId))
@@ -114,7 +143,7 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
         .leftJoin(quotations, eq(quotations.designJobId, designJobs.id))
         .leftJoin(latestNumbers, eq(latestNumbers.quotationId, quotations.id))
         .leftJoin(latest, and(eq(latest.quotationId, latestNumbers.quotationId), eq(latest.revisionNumber, latestNumbers.revisionNumber)));
-      const [items, totals] = await Promise.all([
+      const [items, totals, summaryRows] = await Promise.all([
         from().where(where).orderBy(order, asc(designJobs.id)).limit(input.limit).offset(input.offset),
         executor.select({ value: count() }).from(designJobs)
           .innerJoin(leads, eq(leads.id, designJobs.leadId))
@@ -125,8 +154,75 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
           .leftJoin(latestNumbers, eq(latestNumbers.quotationId, quotations.id))
           .leftJoin(latest, and(eq(latest.quotationId, latestNumbers.quotationId), eq(latest.revisionNumber, latestNumbers.revisionNumber)))
           .where(where),
+        executor.select({
+          bucket: sql<string>`coalesce(${latest.status}::text, 'not_prepared')`,
+          hasApprovedBoq: sql<boolean>`exists (select 1 from boq_revisions br where br.company_id = ${designJobs.companyId} and br.design_job_id = ${designJobs.id} and br.status = 'approved')`,
+          cnt: count(),
+          sumTotal: sql<string>`coalesce(sum(${latest.grandTotal}), 0)::text`,
+        }).from(designJobs)
+          .leftJoin(quotations, eq(quotations.designJobId, designJobs.id))
+          .leftJoin(latestNumbers, eq(latestNumbers.quotationId, quotations.id))
+          .leftJoin(latest, and(eq(latest.quotationId, latestNumbers.quotationId), eq(latest.revisionNumber, latestNumbers.revisionNumber)))
+          .where(baseAccessWhere)
+          .groupBy(
+            sql`coalesce(${latest.status}::text, 'not_prepared')`,
+            sql`exists (select 1 from boq_revisions br where br.company_id = ${designJobs.companyId} and br.design_job_id = ${designJobs.id} and br.status = 'approved')`,
+          ),
       ]);
-      return { items, total: Number(totals[0]?.value ?? 0) };
+      const quoteSummary = {
+        notPrepared: 0,
+        readyToQuote: 0,
+        draft: 0,
+        submitted: 0,
+        returned: 0,
+        approved: 0,
+        issued: 0,
+        accepted: 0,
+        declined: 0,
+        pipelineValue: '0.00',
+      };
+      let pipelineSum = 0;
+      for (const row of summaryRows) {
+        const c = Number(row.cnt ?? 0);
+        const val = Number(row.sumTotal ?? 0);
+        if (row.bucket === 'not_prepared') {
+          quoteSummary.notPrepared += c;
+          if (row.hasApprovedBoq) quoteSummary.readyToQuote += c;
+        } else if (row.bucket === 'draft') {
+          quoteSummary.draft += c;
+        } else if (row.bucket === 'submitted') {
+          quoteSummary.submitted += c;
+          pipelineSum += val;
+        } else if (row.bucket === 'returned') {
+          quoteSummary.returned += c;
+        } else if (row.bucket === 'approved') {
+          quoteSummary.approved += c;
+          pipelineSum += val;
+        } else if (row.bucket === 'issued') {
+          quoteSummary.issued += c;
+          pipelineSum += val;
+        } else if (row.bucket === 'accepted') {
+          quoteSummary.accepted += c;
+        } else if (row.bucket === 'declined') {
+          quoteSummary.declined += c;
+        }
+      }
+      quoteSummary.pipelineValue = pipelineSum.toFixed(2);
+      const formattedItems = items.map((row) => {
+        const issuedAtIso = row.issuedAt instanceof Date ? row.issuedAt.toISOString() : row.issuedAt ?? null;
+        const validUntil =
+          issuedAtIso && row.validityDays
+            ? new Date(new Date(issuedAtIso).getTime() + row.validityDays * 86_400_000).toISOString().slice(0, 10)
+            : null;
+        return {
+          ...row,
+          issuedAt: issuedAtIso,
+          validUntil,
+          updatedAt: row.updatedAt instanceof Date ? row.updatedAt.toISOString() : row.updatedAt ?? null,
+          jobUpdatedAt: row.jobUpdatedAt instanceof Date ? row.jobUpdatedAt.toISOString() : row.jobUpdatedAt ?? null,
+        };
+      });
+      return { items: formattedItems, total: Number(totals[0]?.value ?? 0), quoteSummary };
     },
 
     async findContext(companyId: string, jobId: string) {

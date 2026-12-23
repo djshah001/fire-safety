@@ -4,8 +4,10 @@ import {
   useBlocker,
   useLocation,
   useNavigate,
+  useOutletContext,
   useParams,
 } from "react-router-dom";
+import type { CurrentUser } from "@/api/auth";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
@@ -17,6 +19,7 @@ import {
   ChevronUp,
   Circle,
   Copy,
+  FileSpreadsheet,
   FolderPlus,
   Layers,
   Loader2,
@@ -33,6 +36,7 @@ import { getApiErrorMessage } from "@/api/client";
 import {
   boqTemplateCatalogQuery,
   boqTemplateDetailQuery,
+  boqTemplateExcelUrl,
   boqTemplateOptionsQuery,
   cloneBoqTemplate,
   saveBoqTemplate,
@@ -107,7 +111,12 @@ export function BoqTemplateBuilderPage() {
   const isEdit = Boolean(templateId);
   const location = useLocation();
   const navigate = useNavigate();
+  const outletCtx = useOutletContext<{ user?: CurrentUser } | undefined>();
   const queryClient = useQueryClient();
+  const canReactivateInactive = Boolean(
+    outletCtx?.user?.permissions?.includes("system.access.all") ||
+      outletCtx?.user?.permissions?.includes("procurement.item.manage"),
+  );
 
   const basePath = location.pathname.startsWith("/masters")
     ? "/masters/boq-templates"
@@ -973,6 +982,20 @@ export function BoqTemplateBuilderPage() {
                 <Plus className="size-3.5" />
                 Add from Catalog
               </Button>
+              {templateId && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 gap-1.5 text-xs"
+                  asChild
+                >
+                  <a href={boqTemplateExcelUrl(templateId)}>
+                    <FileSpreadsheet className="size-3.5" />
+                    Export Excel
+                  </a>
+                </Button>
+              )}
             </div>
           </div>
 
@@ -1047,6 +1070,8 @@ export function BoqTemplateBuilderPage() {
             lines={initialGridLines}
             resetKey={gridResetKey}
             catalogItems={fullCatalogForCombobox}
+            configurableFamilies={options.data?.families}
+            canReactivateInactive={canReactivateInactive}
             sections={availableSections}
             sectionOrder={detail.data?.sectionOrder}
             availableCategories={options.data?.categories}

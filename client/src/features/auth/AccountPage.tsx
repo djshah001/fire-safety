@@ -9,15 +9,15 @@ import { getApiErrorMessage } from "@/api/client";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 
 const schema = z.object({
   currentPassword: z.string().min(1, "Enter your current password."),
   password: z
     .string()
-    .min(6, "Use 6 to 8 characters.")
-    .max(8, "Use 6 to 8 characters.")
+    .min(8, "Use 8 to 128 characters.")
+    .max(128, "Use 8 to 128 characters.")
     .regex(/[a-z]/, "Add a lowercase letter.")
     .regex(/[A-Z]/, "Add an uppercase letter.")
     .regex(/\d/, "Add a number."),
@@ -48,8 +48,8 @@ export function AccountPage() {
             {([['currentPassword', 'Current password', 'current-password'], ['password', 'New password', 'new-password'], ['confirmPassword', 'Confirm new password', 'new-password']] as const).map(([name, label, autoComplete]) => (
               <div className="space-y-2" key={name}>
                 <Label htmlFor={name}>{label}</Label>
-                <Input aria-invalid={Boolean(form.formState.errors[name])} autoComplete={autoComplete} className="min-h-11" id={name} maxLength={name === 'currentPassword' ? undefined : 8} type="password" {...form.register(name)} />
-                {name === 'password' && !form.formState.errors[name] && <p className="text-xs text-muted-foreground">6 to 8 characters with uppercase and lowercase letters and a number.</p>}
+                <PasswordInput aria-invalid={Boolean(form.formState.errors[name])} autoComplete={autoComplete} className="min-h-11" id={name} maxLength={name === 'currentPassword' ? undefined : 128} {...form.register(name)} />
+                {name === 'password' && !form.formState.errors[name] && <p className="text-xs text-muted-foreground">8 to 128 characters with uppercase and lowercase letters and a number.</p>}
                 {form.formState.errors[name] && <p className="text-sm text-destructive">{form.formState.errors[name]?.message}</p>}
               </div>
             ))}

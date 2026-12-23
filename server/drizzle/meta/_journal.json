@@ -484,6 +484,48 @@
       "when": 1797821115094,
       "tag": "0068_amc_billing_status_cancelled",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1797938758908,
+      "tag": "0069_shortage_aware_mir_states",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1797959707380,
+      "tag": "0070_unified_discrepancy_resolution",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1797961446885,
+      "tag": "0071_po_direct_delivery_challans",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1798015769000,
+      "tag": "0072_project_materials_closing_pass",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1798090000000,
+      "tag": "0073_quotation_markup_basis_and_pdf_colors",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1798100000000,
+      "tag": "0074_configurable_pump_variants",
+      "breakpoints": true
     }
   ]
 }

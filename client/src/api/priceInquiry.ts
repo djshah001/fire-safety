@@ -27,6 +27,9 @@ export type PriceInquiry = {
   status: string;
   requisitionId?: string | null;
   responseDueDate?: string | null;
+  companyName?: string | null;
+  requiredByDate?: string | null;
+  deliveryCity?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -65,6 +68,7 @@ export type PriceInquiryVendor = {
   code: string;
   displayName: string;
   tradeName?: string | null;
+  primaryPhone?: string | null;
 };
 
 export type PriceInquiryDetail = {

@@ -54,6 +54,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -76,8 +77,8 @@ import { LeaveHandoverSheet } from "@/features/admin/LeaveHandoverSheet";
 
 const passwordSchema = z
   .string()
-  .min(6, "Use 6 to 8 characters.")
-  .max(8, "Use 6 to 8 characters.")
+  .min(8, "Use 8 to 128 characters.")
+  .max(128, "Use 8 to 128 characters.")
   .regex(/[a-z]/, "Add a lowercase letter.")
   .regex(/[A-Z]/, "Add an uppercase letter.")
   .regex(/\d/, "Add a number.");
@@ -853,31 +854,38 @@ export function EmployeesPage() {
                         </span>
                       )}
                     </Label>
-                    <Input
-                      id={id}
-                      className="h-11"
-                      type={field.type}
-                      autoComplete={field.autoComplete}
-                      placeholder={field.placeholder}
-                      maxLength={
-                        field.name === "name"
-                          ? 120
-                          : field.name === "employeeCode"
-                            ? 40
-                            : field.name === "temporaryPassword"
-                              ? 8
+                    {field.type === "password" ? (
+                      <PasswordInput
+                        id={id}
+                        className="h-11"
+                        autoComplete={field.autoComplete}
+                        placeholder={field.placeholder}
+                        maxLength={128}
+                        aria-invalid={Boolean(error)}
+                        aria-describedby={
+                          error ? `${id}-error` : "create-password-help"
+                        }
+                        {...form.register(field.name)}
+                      />
+                    ) : (
+                      <Input
+                        id={id}
+                        className="h-11"
+                        type={field.type}
+                        autoComplete={field.autoComplete}
+                        placeholder={field.placeholder}
+                        maxLength={
+                          field.name === "name"
+                            ? 120
+                            : field.name === "employeeCode"
+                              ? 40
                               : undefined
-                      }
-                      aria-invalid={Boolean(error)}
-                      aria-describedby={
-                        error
-                          ? `${id}-error`
-                          : field.name === "temporaryPassword"
-                            ? "create-password-help"
-                            : undefined
-                      }
-                      {...form.register(field.name)}
-                    />
+                        }
+                        aria-invalid={Boolean(error)}
+                        aria-describedby={error ? `${id}-error` : undefined}
+                        {...form.register(field.name)}
+                      />
+                    )}
                     {error && (
                       <p
                         id={`${id}-error`}
@@ -895,7 +903,7 @@ export function EmployeesPage() {
                 id="create-password-help"
                 className="text-xs text-muted-foreground sm:col-span-2"
               >
-                Passwords must be 6 to 8 characters with uppercase and
+                Passwords must be 8 to 128 characters with uppercase and
                 lowercase letters and a number.
               </p>
 
@@ -1055,14 +1063,13 @@ export function EmployeesPage() {
                     <Label htmlFor="temporary-password">
                       Temporary password
                     </Label>
-                    <Input
+                    <PasswordInput
                       id="temporary-password"
-                      type="password"
                       autoComplete="new-password"
                       className="h-11"
                       required
-                      minLength={6}
-                      maxLength={8}
+                      minLength={8}
+                      maxLength={128}
                       value={temporaryPassword}
                       onChange={(event) =>
                         setTemporaryPassword(event.target.value)
@@ -1082,7 +1089,7 @@ export function EmployeesPage() {
                     >
                       {temporaryPassword.length > 0 && !passwordResult.success
                         ? passwordResult.error.issues[0]?.message
-                        : "6 to 8 characters with uppercase and lowercase letters and a number."}
+                        : "8 to 128 characters with uppercase and lowercase letters and a number."}
                     </p>
                   </div>
                 )}

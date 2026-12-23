@@ -32,14 +32,13 @@ import {
   deliveryChallanPodPhotoUrl,
   deliveryChallansQuery,
   inventoryDiscrepanciesQuery,
+  mirQuery,
   projectSiteBalancesQuery,
   rejectSiteReturn,
-  resolveDiscrepancyReport,
   siteReturnsQuery,
   verifyPod,
   warehousesQuery,
   type DeliveryChallan,
-  type DiscrepancyReport,
   type SiteReturn,
 } from "@/api/inventory";
 import {
@@ -107,7 +106,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Tooltip,
@@ -127,6 +126,12 @@ import { InspectionsTab } from "./quality/InspectionsTab";
 import { PunchItemsTab } from "./quality/PunchItemsTab";
 import { TestReportsTab } from "./quality/TestReportsTab";
 import { CancellationSettlementSheet } from "./components/CancellationSettlementSheet";
+import {
+  ResolveDiscrepancyDialog,
+  type ResolveDiscrepancyTarget,
+} from "@/features/inventory/components/ResolveDiscrepancyDialog";
+import { ProjectBoqStatusSection } from "./components/ProjectBoqStatusSection";
+import { ProjectConsumablesTab } from "./components/ProjectConsumablesTab";
 import { SEMANTIC_BADGE_CLASSES } from "./projectBadgeStyles";
 import {
   PROJECT_NAV_GROUPS,
@@ -158,11 +163,37 @@ export function ProjectPage() {
 
   const { data: currentUser } = useQuery(currentUserQuery);
   const perms = currentUser?.permissions ?? [];
+  const isAdmin = perms.includes("system.access.all");
   const canViewFinance =
-    perms.includes("system.access.all") ||
-    perms.some((p) => p.startsWith("finance."));
+    isAdmin || perms.some((p) => p.startsWith("finance."));
+  const canRequestMaterials =
+    isAdmin || perms.includes("inventory.request.create");
+  const canApproveMir =
+    isAdmin ||
+    perms.includes("inventory.reservation.manage") ||
+    perms.includes("inventory.discrepancy.resolve") ||
+    perms.includes("project.variation.approve") ||
+    perms.includes("project.expense.review");
+  const canResolveDiscrepancy =
+    isAdmin || perms.includes("inventory.discrepancy.resolve");
 
   const rawTab = searchParams.get("tab");
+  const rawMaterialsView = searchParams.get("materialsView");
+  const materialsView: "boq" | "consumables" | "deliveries" =
+    rawMaterialsView === "consumables" || rawMaterialsView === "deliveries"
+      ? rawMaterialsView
+      : "boq";
+  const setMaterialsView = (view: "boq" | "consumables" | "deliveries") => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (view === "boq") next.delete("materialsView");
+        else next.set("materialsView", view);
+        return next;
+      },
+      { replace: true },
+    );
+  };
   const navRef = useRef<HTMLElement>(null);
   const [docFolder, setDocFolder] = useState<string>("all");
   const [docPage, setDocPage] = useState<number>(1);
@@ -216,6 +247,12 @@ export function ProjectPage() {
   const [returnQtyByKey, setReturnQtyByKey] = useState<Record<string, string>>(
     {},
   );
+  const [returnConditionByKey, setReturnConditionByKey] = useState<
+    Record<string, "usable" | "damaged">
+  >({});
+  const [damageNotesByKey, setDamageNotesByKey] = useState<
+    Record<string, string>
+  >({});
   const [returnAttemptKey, setReturnAttemptKey] = useState(() =>
     crypto.randomUUID(),
   );
@@ -242,12 +279,7 @@ export function ProjectPage() {
   const [termLdCap, setTermLdCap] = useState("5.00");
   const [termRetention, setTermRetention] = useState("0.00");
   const [resolveDiscrepancyTarget, setResolveDiscrepancyTarget] =
-    useState<DiscrepancyReport | null>(null);
-  const [discrepancyResolutionType, setDiscrepancyResolutionType] = useState<
-    "vendor_claim_rtv" | "write_off" | "replacement_dc"
-  >("write_off");
-  const [discrepancyResolutionNotes, setDiscrepancyResolutionNotes] =
-    useState("");
+    useState<ResolveDiscrepancyTarget | null>(null);
 
   const query = useQuery(projectQuery(projectId));
   const summaryQuery = useQuery(projectWorkspaceSummaryQuery(projectId, Boolean(projectId)));
@@ -296,6 +328,10 @@ export function ProjectPage() {
     ...siteReturnsQuery({ projectId }),
     enabled: Boolean(projectId) && currentTab === "materials",
   });
+  const projectMirsQuery = useQuery({
+    ...mirQuery({ projectId }),
+    enabled: Boolean(projectId) && currentTab === "materials",
+  });
   const warehouses = useQuery({
     ...warehousesQuery(false),
     enabled: returnSheetOpen,
@@ -329,9 +365,21 @@ export function ProjectPage() {
       queryClient.invalidateQueries({
         queryKey: ["inventory", "delivery-challans"],
       });
+      queryClient.invalidateQueries({
+        queryKey: ["projects", "boq-status", projectId],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["projects", "boq-status-history", projectId],
+      });
       queryClient.invalidateQueries({ queryKey: ["inventory", "balances"] });
       queryClient.invalidateQueries({
         queryKey: ["inventory", "material-issue-requests"],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["projects", "boq-status", projectId],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["projects", "boq-status-history", projectId],
       });
     },
     onError: (err) => {
@@ -348,12 +396,20 @@ export function ProjectPage() {
       setReturnSheetOpen(false);
       setReturnReason("");
       setReturnQtyByKey({});
+      setReturnConditionByKey({});
+      setDamageNotesByKey({});
       setReturnAttemptKey(crypto.randomUUID());
       queryClient.invalidateQueries({
         queryKey: ["inventory", "site-returns"],
       });
       queryClient.invalidateQueries({
         queryKey: ["inventory", "projects", projectId],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["projects", "boq-status", projectId],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["projects", "boq-status-history", projectId],
       });
     },
     onError: (err) => {
@@ -368,6 +424,8 @@ export function ProjectPage() {
       queryClient.invalidateQueries({ queryKey: ["inventory", "site-returns"] });
       queryClient.invalidateQueries({ queryKey: ["inventory", "balances"] });
       queryClient.invalidateQueries({ queryKey: ["inventory", "projects", projectId] });
+      queryClient.invalidateQueries({ queryKey: ["projects", "boq-status", projectId] });
+      queryClient.invalidateQueries({ queryKey: ["projects", "boq-status-history", projectId] });
     },
     onError: (err) => toast.error(getApiErrorMessage(err, "Failed to accept site return")),
   });
@@ -381,6 +439,8 @@ export function ProjectPage() {
       setRejectReturnReason("");
       queryClient.invalidateQueries({ queryKey: ["inventory", "site-returns"] });
       queryClient.invalidateQueries({ queryKey: ["inventory", "projects", projectId] });
+      queryClient.invalidateQueries({ queryKey: ["projects", "boq-status", projectId] });
+      queryClient.invalidateQueries({ queryKey: ["projects", "boq-status-history", projectId] });
     },
     onError: (err) => toast.error(getApiErrorMessage(err, "Failed to reject site return")),
   });
@@ -553,6 +613,12 @@ export function ProjectPage() {
       queryClient.invalidateQueries({
         queryKey: ["inventory", "material-issue-requests"],
       });
+      queryClient.invalidateQueries({
+        queryKey: ["projects", "boq-status", projectId],
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["projects", "boq-status-history", projectId],
+      });
     },
     onError: (err) =>
       toast.error(getApiErrorMessage(err, "Failed to release reserved stock")),
@@ -576,27 +642,6 @@ export function ProjectPage() {
     },
     onError: (err) =>
       toast.error(getApiErrorMessage(err, "Failed to update commercial terms")),
-  });
-
-  const resolveDiscrepancyMutation = useMutation({
-    mutationFn: () =>
-      resolveDiscrepancyReport(resolveDiscrepancyTarget!.id, {
-        resolutionType: discrepancyResolutionType,
-        resolutionNotes: discrepancyResolutionNotes.trim(),
-      }),
-    onSuccess: () => {
-      toast.success("POD discrepancy resolved");
-      setResolveDiscrepancyTarget(null);
-      setDiscrepancyResolutionNotes("");
-      queryClient.invalidateQueries({
-        queryKey: ["inventory", "discrepancies"],
-      });
-      queryClient.invalidateQueries({
-        queryKey: ["inventory", "delivery-challans"],
-      });
-    },
-    onError: (err) =>
-      toast.error(getApiErrorMessage(err, "Failed to resolve discrepancy")),
   });
 
   if (query.isPending) {
@@ -1560,18 +1605,26 @@ export function ProjectPage() {
                             </TableCell>
                             <TableCell className="px-3 py-2 text-right">
                               {disc.status === "open" ? (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-7 text-xs"
-                                  onClick={() => {
-                                    setResolveDiscrepancyTarget(disc);
-                                    setDiscrepancyResolutionType("write_off");
-                                    setDiscrepancyResolutionNotes("");
-                                  }}
-                                >
-                                  Resolve
-                                </Button>
+                                canResolveDiscrepancy ? (
+                                  <Button
+                                    size="sm"
+                                    variant="destructive"
+                                    className="h-7 gap-1 text-xs"
+                                    onClick={() =>
+                                      setResolveDiscrepancyTarget({
+                                        dcId: disc.dcId,
+                                        dcNumber: disc.dcNumber,
+                                      })
+                                    }
+                                  >
+                                    <ShieldAlert className="size-3" />
+                                    Resolve Discrepancy
+                                  </Button>
+                                ) : (
+                                  <span className="text-xs text-muted-foreground">
+                                    Pending store resolution
+                                  </span>
+                                )
                               ) : (
                                 <span className="text-xs text-muted-foreground">
                                   {disc.resolutionNotes}
@@ -1636,10 +1689,116 @@ export function ProjectPage() {
             <HandoverTab projectId={projectId!} />
           </TabsContent>
 
-          {/* Tab 11: Materials & Deliveries (Site POD & Returns) */}
-          <TabsContent value="materials" className="space-y-6">
-            <div className="space-y-6">
-              <section className="overflow-hidden rounded-md border border-border bg-card">
+          {/* Tab 11: Materials & Deliveries (BOQ Materials, Consumables & Non-BOQ, Deliveries & Returns) */}
+          <TabsContent value="materials" className="space-y-4">
+            {(() => {
+              const pendingConsumableCount = (projectMirsQuery.data ?? []).filter(
+                (m) =>
+                  m.requestCategory === "site_consumable" &&
+                  m.status === "pending_approval",
+              ).length;
+              const pendingDeliveryCount =
+                (challansQuery.data ?? []).filter(
+                  (dc) => dc.status === "dispatched",
+                ).length +
+                (discrepanciesQuery.data ?? []).filter(
+                  (disc) => disc.status === "open",
+                ).length;
+
+              return (
+                <Tabs
+                  value={materialsView}
+                  onValueChange={(v) =>
+                    setMaterialsView(v as "boq" | "consumables" | "deliveries")
+                  }
+                  className="space-y-5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2">
+                    <TabsList className="h-auto bg-muted/60 p-1">
+                      <TabsTrigger value="boq" className="h-8 px-3 text-xs">
+                        BOQ Materials
+                      </TabsTrigger>
+                      <TabsTrigger
+                        value="consumables"
+                        className="h-8 gap-1.5 px-3 text-xs"
+                      >
+                        Consumables &amp; Non-BOQ
+                        {pendingConsumableCount > 0 && (
+                          <Badge
+                            variant="secondary"
+                            className="h-5 px-1.5 font-mono text-xs tabular-nums"
+                          >
+                            {pendingConsumableCount}
+                          </Badge>
+                        )}
+                      </TabsTrigger>
+                      <TabsTrigger
+                        value="deliveries"
+                        className="h-8 gap-1.5 px-3 text-xs"
+                      >
+                        Deliveries &amp; Returns
+                        {pendingDeliveryCount > 0 && (
+                          <Badge
+                            variant="secondary"
+                            className="h-5 px-1.5 font-mono text-xs tabular-nums"
+                          >
+                            {pendingDeliveryCount}
+                          </Badge>
+                        )}
+                      </TabsTrigger>
+                    </TabsList>
+
+                    {commercialBaseline &&
+                      (isAdmin ||
+                        perms.includes("procurement.sourcing.read") ||
+                        perms.includes("procurement.requisition.create") ||
+                        perms.includes("inventory.request.create")) && (
+                        <Button
+                          asChild
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs"
+                        >
+                          <Link
+                            to={`/procurement/fulfillment?quotationRevisionId=${commercialBaseline.quotationRevisionId}`}
+                          >
+                            Open Fulfillment Planner
+                          </Link>
+                        </Button>
+                      )}
+                  </div>
+
+                  <TabsContent value="boq" className="mt-0 space-y-6">
+                    {projectId && (
+                      <ProjectBoqStatusSection
+                        projectId={projectId}
+                        enabled={
+                          currentTab === "materials" && materialsView === "boq"
+                        }
+                        canRequestMaterials={canRequestMaterials}
+                      />
+                    )}
+                  </TabsContent>
+
+                  <TabsContent value="consumables" className="mt-0 space-y-6">
+                    {projectId && (
+                      <ProjectConsumablesTab
+                        projectId={projectId}
+                        projectNumber={project.projectNumber}
+                        enabled={
+                          currentTab === "materials" &&
+                          materialsView === "consumables"
+                        }
+                        canRequestMaterials={canRequestMaterials}
+                        canApproveMir={canApproveMir}
+                        isAdmin={isAdmin}
+                        currentUserId={currentUser?.id}
+                      />
+                    )}
+                  </TabsContent>
+
+                  <TabsContent value="deliveries" className="mt-0 space-y-6">
+                    <section className="overflow-hidden rounded-md border border-border bg-card">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
                   <div>
                     <h2 className="text-sm font-semibold text-foreground">
@@ -1717,13 +1876,23 @@ export function ProjectPage() {
                             className="transition-colors duration-150 hover:bg-muted/40"
                           >
                             <TableCell className="px-3 py-2 font-mono text-xs font-semibold tabular-nums">
-                              {dc.dcNumber}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span>{dc.dcNumber}</span>
+                                {dc.sourceType === "po_direct" && (
+                                  <Badge
+                                    variant="secondary"
+                                    className="font-sans text-xs font-normal"
+                                  >
+                                    Direct Delivery
+                                  </Badge>
+                                )}
+                              </div>
                             </TableCell>
                             <TableCell className="px-3 py-2 font-mono text-xs tabular-nums">
-                              {dc.mirNumber}
+                              {dc.mirNumber ?? dc.poNumber ?? "Direct PO"}
                             </TableCell>
                             <TableCell className="px-3 py-2 text-xs">
-                              {dc.warehouseName}
+                              {dc.warehouseName ?? "Direct to Site"}
                             </TableCell>
                             <TableCell className="px-3 py-2">
                               <Badge
@@ -1807,6 +1976,24 @@ export function ProjectPage() {
                                     >
                                       <CheckCircle2 className="size-3" />
                                       Verify POD
+                                    </Button>
+                                  )}
+                                {canResolveDiscrepancy &&
+                                  dc.status === "discrepancy_pending" && (
+                                    <Button
+                                      size="sm"
+                                      variant="destructive"
+                                      className="h-7 gap-1 text-xs"
+                                      onClick={() =>
+                                        setResolveDiscrepancyTarget({
+                                          dcId: dc.id,
+                                          dcNumber: dc.dcNumber,
+                                          rowVersion: dc.rowVersion,
+                                        })
+                                      }
+                                    >
+                                      <ShieldAlert className="size-3" />
+                                      Resolve Discrepancy
                                     </Button>
                                   )}
                               </div>
@@ -1975,18 +2162,26 @@ export function ProjectPage() {
                             </TableCell>
                             <TableCell className="px-3 py-2 text-right">
                               {disc.status === "open" ? (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-7 text-xs"
-                                  onClick={() => {
-                                    setResolveDiscrepancyTarget(disc);
-                                    setDiscrepancyResolutionType("write_off");
-                                    setDiscrepancyResolutionNotes("");
-                                  }}
-                                >
-                                  Resolve
-                                </Button>
+                                canResolveDiscrepancy ? (
+                                  <Button
+                                    size="sm"
+                                    variant="destructive"
+                                    className="h-7 gap-1 text-xs"
+                                    onClick={() =>
+                                      setResolveDiscrepancyTarget({
+                                        dcId: disc.dcId,
+                                        dcNumber: disc.dcNumber,
+                                      })
+                                    }
+                                  >
+                                    <ShieldAlert className="size-3" />
+                                    Resolve Discrepancy
+                                  </Button>
+                                ) : (
+                                  <span className="text-xs text-muted-foreground">
+                                    Pending store resolution
+                                  </span>
+                                )
                               ) : (
                                 <span className="text-xs text-muted-foreground">
                                   {disc.resolutionNotes}
@@ -2000,7 +2195,10 @@ export function ProjectPage() {
                   </div>
                 </section>
               )}
-            </div>
+                  </TabsContent>
+                </Tabs>
+              );
+            })()}
           </TabsContent>
 
           {/* Tab 11.5: Documents */}
@@ -2359,46 +2557,90 @@ export function ProjectPage() {
                     )
                     .map((b) => {
                       const key = `${b.itemId}:${b.brandOfferingId ?? ""}`;
+                      const cond = returnConditionByKey[key] ?? "usable";
                       return (
                         <div
                           key={`${b.warehouseId}-${key}`}
-                          className="flex items-center justify-between gap-3 rounded-lg border p-3"
+                          className="space-y-2.5 rounded-lg border p-3"
                         >
-                          <div>
-                            <p className="font-mono text-xs font-semibold">
-                              {b.itemCode}
-                            </p>
-                            <p className="text-xs font-medium">{b.itemName}</p>
-                            <p className="text-xs text-muted-foreground tabular-nums">
-                              {b.brandName ?? "Generic"} · Site:{" "}
-                              <span className="font-mono">
-                                {Number(b.siteOnHand).toFixed(2)}
-                              </span>
-                              {" · "}DPR Reserved:{" "}
-                              <span className="font-mono">
-                                {Number(b.pendingDprReserved).toFixed(2)}
-                              </span>
-                              {" · "}Returnable:{" "}
-                              <span className="font-mono font-semibold text-foreground">
-                                {Number(b.returnableQty).toFixed(2)} {b.unitSymbol}
-                              </span>
-                            </p>
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <p className="font-mono text-xs font-semibold">
+                                {b.itemCode}
+                              </p>
+                              <p className="text-xs font-medium">{b.itemName}</p>
+                              <p className="text-xs text-muted-foreground tabular-nums">
+                                {b.brandName ?? "Generic"} · Site:{" "}
+                                <span className="font-mono">
+                                  {Number(b.siteOnHand).toFixed(2)}
+                                </span>
+                                {" · "}DPR Reserved:{" "}
+                                <span className="font-mono">
+                                  {Number(b.pendingDprReserved).toFixed(2)}
+                                </span>
+                                {" · "}Returnable:{" "}
+                                <span className="font-mono font-semibold text-foreground">
+                                  {Number(b.returnableQty).toFixed(2)} {b.unitSymbol}
+                                </span>
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <Select
+                                value={cond}
+                                onValueChange={(v) =>
+                                  setReturnConditionByKey((prev) => ({
+                                    ...prev,
+                                    [key]: v as "usable" | "damaged",
+                                  }))
+                                }
+                              >
+                                <SelectTrigger className="h-8 w-44 text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="usable" className="text-xs">
+                                    Usable (to Main Store)
+                                  </SelectItem>
+                                  <SelectItem value="damaged" className="text-xs">
+                                    Damaged (to Quarantine)
+                                  </SelectItem>
+                                </SelectContent>
+                              </Select>
+                              <Input
+                                type="number"
+                                min="0"
+                                max={b.returnableQty}
+                                step="0.0001"
+                                placeholder="0"
+                                className="h-8 w-24 text-right font-mono text-xs tabular-nums"
+                                value={returnQtyByKey[key] ?? ""}
+                                onChange={(e) =>
+                                  setReturnQtyByKey((prev) => ({
+                                    ...prev,
+                                    [key]: e.target.value,
+                                  }))
+                                }
+                              />
+                            </div>
                           </div>
-                          <Input
-                            type="number"
-                            min="0"
-                            max={b.returnableQty}
-                            step="0.0001"
-                            placeholder="0"
-                            className="h-8 w-28 text-right font-mono text-xs tabular-nums"
-                            value={returnQtyByKey[key] ?? ""}
-                            onChange={(e) =>
-                              setReturnQtyByKey((prev) => ({
-                                ...prev,
-                                [key]: e.target.value,
-                              }))
-                            }
-                          />
+                          {cond === "damaged" && Number(returnQtyByKey[key] ?? 0) > 0 && (
+                            <div className="space-y-1">
+                              <Input
+                                placeholder="Damage description / inspection notes..."
+                                className="h-8 text-xs"
+                                value={damageNotesByKey[key] ?? ""}
+                                onChange={(e) =>
+                                  setDamageNotesByKey((prev) => ({
+                                    ...prev,
+                                    [key]: e.target.value,
+                                  }))
+                                }
+                              />
+                              <p className="text-xs text-muted-foreground">
+                                Damaged returns move to DAMAGED quarantine and do not reopen free BOQ replacement capacity.
+                              </p>
+                            </div>
+                          )}
                         </div>
                       );
                     })
@@ -2434,10 +2676,16 @@ export function ProjectPage() {
                       const key = `${b.itemId}:${b.brandOfferingId ?? ""}`;
                       const qty = Number(returnQtyByKey[key] ?? "0");
                       if (qty <= 0) return null;
+                      const cond = returnConditionByKey[key] ?? "usable";
                       return {
                         itemId: b.itemId,
                         brandOfferingId: b.brandOfferingId,
                         quantity: qty.toFixed(4),
+                        returnCondition: cond,
+                        damageNotes:
+                          cond === "damaged" && damageNotesByKey[key]?.trim()
+                            ? damageNotesByKey[key]!.trim()
+                            : undefined,
                       };
                     })
                     .filter((l): l is NonNullable<typeof l> => Boolean(l));
@@ -3085,67 +3333,12 @@ export function ProjectPage() {
           </SheetContent>
         </Sheet>
 
-        {/* Resolve POD Discrepancy Sheet */}
-        <Sheet open={Boolean(resolveDiscrepancyTarget)} onOpenChange={(open) => !open && setResolveDiscrepancyTarget(null)}>
-          <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-lg">
-            <SheetHeader className="shrink-0 border-b px-6 py-4 pr-12">
-              <SheetTitle className="text-base font-semibold">
-                Resolve POD Discrepancy — {resolveDiscrepancyTarget?.dcNumber}
-              </SheetTitle>
-              <SheetDescription className="text-xs">
-                Clear quarantined stock variance via vendor claim, write-off, or replacement DC.
-              </SheetDescription>
-            </SheetHeader>
-            <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Resolution Type *</Label>
-                <Select
-                  value={discrepancyResolutionType}
-                  onValueChange={(v) =>
-                    setDiscrepancyResolutionType(v as "vendor_claim_rtv" | "write_off" | "replacement_dc")
-                  }
-                >
-                  <SelectTrigger className="h-9 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="write_off" className="text-xs">
-                      Write Off / Loss Account
-                    </SelectItem>
-                    <SelectItem value="vendor_claim_rtv" className="text-xs">
-                      Vendor Claim / RTV
-                    </SelectItem>
-                    <SelectItem value="replacement_dc" className="text-xs">
-                      Create Replacement Draft DC
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">Resolution Notes * (min 3 chars)</Label>
-                <Textarea
-                  rows={3}
-                  className="text-sm"
-                  value={discrepancyResolutionNotes}
-                  onChange={(e) => setDiscrepancyResolutionNotes(e.target.value)}
-                />
-              </div>
-            </div>
-            <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border bg-card px-6 py-3">
-              <Button variant="outline" size="sm" className="h-9 text-xs" onClick={() => setResolveDiscrepancyTarget(null)}>
-                Cancel
-              </Button>
-              <Button
-                size="sm"
-                className="h-9 text-xs"
-                disabled={discrepancyResolutionNotes.trim().length < 3 || resolveDiscrepancyMutation.isPending}
-                onClick={() => resolveDiscrepancyMutation.mutate()}
-              >
-                Confirm Resolution
-              </Button>
-            </SheetFooter>
-          </SheetContent>
-        </Sheet>
+        <ResolveDiscrepancyDialog
+          target={resolveDiscrepancyTarget}
+          onOpenChange={(open) => {
+            if (!open) setResolveDiscrepancyTarget(null);
+          }}
+        />
 
         <CancellationSettlementSheet
           open={settlementSheetOpen}

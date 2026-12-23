@@ -11,6 +11,7 @@ import { createAuthRepository } from '../auth/auth.repository.js';
 import { createNotificationRepository } from '../notifications/notification.repository.js';
 import { recordAuditEvent } from '../platform/auditWriter.js';
 import { getBusinessDayString } from '../platform/platform.businessDays.js';
+import { acquireProjectBoqLock, boqScopeKey, getProjectBoqBalances } from '../inventory/boqBalance.service.js';
 import { projectAccessCondition } from '../projects/project.repository.js';
 import {
   brands,
@@ -35,6 +36,7 @@ import {
   projectPaymentMilestones,
   projects,
   projectTasks,
+  projectVariationLines,
   projectVariations,
   quotationRevisions,
   roles,
@@ -2303,8 +2305,74 @@ export class ExecutionRepository {
 
   // --- Variations ---
 
+  private async loadVariationLinesByVariationIds(
+    companyId: string,
+    variationIds: string[],
+    executor: TxOrDb = this.db,
+  ) {
+    const byVar = new Map<
+      string,
+      Array<{
+        id: string;
+        variationId: string;
+        lineNumber: number;
+        itemId: string;
+        itemCode: string;
+        itemName: string;
+        brandOfferingId: string | null;
+        brandName: string | null;
+        unitId: string | null;
+        unitSymbol: string;
+        quantity: string;
+        unitRate: string | null;
+        lineTotal: string | null;
+        notes: string | null;
+      }>
+    >();
+    if (variationIds.length === 0) return byVar;
+    const rows = await executor
+      .select({
+        id: projectVariationLines.id,
+        variationId: projectVariationLines.variationId,
+        lineNumber: projectVariationLines.lineNumber,
+        itemId: projectVariationLines.itemId,
+        itemCode: items.code,
+        itemName: items.name,
+        brandOfferingId: projectVariationLines.brandOfferingId,
+        brandName: brands.name,
+        unitId: sql<string>`coalesce(${projectVariationLines.unitId}, ${items.unitId})`,
+        unitSymbol: units.symbol,
+        quantity: projectVariationLines.quantity,
+        unitRate: projectVariationLines.unitRate,
+        lineTotal: projectVariationLines.lineTotal,
+        notes: projectVariationLines.notes,
+      })
+      .from(projectVariationLines)
+      .innerJoin(items, eq(items.id, projectVariationLines.itemId))
+      .innerJoin(
+        units,
+        eq(units.id, sql`coalesce(${projectVariationLines.unitId}, ${items.unitId})`),
+      )
+      .leftJoin(itemBrandOfferings, eq(itemBrandOfferings.id, projectVariationLines.brandOfferingId))
+      .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
+      .where(
+        and(
+          eq(projectVariationLines.companyId, companyId),
+          inArray(projectVariationLines.variationId, variationIds),
+        ),
+      )
+      .orderBy(asc(projectVariationLines.lineNumber), asc(projectVariationLines.id));
+
+    for (const r of rows) {
+      const list = byVar.get(r.variationId) ?? [];
+      list.push(r);
+      byVar.set(r.variationId, list);
+    }
+    return byVar;
+  }
+
   async listVariations(companyId: string, projectId: string) {
-    return this.db
+    const rows = await this.db
       .select({
         id: projectVariations.id,
         projectId: projectVariations.projectId,
@@ -2338,6 +2406,15 @@ export class ExecutionRepository {
       .innerJoin(users, eq(users.id, projectVariations.initiatorUserId))
       .where(and(eq(projectVariations.companyId, companyId), eq(projectVariations.projectId, projectId)))
       .orderBy(desc(projectVariations.createdAt));
+
+    const linesByVar = await this.loadVariationLinesByVariationIds(
+      companyId,
+      rows.map((r) => r.id),
+    );
+    return rows.map((row) => ({
+      ...row,
+      variationLines: linesByVar.get(row.id) ?? [],
+    }));
   }
 
   async findVariation(companyId: string, variationId: string) {
@@ -2378,7 +2455,12 @@ export class ExecutionRepository {
       .where(and(eq(projectVariations.companyId, companyId), eq(projectVariations.id, variationId)))
       .limit(1);
 
-    return row ?? null;
+    if (!row) return null;
+    const linesByVar = await this.loadVariationLinesByVariationIds(companyId, [row.id]);
+    return {
+      ...row,
+      variationLines: linesByVar.get(row.id) ?? [],
+    };
   }
 
   async createVariation(
@@ -2398,16 +2480,65 @@ export class ExecutionRepository {
         brandOfferingId?: string | null;
         unitId?: string | null;
         deltaQty: string;
+        unitRate?: number | null;
         notes?: string;
       }>;
     },
     executor: TxOrDb = this.db,
   ) {
+    const { extraMaterialItems = [], ...rest } = data;
+    const normalizedExtra = extraMaterialItems.map((line) => ({
+      itemId: line.itemId,
+      brandOfferingId: line.brandOfferingId ?? null,
+      unitId: line.unitId ?? null,
+      deltaQty: line.deltaQty,
+      notes: line.notes,
+    }));
     const [row] = await executor
       .insert(projectVariations)
-      .values(data)
+      .values({ ...rest, extraMaterialItems: normalizedExtra })
       .returning();
-    return row!;
+
+    if (extraMaterialItems.length > 0) {
+      const itemIds = Array.from(new Set(extraMaterialItems.map((l) => l.itemId)));
+      const itemRows = await executor
+        .select({ id: items.id, unitId: items.unitId })
+        .from(items)
+        .where(and(eq(items.companyId, data.companyId), inArray(items.id, itemIds)));
+      const defaultUnitByItem = new Map(itemRows.map((i) => [i.id, i.unitId]));
+
+      await executor.insert(projectVariationLines).values(
+        extraMaterialItems.map((line, index) => {
+          const qtyDec = new Decimal(line.deltaQty);
+          const rateDec =
+            line.unitRate !== undefined && line.unitRate !== null
+              ? new Decimal(line.unitRate)
+              : null;
+          return {
+            companyId: data.companyId,
+            variationId: row!.id,
+            lineNumber: index + 1,
+            itemId: line.itemId,
+            brandOfferingId: line.brandOfferingId ?? null,
+            unitId: line.unitId ?? defaultUnitByItem.get(line.itemId) ?? null,
+            quantity: qtyDec.toFixed(4),
+            unitRate: rateDec ? rateDec.toFixed(2) : null,
+            lineTotal: rateDec ? qtyDec.times(rateDec).toFixed(2) : null,
+            notes: line.notes ?? null,
+          };
+        }),
+      );
+    }
+
+    const linesByVar = await this.loadVariationLinesByVariationIds(
+      data.companyId,
+      [row!.id],
+      executor,
+    );
+    return {
+      ...row!,
+      variationLines: linesByVar.get(row!.id) ?? [],
+    };
   }
 
   async reviewVariationInternal(
@@ -2443,12 +2574,111 @@ export class ExecutionRepository {
       customerEvidenceFileId?: string | null;
       customerApprovedAt: Date;
       actorUserId?: string;
+      projectId?: string;
+      variationNumber?: string;
     },
     executor: TxOrDb = this.db,
     expectedVersion?: number,
   ) {
     const now = new Date();
     const todayStr = getBusinessDayString(now);
+
+    const varLines = await executor
+      .select({
+        itemId: projectVariationLines.itemId,
+        brandOfferingId: projectVariationLines.brandOfferingId,
+        quantity: projectVariationLines.quantity,
+      })
+      .from(projectVariationLines)
+      .where(
+        and(
+          eq(projectVariationLines.companyId, companyId),
+          eq(projectVariationLines.variationId, variationId),
+        ),
+      );
+
+    if (varLines.some((l) => new Decimal(l.quantity).lt(0))) {
+      let targetProjectId = data.projectId;
+      let targetVarNumber = data.variationNumber ?? variationId;
+      if (!targetProjectId) {
+        const [vMeta] = await executor
+          .select({
+            projectId: projectVariations.projectId,
+            variationNumber: projectVariations.variationNumber,
+          })
+          .from(projectVariations)
+          .where(and(eq(projectVariations.companyId, companyId), eq(projectVariations.id, variationId)))
+          .limit(1);
+        targetProjectId = vMeta?.projectId;
+        targetVarNumber = vMeta?.variationNumber ?? targetVarNumber;
+      }
+
+      if (targetProjectId) {
+        await acquireProjectBoqLock(executor as never, companyId, targetProjectId);
+        const balances = await getProjectBoqBalances(
+          executor as never,
+          companyId,
+          targetProjectId,
+        );
+        const balByExact = new Map(
+          balances.map((b) => [boqScopeKey(b.itemId, b.brandOfferingId), b]),
+        );
+        const keysByItem = new Map<string, string[]>();
+        for (const b of balances) {
+          const k = boqScopeKey(b.itemId, b.brandOfferingId);
+          const list = keysByItem.get(b.itemId) ?? [];
+          list.push(k);
+          keysByItem.set(b.itemId, list);
+        }
+
+        const deltaByScope = new Map<string, Decimal>();
+        for (const vl of varLines) {
+          const exactKey = boqScopeKey(vl.itemId, vl.brandOfferingId ?? null);
+          let resolvedKey = exactKey;
+          if (!balByExact.has(exactKey) && !vl.brandOfferingId) {
+            const matches = keysByItem.get(vl.itemId) ?? [];
+            if (matches.length === 1) resolvedKey = matches[0]!;
+          }
+          deltaByScope.set(
+            resolvedKey,
+            (deltaByScope.get(resolvedKey) ?? new Decimal(0)).plus(vl.quantity),
+          );
+        }
+
+        for (const [scopeKey, delta] of deltaByScope.entries()) {
+          if (delta.gte(0)) continue;
+          const bal = balByExact.get(scopeKey);
+          if (!bal) {
+            throw new AppError(
+              'VARIATION_DEDUCTION_CONFLICT',
+              `Cannot approve negative variation ${targetVarNumber}: item/brand is not in the project BOQ or cannot be deducted below 0.`,
+              409,
+              { scopeKey, deduction: delta.toFixed(4) },
+            );
+          }
+          const newApproved = new Decimal(bal.approved).plus(delta);
+          const committedFloor = Decimal.max(
+            new Decimal(bal.netDelivered),
+            new Decimal(bal.grossDelivered).minus(bal.usableReturned),
+          ).plus(bal.pending);
+          if (newApproved.lt(0) || newApproved.lt(committedFloor)) {
+            throw new AppError(
+              'VARIATION_DEDUCTION_CONFLICT',
+              `Cannot approve negative variation ${targetVarNumber} for ${bal.itemCode} - ${bal.itemName}: reduced BOQ quantity (${newApproved.toFixed(4)}) would fall below delivered + pending quantities (${committedFloor.toFixed(4)}).`,
+              409,
+              {
+                itemId: bal.itemId,
+                brandOfferingId: bal.brandOfferingId,
+                currentApproved: bal.approved,
+                proposedApproved: newApproved.toFixed(4),
+                committedFloor: committedFloor.toFixed(4),
+              },
+            );
+          }
+        }
+      }
+    }
+
     const [row] = await executor
       .update(projectVariations)
       .set({

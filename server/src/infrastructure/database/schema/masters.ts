@@ -157,6 +157,10 @@ export const itemFamilies = pgTable(
     groupVariantsInPdf: boolean("group_variants_in_pdf").notNull().default(false),
     groupVariantsInDocuments: boolean("group_variants_in_documents").notNull().default(true),
     sharedBoqDescription: text("shared_boq_description"),
+    allowInlineVariantConfig: boolean("allow_inline_variant_config").notNull().default(false),
+    variantCodePrefix: text("variant_code_prefix"),
+    variantNameTemplate: text("variant_name_template"),
+    variantLabelTemplate: text("variant_label_template"),
     status: masterStatusEnum("status").notNull().default("active"),
     rowVersion: integer("row_version").notNull().default(1),
     createdByUserId: uuid("created_by_user_id")
@@ -205,6 +209,7 @@ export const itemFamilySpecifications = pgTable(
     label: varchar("label", { length: 100 }).notNull(),
     valueType: varchar("value_type", { length: 20 }).notNull().default("text"),
     unitLabel: varchar("unit_label", { length: 30 }),
+    unitOptionsJsonb: jsonb("unit_options_jsonb").$type<Array<{ unit: string; toBaseFactor: number }>>(),
     isRequired: boolean("is_required").notNull().default(false),
     sortOrder: integer("sort_order").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -252,6 +257,8 @@ export const items = pgTable(
       .$type<Record<string, string | number | boolean>>()
       .notNull()
       .default(sql`'{}'::jsonb`),
+    variantSpecKey: text("variant_spec_key"),
+    createdVia: text("created_via").notNull().default("manual"),
     categoryId: uuid("category_id")
       .notNull()
       .references(() => itemCategories.id, { onDelete: "restrict" }),
@@ -287,11 +294,18 @@ export const items = pgTable(
     ),
     index("items_company_unit_idx").on(table.companyId, table.unitId),
     index("items_company_status_idx").on(table.companyId, table.status),
+    uniqueIndex("items_company_family_variant_spec_uidx")
+      .on(table.companyId, table.familyId, table.variantSpecKey)
+      .where(sql`${table.familyId} is not null and ${table.variantSpecKey} is not null`),
     check("items_row_version_positive", sql`${table.rowVersion} > 0`),
     check("items_item_type_valid", sql`${table.itemType} in ('standard', 'consumable')`),
     check(
       "items_default_boq_visibility_valid",
       sql`${table.defaultBoqVisibility} in ('customer', 'internal_bundled')`,
+    ),
+    check(
+      "items_created_via_valid",
+      sql`${table.createdVia} in ('manual', 'inline_variant')`,
     ),
   ],
 );

@@ -22,8 +22,10 @@ import {
   UserCheck,
   CreditCard,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   ChevronsUpDown,
+  Columns3,
   Copy,
   Check,
   Loader2,
@@ -57,6 +59,7 @@ import {
 } from "@/components/shared/LiveDocumentPreview";
 import { getApiErrorMessage } from "@/api/client";
 import {
+  applyPreferredQuotationOfferings,
   bulkMarkupQuotation,
   calculateQuotationLinePreview,
   createQuotationRevision,
@@ -72,9 +75,11 @@ import {
   updateQuotationDocumentDetails,
   updateQuotationHeader,
   updateQuotationLinesPricing,
+  updateQuotationMarkupBasis,
   updateQuotationMiscVisibility,
   updateQuotationPaymentPlan,
   updateQuotationSectionOrder,
+  type MarkupBasis,
   type QuotationDeclineOutcome,
   type QuotationLine,
   type QuotationLinePricingUpdate,
@@ -422,8 +427,20 @@ export function QuotationWorkspacePage() {
   const [sectionFilter, setSectionFilter] = useState("all");
   const [brandFilter, setBrandFilter] = useState("all");
   const [selectionFilter, setSelectionFilter] = useState<
-    "all" | "selected" | "unselected"
+    "all" | "selected" | "unselected" | "rate_needed" | "overridden"
   >("all");
+  const [lineSort, setLineSort] = useState<
+    "default" | "name_asc" | "amount_desc" | "markup_desc" | "supply_desc"
+  >("default");
+  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [visiblePricingCols, setVisiblePricingCols] = useState({
+    qty: true,
+    labour: true,
+    updatedSupply: true,
+    unitRate: true,
+  });
 
   const invalidate = async () => {
     await Promise.all([
@@ -737,6 +754,68 @@ export function QuotationWorkspacePage() {
     },
   });
 
+  const markupBasisMutation = useMutation({
+    mutationFn: async ({
+      revisionId,
+      expectedVersion,
+      markupBasis,
+    }: {
+      revisionId: string;
+      expectedVersion: number;
+      markupBasis: MarkupBasis;
+    }) => {
+      if (!jobId) throw new Error("Missing design job ID.");
+      return updateQuotationMarkupBasis(jobId, revisionId, {
+        expectedVersion,
+        markupBasis,
+      });
+    },
+    async onSuccess(_data, variables) {
+      setLineDrafts((prev) => {
+        if (!prev[variables.revisionId]) return prev;
+        const next = { ...prev };
+        delete next[variables.revisionId];
+        return next;
+      });
+      await invalidate();
+      toast.success(
+        variables.markupBasis === "supply_only"
+          ? "Markup basis switched to Supply Rate Only and lines recalculated."
+          : "Markup basis switched to Supply + Labour and lines recalculated.",
+      );
+    },
+    onError(error) {
+      toast.error(getApiErrorMessage(error));
+    },
+  });
+
+  const applyPreferredMutation = useMutation({
+    mutationFn: (vars: { revisionId: string; expectedVersion: number; lineIds?: string[]; onlyUnselected?: boolean }) =>
+      applyPreferredQuotationOfferings(jobId!, vars.revisionId, {
+        expectedVersion: vars.expectedVersion,
+        lineIds: vars.lineIds,
+        onlyUnselected: vars.onlyUnselected,
+      }),
+    async onSuccess(result, variables) {
+      setLineDrafts((prev) => {
+        if (!prev[variables.revisionId]) return prev;
+        const next = { ...prev };
+        delete next[variables.revisionId];
+        return next;
+      });
+      setSelectedLineIds(new Set());
+      await invalidate();
+      toast.success(
+        result.appliedCount > 0
+          ? `Applied preferred master offering on ${result.appliedCount} line(s).`
+          : "All matching lines are already bound to their preferred master offerings.",
+      );
+    },
+    onError(error) {
+      toast.error(getApiErrorMessage(error));
+    },
+  });
+
   const activeDraftRevision = useMemo(
     () => workspace.data?.revisions.find((r) => r.status === "draft"),
     [workspace.data?.revisions],
@@ -810,6 +889,7 @@ export function QuotationWorkspacePage() {
           labourRate: effective.labourRate,
           miscellaneousRate: effective.miscellaneousRate,
           markupPercent: effective.markupPercent,
+          markupBasis: activeDraftRevision.markupBasis ?? "supply_and_labour",
         });
         projectedSubtotal += Number(
           preview.valid ? preview.lineTotal : item.lineTotal,
@@ -893,6 +973,7 @@ export function QuotationWorkspacePage() {
               labourRate: effective.labourRate,
               miscellaneousRate: target.hideMiscellaneous ? "0" : effective.miscellaneousRate,
               markupPercent: effective.markupPercent,
+              markupBasis: target.markupBasis ?? "supply_and_labour",
             })
           : null;
 
@@ -1029,6 +1110,8 @@ export function QuotationWorkspacePage() {
       template: effectivePdfTemplate,
       headerMode: branding?.headerMode,
       sectionBandColor: branding?.sectionBandColor,
+      subSectionBandColor: branding?.subSectionBandColor,
+      totalRowColor: branding?.totalRowColor,
       pdfColumns: branding?.pdfColumns,
       preview: !["issued", "accepted"].includes(target.status),
       isProductionCommercialEnabled: data.documentMode !== "demo",
@@ -1416,6 +1499,7 @@ export function QuotationWorkspacePage() {
                       labourRate: patch.labourRate,
                       miscellaneousRate: current.hideMiscellaneous ? "0" : patch.miscellaneousRate,
                       markupPercent: patch.markupPercent,
+                      markupBasis: current.markupBasis ?? "supply_and_labour",
                     });
                     subtotalNum += Number(
                       preview.valid ? preview.lineTotal : item.lineTotal,
@@ -1480,6 +1564,15 @@ export function QuotationWorkspacePage() {
                   return false;
                 if (selectionFilter === "unselected" && effOfferingId)
                   return false;
+                if (selectionFilter === "rate_needed") {
+                  const sup = revDraftMap[item.id]?.supplyRate ?? item.supplyRate;
+                  const lab = revDraftMap[item.id]?.labourRate ?? item.labourRate;
+                  const isZeroNeeded =
+                    item.offeringOptions.length === 0 && Number(sup) === 0 && Number(lab) === 0;
+                  if (!isZeroNeeded) return false;
+                }
+                if (selectionFilter === "overridden" && !item.isRateOverridden)
+                  return false;
                 if (needle) {
                   const hay =
                     `${item.itemCode} ${item.itemName} ${item.specification} ${item.section} ${effBrand ?? ""} ${item.manufacturerModel ?? ""} ${item.manufacturerSku ?? ""}`.toLowerCase();
@@ -1492,6 +1585,26 @@ export function QuotationWorkspacePage() {
                 sectionFilter !== "all" ||
                 brandFilter !== "all" ||
                 selectionFilter !== "all";
+              const totalOptionalColsVisible =
+                (visiblePricingCols.qty ? 1 : 0) +
+                (visiblePricingCols.labour ? 1 : 0) +
+                (visiblePricingCols.updatedSupply ? 1 : 0) +
+                (visiblePricingCols.unitRate ? 1 : 0);
+              const totalPricingCols =
+                (isEditableDraft ? 2 : 0) +
+                4 +
+                (!current.hideMiscellaneous ? 1 : 0) +
+                1 +
+                totalOptionalColsVisible;
+              const rateNeededCount = current.lines.filter((l) => {
+                const effSup = revDraftMap[l.id]?.supplyRate ?? l.supplyRate;
+                const effLab = revDraftMap[l.id]?.labourRate ?? l.labourRate;
+                return (
+                  l.offeringOptions.length === 0 &&
+                  Number(effSup) === 0 &&
+                  Number(effLab) === 0
+                );
+              }).length;
               const allVisibleSelected =
                 isEditableDraft &&
                 filteredLines.length > 0 &&
@@ -1556,8 +1669,34 @@ export function QuotationWorkspacePage() {
                 return orderedSections
                   .map((secName, secIndex) => {
                     const key = normalizeSectionKey(secName);
-                    const rows = byKey.get(key) ?? [];
-                    if (rows.length === 0) return null;
+                    const rawRows = byKey.get(key) ?? [];
+                    if (rawRows.length === 0) return null;
+
+                    const rows =
+                      lineSort === "default"
+                        ? rawRows
+                        : [...rawRows].sort((a, b) => {
+                            if (lineSort === "name_asc") return a.itemName.localeCompare(b.itemName);
+                            if (lineSort === "amount_desc") return Number(b.lineTotal) - Number(a.lineTotal);
+                            if (lineSort === "markup_desc") return Number(b.markupPercent) - Number(a.markupPercent);
+                            if (lineSort === "supply_desc") return Number(b.supplyRate) - Number(a.supplyRate);
+                            return 0;
+                          });
+
+                    const sectionSubtotal = rows.reduce((acc, row) => {
+                      const patch = revDraftMap[row.id];
+                      if (!patch) return acc + Number(row.lineTotal);
+                      const eff = patch;
+                      const calc = calculateQuotationLinePreview({
+                        quantity: row.quantity,
+                        supplyRate: eff.supplyRate,
+                        labourRate: eff.labourRate,
+                        miscellaneousRate: current.hideMiscellaneous ? "0" : eff.miscellaneousRate,
+                        markupPercent: eff.markupPercent,
+                        markupBasis: current.markupBasis ?? "supply_and_labour",
+                      });
+                      return acc + (calc.valid ? Number(calc.lineTotal) : Number(row.lineTotal));
+                    }, 0);
 
                     // Compute PDF variant grouping labels (>= 2 customer rows sharing family with groupVariantsInPdf)
                     const byFamily = new Map<string, QuotationLine[]>();
@@ -1586,11 +1725,17 @@ export function QuotationWorkspacePage() {
                       sectionLetter: toSectionLetter(secIndex),
                       sectionIndex: secIndex,
                       rows,
+                      sectionSubtotal: sectionSubtotal.toFixed(2),
                       variantSubLabelById,
                     };
                   })
                   .filter((group): group is NonNullable<typeof group> => group !== null);
               })();
+
+              const filteredGrandTotal = groupedFilteredSections.reduce(
+                (sum, g) => sum + Number(g.sectionSubtotal),
+                0,
+              );
 
               return (
                 <Card key={current.id} className="overflow-hidden shadow-xs">
@@ -2146,6 +2291,12 @@ export function QuotationWorkspacePage() {
                                 </p>
                               </div>
                               <div className="flex flex-wrap items-center gap-2">
+                                <Badge variant="outline" className="text-[11px]">
+                                  Markup:{" "}
+                                  {current.markupBasis === "supply_only"
+                                    ? "Supply Only"
+                                    : "Supply + Labour"}
+                                </Badge>
                                 {current.hideMiscellaneous && (
                                   <Badge variant="secondary" className="text-[11px]">
                                     Misc. Hidden &amp; Zeroed
@@ -2153,6 +2304,37 @@ export function QuotationWorkspacePage() {
                                 )}
                                 {isEditableDraft && (
                                   <>
+                                    <Select
+                                      value={current.markupBasis ?? "supply_and_labour"}
+                                      disabled={markupBasisMutation.isPending || hasPendingEdits}
+                                      onValueChange={(val) =>
+                                        markupBasisMutation.mutate({
+                                          revisionId: current.id,
+                                          expectedVersion: current.rowVersion,
+                                          markupBasis: val as MarkupBasis,
+                                        })
+                                      }
+                                    >
+                                      <SelectTrigger
+                                        className="h-7 w-[158px] text-xs"
+                                        aria-label="Revision Markup Basis"
+                                        title={
+                                          hasPendingEdits
+                                            ? "Save or revert pending line edits before changing markup basis."
+                                            : "Markup basis snapshotted for this revision"
+                                        }
+                                      >
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        <SelectItem value="supply_and_labour">
+                                          Markup: Supply + Labour
+                                        </SelectItem>
+                                        <SelectItem value="supply_only">
+                                          Markup: Supply Only
+                                        </SelectItem>
+                                      </SelectContent>
+                                    </Select>
                                     <Button
                                       type="button"
                                       size="sm"
@@ -2191,6 +2373,22 @@ export function QuotationWorkspacePage() {
                                       size="sm"
                                       variant="outline"
                                       className="h-7 text-xs"
+                                      disabled={applyPreferredMutation.isPending || hasPendingEdits}
+                                      onClick={() =>
+                                        applyPreferredMutation.mutate({
+                                          revisionId: current.id,
+                                          expectedVersion: current.rowVersion,
+                                        })
+                                      }
+                                    >
+                                      <Sparkles className="mr-1 size-3" />
+                                      Bind Preferred Makes
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 text-xs"
                                       disabled={hasPendingEdits}
                                       onClick={() => {
                                         setBulkMarkupScope(
@@ -2213,6 +2411,19 @@ export function QuotationWorkspacePage() {
                                   <Badge className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px]">
                                     Unsaved edits
                                   </Badge>
+                                )}
+                                {rateNeededCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectionFilter((prev) =>
+                                        prev === "rate_needed" ? "all" : "rate_needed",
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+                                  >
+                                    {rateNeededCount} Rate Needed
+                                  </button>
                                 )}
                                 <Badge
                                   variant="outline"
@@ -2284,11 +2495,16 @@ export function QuotationWorkspacePage() {
                                 value={selectionFilter}
                                 onValueChange={(v) =>
                                   setSelectionFilter(
-                                    v as "all" | "selected" | "unselected",
+                                    v as
+                                      | "all"
+                                      | "selected"
+                                      | "unselected"
+                                      | "rate_needed"
+                                      | "overridden",
                                   )
                                 }
                               >
-                                <SelectTrigger className="h-8 w-[155px] bg-background text-xs">
+                                <SelectTrigger className="h-8 w-[160px] bg-background text-xs">
                                   <SelectValue placeholder="Selection status" />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -2299,8 +2515,110 @@ export function QuotationWorkspacePage() {
                                   <SelectItem value="selected">
                                     Make selected
                                   </SelectItem>
+                                  <SelectItem value="rate_needed">
+                                    Rate needed (0 / 0)
+                                  </SelectItem>
+                                  <SelectItem value="overridden">
+                                    Rate overridden
+                                  </SelectItem>
                                 </SelectContent>
                               </Select>
+                              <Select
+                                value={lineSort}
+                                onValueChange={(v) =>
+                                  setLineSort(
+                                    v as
+                                      | "default"
+                                      | "name_asc"
+                                      | "amount_desc"
+                                      | "markup_desc"
+                                      | "supply_desc",
+                                  )
+                                }
+                              >
+                                <SelectTrigger className="h-8 w-[155px] bg-background text-xs">
+                                  <SelectValue placeholder="Sort lines" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="default">BOQ section order</SelectItem>
+                                  <SelectItem value="amount_desc">Amount: High → Low</SelectItem>
+                                  <SelectItem value="supply_desc">Supply: High → Low</SelectItem>
+                                  <SelectItem value="markup_desc">Markup %: High → Low</SelectItem>
+                                  <SelectItem value="name_asc">Item Name: A → Z</SelectItem>
+                                </SelectContent>
+                              </Select>
+                              {groupedFilteredSections.length > 1 && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-8 bg-background text-xs"
+                                  onClick={() => {
+                                    if (collapsedSections.size >= groupedFilteredSections.length) {
+                                      setCollapsedSections(new Set());
+                                    } else {
+                                      setCollapsedSections(
+                                        new Set(groupedFilteredSections.map((g) => g.sectionKey)),
+                                      );
+                                    }
+                                  }}
+                                >
+                                  {collapsedSections.size >= groupedFilteredSections.length
+                                    ? "Expand All"
+                                    : "Collapse All"}
+                                </Button>
+                              )}
+                              <Popover>
+                                <PopoverTrigger asChild>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-8 gap-1.5 bg-background text-xs"
+                                  >
+                                    <Columns3 className="size-3.5" />
+                                    Columns
+                                  </Button>
+                                </PopoverTrigger>
+                                <PopoverContent align="end" className="w-52 p-3 space-y-2">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-xs font-semibold">Pricing Columns</span>
+                                    <button
+                                      type="button"
+                                      className="text-[11px] text-primary hover:underline"
+                                      onClick={() =>
+                                        setVisiblePricingCols({
+                                          qty: true,
+                                          labour: true,
+                                          updatedSupply: true,
+                                          unitRate: true,
+                                        })
+                                      }
+                                    >
+                                      Reset
+                                    </button>
+                                  </div>
+                                  {([
+                                    ["qty", "Quantity & UoM"],
+                                    ["labour", "Labour Rate"],
+                                    ["updatedSupply", "Updated Supply"],
+                                    ["unitRate", "Unit Rate"],
+                                  ] as const).map(([colKey, label]) => (
+                                    <label key={colKey} className="flex cursor-pointer items-center gap-2 text-xs">
+                                      <Checkbox
+                                        checked={visiblePricingCols[colKey]}
+                                        onCheckedChange={(checked) =>
+                                          setVisiblePricingCols((prev) => ({
+                                            ...prev,
+                                            [colKey]: Boolean(checked),
+                                          }))
+                                        }
+                                      />
+                                      <span>{label}</span>
+                                    </label>
+                                  ))}
+                                </PopoverContent>
+                              </Popover>
                               {hasFilters && (
                                 <Button
                                   size="sm"
@@ -2352,15 +2670,19 @@ export function QuotationWorkspacePage() {
                                     <TableHead className="min-w-[190px] px-3 py-2 text-xs font-semibold">
                                       Selected Brand &amp; Make
                                     </TableHead>
-                                    <TableHead className="min-w-[75px] px-2.5 py-2 text-right text-xs font-semibold">
-                                      Qty
-                                    </TableHead>
+                                    {visiblePricingCols.qty && (
+                                      <TableHead className="min-w-[75px] px-2.5 py-2 text-right text-xs font-semibold">
+                                        Qty
+                                      </TableHead>
+                                    )}
                                     <TableHead className="min-w-[104px] px-2 py-2 text-right text-xs font-semibold">
                                       Supply Rate
                                     </TableHead>
-                                    <TableHead className="min-w-[104px] px-2 py-2 text-right text-xs font-semibold">
-                                      Labour
-                                    </TableHead>
+                                    {visiblePricingCols.labour && (
+                                      <TableHead className="min-w-[104px] px-2 py-2 text-right text-xs font-semibold">
+                                        Labour
+                                      </TableHead>
+                                    )}
                                     {!current.hideMiscellaneous && (
                                       <TableHead className="min-w-[96px] px-2 py-2 text-right text-xs font-semibold">
                                         Misc.
@@ -2369,9 +2691,16 @@ export function QuotationWorkspacePage() {
                                     <TableHead className="min-w-[116px] px-2 py-2 text-right text-xs font-semibold">
                                       Markup %
                                     </TableHead>
-                                    <TableHead className="min-w-[102px] px-3 py-2 text-right text-xs font-semibold">
-                                      Unit Rate
-                                    </TableHead>
+                                    {visiblePricingCols.updatedSupply && (
+                                      <TableHead className="min-w-[114px] px-3 py-2 text-right text-xs font-semibold">
+                                        Updated Supply
+                                      </TableHead>
+                                    )}
+                                    {visiblePricingCols.unitRate && (
+                                      <TableHead className="min-w-[102px] px-3 py-2 text-right text-xs font-semibold">
+                                        Unit Rate
+                                      </TableHead>
+                                    )}
                                     <TableHead className="min-w-[112px] px-3 py-2 text-right text-xs font-semibold">
                                       Amount
                                     </TableHead>
@@ -2387,7 +2716,7 @@ export function QuotationWorkspacePage() {
                                   {filteredLines.length === 0 ? (
                                     <TableRow>
                                       <TableCell
-                                        colSpan={(isEditableDraft ? 12 : 10) - (current.hideMiscellaneous ? 1 : 0)}
+                                        colSpan={totalPricingCols}
                                         className="h-24 text-center text-xs text-muted-foreground"
                                       >
                                         No quotation lines match the current
@@ -2395,100 +2724,131 @@ export function QuotationWorkspacePage() {
                                       </TableCell>
                                     </TableRow>
                                   ) : (
-                                    groupedFilteredSections.flatMap((sectionGroup) => [
-                                      <TableRow
-                                        key={`sec-${sectionGroup.sectionKey}`}
-                                        className="bg-muted/60 hover:bg-muted/60"
-                                      >
-                                        <TableCell
-                                          colSpan={(isEditableDraft ? 12 : 10) - (current.hideMiscellaneous ? 1 : 0)}
-                                          className="px-3 py-2"
-                                        >
-                                          <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <div className="flex items-center gap-2">
-                                              <Badge
-                                                variant="outline"
-                                                className="h-5 min-w-5 justify-center bg-background font-mono text-[11px] font-semibold"
-                                              >
-                                                {sectionGroup.sectionLetter}
-                                              </Badge>
-                                              <span className="text-xs font-semibold text-foreground">
-                                                {sectionGroup.sectionName}
-                                              </span>
-                                              <Badge
-                                                variant="secondary"
-                                                className="h-4 px-1.5 text-[10px]"
-                                              >
-                                                {
-                                                  sectionGroup.rows.filter(
-                                                    (r) =>
-                                                      r.lineVisibility !== "internal_bundled",
-                                                  ).length
-                                                }{" "}
-                                                item(s)
-                                              </Badge>
-                                            </div>
-                                            {isEditableDraft && orderedSections.length > 1 && (
-                                              <div className="flex items-center gap-1">
-                                                <Button
-                                                  type="button"
-                                                  variant="ghost"
-                                                  size="sm"
-                                                  className="h-6 px-1.5 text-[11px]"
-                                                  disabled={
-                                                    sectionOrderMutation.isPending ||
-                                                    sectionGroup.sectionIndex === 0
-                                                  }
-                                                  aria-label={`Move section ${sectionGroup.sectionName} up`}
-                                                  onClick={() => {
-                                                    const nextOrder = [...orderedSections];
-                                                    const idx = sectionGroup.sectionIndex;
-                                                    if (idx <= 0) return;
-                                                    const [moved] = nextOrder.splice(idx, 1);
-                                                    nextOrder.splice(idx - 1, 0, moved!);
-                                                    sectionOrderMutation.mutate({
-                                                      revisionId: current.id,
-                                                      expectedVersion: current.rowVersion,
-                                                      sectionOrder: nextOrder,
-                                                    });
-                                                  }}
-                                                >
-                                                  <ArrowUp className="mr-0.5 size-3" />
-                                                  Up
-                                                </Button>
-                                                <Button
-                                                  type="button"
-                                                  variant="ghost"
-                                                  size="sm"
-                                                  className="h-6 px-1.5 text-[11px]"
-                                                  disabled={
-                                                    sectionOrderMutation.isPending ||
-                                                    sectionGroup.sectionIndex >=
-                                                      orderedSections.length - 1
-                                                  }
-                                                  aria-label={`Move section ${sectionGroup.sectionName} down`}
-                                                  onClick={() => {
-                                                    const nextOrder = [...orderedSections];
-                                                    const idx = sectionGroup.sectionIndex;
-                                                    if (idx >= nextOrder.length - 1) return;
-                                                    const [moved] = nextOrder.splice(idx, 1);
-                                                    nextOrder.splice(idx + 1, 0, moved!);
-                                                    sectionOrderMutation.mutate({
-                                                      revisionId: current.id,
-                                                      expectedVersion: current.rowVersion,
-                                                      sectionOrder: nextOrder,
-                                                    });
-                                                  }}
-                                                >
-                                                  <ArrowDown className="mr-0.5 size-3" />
-                                                  Down
-                                                </Button>
+                                    [
+                                      ...groupedFilteredSections.flatMap((sectionGroup) => {
+                                        const secCollapsed =
+                                          collapsedSections.has(sectionGroup.sectionKey) && !hasFilters;
+                                        return [
+                                          <TableRow
+                                            key={`sec-${sectionGroup.sectionKey}`}
+                                            className="bg-muted/60 hover:bg-muted/60"
+                                          >
+                                            <TableCell
+                                              colSpan={totalPricingCols}
+                                              className="px-3 py-2"
+                                            >
+                                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <div className="flex items-center gap-2">
+                                                  <button
+                                                    type="button"
+                                                    aria-label={`${secCollapsed ? "Expand" : "Collapse"} section ${sectionGroup.sectionName}`}
+                                                    className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                                    onClick={() => {
+                                                      setCollapsedSections((prev) => {
+                                                        const next = new Set(prev);
+                                                        if (next.has(sectionGroup.sectionKey)) {
+                                                          next.delete(sectionGroup.sectionKey);
+                                                        } else {
+                                                          next.add(sectionGroup.sectionKey);
+                                                        }
+                                                        return next;
+                                                      });
+                                                    }}
+                                                  >
+                                                    {secCollapsed ? (
+                                                      <ChevronRight className="size-3.5" />
+                                                    ) : (
+                                                      <ChevronDown className="size-3.5" />
+                                                    )}
+                                                  </button>
+                                                  <Badge
+                                                    variant="outline"
+                                                    className="h-5 min-w-5 justify-center bg-background font-mono text-[11px] font-semibold"
+                                                  >
+                                                    {sectionGroup.sectionLetter}
+                                                  </Badge>
+                                                  <span className="text-xs font-semibold text-foreground">
+                                                    {sectionGroup.sectionName}
+                                                  </span>
+                                                  <Badge
+                                                    variant="secondary"
+                                                    className="h-4 px-1.5 text-[10px]"
+                                                  >
+                                                    {
+                                                      sectionGroup.rows.filter(
+                                                        (r) =>
+                                                          r.lineVisibility !== "internal_bundled",
+                                                      ).length
+                                                    }{" "}
+                                                    item(s)
+                                                  </Badge>
+                                                </div>
+                                                <div className="flex items-center gap-2">
+                                                  <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
+                                                    {money(current.currency, sectionGroup.sectionSubtotal)}
+                                                  </span>
+                                                  {isEditableDraft && orderedSections.length > 1 && (
+                                                    <div className="flex items-center gap-1">
+                                                      <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        className="h-6 px-1.5 text-[11px]"
+                                                        disabled={
+                                                          sectionOrderMutation.isPending ||
+                                                          sectionGroup.sectionIndex === 0
+                                                        }
+                                                        aria-label={`Move section ${sectionGroup.sectionName} up`}
+                                                        onClick={() => {
+                                                          const nextOrder = [...orderedSections];
+                                                          const idx = sectionGroup.sectionIndex;
+                                                          if (idx <= 0) return;
+                                                          const [moved] = nextOrder.splice(idx, 1);
+                                                          nextOrder.splice(idx - 1, 0, moved!);
+                                                          sectionOrderMutation.mutate({
+                                                            revisionId: current.id,
+                                                            expectedVersion: current.rowVersion,
+                                                            sectionOrder: nextOrder,
+                                                          });
+                                                        }}
+                                                      >
+                                                        <ArrowUp className="mr-0.5 size-3" />
+                                                        Up
+                                                      </Button>
+                                                      <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        className="h-6 px-1.5 text-[11px]"
+                                                        disabled={
+                                                          sectionOrderMutation.isPending ||
+                                                          sectionGroup.sectionIndex >=
+                                                            orderedSections.length - 1
+                                                        }
+                                                        aria-label={`Move section ${sectionGroup.sectionName} down`}
+                                                        onClick={() => {
+                                                          const nextOrder = [...orderedSections];
+                                                          const idx = sectionGroup.sectionIndex;
+                                                          if (idx >= nextOrder.length - 1) return;
+                                                          const [moved] = nextOrder.splice(idx, 1);
+                                                          nextOrder.splice(idx + 1, 0, moved!);
+                                                          sectionOrderMutation.mutate({
+                                                            revisionId: current.id,
+                                                            expectedVersion: current.rowVersion,
+                                                            sectionOrder: nextOrder,
+                                                          });
+                                                        }}
+                                                      >
+                                                        <ArrowDown className="mr-0.5 size-3" />
+                                                        Down
+                                                      </Button>
+                                                    </div>
+                                                  )}
+                                                </div>
                                               </div>
-                                            )}
-                                          </div>
-                                        </TableCell>
-                                      </TableRow>,
-                                      ...sectionGroup.rows.map((item) => {
+                                            </TableCell>
+                                          </TableRow>,
+                                          ...(secCollapsed ? [] : sectionGroup.rows.map((item) => {
                                       const patch = revDraftMap[item.id];
                                       const baseline = buildLineBaseline(item);
                                       const effective = patch ?? baseline;
@@ -2525,6 +2885,11 @@ export function QuotationWorkspacePage() {
                                       const isConfigured = Boolean(
                                         effective.offeringId,
                                       );
+                                      const rateNeeded =
+                                        !isLockedLumpSumChild &&
+                                        item.offeringOptions.length === 0 &&
+                                        Number(effective.supplyRate) === 0 &&
+                                        Number(effective.labourRate) === 0;
                                       const selectedOption =
                                         effective.offeringId
                                           ? item.offeringOptions.find(
@@ -2572,10 +2937,21 @@ export function QuotationWorkspacePage() {
                                         ? calculateQuotationLinePreview({
                                             quantity: item.quantity,
                                             ...effectiveRatesForPreview,
+                                            markupBasis: current.markupBasis ?? "supply_and_labour",
                                           })
                                         : {
                                             valid: true,
                                             markupAmount: item.markupAmount,
+                                            updatedSupplyRate:
+                                              item.updatedSupplyRate ??
+                                              calculateQuotationLinePreview({
+                                                quantity: item.quantity,
+                                                supplyRate: item.supplyRate,
+                                                labourRate: item.labourRate,
+                                                miscellaneousRate: item.miscellaneousRate,
+                                                markupPercent: item.markupPercent,
+                                                markupBasis: current.markupBasis ?? "supply_and_labour",
+                                              }).updatedSupplyRate,
                                             quotedUnitRate: item.quotedUnitRate,
                                             lineTotal: item.lineTotal,
                                           };
@@ -2789,40 +3165,54 @@ export function QuotationWorkspacePage() {
 
                                           <TableCell className="px-3 py-2">
                                             {isEditableDraft ? (
-                                              <InlineOfferingSelector
-                                                currency={current.currency}
-                                                selectedOfferingId={
-                                                  effective.offeringId
-                                                }
-                                                options={item.offeringOptions}
-                                                onSelect={(option) => {
-                                                  patchLineDraft(
-                                                    current.id,
-                                                    item,
-                                                    (prev) => ({
-                                                      ...prev,
-                                                      offeringId: option.id,
-                                                      supplyRate:
-                                                        trimDecimalInput(
-                                                          option.supplyRate,
-                                                        ),
-                                                      labourRate:
-                                                        trimDecimalInput(
-                                                          option.labourRate,
-                                                        ),
-                                                      miscellaneousRate: current.hideMiscellaneous
-                                                        ? "0"
-                                                        : trimDecimalInput(
-                                                            option.miscellaneousRate,
+                                              item.offeringOptions.length === 0 ? (
+                                                <div className="space-y-1">
+                                                  <Badge
+                                                    variant="outline"
+                                                    className="border-amber-500/40 bg-amber-500/10 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+                                                  >
+                                                    Rate Needed
+                                                  </Badge>
+                                                  <p className="text-[10px] text-muted-foreground leading-snug">
+                                                    0 offerings in Item Master. Add brand &amp; rate in Masters.
+                                                  </p>
+                                                </div>
+                                              ) : (
+                                                <InlineOfferingSelector
+                                                  currency={current.currency}
+                                                  selectedOfferingId={
+                                                    effective.offeringId
+                                                  }
+                                                  options={item.offeringOptions}
+                                                  onSelect={(option) => {
+                                                    patchLineDraft(
+                                                      current.id,
+                                                      item,
+                                                      (prev) => ({
+                                                        ...prev,
+                                                        offeringId: option.id,
+                                                        supplyRate:
+                                                          trimDecimalInput(
+                                                            option.supplyRate,
                                                           ),
-                                                      markupPercent:
-                                                        trimDecimalInput(
-                                                          option.markupPercent,
-                                                        ),
-                                                    }),
-                                                  );
-                                                }}
-                                              />
+                                                        labourRate:
+                                                          trimDecimalInput(
+                                                            option.labourRate,
+                                                          ),
+                                                        miscellaneousRate: current.hideMiscellaneous
+                                                          ? "0"
+                                                          : trimDecimalInput(
+                                                              option.miscellaneousRate,
+                                                            ),
+                                                        markupPercent:
+                                                          trimDecimalInput(
+                                                            option.markupPercent,
+                                                          ),
+                                                      }),
+                                                    );
+                                                  }}
+                                                />
+                                              )
                                             ) : effective.offeringId ? (
                                               <div className="space-y-1">
                                                 <Badge
@@ -2846,6 +3236,13 @@ export function QuotationWorkspacePage() {
                                                   </p>
                                                 )}
                                               </div>
+                                            ) : rateNeeded ? (
+                                              <Badge
+                                                variant="outline"
+                                                className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-800 dark:text-amber-300"
+                                              >
+                                                Rate Needed
+                                              </Badge>
                                             ) : (
                                               <Badge
                                                 variant="outline"
@@ -2856,9 +3253,11 @@ export function QuotationWorkspacePage() {
                                             )}
                                           </TableCell>
 
-                                          <TableCell className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono text-xs tabular-nums">
-                                            {item.quantity} {item.unitSymbol}
-                                          </TableCell>
+                                          {visiblePricingCols.qty && (
+                                            <TableCell className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono text-xs tabular-nums">
+                                              {item.quantity} {item.unitSymbol}
+                                            </TableCell>
+                                          )}
 
                                           {/* Supply Rate */}
                                           <TableCell className="px-2 py-2 text-right tabular-nums">
@@ -2903,6 +3302,7 @@ export function QuotationWorkspacePage() {
                                           </TableCell>
 
                                           {/* Labour Rate */}
+                                          {visiblePricingCols.labour && (
                                           <TableCell className="px-2 py-2 text-right tabular-nums">
                                             {isEditableDraft ? (
                                               <Input
@@ -2943,6 +3343,7 @@ export function QuotationWorkspacePage() {
                                               </span>
                                             )}
                                           </TableCell>
+                                          )}
 
                                           {/* Miscellaneous Rate */}
                                           {!current.hideMiscellaneous && (
@@ -3055,7 +3456,20 @@ export function QuotationWorkspacePage() {
                                             )}
                                           </TableCell>
 
+                                          {/* Updated Supply Rate (Supply + Supply Markup) */}
+                                          {visiblePricingCols.updatedSupply && (
+                                          <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums text-muted-foreground">
+                                            {preview.valid
+                                              ? money(
+                                                  current.currency,
+                                                  preview.updatedSupplyRate,
+                                                )
+                                              : "—"}
+                                          </TableCell>
+                                          )}
+
                                           {/* Calculated Quoted Unit Rate */}
+                                          {visiblePricingCols.unitRate && (
                                           <TableCell className="px-3 py-2.5 text-right font-mono text-xs tabular-nums">
                                             {preview.valid
                                               ? money(
@@ -3064,6 +3478,7 @@ export function QuotationWorkspacePage() {
                                                 )
                                               : "—"}
                                           </TableCell>
+                                          )}
 
                                           {/* Calculated Line Amount */}
                                           <TableCell className="px-3 py-2.5 text-right font-mono text-xs font-semibold text-foreground tabular-nums">
@@ -3150,8 +3565,25 @@ export function QuotationWorkspacePage() {
                                           )}
                                         </TableRow>
                                       );
-                                    }),
-                                    ])
+                                    })),
+                                        ];
+                                      }),
+                                      <TableRow
+                                        key="filtered-totals-footer"
+                                        className="border-t-2 border-border bg-muted/45 font-semibold hover:bg-muted/45"
+                                      >
+                                        <TableCell
+                                          colSpan={totalPricingCols - (isEditableDraft ? 2 : 1)}
+                                          className="px-3 py-2 text-xs text-foreground"
+                                        >
+                                          Filtered Scope Subtotal ({filteredLines.length} lines)
+                                        </TableCell>
+                                        <TableCell className="px-3 py-2 text-right font-mono text-xs font-semibold text-foreground tabular-nums">
+                                          {money(current.currency, filteredGrandTotal.toFixed(2))}
+                                        </TableCell>
+                                        {isEditableDraft && <TableCell className="px-2 py-2" />}
+                                      </TableRow>,
+                                    ]
                                   )}
                                 </TableBody>
                               </Table>
@@ -3427,6 +3859,23 @@ export function QuotationWorkspacePage() {
                 >
                   <Percent className="mr-1.5 size-3.5" />
                   Apply Bulk Markup %
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs"
+                  disabled={applyPreferredMutation.isPending}
+                  onClick={() =>
+                    applyPreferredMutation.mutate({
+                      revisionId: activeDraftRevision.id,
+                      expectedVersion: activeDraftRevision.rowVersion,
+                      lineIds: Array.from(selectedLineIds),
+                    })
+                  }
+                >
+                  <Sparkles className="mr-1.5 size-3.5" />
+                  Apply Preferred Make
                 </Button>
                 <Button
                   type="button"

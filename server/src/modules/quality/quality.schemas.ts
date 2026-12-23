@@ -343,6 +343,7 @@ export const decideLdSchema = z.object({
 
 export const certifyOperationalCompletionSchema = z.object({
   completionNotes: z.string().trim().max(2000).optional().nullable(),
+  confirmLeftoverSiteStock: z.boolean().optional().default(false),
   expectedVersion: z.number().int().positive().optional(),
 });
 

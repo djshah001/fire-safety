@@ -62,11 +62,17 @@ export const brandCreateSchema = z.object({
 });
 export const brandUpdateSchema = brandCreateSchema.extend(versionedMasterSchema.shape);
 
+const specificationUnitOptionSchema = z.object({
+  unit: z.string().trim().min(1).max(30),
+  toBaseFactor: z.coerce.number().positive(),
+}).strict();
+
 const specificationDefinitionSchema = z.object({
   key: z.string().trim().min(1).max(60).regex(/^[a-z][a-z0-9_]*$/, 'Use a lowercase specification key.'),
   label: z.string().trim().min(1).max(100),
   valueType: z.enum(['text', 'number', 'boolean']),
   unitLabel: optionalText(30),
+  unitOptions: z.array(specificationUnitOptionSchema).max(10).nullable().optional(),
   isRequired: z.boolean().default(false),
 });
 
@@ -79,12 +85,55 @@ export const itemFamilyCreateSchema = z.object({
   groupVariantsInDocuments: z.boolean().optional(),
   groupVariantsInPdf: z.boolean().optional(),
   sharedBoqDescription: z.string().trim().max(4_000).nullable().optional().transform((v) => v || null),
+  allowInlineVariantConfig: z.boolean().optional(),
+  variantCodePrefix: z.string().trim().max(40).nullable().optional().transform((v) => v || null),
+  variantNameTemplate: z.string().trim().max(300).nullable().optional().transform((v) => v || null),
+  variantLabelTemplate: z.string().trim().max(200).nullable().optional().transform((v) => v || null),
   specifications: z.array(specificationDefinitionSchema).max(30).default([]),
 }).superRefine((value, context) => {
   const keys = value.specifications.map((item) => item.key);
   if (new Set(keys).size !== keys.length) context.addIssue({ code: 'custom', path: ['specifications'], message: 'Specification keys must be unique.' });
 });
 export const itemFamilyUpdateSchema = itemFamilyCreateSchema.extend(versionedMasterSchema.shape);
+
+export const itemFamilyVariantParamsSchema = z.object({
+  familyId: z.uuid(),
+});
+
+const variantSpecValueEntrySchema = z.union([
+  z.number(),
+  z.string().trim().min(1).max(80),
+  z.object({
+    value: z.union([z.number(), z.string().trim().min(1).max(80)]),
+    unit: z.string().trim().min(1).max(30).optional(),
+  }).strict(),
+]);
+
+export const resolveVariantBodySchema = z.object({
+  specs: z.record(z.string().trim().min(1).max(60), variantSpecValueEntrySchema),
+}).strict();
+
+export const matchVariantQuerySchema = z.record(z.string(), z.unknown()).transform((raw) => {
+  if (typeof raw.specs === 'string' && raw.specs.trim()) {
+    try {
+      const parsed = JSON.parse(raw.specs);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { specs: parsed as Record<string, unknown> };
+      }
+    } catch {
+      return { specs: {} };
+    }
+  }
+  const specs: Record<string, { value: string; unit?: string } | string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (key.endsWith('Unit') || value === undefined || value === null || value === '') continue;
+    const unitRaw = raw[`${key}Unit`];
+    const strVal = Array.isArray(value) ? String(value[0] ?? '') : String(value);
+    const unitVal = typeof unitRaw === 'string' && unitRaw.trim() ? unitRaw.trim() : undefined;
+    specs[key] = unitVal ? { value: strVal, unit: unitVal } : strVal;
+  }
+  return { specs };
+});
 
 export const itemCreateSchema = z.object({
   code: codeSchema(50),

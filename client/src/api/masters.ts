@@ -19,11 +19,25 @@ export type ItemCategory = {
 export type Brand = {
   id: string; code: string; name: string; status: MasterStatus; rowVersion: number; updatedAt: string;
 };
+export type ItemFamilySpecification = {
+  key: string;
+  label: string;
+  valueType: 'text' | 'number' | 'boolean';
+  unitLabel: string | null;
+  unitOptionsJsonb?: Array<{ unit: string; toBaseFactor: number }> | null;
+  isRequired: boolean;
+  sortOrder: number;
+};
+
 export type ItemFamily = {
   id: string; code: string; name: string; scopeDescription: string; categoryId: string; categoryName: string;
   defaultUnitId: string | null; defaultUnitName: string | null; defaultUnitSymbol: string | null;
   groupVariantsInDocuments?: boolean; groupVariantsInPdf: boolean; sharedBoqDescription: string | null;
-  specifications: Array<{ key: string; label: string; valueType: 'text' | 'number' | 'boolean'; unitLabel: string | null; isRequired: boolean; sortOrder: number }>;
+  allowInlineVariantConfig?: boolean;
+  variantCodePrefix?: string | null;
+  variantNameTemplate?: string | null;
+  variantLabelTemplate?: string | null;
+  specifications: ItemFamilySpecification[];
   status: MasterStatus; rowVersion: number; updatedAt: string;
 };
 export type ItemType = 'standard' | 'consumable';
@@ -284,6 +298,88 @@ export async function deactivateItemOffering(itemId: string, offeringId: string,
 
 export async function createItemRate(itemId: string, offeringId: string, input: Record<string, unknown>) {
   await apiClient.post(`/masters/items/${itemId}/offerings/${offeringId}/rates`, input);
+}
+
+export type VariantSpecInputValue = {
+  value: number | string;
+  unit?: string;
+};
+
+export type ResolvedVariantItem = {
+  id: string;
+  companyId: string;
+  code: string;
+  name: string;
+  specification: string | null;
+  variantLabel: string | null;
+  familyId: string | null;
+  familyName: string | null;
+  familyCode: string | null;
+  categoryId: string;
+  categoryName: string;
+  unitId: string;
+  unitName: string;
+  unitSymbol: string;
+  allowFractional: boolean;
+  itemType: ItemType;
+  defaultBoqVisibility: BoqLineVisibility;
+  specificationValues: Record<string, string | number | boolean>;
+  variantSpecKey: string | null;
+  createdVia: 'manual' | 'inline_variant';
+  status: MasterStatus;
+  rowVersion: number;
+  activeOfferingCount: number;
+  rateCount: number;
+  hasRates: boolean;
+};
+
+export type VariantMatchResult = {
+  status: 'exact_match' | 'inactive_match' | 'new_variant';
+  item?: ResolvedVariantItem;
+  previewCode: string;
+  previewName: string;
+  previewVariantLabel: string;
+  canonicalSpecKey: string;
+};
+
+export type VariantResolveResult = {
+  created: boolean;
+  canonicalSpecKey: string;
+  item: ResolvedVariantItem;
+};
+
+export async function matchFamilyVariant(
+  familyId: string,
+  specs: Record<string, VariantSpecInputValue | number | string>,
+  signal?: AbortSignal,
+) {
+  const response = await apiClient.get<ApiEnvelope<VariantMatchResult>>(
+    `/masters/item-families/${familyId}/match-variant`,
+    {
+      params: { specs: JSON.stringify(specs) },
+      signal,
+    },
+  );
+  return response.data.data;
+}
+
+export async function resolveFamilyVariant(
+  familyId: string,
+  specs: Record<string, VariantSpecInputValue | number | string>,
+) {
+  const response = await apiClient.post<ApiEnvelope<VariantResolveResult>>(
+    `/masters/item-families/${familyId}/resolve-variant`,
+    { specs },
+  );
+  return response.data.data;
+}
+
+export async function reactivateMasterItem(itemId: string, expectedVersion: number) {
+  const response = await apiClient.post<ApiEnvelope<{ item: Item }>>(
+    `/masters/items/${itemId}/reactivate`,
+    { expectedVersion },
+  );
+  return response.data.data.item;
 }
 
 export async function createMaster(resource: MasterResource, input: Record<string, unknown>) {

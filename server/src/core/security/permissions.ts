@@ -451,6 +451,7 @@ export const siteEngineerPermissionCodes: PermissionCode[] = [
   "project.punch_item.manage",
   "inventory.warehouse.read",
   "inventory.stock.read",
+  "inventory.request.create",
   "inventory.pod.verify",
   "inventory.site_return.create",
   "amc.contract.read",

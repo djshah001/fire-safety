@@ -56,6 +56,8 @@ export type SharedDocumentData = {
   template?: PdfTemplateStyle;
   headerMode?: PdfHeaderMode;
   sectionBandColor?: string;
+  subSectionBandColor?: string;
+  totalRowColor?: string;
   pdfColumns?: QuotationPdfColumnsConfig;
   defaultCompanyName?: string;
   fullLetterheadDataUrl?: string | null;
@@ -74,6 +76,7 @@ export type SharedDocumentData = {
   titles?: PdfDocumentTitlesConfig;
   labels?: PdfDocumentLabelsConfig;
   gstNote?: string | null;
+  remarks?: string | null;
   quotationNumber: string;
   revisionNumber: number;
   customerName: string;

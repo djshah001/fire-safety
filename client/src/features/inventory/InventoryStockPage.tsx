@@ -46,7 +46,8 @@ import {
 import {
   acceptSiteReturn,
   approveMir,
-  consumablesBudgetQuery,
+  cancelMir,
+  consumableCatalogQuery,
   createMir,
   createReplenishmentRequest,
   createStockDocument,
@@ -63,7 +64,6 @@ import {
   receiveStockTransfer,
   releaseStockReservation,
   replenishmentRequestsQuery,
-  resolveDiscrepancy,
   siteReturnsQuery,
   stockBalancesQuery,
   stockLedgerQuery,
@@ -72,7 +72,6 @@ import {
   thresholdsQuery,
   upsertThreshold,
   warehousesQuery,
-  type DeliveryChallan,
   type MaterialIssueRequest,
   type StockTransfer,
   type Warehouse,
@@ -82,6 +81,10 @@ import { currentUserQuery } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
 import { itemOfferingsQuery, masterListQuery, type Item } from "@/api/masters";
 import { DataExchangeToolbar } from "@/components/data-exchange/DataExchangeToolbar";
+import {
+  ResolveDiscrepancyDialog,
+  type ResolveDiscrepancyTarget,
+} from "./components/ResolveDiscrepancyDialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -330,10 +333,18 @@ function MirStatusBadge({ status }: { status: string }) {
     pending_approval:
       "bg-amber-500/10 text-amber-700 border-amber-500/30 dark:text-amber-300",
     open: "bg-blue-500/10 text-blue-600 border-blue-500/20 dark:text-blue-400",
+    ready_for_dispatch:
+      "bg-blue-500/10 text-blue-600 border-blue-500/20 dark:text-blue-400",
+    awaiting_stock:
+      "bg-amber-500/10 text-amber-700 border-amber-500/30 dark:text-amber-300",
     partially_dispatched:
       "bg-amber-500/10 text-amber-600 border-amber-500/20 dark:text-amber-400",
+    partially_dispatched_awaiting_stock:
+      "bg-amber-500/10 text-amber-700 border-amber-500/30 dark:text-amber-300",
     dispatched:
       "bg-indigo-500/10 text-indigo-600 border-indigo-500/20 dark:text-indigo-400",
+    fulfilled_direct:
+      "bg-emerald-500/10 text-emerald-700 border-emerald-500/30 dark:text-emerald-300",
     completed:
       "bg-emerald-500/10 text-emerald-600 border-emerald-500/20 dark:text-emerald-400",
     short_closed:
@@ -828,12 +839,21 @@ function DispatchMirSheet({
         transporterName: "",
         vehicleNumber: "",
         receiverName: "",
-        lines: mir.lines.map((l) => ({
-          mirLineId: l.id,
-          dispatchedQty: String(
-            Math.max(0, Number(l.requestedQty) - Number(l.dispatchedQty)),
-          ),
-        })),
+        lines: mir.lines.map((l) => {
+          const remaining = Math.max(
+            0,
+            Math.min(
+              Number(l.requestedQty) -
+                Number(l.dispatchedQty) -
+                Number(l.directFulfilledQty ?? 0),
+              Number(l.reservedQty) - Number(l.dispatchedQty),
+            ),
+          );
+          return {
+            mirLineId: l.id,
+            dispatchedQty: String(remaining),
+          };
+        }),
       });
     }
   }, [mir, open]);
@@ -872,7 +892,12 @@ function DispatchMirSheet({
   const hasInvalidMirLine = mir.lines.some((line, idx) => {
     const remaining = Math.max(
       0,
-      Number(line.requestedQty) - Number(line.dispatchedQty),
+      Math.min(
+        Number(line.requestedQty) -
+          Number(line.dispatchedQty) -
+          Number(line.directFulfilledQty ?? 0),
+        Number(line.reservedQty) - Number(line.dispatchedQty),
+      ),
     );
     const val = Number(form.lines[idx]?.dispatchedQty ?? 0);
     return Number.isNaN(val) || val < 0 || val > remaining;
@@ -958,7 +983,12 @@ function DispatchMirSheet({
                         dispatchedQty: String(
                           Math.max(
                             0,
-                            Number(l.requestedQty) - Number(l.dispatchedQty),
+                            Math.min(
+                              Number(l.requestedQty) -
+                                Number(l.dispatchedQty) -
+                                Number(l.directFulfilledQty ?? 0),
+                              Number(l.reservedQty) - Number(l.dispatchedQty),
+                            ),
                           ),
                         ),
                       })),
@@ -990,7 +1020,12 @@ function DispatchMirSheet({
             {mir.lines.map((line, idx) => {
               const remaining = Math.max(
                 0,
-                Number(line.requestedQty) - Number(line.dispatchedQty),
+                Math.min(
+                  Number(line.requestedQty) -
+                    Number(line.dispatchedQty) -
+                    Number(line.directFulfilledQty ?? 0),
+                  Number(line.reservedQty) - Number(line.dispatchedQty),
+                ),
               );
               const pct =
                 Number(line.requestedQty) > 0
@@ -1195,16 +1230,17 @@ export function InventoryStockPage() {
   const [isReplenishDialogOpen, setIsReplenishDialogOpen] = useState(false);
   const [replenishQty, setReplenishQty] = useState("");
   const [replenishNotes, setReplenishNotes] = useState("");
-  const [discrepancyDc, setDiscrepancyDc] = useState<DeliveryChallan | null>(
-    null,
-  );
-  const [discrepancyResolution, setDiscrepancyResolution] = useState<
-    "return_to_store" | "write_off_transit_loss" | "picking_error_restock"
-  >("return_to_store");
-  const [discrepancyNotes, setDiscrepancyNotes] = useState("");
+  const [resolveDiscrepancyTarget, setResolveDiscrepancyTarget] =
+    useState<ResolveDiscrepancyTarget | null>(null);
   const [releaseReservationId, setReleaseReservationId] = useState<
     string | null
   >(null);
+  const [cancelMirTarget, setCancelMirTarget] =
+    useState<MaterialIssueRequest | null>(null);
+  const [cancelMirReason, setCancelMirReason] = useState("");
+  const [cancelResolutionAction, setCancelResolutionAction] = useState<
+    "" | "reallocate_to_store" | "amend_or_short_close_po"
+  >("");
 
   // Form states
   const [warehouseForm, setWarehouseForm] = useState({
@@ -1750,27 +1786,18 @@ export function InventoryStockPage() {
       toast.error(getApiErrorMessage(err, "Failed to submit request")),
   });
 
-  const resolveDiscrepancyMutation = useMutation({
-    mutationFn: () =>
-      resolveDiscrepancy(discrepancyDc!.id, {
-        rowVersion: discrepancyDc!.rowVersion,
-        resolution: discrepancyResolution,
-        resolutionNotes: discrepancyNotes,
-      }),
-    onSuccess: () => {
-      toast.success("Discrepancy resolved and stock ledger updated.");
-      setDiscrepancyDc(null);
-      setDiscrepancyNotes("");
-      queryClient.invalidateQueries({ queryKey: ["inventory"] });
-    },
-    onError: (err) =>
-      toast.error(getApiErrorMessage(err, "Failed to resolve discrepancy")),
-  });
-
   const acceptReturnMutation = useMutation({
     mutationFn: acceptSiteReturn,
-    onSuccess: () => {
-      toast.success("Site return accepted into warehouse MAIN stock.");
+    onSuccess: (ret) => {
+      const hasDamaged = ret.lines.some((l) => l.returnCondition === "damaged");
+      const hasUsable = ret.lines.some((l) => l.returnCondition !== "damaged");
+      const summary =
+        hasDamaged && hasUsable
+          ? "Site return accepted: usable items added to MAIN stock and damaged items moved to DAMAGED quarantine."
+          : hasDamaged
+            ? "Site return accepted: damaged items moved to DAMAGED quarantine."
+            : "Site return accepted into warehouse MAIN stock.";
+      toast.success(summary);
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
     },
     onError: (err) =>
@@ -1784,6 +1811,24 @@ export function InventoryStockPage() {
       await queryClient.invalidateQueries({ queryKey: ["inventory"] });
     },
     onError: (err) => toast.error(getApiErrorMessage(err, "Failed to approve MIR")),
+  });
+
+  const cancelMirMutation = useMutation({
+    mutationFn: () =>
+      cancelMir(cancelMirTarget!.id, {
+        reason: cancelMirReason.trim() || undefined,
+        resolutionAction: cancelResolutionAction || undefined,
+      }),
+    onSuccess: async (updated) => {
+      toast.success(`MIR ${updated.mirNumber} cancelled.`);
+      setCancelMirTarget(null);
+      setCancelMirReason("");
+      setCancelResolutionAction("");
+      await queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      await queryClient.invalidateQueries({ queryKey: ["procurement"] });
+      await queryClient.invalidateQueries({ queryKey: ["projects", "boq-status"] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err, "Failed to cancel MIR")),
   });
 
   // Permissions
@@ -1839,8 +1884,14 @@ export function InventoryStockPage() {
     totalOnHand > 0 ? Math.round((totalReserved / totalOnHand) * 100) : 0;
   const activeWarehouses = warehouses.filter((w) => w.isActive === 1);
   const activeWarehousesCount = activeWarehouses.length;
-  const openMirCount = mirRequests.filter(
-    (m) => m.status === "open" || m.status === "partially_dispatched",
+  const openMirCount = mirRequests.filter((m) =>
+    [
+      "open",
+      "ready_for_dispatch",
+      "awaiting_stock",
+      "partially_dispatched",
+      "partially_dispatched_awaiting_stock",
+    ].includes(m.status),
   ).length;
   const activeTransfersCount = transfers.filter(
     (t) => t.status === "draft" || t.status === "dispatched",
@@ -3492,10 +3543,18 @@ export function InventoryStockPage() {
               {[
                 { id: "all", label: "All MIRs" },
                 { id: "pending_approval", label: "Pending Approval" },
+                { id: "ready_for_dispatch", label: "Ready for Dispatch" },
+                { id: "awaiting_stock", label: "Awaiting Stock" },
                 { id: "open", label: "Open" },
                 { id: "partially_dispatched", label: "Partially Dispatched" },
+                {
+                  id: "partially_dispatched_awaiting_stock",
+                  label: "Partial (Wait Stock)",
+                },
                 { id: "dispatched", label: "Dispatched" },
+                { id: "fulfilled_direct", label: "Fulfilled Direct" },
                 { id: "completed", label: "Completed" },
+                { id: "cancelled", label: "Cancelled" },
               ].map((st) => (
                 <Button
                   key={st.id}
@@ -3680,8 +3739,17 @@ export function InventoryStockPage() {
                                     </Button>
                                   )}
                                 {canDispatch &&
-                                  (mir.status === "open" ||
-                                    mir.status === "partially_dispatched") && (
+                                  [
+                                    "open",
+                                    "ready_for_dispatch",
+                                    "partially_dispatched",
+                                    "partially_dispatched_awaiting_stock",
+                                  ].includes(mir.status) &&
+                                  mir.lines.some(
+                                    (l) =>
+                                      Number(l.reservedQty) >
+                                      Number(l.dispatchedQty),
+                                  ) && (
                                     <Button
                                       size="sm"
                                       className="h-7 text-xs gap-1"
@@ -3692,6 +3760,27 @@ export function InventoryStockPage() {
                                     >
                                       <Truck className="size-3" />
                                       Dispatch
+                                    </Button>
+                                  )}
+                                {(canRequestMir || canDispatch || isAdmin) &&
+                                  ![
+                                    "dispatched",
+                                    "fulfilled_direct",
+                                    "completed",
+                                    "short_closed",
+                                    "cancelled",
+                                  ].includes(mir.status) && (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-500/10"
+                                      onClick={() => {
+                                        setCancelMirTarget(mir);
+                                        setCancelMirReason("");
+                                        setCancelResolutionAction("");
+                                      }}
+                                    >
+                                      Cancel
                                     </Button>
                                   )}
                               </div>
@@ -3864,18 +3953,28 @@ export function InventoryStockPage() {
                         }
                       >
                         <TableCell className="py-2.5">
-                          <span className="font-mono text-xs font-semibold block">
-                            {dc.dcNumber}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-xs font-semibold">
+                              {dc.dcNumber}
+                            </span>
+                            {dc.sourceType === "po_direct" && (
+                              <Badge
+                                variant="secondary"
+                                className="text-[10px] px-1.5 py-0 h-4 font-normal"
+                              >
+                                Direct Delivery
+                              </Badge>
+                            )}
+                          </div>
                           <span className="font-mono text-[11px] text-muted-foreground">
-                            {dc.mirNumber}
+                            {dc.mirNumber ?? dc.poNumber ?? "Direct PO"}
                           </span>
                         </TableCell>
                         <TableCell className="py-2.5 text-xs font-medium max-w-[180px] truncate">
                           {dc.projectTitle}
                         </TableCell>
                         <TableCell className="py-2.5 text-xs">
-                          {dc.warehouseName}
+                          {dc.warehouseName ?? "Direct to Site"}
                         </TableCell>
                         <TableCell className="py-2.5">
                           <DcStatusBadge status={dc.status} />
@@ -3939,14 +4038,16 @@ export function InventoryStockPage() {
                                   size="sm"
                                   variant="destructive"
                                   className="h-7 text-xs px-2 gap-1"
-                                  onClick={() => {
-                                    setDiscrepancyDc(dc);
-                                    setDiscrepancyResolution("return_to_store");
-                                    setDiscrepancyNotes("");
-                                  }}
+                                  onClick={() =>
+                                    setResolveDiscrepancyTarget({
+                                      dcId: dc.id,
+                                      dcNumber: dc.dcNumber,
+                                      rowVersion: dc.rowVersion,
+                                    })
+                                  }
                                 >
                                   <ShieldAlert className="size-3" />
-                                  Resolve
+                                  Resolve Discrepancy
                                 </Button>
                               )}
                           </div>
@@ -4027,16 +4128,24 @@ export function InventoryStockPage() {
                         <TableCell className="py-2.5 text-xs">
                           {sr.warehouseName}
                         </TableCell>
-                        <TableCell className="py-2.5 text-xs max-w-[280px]">
+                        <TableCell className="py-2.5 text-xs max-w-[320px]">
                           <p className="truncate font-medium">{sr.reason}</p>
-                          <p className="text-[11px] font-mono text-muted-foreground truncate">
-                            {sr.lines
-                              .map(
-                                (l) =>
-                                  `${l.itemCode} (${Number(l.quantity).toFixed(2)} ${l.unitSymbol})`,
-                              )
-                              .join(", ")}
-                          </p>
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {sr.lines.map((l) => {
+                              const isDamaged = l.returnCondition === "damaged";
+                              return (
+                                <Badge
+                                  key={l.id}
+                                  variant={isDamaged ? "destructive" : "secondary"}
+                                  className="font-mono text-[10px]"
+                                  title={l.damageNotes ?? undefined}
+                                >
+                                  {l.itemCode} ({Number(l.quantity).toFixed(2)} {l.unitSymbol}) ·{" "}
+                                  {isDamaged ? "DAMAGED" : "USABLE"}
+                                </Badge>
+                              );
+                            })}
+                          </div>
                         </TableCell>
                         <TableCell className="py-2.5">
                           <ReturnStatusBadge status={sr.status} />
@@ -5039,6 +5148,87 @@ export function InventoryStockPage() {
         open={isDispatchSheetOpen}
         onOpenChange={setIsDispatchSheetOpen}
       />
+
+      <Dialog
+        open={Boolean(cancelMirTarget)}
+        onOpenChange={(open) => !open && setCancelMirTarget(null)}
+      >
+        <DialogContent className="sm:max-w-md p-0 overflow-hidden gap-0">
+          <DialogHeader className="border-b bg-rose-500/5 px-6 py-4">
+            <DialogTitle className="text-base">
+              Cancel MIR — {cancelMirTarget?.mirNumber}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Releases un-dispatched store reservations. MIRs tied to active POs require Purchase Manager resolution.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 px-6 py-4">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Cancellation Reason</Label>
+              <Input
+                value={cancelMirReason}
+                onChange={(e) => setCancelMirReason(e.target.value)}
+                placeholder="Optional reason (min 5 chars if provided)"
+                className="h-9 text-xs"
+              />
+            </div>
+            {(isAdmin ||
+              p.includes("procurement.purchase_order.amend") ||
+              p.includes("procurement.purchase_order.approve")) && (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  PO Resolution (if linked to active PO)
+                </Label>
+                <Select
+                  value={cancelResolutionAction || "none"}
+                  onValueChange={(v) =>
+                    setCancelResolutionAction(
+                      v === "none"
+                        ? ""
+                        : (v as
+                            | "reallocate_to_store"
+                            | "amend_or_short_close_po"),
+                    )
+                  }
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="None (no linked PO)" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">None (no linked PO)</SelectItem>
+                    <SelectItem value="reallocate_to_store">
+                      Reallocate PO to Store Replenishment
+                    </SelectItem>
+                    <SelectItem value="amend_or_short_close_po">
+                      Short-Close / Cancel Linked PO
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
+          <DialogFooter className="bg-muted/20 px-6 py-3">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCancelMirTarget(null)}
+            >
+              Back
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={cancelMirMutation.isPending}
+              onClick={() => cancelMirMutation.mutate()}
+            >
+              {cancelMirMutation.isPending && (
+                <Loader2 className="size-3.5 animate-spin mr-1.5" />
+              )}
+              Confirm Cancel MIR
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <CreateConsumableMirSheet
         open={isConsumableMirOpen}
@@ -6356,91 +6546,12 @@ export function InventoryStockPage() {
         </SheetContent>
       </Sheet>
 
-      {/* Resolve Discrepancy Dialog */}
-      <Dialog
-        open={Boolean(discrepancyDc)}
+      <ResolveDiscrepancyDialog
+        target={resolveDiscrepancyTarget}
         onOpenChange={(open) => {
-          if (!open) setDiscrepancyDc(null);
+          if (!open) setResolveDiscrepancyTarget(null);
         }}
-      >
-        <DialogContent className="sm:max-w-md p-0 overflow-hidden gap-0">
-          <DialogHeader className="border-b bg-rose-500/5 px-6 py-4">
-            <DialogTitle className="text-base">
-              Resolve Discrepancy —{" "}
-              <span className="font-mono">{discrepancyDc?.dcNumber}</span>
-            </DialogTitle>
-            <DialogDescription className="text-xs">
-              Reconcile damaged or short-delivered in-transit quantities back to
-              Store or audited transit write-off.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="px-6 py-5 space-y-4">
-            <div className="min-w-0 space-y-1.5">
-              <Label className="text-xs font-semibold">
-                Resolution Action *
-              </Label>
-              <Select
-                value={discrepancyResolution}
-                onValueChange={(v) =>
-                  setDiscrepancyResolution(v as typeof discrepancyResolution)
-                }
-              >
-                <SelectTrigger className={SELECT_TRIGGER_CLASS}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="return_to_store" className="text-xs">
-                    Return Damaged/Short to Store
-                  </SelectItem>
-                  <SelectItem value="picking_error_restock" className="text-xs">
-                    Picking Error Restock to Store
-                  </SelectItem>
-                  <SelectItem
-                    value="write_off_transit_loss"
-                    className="text-xs"
-                  >
-                    Write Off Transit Loss
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">
-                Resolution Remarks *
-              </Label>
-              <Textarea
-                rows={3}
-                className="text-sm"
-                placeholder="Explain discrepancy root cause and recovery decision…"
-                value={discrepancyNotes}
-                onChange={(e) => setDiscrepancyNotes(e.target.value)}
-              />
-            </div>
-          </div>
-          <DialogFooter className="border-t bg-muted/20 px-6 py-3">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setDiscrepancyDc(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              disabled={
-                discrepancyNotes.trim().length < 3 ||
-                resolveDiscrepancyMutation.isPending
-              }
-              onClick={() => resolveDiscrepancyMutation.mutate()}
-            >
-              {resolveDiscrepancyMutation.isPending && (
-                <Loader2 className="size-3.5 animate-spin mr-1.5" />
-              )}
-              Confirm Resolution
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      />
     </main>
   );
 }
@@ -6483,13 +6594,11 @@ function CreateConsumableMirSheet({
     enabled: open,
   });
 
-  const budgetData = useQuery({
-    ...consumablesBudgetQuery(projectId || undefined),
-    enabled: open && Boolean(projectId),
+  const catalogQuery = useQuery({
+    ...consumableCatalogQuery(open),
   });
 
-  const activeCatalogItems = budgetData.data?.catalogItems ?? [];
-  const consumablesBudgetSummary = budgetData.data?.consumablesBudgetSummary ?? null;
+  const activeCatalogItems = catalogQuery.data ?? [];
   const activeWhId = warehouseId || warehouses.find((w) => w.warehouseType === "central_warehouse")?.id || warehouses[0]?.id || "";
   const hasNonConsumable = lines.some((l) => l.itemType !== "consumable");
 
@@ -6581,20 +6690,6 @@ function CreateConsumableMirSheet({
               />
             </div>
           </div>
-
-          {projectId && consumablesBudgetSummary && (
-            <Alert variant={consumablesBudgetSummary.willExceedAllowance ? "destructive" : "default"}>
-              <AlertCircle className="size-4" />
-              <AlertTitle className="text-xs font-semibold">
-                Consumables Spent: INR {Number(consumablesBudgetSummary.spentSoFar).toLocaleString("en-IN", { minimumFractionDigits: 2 })} vs. Project Misc Allowance: INR {Number(consumablesBudgetSummary.allowance).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-              </AlertTitle>
-              <AlertDescription className="text-xs">
-                {consumablesBudgetSummary.willExceedAllowance
-                  ? "Warning: project consumables spend exceeds quoted miscellaneous allowance."
-                  : "Site consumable MIR starts in Pending Approval until reviewed by an eligible approver."}
-              </AlertDescription>
-            </Alert>
-          )}
 
           <div className="space-y-1.5">
             <Label className="text-xs font-semibold">Reason *</Label>

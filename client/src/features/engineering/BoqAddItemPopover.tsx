@@ -1,26 +1,14 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, ChevronsUpDown, Layers, PackagePlus, Plus } from "lucide-react";
+import { Layers, PackagePlus, Plus } from "lucide-react";
 
 import { boqCatalogQuery, type BoqCatalogItem } from "@/api/engineering";
+import { CatalogItemCombobox } from "@/components/shared/CatalogItemCombobox";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
 import {
   Sheet,
   SheetBody,
@@ -30,7 +18,6 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { cn } from "@/lib/utils";
 
 export function BoqAddItemDialog({
   open,
@@ -50,7 +37,6 @@ export function BoqAddItemDialog({
   onAdd: (input: { itemId: string; section?: string; quantity?: string }) => void;
 }) {
   const catalog = useQuery({ ...boqCatalogQuery(jobId), enabled: open && Boolean(jobId) });
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<BoqCatalogItem | null>(null);
   const [section, setSection] = useState("");
   const [quantity, setQuantity] = useState("1");
@@ -59,7 +45,6 @@ export function BoqAddItemDialog({
     setSelectedItem(null);
     setSection("");
     setQuantity("1");
-    setPickerOpen(false);
     onClose();
   };
 
@@ -97,94 +82,20 @@ export function BoqAddItemDialog({
           <SheetBody className="space-y-5">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Catalogue Item *</Label>
-              <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-                <PopoverTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    role="combobox"
-                    aria-expanded={pickerOpen}
-                    className="h-10 w-full justify-between text-sm font-normal"
-                  >
-                    {selectedItem ? (
-                      <span className="truncate">
-                        <span className="mr-2 font-mono text-xs text-muted-foreground">
-                          {selectedItem.code}
-                        </span>
-                        {selectedItem.name}
-                      </span>
-                    ) : (
-                      <span className="text-muted-foreground">
-                        Search item by code, name, or category…
-                      </span>
-                    )}
-                    <ChevronsUpDown className="ml-2 size-4 shrink-0 opacity-50" />
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent
-                  className="w-[var(--radix-popover-trigger-width)] max-w-[calc(100vw-3rem)] p-0"
-                  align="start"
-                >
-                  <Command>
-                    <CommandInput placeholder="Search item code, name, family…" />
-                    <CommandList className="max-h-72">
-                      <CommandEmpty>
-                        {catalog.isPending
-                          ? "Loading catalogue items…"
-                          : "No matching active items found."}
-                      </CommandEmpty>
-                      <CommandGroup>
-                        {(catalog.data ?? []).map((item) => (
-                          <CommandItem
-                            key={item.id}
-                            value={`${item.code} ${item.name} ${item.categoryName} ${item.familyName ?? ""}`}
-                            onSelect={() => {
-                              setSelectedItem(item);
-                              if (!section) setSection(item.categoryName);
-                              setPickerOpen(false);
-                            }}
-                          >
-                            <Check
-                              className={cn(
-                                "mr-2 size-4 shrink-0",
-                                selectedItem?.id === item.id
-                                  ? "opacity-100"
-                                  : "opacity-0",
-                              )}
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-mono text-xs text-muted-foreground">
-                                  {item.code}
-                                </span>
-                                <span className="truncate text-sm font-medium">
-                                  {item.name}
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                                <span>{item.categoryName}</span>
-                                {item.familyName && (
-                                  <>
-                                    <span>·</span>
-                                    <span>{item.familyName}</span>
-                                  </>
-                                )}
-                                <span>·</span>
-                                <span className="font-mono">{item.unitSymbol}</span>
-                                {!item.allowFractional && (
-                                  <Badge variant="outline" className="h-5 px-1.5 text-xs">
-                                    Whole
-                                  </Badge>
-                                )}
-                              </div>
-                            </div>
-                          </CommandItem>
-                        ))}
-                      </CommandGroup>
-                    </CommandList>
-                  </Command>
-                </PopoverContent>
-              </Popover>
+              <CatalogItemCombobox
+                valueItemId={selectedItem?.id}
+                valueItemCode={selectedItem?.code}
+                valueItemName={selectedItem?.name}
+                valueUnitSymbol={selectedItem?.unitSymbol}
+                catalogItems={catalog.data ?? []}
+                loading={catalog.isPending}
+                placeholder="Search item by code, name, or category…"
+                triggerClassName="h-10 text-sm"
+                onSelectItem={(item) => {
+                  setSelectedItem(item);
+                  if (!section) setSection(item.categoryName);
+                }}
+              />
             </div>
 
             {selectedItem && (

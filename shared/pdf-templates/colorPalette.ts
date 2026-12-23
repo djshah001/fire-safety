@@ -8,11 +8,20 @@ export interface DerivedBrandPalette {
   bandBg: string;
   bandText: '#111827' | '#FFFFFF';
   subBandBg: string;
+  subBandText: '#111827' | '#FFFFFF';
   totalRowBg: string;
+  totalRowText: '#111827' | '#FFFFFF';
   totalRowBorder: string;
   tableHeaderBg: string;
   tableHeaderText: string;
 }
+
+export interface BrandPaletteOverrides {
+  subSectionBandColor?: string | null;
+  totalRowColor?: string | null;
+}
+
+const HEX_6_RE = /^#[0-9A-Fa-f]{6}$/;
 
 function parseHexRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '');
@@ -44,14 +53,25 @@ export function blendWithWhite(hex: string, weight: number): string {
 
 export function deriveBrandPalette(
   brandColorInput: string | null | undefined,
+  overrides?: BrandPaletteOverrides,
 ): DerivedBrandPalette {
   const brandColor = normalizeSectionBandColor(brandColorInput);
+  const rawSub = overrides?.subSectionBandColor?.trim() ?? '';
+  const subBandBg = HEX_6_RE.test(rawSub)
+    ? rawSub.toUpperCase()
+    : blendWithWhite(brandColor, 0.12);
+  const rawTotal = overrides?.totalRowColor?.trim() ?? '';
+  const totalRowBg = HEX_6_RE.test(rawTotal)
+    ? rawTotal.toUpperCase()
+    : blendWithWhite(brandColor, 0.08);
   return {
     brandColor,
     bandBg: brandColor,
     bandText: pickHighestContrastTextColor(brandColor),
-    subBandBg: blendWithWhite(brandColor, 0.12),
-    totalRowBg: blendWithWhite(brandColor, 0.08),
+    subBandBg,
+    subBandText: pickHighestContrastTextColor(subBandBg),
+    totalRowBg,
+    totalRowText: pickHighestContrastTextColor(totalRowBg),
     totalRowBorder: blendWithWhite(brandColor, 0.35),
     tableHeaderBg: '#E7E9EC',
     tableHeaderText: '#111827',

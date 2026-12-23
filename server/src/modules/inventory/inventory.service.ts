@@ -15,6 +15,7 @@ import {
   onSiteReturnStatusChangedInTx,
 } from "../execution/systemHooks.service.js";
 import {
+  assertStoreProjectAccess as assertStoreProjectScope,
   hasCompanyStoreVisibility,
   resolveAllowedWarehouseIds,
   storeProjectScopeCondition,
@@ -24,6 +25,11 @@ import {
   type StockLedgerSourceType,
   type TxOrDb,
 } from "./inventory.repository.js";
+import {
+  acquireProjectBoqLock,
+  boqScopeKey,
+  getProjectBoqBalances,
+} from "./boqBalance.service.js";
 import {
   createWarehouseSchema,
   updateWarehouseSchema,
@@ -36,15 +42,17 @@ import {
   createReplenishmentRequestSchema,
   createMirSchema,
   approveMirSchema,
-  consumablesBudgetQuerySchema,
   dispatchMirSchema,
   verifyPodSchema,
-  resolveDiscrepancySchema,
-  resolveDiscrepancyReportSchema,
+  resolveDeliveryDiscrepancySchema,
   createSiteReturnSchema,
   rejectSiteReturnSchema,
+  cancelMirSchema,
+  createPoDirectDcSchema,
+  backfillPoDirectDcSchema,
+  cancelPoDirectDcSchema,
 } from "./inventory.schemas.js";
-import { and, eq, inArray, isNull, sql, desc } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import {
   warehouseItemThresholds,
   storeReplenishmentRequests,
@@ -57,6 +65,7 @@ import {
   siteReturnLines,
   outboxJobs,
   stockBalances,
+  stockLedgerEntries,
   stockLocations,
   stockReservations,
   dprStockReservations,
@@ -73,16 +82,23 @@ import {
   users,
   userRoleAssignments,
   roles,
+  purchaseOrders,
+  purchaseOrderRevisions,
   purchaseOrderLines,
+  goodsReceipts,
+  goodsReceiptLines,
+  procurementRequisitions,
+  procurementRequisitionLines,
   quotations,
   quotationRevisions,
   quotationLines,
   boqLines,
+  projectVariations,
+  projectVariationLines,
 } from "../../infrastructure/database/schema/index.js";
 import { createNotificationRepository } from "../notifications/notification.repository.js";
 import { createAuthRepository } from "../auth/auth.repository.js";
 import { isAdministrator } from "../../core/security/administrator.js";
-import { computeProjectConsumablesBudgetInTx } from "../finance/consumablesBudget.js";
 import { executeWithIdempotency, hashIdempotencyPayload } from "../platform/idempotency.js";
 import { assertProjectWritable, type ProjectWriteAction } from "../projects/projectWriteLock.js";
 import { activeCompanyProfile } from "../../config/profiles/index.js";
@@ -125,46 +141,7 @@ export class InventoryService {
     principal: AuthenticatedPrincipal,
     projectId: string,
   ) {
-    if (hasCompanyStoreVisibility(principal)) return;
-    const [member] = await tx
-      .select({ userId: projectMembers.userId })
-      .from(projectMembers)
-      .where(
-        and(
-          eq(projectMembers.companyId, principal.companyId),
-          eq(projectMembers.projectId, projectId),
-          eq(projectMembers.userId, principal.userId),
-          sql`exists (select 1 from users u where u.id = ${principal.userId} and u.company_id = ${principal.companyId} and u.status = 'active')`,
-          sql`(
-            exists (
-              select 1 from user_role_assignments ura
-              join roles r on r.id = ura.role_id
-              join role_permissions rp on rp.role_id = r.id
-              where ura.company_id = ${principal.companyId}
-                and ura.user_id = ${principal.userId}
-                and r.company_id = ${principal.companyId}
-                and r.is_active = true
-                and ura.valid_from <= now()
-                and (ura.valid_until is null or ura.valid_until > now())
-                and rp.permission_code in ('project.read', 'inventory.pod.verify', 'inventory.stock.read', 'inventory.site_return.create')
-            )
-            or exists (
-              select 1 from scoped_grants sg
-              where sg.company_id = ${principal.companyId}
-                and sg.user_id = ${principal.userId}
-                and sg.permission_code in ('project.read', 'inventory.pod.verify', 'inventory.stock.read', 'inventory.site_return.create')
-                and sg.valid_from <= now()
-                and (sg.valid_until is null or sg.valid_until > now())
-            )
-          )`,
-        ),
-      )
-      .limit(1);
-    if (!member) {
-      throw new ForbiddenError(
-        "Forbidden: you do not have active assigned project access for this project.",
-      );
-    }
+    return assertStoreProjectScope(tx as never, principal, projectId);
   }
 
   private async assertProjectWritableInTx(
@@ -332,19 +309,34 @@ export class InventoryService {
   async postGoodsReceiptToInventory(
     principal: AuthenticatedPrincipal,
     payload: unknown,
+    requestId = "inventory",
   ) {
     this.assertPermission(principal, "inventory.receipt.post");
     const parsed = postGrnToStockSchema.parse(payload);
 
-    return this.repo.withTransaction(async (tx) => {
-      const grnLine = await this.repo.getGoodsReceiptLineForPosting(
-        principal.companyId,
-        parsed.goodsReceiptLineId,
-        tx,
-      );
+    return this.repo.withTransaction(async (tx) =>
+      this.postGoodsReceiptLineInTx(tx, principal, parsed, requestId),
+    );
+  }
+
+  async postGoodsReceiptLineInTx(
+    tx: TxOrDb,
+    principal: AuthenticatedPrincipal,
+    parsed: { goodsReceiptLineId: string; warehouseId: string; notes?: string },
+    requestId = "inventory",
+  ) {
+    const grnLine = await this.repo.getGoodsReceiptLineForPosting(
+      principal.companyId,
+      parsed.goodsReceiptLineId,
+      tx,
+    );
 
       if (!grnLine) {
         throw new NotFoundError("Goods receipt line not found.");
+      }
+
+      if (grnLine.poProjectId) {
+        await acquireProjectBoqLock(tx, principal.companyId, grnLine.poProjectId);
       }
 
       const acceptedQty = new Decimal(grnLine.acceptedQuantity);
@@ -491,28 +483,403 @@ export class InventoryService {
           })
           .where(eq(purchaseOrderLines.id, grnLine.poLineId));
 
+        const isBoqScopePo =
+          Boolean(grnLine.poProjectId) &&
+          (!grnLine.poRequestCategory || grnLine.poRequestCategory === "boq_scope");
+        const targetMirCategory = isBoqScopePo ? "boq_scope" : "site_consumable";
+        const scopePredicate =
+          isBoqScopePo && grnLine.poLineQuotationLineId
+            ? or(
+                eq(
+                  materialIssueRequestLines.quotationLineId,
+                  grnLine.poLineQuotationLineId,
+                ),
+                and(
+                  eq(materialIssueRequestLines.itemId, grnLine.itemId),
+                  brandOfferingId
+                    ? eq(materialIssueRequestLines.brandOfferingId, brandOfferingId)
+                    : isNull(materialIssueRequestLines.brandOfferingId),
+                ),
+              )
+            : and(
+                eq(materialIssueRequestLines.itemId, grnLine.itemId),
+                brandOfferingId
+                  ? eq(materialIssueRequestLines.brandOfferingId, brandOfferingId)
+                  : isNull(materialIssueRequestLines.brandOfferingId),
+              );
+        const waitingMirStatusesSql = sql.join(
+          ["awaiting_stock", "partially_dispatched_awaiting_stock"].map(
+            (s) => sql`${s}`,
+          ),
+          sql`, `,
+        );
+
         if (!isDirectToSite && allocDelta.gt(0) && grnLine.poProjectId) {
-          const reservationNumber = await this.repo.allocateDocumentNumber(
-            principal.companyId,
-            "STOCK_RESERVATION",
-            "RES",
-            tx,
-          );
-          await this.repo.createStockReservation(
-            {
-              companyId: principal.companyId,
-              reservationNumber,
-              projectId: grnLine.poProjectId,
-              warehouseId: parsed.warehouseId,
-              itemId: grnLine.itemId,
-              brandOfferingId,
-              quantityReserved: allocDelta.toFixed(4),
-              reservedByUserId: principal.userId,
-              notes: `Auto-reserved from ${grnLine.grnNumber} (${grnLine.poNumber ?? "PO"})`,
-            },
-            tx,
-          );
+          let poolRemaining = allocDelta;
+          const touchedMirIds = new Set<string>();
+
+          const waitingLines = await tx
+            .select({
+              lineId: materialIssueRequestLines.id,
+              mirId: materialIssueRequestLines.mirId,
+              mirNumber: materialIssueRequests.mirNumber,
+              requestedQty: materialIssueRequestLines.requestedQty,
+              reservedQty: materialIssueRequestLines.reservedQty,
+              dispatchedQty: materialIssueRequestLines.dispatchedQty,
+              directFulfilledQty: materialIssueRequestLines.directFulfilledQty,
+              reservationId: materialIssueRequestLines.reservationId,
+            })
+            .from(materialIssueRequestLines)
+            .innerJoin(
+              materialIssueRequests,
+              eq(materialIssueRequests.id, materialIssueRequestLines.mirId),
+            )
+            .where(
+              and(
+                eq(materialIssueRequests.companyId, principal.companyId),
+                eq(materialIssueRequests.projectId, grnLine.poProjectId),
+                eq(materialIssueRequests.requestCategory, targetMirCategory),
+                sql`${materialIssueRequests.status}::text in (${waitingMirStatusesSql})`,
+                scopePredicate,
+              ),
+            )
+            .orderBy(
+              asc(materialIssueRequests.createdAt),
+              asc(materialIssueRequests.id),
+              asc(materialIssueRequestLines.lineNumber),
+            )
+            .for("update");
+
+          for (const wLine of waitingLines) {
+            if (poolRemaining.lte(0)) break;
+            const effectiveFulfilled = new Decimal(wLine.dispatchedQty).plus(
+              wLine.directFulfilledQty ?? "0",
+            );
+            const reservedRem = Decimal.max(
+              new Decimal(0),
+              new Decimal(wLine.reservedQty).minus(wLine.dispatchedQty),
+            );
+            const need = Decimal.max(
+              new Decimal(0),
+              new Decimal(wLine.requestedQty)
+                .minus(effectiveFulfilled)
+                .minus(reservedRem),
+            );
+            const allocate = Decimal.min(poolRemaining, need);
+            if (allocate.lte(0)) continue;
+
+            poolRemaining = poolRemaining.minus(allocate);
+            let reservationId = wLine.reservationId;
+            if (reservationId) {
+              const [existingRes] = await tx
+                .select()
+                .from(stockReservations)
+                .where(
+                  and(
+                    eq(stockReservations.companyId, principal.companyId),
+                    eq(stockReservations.id, reservationId),
+                  ),
+                )
+                .for("update")
+                .limit(1);
+              if (existingRes && existingRes.status === "active") {
+                await tx
+                  .update(stockReservations)
+                  .set({
+                    quantityReserved: new Decimal(existingRes.quantityReserved)
+                      .plus(allocate)
+                      .toFixed(4),
+                    rowVersion: existingRes.rowVersion + 1,
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(stockReservations.id, existingRes.id));
+              } else {
+                reservationId = null;
+              }
+            }
+
+            if (!reservationId) {
+              const reservationNumber = await this.repo.allocateDocumentNumber(
+                principal.companyId,
+                "STOCK_RESERVATION",
+                "RES",
+                tx,
+              );
+              const createdRes = await this.repo.createStockReservation(
+                {
+                  companyId: principal.companyId,
+                  reservationNumber,
+                  projectId: grnLine.poProjectId,
+                  warehouseId: parsed.warehouseId,
+                  itemId: grnLine.itemId,
+                  brandOfferingId,
+                  quantityReserved: allocate.toFixed(4),
+                  reservedByUserId: principal.userId,
+                  notes: `Auto-reserved from ${grnLine.grnNumber} (${grnLine.poNumber ?? "PO"}) for MIR ${wLine.mirNumber}`,
+                },
+                tx,
+              );
+              reservationId = createdRes?.id ?? null;
+            }
+
+            await tx
+              .update(materialIssueRequestLines)
+              .set({
+                reservedQty: new Decimal(wLine.reservedQty)
+                  .plus(allocate)
+                  .toFixed(4),
+                reservationId,
+                updatedAt: new Date(),
+              })
+              .where(eq(materialIssueRequestLines.id, wLine.lineId));
+
+            touchedMirIds.add(wLine.mirId);
+          }
+
+          if (poolRemaining.gt(0)) {
+            const reservationNumber = await this.repo.allocateDocumentNumber(
+              principal.companyId,
+              "STOCK_RESERVATION",
+              "RES",
+              tx,
+            );
+            await this.repo.createStockReservation(
+              {
+                companyId: principal.companyId,
+                reservationNumber,
+                projectId: grnLine.poProjectId,
+                warehouseId: parsed.warehouseId,
+                itemId: grnLine.itemId,
+                brandOfferingId,
+                quantityReserved: poolRemaining.toFixed(4),
+                reservedByUserId: principal.userId,
+                notes: `Auto-reserved from ${grnLine.grnNumber} (${grnLine.poNumber ?? "PO"})`,
+              },
+              tx,
+            );
+          }
+
           nextReserved = nextReserved.plus(allocDelta);
+
+          for (const touchedMirId of touchedMirIds) {
+            const [mirHeader] = await tx
+              .select()
+              .from(materialIssueRequests)
+              .where(eq(materialIssueRequests.id, touchedMirId))
+              .limit(1);
+            if (!mirHeader) continue;
+            const mirLines = await tx
+              .select()
+              .from(materialIssueRequestLines)
+              .where(eq(materialIssueRequestLines.mirId, touchedMirId));
+            const hasDispatchable = mirLines.some((l) =>
+              new Decimal(l.reservedQty).gt(new Decimal(l.dispatchedQty)),
+            );
+            if (hasDispatchable) {
+              await tx
+                .update(materialIssueRequests)
+                .set({
+                  status: "ready_for_dispatch",
+                  rowVersion: mirHeader.rowVersion + 1,
+                  updatedAt: new Date(),
+                })
+                .where(eq(materialIssueRequests.id, touchedMirId));
+
+              await createAuthRepository(tx).appendAuditEvent({
+                companyId: principal.companyId,
+                actorUserId: principal.userId,
+                action: "inventory.mir_unlocked_by_grn",
+                targetType: "material_issue_request",
+                targetId: touchedMirId,
+                requestId,
+                metadata: {
+                  mirNumber: mirHeader.mirNumber,
+                  grnNumber: grnLine.grnNumber,
+                  poNumber: grnLine.poNumber ?? null,
+                },
+              });
+            }
+          }
+        } else if (isDirectToSite && grnLine.poProjectId) {
+          let directPool = allocDelta.gt(0) ? allocDelta : acceptedQty;
+          const touchedMirIds = new Set<string>();
+          if (directPool.gt(0)) {
+            const waitingLines = await tx
+              .select({
+                lineId: materialIssueRequestLines.id,
+                mirId: materialIssueRequestLines.mirId,
+                mirNumber: materialIssueRequests.mirNumber,
+                mirWarehouseId: materialIssueRequests.warehouseId,
+                requestedQty: materialIssueRequestLines.requestedQty,
+                reservedQty: materialIssueRequestLines.reservedQty,
+                dispatchedQty: materialIssueRequestLines.dispatchedQty,
+                directFulfilledQty: materialIssueRequestLines.directFulfilledQty,
+                reservationId: materialIssueRequestLines.reservationId,
+              })
+              .from(materialIssueRequestLines)
+              .innerJoin(
+                materialIssueRequests,
+                eq(materialIssueRequests.id, materialIssueRequestLines.mirId),
+              )
+              .where(
+                and(
+                  eq(materialIssueRequests.companyId, principal.companyId),
+                  eq(materialIssueRequests.projectId, grnLine.poProjectId),
+                  eq(materialIssueRequests.requestCategory, targetMirCategory),
+                  sql`${materialIssueRequests.status}::text in (${waitingMirStatusesSql})`,
+                  scopePredicate,
+                ),
+              )
+              .orderBy(
+                asc(materialIssueRequests.createdAt),
+                asc(materialIssueRequests.id),
+                asc(materialIssueRequestLines.lineNumber),
+              )
+              .for("update");
+
+            for (const wLine of waitingLines) {
+              if (directPool.lte(0)) break;
+              const unfulfilledTotal = Decimal.max(
+                new Decimal(0),
+                new Decimal(wLine.requestedQty)
+                  .minus(wLine.dispatchedQty)
+                  .minus(wLine.directFulfilledQty ?? "0"),
+              );
+              const directTake = Decimal.min(directPool, unfulfilledTotal);
+              if (directTake.lte(0)) continue;
+
+              directPool = directPool.minus(directTake);
+              const nextDirectFulfilled = new Decimal(
+                wLine.directFulfilledQty ?? "0",
+              ).plus(directTake);
+              const maxAllowedReserved = Decimal.max(
+                new Decimal(wLine.dispatchedQty),
+                new Decimal(wLine.requestedQty).minus(nextDirectFulfilled),
+              );
+              const currentReserved = new Decimal(wLine.reservedQty);
+              const releaseExcess = Decimal.max(
+                new Decimal(0),
+                currentReserved.minus(maxAllowedReserved),
+              );
+              const nextLineReserved = currentReserved.minus(releaseExcess);
+
+              if (releaseExcess.gt(0)) {
+                const mirLocations = await this.repo.ensureWarehouseSystemLocations(
+                  principal.companyId,
+                  wLine.mirWarehouseId,
+                  tx,
+                );
+                const mainBal = await this.repo.getStockBalanceForUpdate(
+                  wLine.mirWarehouseId,
+                  grnLine.itemId,
+                  tx,
+                  {
+                    locationId: mirLocations.mainLocation.id,
+                    brandOfferingId,
+                  },
+                );
+                if (mainBal) {
+                  await this.repo.updateStockBalanceQuantities(
+                    mainBal.id,
+                    mainBal.quantityOnHand,
+                    Decimal.max(
+                      new Decimal(0),
+                      new Decimal(mainBal.quantityReserved).minus(releaseExcess),
+                    ).toFixed(4),
+                    tx,
+                  );
+                }
+                if (wLine.reservationId) {
+                  const [resRow] = await tx
+                    .select()
+                    .from(stockReservations)
+                    .where(eq(stockReservations.id, wLine.reservationId))
+                    .for("update")
+                    .limit(1);
+                  if (resRow) {
+                    const nextResQty = Decimal.max(
+                      new Decimal(0),
+                      new Decimal(resRow.quantityReserved).minus(releaseExcess),
+                    );
+                    await tx
+                      .update(stockReservations)
+                      .set({
+                        quantityReserved: nextResQty.toFixed(4),
+                        status: nextResQty.lte(new Decimal(resRow.quantityIssued))
+                          ? "released"
+                          : resRow.status,
+                        rowVersion: resRow.rowVersion + 1,
+                        updatedAt: new Date(),
+                      })
+                      .where(eq(stockReservations.id, resRow.id));
+                  }
+                }
+              }
+
+              await tx
+                .update(materialIssueRequestLines)
+                .set({
+                  directFulfilledQty: nextDirectFulfilled.toFixed(4),
+                  reservedQty: nextLineReserved.toFixed(4),
+                  updatedAt: new Date(),
+                })
+                .where(eq(materialIssueRequestLines.id, wLine.lineId));
+
+              touchedMirIds.add(wLine.mirId);
+            }
+
+            for (const touchedMirId of touchedMirIds) {
+              const [mirHeader] = await tx
+                .select()
+                .from(materialIssueRequests)
+                .where(eq(materialIssueRequests.id, touchedMirId))
+                .limit(1);
+              if (!mirHeader) continue;
+              const mirLines = await tx
+                .select()
+                .from(materialIssueRequestLines)
+                .where(eq(materialIssueRequestLines.mirId, touchedMirId));
+              const allSatisfied = mirLines.every((l) =>
+                new Decimal(l.dispatchedQty)
+                  .plus(l.directFulfilledQty)
+                  .gte(new Decimal(l.requestedQty)),
+              );
+              const hasDispatchable = mirLines.some((l) =>
+                new Decimal(l.reservedQty).gt(new Decimal(l.dispatchedQty)),
+              );
+              const nextStatus = allSatisfied
+                ? "fulfilled_direct"
+                : hasDispatchable
+                  ? "ready_for_dispatch"
+                  : "partially_dispatched_awaiting_stock";
+
+              await tx
+                .update(materialIssueRequests)
+                .set({
+                  status: nextStatus,
+                  rowVersion: mirHeader.rowVersion + 1,
+                  updatedAt: new Date(),
+                })
+                .where(eq(materialIssueRequests.id, touchedMirId));
+
+              await createAuthRepository(tx).appendAuditEvent({
+                companyId: principal.companyId,
+                actorUserId: principal.userId,
+                action: allSatisfied
+                  ? "inventory.mir_fulfilled_direct"
+                  : "inventory.mir_partially_fulfilled_direct",
+                targetType: "material_issue_request",
+                targetId: touchedMirId,
+                requestId,
+                metadata: {
+                  mirNumber: mirHeader.mirNumber,
+                  grnNumber: grnLine.grnNumber,
+                  poNumber: grnLine.poNumber ?? null,
+                  nextStatus,
+                },
+              });
+            }
+          }
         }
       }
 
@@ -537,7 +904,6 @@ export class InventoryService {
         ledgerEntry,
         updatedBalance,
       };
-    });
   }
 
   async createStockTransfer(
@@ -2510,6 +2876,7 @@ export class InventoryService {
               requestedQty: materialIssueRequestLines.requestedQty,
               reservedQty: materialIssueRequestLines.reservedQty,
               dispatchedQty: materialIssueRequestLines.dispatchedQty,
+              directFulfilledQty: materialIssueRequestLines.directFulfilledQty,
               verifiedReceivedQty:
                 materialIssueRequestLines.verifiedReceivedQty,
               damagedOrShortQty: materialIssueRequestLines.damagedOrShortQty,
@@ -2538,54 +2905,276 @@ export class InventoryService {
     });
   }
 
-  async getConsumablesBudget(
-    principal: AuthenticatedPrincipal,
-    query: unknown,
-  ) {
-    this.assertPermission(principal, "inventory.stock.read");
-    const parsed = consumablesBudgetQuerySchema.parse(query);
+  async listConsumableCatalog(principal: AuthenticatedPrincipal) {
+    if (
+      !hasPermission(principal, "inventory.stock.read") &&
+      !hasPermission(principal, "inventory.request.create") &&
+      !isAdministrator(principal)
+    ) {
+      throw new ForbiddenError("Forbidden: missing permission to read consumable catalog.");
+    }
+    const catalogItems = await this.repo.withTransaction(async (tx) =>
+      tx
+        .select({
+          id: items.id,
+          code: items.code,
+          name: items.name,
+          itemType: items.itemType,
+          unitId: items.unitId,
+          unitSymbol: units.symbol,
+          allowFractional: units.allowFractional,
+        })
+        .from(items)
+        .innerJoin(units, eq(units.id, items.unitId))
+        .where(and(eq(items.companyId, principal.companyId), eq(items.status, "active")))
+        .orderBy(items.name),
+    );
+    return { catalogItems };
+  }
+
+  async listSiteConsumableShortages(principal: AuthenticatedPrincipal) {
+    if (
+      !hasPermission(principal, "procurement.sourcing.read") &&
+      !hasPermission(principal, "procurement.requisition.create") &&
+      !isAdministrator(principal)
+    ) {
+      throw new ForbiddenError("Forbidden: procurement permission required.");
+    }
     return this.repo.withTransaction(async (tx) => {
-      const [projectRow] = await tx
-        .select({ id: projects.id })
-        .from(projects)
+      const waitingStatusSql = sql.join(
+        ["awaiting_stock", "partially_dispatched_awaiting_stock"].map(
+          (s) => sql`${s}`,
+        ),
+        sql`, `,
+      );
+      const mirRows = await tx
+        .select({
+          mirId: materialIssueRequests.id,
+          mirNumber: materialIssueRequests.mirNumber,
+          projectId: materialIssueRequests.projectId,
+          projectNumber: projects.projectNumber,
+          projectTitle: projects.title,
+          warehouseId: materialIssueRequests.warehouseId,
+          warehouseCode: warehouses.code,
+          warehouseName: warehouses.name,
+          status: materialIssueRequests.status,
+          reason: materialIssueRequests.reason,
+          nonConsumableExceptionReason:
+            materialIssueRequests.nonConsumableExceptionReason,
+          requestedByUserName: users.name,
+          approvedAt: materialIssueRequests.approvedAt,
+          createdAt: materialIssueRequests.createdAt,
+          mirLineId: materialIssueRequestLines.id,
+          lineNumber: materialIssueRequestLines.lineNumber,
+          itemId: materialIssueRequestLines.itemId,
+          itemCode: items.code,
+          itemName: items.name,
+          itemType: items.itemType,
+          brandOfferingId: materialIssueRequestLines.brandOfferingId,
+          brandName: brands.name,
+          unitId: materialIssueRequestLines.unitId,
+          unitSymbol: units.symbol,
+          requestedQty: materialIssueRequestLines.requestedQty,
+          reservedQty: materialIssueRequestLines.reservedQty,
+          dispatchedQty: materialIssueRequestLines.dispatchedQty,
+          directFulfilledQty: materialIssueRequestLines.directFulfilledQty,
+        })
+        .from(materialIssueRequestLines)
+        .innerJoin(
+          materialIssueRequests,
+          eq(materialIssueRequests.id, materialIssueRequestLines.mirId),
+        )
+        .innerJoin(projects, eq(projects.id, materialIssueRequests.projectId))
+        .innerJoin(warehouses, eq(warehouses.id, materialIssueRequests.warehouseId))
+        .innerJoin(users, eq(users.id, materialIssueRequests.requestedByUserId))
+        .innerJoin(items, eq(items.id, materialIssueRequestLines.itemId))
+        .innerJoin(units, eq(units.id, materialIssueRequestLines.unitId))
+        .leftJoin(
+          itemBrandOfferings,
+          eq(itemBrandOfferings.id, materialIssueRequestLines.brandOfferingId),
+        )
+        .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
         .where(
           and(
-            eq(projects.companyId, principal.companyId),
-            eq(projects.id, parsed.projectId),
+            eq(materialIssueRequests.companyId, principal.companyId),
+            eq(materialIssueRequests.requestCategory, "site_consumable"),
+            sql`${materialIssueRequests.status}::text in (${waitingStatusSql})`,
           ),
         )
-        .limit(1);
-      if (!projectRow) {
-        throw new NotFoundError("Project not found.");
+        .orderBy(
+          asc(materialIssueRequests.createdAt),
+          asc(materialIssueRequests.id),
+          asc(materialIssueRequestLines.lineNumber),
+        );
+
+      if (mirRows.length === 0) {
+        return [];
       }
-      await this.assertStoreProjectAccess(tx, principal, parsed.projectId);
-      const [consumablesBudgetSummary, catalogItems] = await Promise.all([
-        computeProjectConsumablesBudgetInTx(
-          tx,
-          principal.companyId,
-          parsed.projectId,
-          parsed.additionalEstimatedSpend ?? "0",
-        ),
-        tx
-          .select({
-            id: items.id,
-            code: items.code,
-            name: items.name,
-            itemType: items.itemType,
-            unitId: items.unitId,
-            unitSymbol: units.symbol,
-            allowFractional: units.allowFractional,
-          })
-          .from(items)
-          .innerJoin(units, eq(units.id, items.unitId))
-          .where(and(eq(items.companyId, principal.companyId), eq(items.status, "active")))
-          .orderBy(items.name),
-      ]);
-      return {
-        projectId: parsed.projectId,
-        consumablesBudgetSummary,
-        catalogItems,
-      };
+
+      const projectIds = Array.from(new Set(mirRows.map((r) => r.projectId)));
+      const itemIds = Array.from(new Set(mirRows.map((r) => r.itemId)));
+      const openReqRows = await tx
+        .select({
+          reqLineId: procurementRequisitionLines.id,
+          projectId: procurementRequisitions.projectId,
+          itemId: procurementRequisitionLines.itemId,
+          brandOfferingId: procurementRequisitionLines.brandOfferingId,
+          quantity: procurementRequisitionLines.quantity,
+          poLineId: purchaseOrderLines.id,
+          poStatus: purchaseOrders.status,
+          poProjectAlloc: purchaseOrderLines.projectAllocationQty,
+          poAllocRec: purchaseOrderLines.allocatedReceivedQty,
+          poShortClosed: purchaseOrderLines.shortClosedQuantity,
+        })
+        .from(procurementRequisitionLines)
+        .innerJoin(
+          procurementRequisitions,
+          eq(procurementRequisitions.id, procurementRequisitionLines.requisitionId),
+        )
+        .leftJoin(
+          purchaseOrderLines,
+          eq(purchaseOrderLines.requisitionLineId, procurementRequisitionLines.id),
+        )
+        .leftJoin(
+          purchaseOrders,
+          eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId),
+        )
+        .where(
+          and(
+            eq(procurementRequisitions.companyId, principal.companyId),
+            eq(procurementRequisitions.requestCategory, "site_consumable"),
+            sql`${procurementRequisitions.status}::text in ('pending_approval', 'open', 'sourcing', 'selected')`,
+            inArray(procurementRequisitions.projectId, projectIds),
+            inArray(procurementRequisitionLines.itemId, itemIds),
+          ),
+        );
+
+      const poolByKey = new Map<string, Decimal>();
+      const seenReqLines = new Set<string>();
+      for (const r of openReqRows) {
+        if (!r.projectId || seenReqLines.has(r.reqLineId)) continue;
+        seenReqLines.add(r.reqLineId);
+        let openQty: Decimal;
+        if (!r.poLineId || r.poStatus === "cancelled") {
+          openQty = new Decimal(r.quantity);
+        } else if (r.poStatus === "delivered" || r.poStatus === "short_closed") {
+          openQty = new Decimal(0);
+        } else {
+          openQty = Decimal.max(
+            new Decimal(0),
+            new Decimal(r.poProjectAlloc ?? "0")
+              .minus(r.poAllocRec ?? "0")
+              .minus(r.poShortClosed ?? "0"),
+          );
+        }
+        if (openQty.gt(0)) {
+          const key = `${r.projectId}:${r.itemId}:${r.brandOfferingId ?? ""}`;
+          poolByKey.set(key, (poolByKey.get(key) ?? new Decimal(0)).plus(openQty));
+        }
+      }
+
+      const grouped = new Map<
+        string,
+        {
+          mirId: string;
+          mirNumber: string;
+          projectId: string;
+          projectNumber: string;
+          projectTitle: string;
+          warehouseId: string;
+          warehouseCode: string;
+          warehouseName: string;
+          status: string;
+          reason: string | null;
+          nonConsumableExceptionReason: string | null;
+          requestedByUserName: string;
+          approvedAt: string | null;
+          createdAt: string;
+          lines: Array<{
+            mirLineId: string;
+            lineNumber: number;
+            itemId: string;
+            itemCode: string;
+            itemName: string;
+            itemType: string;
+            brandOfferingId: string | null;
+            brandName: string | null;
+            unitId: string;
+            unitSymbol: string;
+            requestedQty: string;
+            reservedQty: string;
+            dispatchedQty: string;
+            directFulfilledQty: string;
+            shortfallQty: string;
+            alreadyRequisitionedQty: string;
+            netShortfallToOrder: string;
+          }>;
+        }
+      >();
+
+      for (const r of mirRows) {
+        const covered = Decimal.max(
+          new Decimal(r.reservedQty),
+          new Decimal(r.dispatchedQty),
+        ).plus(r.directFulfilledQty ?? "0");
+        const shortfall = Decimal.max(
+          new Decimal(0),
+          new Decimal(r.requestedQty).minus(covered),
+        );
+        if (shortfall.lte(0)) continue;
+
+        const key = `${r.projectId}:${r.itemId}:${r.brandOfferingId ?? ""}`;
+        const availablePool = poolByKey.get(key) ?? new Decimal(0);
+        const alreadyRequisitioned = Decimal.min(shortfall, availablePool);
+        poolByKey.set(
+          key,
+          Decimal.max(new Decimal(0), availablePool.minus(alreadyRequisitioned)),
+        );
+        const netToOrder = shortfall.minus(alreadyRequisitioned);
+
+        let group = grouped.get(r.mirId);
+        if (!group) {
+          group = {
+            mirId: r.mirId,
+            mirNumber: r.mirNumber,
+            projectId: r.projectId,
+            projectNumber: r.projectNumber,
+            projectTitle: r.projectTitle,
+            warehouseId: r.warehouseId,
+            warehouseCode: r.warehouseCode,
+            warehouseName: r.warehouseName,
+            status: r.status,
+            reason: r.reason,
+            nonConsumableExceptionReason: r.nonConsumableExceptionReason,
+            requestedByUserName: r.requestedByUserName,
+            approvedAt: r.approvedAt ? r.approvedAt.toISOString() : null,
+            createdAt: r.createdAt.toISOString(),
+            lines: [],
+          };
+          grouped.set(r.mirId, group);
+        }
+        group.lines.push({
+          mirLineId: r.mirLineId,
+          lineNumber: r.lineNumber,
+          itemId: r.itemId,
+          itemCode: r.itemCode,
+          itemName: r.itemName,
+          itemType: r.itemType,
+          brandOfferingId: r.brandOfferingId,
+          brandName: r.brandName,
+          unitId: r.unitId,
+          unitSymbol: r.unitSymbol,
+          requestedQty: r.requestedQty,
+          reservedQty: r.reservedQty,
+          dispatchedQty: r.dispatchedQty,
+          directFulfilledQty: r.directFulfilledQty,
+          shortfallQty: shortfall.toFixed(4),
+          alreadyRequisitionedQty: alreadyRequisitioned.toFixed(4),
+          netShortfallToOrder: netToOrder.toFixed(4),
+        });
+      }
+
+      return Array.from(grouped.values()).filter((g) => g.lines.length > 0);
     });
   }
 
@@ -2623,6 +3212,7 @@ export class InventoryService {
         originalIndex: number;
         input: {
           quotationLineId: string | null;
+          variationLineId?: string | null;
           itemId: string;
           brandOfferingId?: string | null;
           unitId: string;
@@ -2632,6 +3222,8 @@ export class InventoryService {
       }> = [];
 
       if (!isSiteConsumable) {
+        await acquireProjectBoqLock(tx, principal.companyId, parsed.projectId);
+
         const [revisionRow] = await tx
           .select({ revision: quotationRevisions, quotation: quotations })
           .from(quotationRevisions)
@@ -2654,52 +3246,171 @@ export class InventoryService {
 
         mirroredLines = await Promise.all(
           parsed.lines.map(async (input, originalIndex) => {
-            const [match] = await tx
-              .select({ quotationLine: quotationLines, boqLine: boqLines })
-              .from(quotationLines)
-              .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
+            if (input.quotationLineId) {
+              const [match] = await tx
+                .select({ quotationLine: quotationLines, boqLine: boqLines })
+                .from(quotationLines)
+                .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
+                .where(
+                  and(
+                    eq(quotationLines.companyId, principal.companyId),
+                    eq(
+                      quotationLines.quotationRevisionId,
+                      parsed.quotationRevisionId!,
+                    ),
+                    eq(quotationLines.id, input.quotationLineId),
+                  ),
+                )
+                .limit(1);
+              if (!match)
+                throw new AppError(
+                  "VALIDATION_ERROR",
+                  "MIR line must match the exact accepted quotation line.",
+                  422,
+                );
+              if (match.boqLine.itemId !== input.itemId)
+                throw new ConflictError(
+                  "Quotation item does not match the MIR line.",
+                );
+              if (
+                (match.quotationLine.offeringId ?? null) !==
+                (input.brandOfferingId ?? null)
+              )
+                throw new ConflictError(
+                  "Quotation brand/offering does not match the MIR line.",
+                );
+              if (match.boqLine.unitId !== input.unitId)
+                throw new ConflictError(
+                  "Quotation unit does not match the MIR line.",
+                );
+              return {
+                originalIndex,
+                input: {
+                  ...input,
+                  quotationLineId: input.quotationLineId,
+                  variationLineId: input.variationLineId ?? null,
+                  itemId: match.boqLine.itemId,
+                },
+              };
+            }
+
+            if (!input.variationLineId) {
+              throw new AppError(
+                "VALIDATION_ERROR",
+                "MIR line must reference an accepted quotation line or an approved variation line.",
+                422,
+              );
+            }
+
+            const [varMatch] = await tx
+              .select({
+                id: projectVariationLines.id,
+                itemId: projectVariationLines.itemId,
+                brandOfferingId: projectVariationLines.brandOfferingId,
+                unitId: sql<string>`coalesce(${projectVariationLines.unitId}, ${items.unitId})`,
+              })
+              .from(projectVariationLines)
+              .innerJoin(
+                projectVariations,
+                eq(projectVariations.id, projectVariationLines.variationId),
+              )
+              .innerJoin(items, eq(items.id, projectVariationLines.itemId))
               .where(
                 and(
-                  eq(quotationLines.companyId, principal.companyId),
-                  eq(
-                    quotationLines.quotationRevisionId,
-                    parsed.quotationRevisionId!,
-                  ),
-                  eq(quotationLines.id, input.quotationLineId!),
+                  eq(projectVariations.companyId, principal.companyId),
+                  eq(projectVariations.projectId, parsed.projectId),
+                  eq(projectVariations.status, "customer_approved"),
+                  eq(projectVariationLines.id, input.variationLineId),
                 ),
               )
               .limit(1);
-            if (!match)
+            if (!varMatch) {
               throw new AppError(
                 "VALIDATION_ERROR",
-                "MIR line must match the exact accepted quotation line.",
+                "MIR variation line must belong to a customer-approved variation on this project.",
                 422,
               );
-            if (match.boqLine.itemId !== input.itemId)
-              throw new ConflictError(
-                "Quotation item does not match the MIR line.",
-              );
-            if (
-              (match.quotationLine.offeringId ?? null) !==
-              (input.brandOfferingId ?? null)
-            )
-              throw new ConflictError(
-                "Quotation brand/offering does not match the MIR line.",
-              );
-            if (match.boqLine.unitId !== input.unitId)
-              throw new ConflictError(
-                "Quotation unit does not match the MIR line.",
-              );
+            }
+            if (varMatch.itemId !== input.itemId)
+              throw new ConflictError("Variation item does not match the MIR line.");
+            if ((varMatch.brandOfferingId ?? null) !== (input.brandOfferingId ?? null))
+              throw new ConflictError("Variation brand/offering does not match the MIR line.");
+            if (varMatch.unitId !== input.unitId)
+              throw new ConflictError("Variation unit does not match the MIR line.");
             return {
               originalIndex,
               input: {
                 ...input,
-                quotationLineId: input.quotationLineId!,
-                itemId: match.boqLine.itemId,
+                quotationLineId: null,
+                variationLineId: varMatch.id,
+                itemId: varMatch.itemId,
               },
             };
           }),
         );
+
+        const boqBalances = await getProjectBoqBalances(
+          tx,
+          principal.companyId,
+          parsed.projectId,
+        );
+        if (
+          boqBalances.length === 0 ||
+          boqBalances[0]!.quotationRevisionId !== parsed.quotationRevisionId
+        ) {
+          throw new ConflictError(
+            "Accepted quotation revision does not match the project's commercial baseline.",
+          );
+        }
+        const balanceByScope = new Map(
+          boqBalances.map((balance) => [
+            boqScopeKey(balance.itemId, balance.brandOfferingId),
+            balance,
+          ]),
+        );
+        const requestedByScope = new Map<string, Decimal>();
+        for (const { input } of mirroredLines) {
+          const scopeKey = boqScopeKey(input.itemId, input.brandOfferingId ?? null);
+          const prev = requestedByScope.get(scopeKey) ?? new Decimal(0);
+          requestedByScope.set(scopeKey, prev.plus(input.requestedQty));
+        }
+        for (const [scopeKey, requestedTotal] of requestedByScope.entries()) {
+          const bal = balanceByScope.get(scopeKey);
+          if (!bal) {
+            throw new AppError(
+              "BOQ_QUANTITY_EXCEEDED",
+              "Requested item or brand is not part of this project's accepted BOQ.",
+              409,
+              {
+                approved: "0.0000",
+                delivered: "0.0000",
+                grossDelivered: "0.0000",
+                returned: "0.0000",
+                pending: "0.0000",
+                requestable: "0.0000",
+                requested: requestedTotal.toFixed(4),
+              },
+            );
+          }
+          if (requestedTotal.gt(new Decimal(bal.requestable))) {
+            throw new AppError(
+              "BOQ_QUANTITY_EXCEEDED",
+              `Requested quantity (${requestedTotal.toFixed(4)}) exceeds remaining BOQ requestable balance (${bal.requestable}) for ${bal.itemCode} - ${bal.itemName}.`,
+              409,
+              {
+                itemId: bal.itemId,
+                brandOfferingId: bal.brandOfferingId,
+                approved: bal.approved,
+                delivered: bal.netDelivered,
+                grossDelivered: bal.grossDelivered,
+                returned: bal.returned,
+                pending: bal.pending,
+                requestable: bal.requestable,
+                requested: requestedTotal.toFixed(4),
+              },
+            );
+          }
+        }
       } else {
         const itemIds = Array.from(new Set(parsed.lines.map((l) => l.itemId)));
         const unitIds = Array.from(new Set(parsed.lines.map((l) => l.unitId)));
@@ -2791,6 +3502,56 @@ export class InventoryService {
         );
       }
 
+      const lockedStockStates: Array<{
+        originalIndex: number;
+        input: (typeof sortedForLock)[number]["input"];
+        balance: NonNullable<
+          Awaited<ReturnType<InventoryRepository["getStockBalanceForUpdate"]>>
+        >;
+        requested: Decimal;
+        toReserve: Decimal;
+      }> = [];
+      const freeRemainingMap = new Map<string, Decimal>();
+
+      for (const { originalIndex, input } of sortedForLock) {
+        const balance = await this.repo.getStockBalanceForUpdate(
+          parsed.warehouseId,
+          input.itemId,
+          tx,
+          {
+            locationId: locations.mainLocation.id,
+            brandOfferingId: input.brandOfferingId ?? null,
+          },
+        );
+        const key = boqScopeKey(input.itemId, input.brandOfferingId ?? null);
+        if (!freeRemainingMap.has(key)) {
+          const freeAtMain = Decimal.max(
+            new Decimal(0),
+            new Decimal(balance?.quantityOnHand ?? "0").minus(
+              new Decimal(balance?.quantityReserved ?? "0"),
+            ),
+          );
+          freeRemainingMap.set(key, freeAtMain);
+        }
+        const free = freeRemainingMap.get(key)!;
+        const requested = new Decimal(input.requestedQty);
+        const toReserve = Decimal.min(requested, free);
+        freeRemainingMap.set(key, Decimal.max(new Decimal(0), free.minus(toReserve)));
+        lockedStockStates.push({
+          originalIndex,
+          input,
+          balance: balance!,
+          requested,
+          toReserve,
+        });
+      }
+
+      const initialMirStatus = isSiteConsumable
+        ? "pending_approval"
+        : lockedStockStates.every((l) => l.toReserve.lte(0))
+          ? "awaiting_stock"
+          : "ready_for_dispatch";
+
       const number = await this.repo.allocateDocumentNumber(
         principal.companyId,
         "MATERIAL_ISSUE_REQUEST",
@@ -2805,7 +3566,7 @@ export class InventoryService {
           projectId: parsed.projectId,
           quotationRevisionId: isSiteConsumable ? null : (parsed.quotationRevisionId ?? null),
           warehouseId: parsed.warehouseId,
-          status: isSiteConsumable ? "pending_approval" : "open",
+          status: initialMirStatus,
           isWarrantyCost: Boolean(parsed.isWarrantyCost),
           requestCategory: parsed.requestCategory,
           reason: isSiteConsumable ? (parsed.reason?.trim() ?? null) : null,
@@ -2823,67 +3584,60 @@ export class InventoryService {
       if (!mir)
         throw new ConflictError("Failed to create material issue request.");
 
-      for (const { originalIndex, input } of sortedForLock) {
-        const balance = await this.repo.getStockBalanceForUpdate(
-          parsed.warehouseId,
-          input.itemId,
-          tx,
-          {
-            locationId: locations.mainLocation.id,
-            brandOfferingId: input.brandOfferingId ?? null,
-          },
-        );
-        const free = new Decimal(balance?.quantityOnHand ?? "0").minus(
-          new Decimal(balance?.quantityReserved ?? "0"),
-        );
-        const requested = new Decimal(input.requestedQty);
-        if (free.lt(requested)) {
-          throw new ConflictError(
-            `Insufficient free stock for item ${input.itemId}. Available ${free.toFixed(4)}; requested ${requested.toFixed(4)}.`,
+      for (const {
+        originalIndex,
+        input,
+        balance,
+        requested,
+        toReserve,
+      } of lockedStockStates) {
+        let reservationId: string | null = null;
+        if (toReserve.gt(0)) {
+          const reservationNumber = await this.repo.allocateDocumentNumber(
+            principal.companyId,
+            "STOCK_RESERVATION",
+            "RES",
+            tx,
+          );
+          const [reservation] = await tx
+            .insert(stockReservations)
+            .values({
+              companyId: principal.companyId,
+              reservationNumber,
+              projectId: parsed.projectId,
+              warehouseId: parsed.warehouseId,
+              itemId: input.itemId,
+              brandOfferingId: input.brandOfferingId ?? null,
+              quantityReserved: toReserve.toFixed(4),
+              reservedByUserId: principal.userId,
+              notes: `MIR ${number} · ${parsed.notes ?? "Stock requested for quotation fulfillment"}`,
+            })
+            .returning();
+          if (!reservation)
+            throw new ConflictError("Failed to create stock reservation.");
+          reservationId = reservation.id;
+          await this.repo.updateStockBalanceQuantities(
+            balance.id,
+            balance.quantityOnHand,
+            new Decimal(balance.quantityReserved).plus(toReserve).toFixed(4),
+            tx,
           );
         }
 
-        const reservationNumber = await this.repo.allocateDocumentNumber(
-          principal.companyId,
-          "STOCK_RESERVATION",
-          "RES",
-          tx,
-        );
-        const [reservation] = await tx
-          .insert(stockReservations)
-          .values({
-            companyId: principal.companyId,
-            reservationNumber,
-            projectId: parsed.projectId,
-            warehouseId: parsed.warehouseId,
-            itemId: input.itemId,
-            brandOfferingId: input.brandOfferingId ?? null,
-            quantityReserved: requested.toFixed(4),
-            reservedByUserId: principal.userId,
-            notes: `MIR ${number} · ${parsed.notes ?? "Stock requested for quotation fulfillment"}`,
-          })
-          .returning();
-        if (!reservation)
-          throw new ConflictError("Failed to create stock reservation.");
-        await this.repo.updateStockBalanceQuantities(
-          balance!.id,
-          balance!.quantityOnHand,
-          new Decimal(balance!.quantityReserved).plus(requested).toFixed(4),
-          tx,
-        );
         await tx.insert(materialIssueRequestLines).values({
           companyId: principal.companyId,
           mirId: mir.id,
           lineNumber: originalIndex + 1,
           requestCategory: parsed.requestCategory,
           quotationLineId: input.quotationLineId,
+          variationLineId: input.variationLineId ?? null,
           itemId: input.itemId,
           brandOfferingId: input.brandOfferingId ?? null,
           unitId: input.unitId,
           requestedQty: requested.toFixed(4),
-          reservedQty: requested.toFixed(4),
+          reservedQty: toReserve.toFixed(4),
           systemPackCode: input.systemPackCode ?? null,
-          reservationId: reservation.id,
+          reservationId,
         });
       }
 
@@ -2896,10 +3650,6 @@ export class InventoryService {
           brandOfferingId: line.brandOfferingId ?? null,
         })),
       );
-
-      const consumablesBudgetSummary = isSiteConsumable
-        ? await computeProjectConsumablesBudgetInTx(tx, principal.companyId, parsed.projectId)
-        : null;
 
       if (isSiteConsumable) {
         const approvers = await tx
@@ -2924,7 +3674,7 @@ export class InventoryService {
               companyId: principal.companyId,
               recipientUserId: rec.id,
               type: "inventory.mir_pending_approval",
-              severity: consumablesBudgetSummary?.willExceedAllowance ? "warning" : "info",
+              severity: "info",
               title: "Site Consumable MIR Awaiting Approval",
               message: `${number} requests site consumables (${parsed.reason?.trim() ?? ""}). Approve before store dispatch.`,
               link: "/inventory",
@@ -2958,7 +3708,10 @@ export class InventoryService {
               type: "inventory.mir_created",
               severity: "info",
               title: "New Material Issue Request",
-              message: `${number} was created for project issue (${parsed.lines.length} line(s)). Ready for dispatch.`,
+              message:
+                initialMirStatus === "awaiting_stock"
+                  ? `${number} was created for project scope (${parsed.lines.length} line(s)). Awaiting stock.`
+                  : `${number} was created for project issue (${parsed.lines.length} line(s)). Ready for dispatch.`,
               link: "/inventory",
               targetType: "material_issue_request",
               targetId: mir.id,
@@ -3005,7 +3758,6 @@ export class InventoryService {
 
       return {
         ...mir,
-        consumablesBudgetSummary,
         lines: await tx
           .select()
           .from(materialIssueRequestLines)
@@ -3126,10 +3878,148 @@ export class InventoryService {
         return updated;
       }
 
+      const lines = await tx
+        .select()
+        .from(materialIssueRequestLines)
+        .where(
+          and(
+            eq(materialIssueRequestLines.companyId, principal.companyId),
+            eq(materialIssueRequestLines.mirId, mir.id),
+          ),
+        )
+        .orderBy(materialIssueRequestLines.lineNumber);
+      const locations = await this.repo.ensureWarehouseSystemLocations(
+        principal.companyId,
+        mir.warehouseId,
+        tx,
+      );
+      const sortedForLock = [...lines].sort((a, b) =>
+        `${mir.warehouseId}:${locations.mainLocation.id}:${a.itemId}:${a.brandOfferingId ?? ""}`.localeCompare(
+          `${mir.warehouseId}:${locations.mainLocation.id}:${b.itemId}:${b.brandOfferingId ?? ""}`,
+        ),
+      );
+      for (const line of sortedForLock) {
+        await this.repo.ensureStockBalance(
+          principal.companyId,
+          mir.warehouseId,
+          line.itemId,
+          tx,
+          { locationId: locations.mainLocation.id, brandOfferingId: line.brandOfferingId },
+        );
+      }
+
+      const freeRemainingMap = new Map<string, Decimal>();
+      let hasAnyReservedStock = false;
+      for (const line of sortedForLock) {
+        const balance = await this.repo.getStockBalanceForUpdate(
+          mir.warehouseId,
+          line.itemId,
+          tx,
+          { locationId: locations.mainLocation.id, brandOfferingId: line.brandOfferingId },
+        );
+        const key = boqScopeKey(line.itemId, line.brandOfferingId);
+        if (!freeRemainingMap.has(key)) {
+          freeRemainingMap.set(
+            key,
+            Decimal.max(
+              new Decimal(0),
+              new Decimal(balance?.quantityOnHand ?? "0").minus(
+                balance?.quantityReserved ?? "0",
+              ),
+            ),
+          );
+        }
+        const free = freeRemainingMap.get(key)!;
+        const alreadyReserved = new Decimal(line.reservedQty);
+        const remainingToReserve = Decimal.max(
+          new Decimal(0),
+          new Decimal(line.requestedQty).minus(alreadyReserved),
+        );
+        const extraReserve = Decimal.min(remainingToReserve, free);
+        const finalReserved = alreadyReserved.plus(extraReserve);
+
+        if (extraReserve.gt(0) && balance) {
+          freeRemainingMap.set(key, Decimal.max(new Decimal(0), free.minus(extraReserve)));
+          let reservationId = line.reservationId;
+          if (reservationId) {
+            const [existingRes] = await tx
+              .select()
+              .from(stockReservations)
+              .where(
+                and(
+                  eq(stockReservations.companyId, principal.companyId),
+                  eq(stockReservations.id, reservationId),
+                ),
+              )
+              .for("update")
+              .limit(1);
+            if (existingRes && existingRes.status === "active") {
+              await tx
+                .update(stockReservations)
+                .set({
+                  quantityReserved: new Decimal(existingRes.quantityReserved)
+                    .plus(extraReserve)
+                    .toFixed(4),
+                  rowVersion: existingRes.rowVersion + 1,
+                  updatedAt: now,
+                })
+                .where(eq(stockReservations.id, existingRes.id));
+            } else {
+              reservationId = null;
+            }
+          }
+          if (!reservationId) {
+            const reservationNumber = await this.repo.allocateDocumentNumber(
+              principal.companyId,
+              "STOCK_RESERVATION",
+              "RES",
+              tx,
+            );
+            const [createdRes] = await tx
+              .insert(stockReservations)
+              .values({
+                companyId: principal.companyId,
+                reservationNumber,
+                projectId: mir.projectId,
+                warehouseId: mir.warehouseId,
+                itemId: line.itemId,
+                brandOfferingId: line.brandOfferingId,
+                quantityReserved: finalReserved.toFixed(4),
+                reservedByUserId: principal.userId,
+                notes: `Reserved on approval of ${mir.mirNumber}`,
+              })
+              .returning();
+            reservationId = createdRes?.id ?? null;
+          }
+          await this.repo.updateStockBalanceQuantities(
+            balance.id,
+            balance.quantityOnHand,
+            new Decimal(balance.quantityReserved).plus(extraReserve).toFixed(4),
+            tx,
+          );
+          await tx
+            .update(materialIssueRequestLines)
+            .set({
+              reservedQty: finalReserved.toFixed(4),
+              reservationId,
+              updatedAt: now,
+            })
+            .where(eq(materialIssueRequestLines.id, line.id));
+        }
+
+        if (finalReserved.gt(0)) {
+          hasAnyReservedStock = true;
+        }
+      }
+
+      const nextApprovedStatus = hasAnyReservedStock
+        ? "ready_for_dispatch"
+        : "awaiting_stock";
+
       const [updated] = await tx
         .update(materialIssueRequests)
         .set({
-          status: "open",
+          status: nextApprovedStatus,
           approvedByUserId: principal.userId,
           approvedAt: now,
           rowVersion: mir.rowVersion + 1,
@@ -3138,33 +4028,64 @@ export class InventoryService {
         .where(eq(materialIssueRequests.id, mir.id))
         .returning();
 
-      const storekeepers = await tx
-        .selectDistinct({ id: users.id })
-        .from(users)
-        .innerJoin(userRoleAssignments, eq(userRoleAssignments.userId, users.id))
-        .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
-        .where(
-          and(
-            eq(users.companyId, principal.companyId),
-            eq(users.status, "active"),
-            inArray(roles.code, ["storekeeper"]),
-          ),
-        );
-      if (storekeepers.length > 0) {
-        await createNotificationRepository(tx).createMany(
-          storekeepers.map((sk) => ({
-            companyId: principal.companyId,
-            recipientUserId: sk.id,
-            type: "inventory.mir_approved",
-            severity: "info",
-            title: "Site Consumable MIR Approved",
-            message: `${mir.mirNumber} was approved and is ready for dispatch.`,
-            link: "/inventory",
-            targetType: "material_issue_request",
-            targetId: mir.id,
-            dedupKey: `mir-approved:${mir.id}:${sk.id}`,
-          })),
-        );
+      if (hasAnyReservedStock) {
+        const storekeepers = await tx
+          .selectDistinct({ id: users.id })
+          .from(users)
+          .innerJoin(userRoleAssignments, eq(userRoleAssignments.userId, users.id))
+          .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
+          .where(
+            and(
+              eq(users.companyId, principal.companyId),
+              eq(users.status, "active"),
+              inArray(roles.code, ["storekeeper"]),
+            ),
+          );
+        if (storekeepers.length > 0) {
+          await createNotificationRepository(tx).createMany(
+            storekeepers.map((sk) => ({
+              companyId: principal.companyId,
+              recipientUserId: sk.id,
+              type: "inventory.mir_approved",
+              severity: "info",
+              title: "Site Consumable MIR Ready for Dispatch",
+              message: `${mir.mirNumber} was approved and is ready for dispatch.`,
+              link: "/inventory",
+              targetType: "material_issue_request",
+              targetId: mir.id,
+              dedupKey: `mir-approved:${mir.id}:${sk.id}`,
+            })),
+          );
+        }
+      } else {
+        const buyers = await tx
+          .selectDistinct({ id: users.id })
+          .from(users)
+          .innerJoin(userRoleAssignments, eq(userRoleAssignments.userId, users.id))
+          .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
+          .where(
+            and(
+              eq(users.companyId, principal.companyId),
+              eq(users.status, "active"),
+              inArray(roles.code, ["purchase_executive", "purchase_manager"]),
+            ),
+          );
+        if (buyers.length > 0) {
+          await createNotificationRepository(tx).createMany(
+            buyers.map((b) => ({
+              companyId: principal.companyId,
+              recipientUserId: b.id,
+              type: "inventory.mir_awaiting_stock",
+              severity: "warning",
+              title: "Approved Site Consumable MIR Awaiting Stock",
+              message: `${mir.mirNumber} was approved with insufficient store stock and requires procurement.`,
+              link: "/procurement/requisitions",
+              targetType: "material_issue_request",
+              targetId: mir.id,
+              dedupKey: `mir-awaiting-stock:${mir.id}:${b.id}`,
+            })),
+          );
+        }
       }
 
       await createAuthRepository(tx).appendAuditEvent({
@@ -3178,10 +4099,435 @@ export class InventoryService {
           mirNumber: mir.mirNumber,
           projectId: mir.projectId,
           requestCategory: mir.requestCategory,
+          nextStatus: nextApprovedStatus,
           reason: parsed.reason ?? null,
         },
       });
       return updated;
+    });
+  }
+
+  async cancelMir(
+    principal: AuthenticatedPrincipal,
+    mirId: string,
+    payload: unknown,
+    requestId = "inventory",
+  ) {
+    const canCancel =
+      isAdministrator(principal) ||
+      hasPermission(principal, "inventory.request.create") ||
+      hasPermission(principal, "inventory.dispatch.execute") ||
+      hasPermission(principal, "procurement.purchase_order.amend") ||
+      hasPermission(principal, "procurement.purchase_order.approve");
+    if (!canCancel) {
+      throw new ForbiddenError(
+        "Forbidden: missing permission to cancel material issue requests.",
+      );
+    }
+    const parsed = cancelMirSchema.parse(payload ?? {});
+
+    return this.repo.withTransaction(async (tx) => {
+      const [mirPeek] = await tx
+        .select({ id: materialIssueRequests.id, projectId: materialIssueRequests.projectId })
+        .from(materialIssueRequests)
+        .where(
+          and(
+            eq(materialIssueRequests.companyId, principal.companyId),
+            eq(materialIssueRequests.id, mirId),
+          ),
+        )
+        .limit(1);
+      if (!mirPeek) throw new NotFoundError("Material issue request not found.");
+
+      await acquireProjectBoqLock(tx, principal.companyId, mirPeek.projectId);
+
+      const [mir] = await tx
+        .select()
+        .from(materialIssueRequests)
+        .where(
+          and(
+            eq(materialIssueRequests.companyId, principal.companyId),
+            eq(materialIssueRequests.id, mirId),
+          ),
+        )
+        .for("update")
+        .limit(1);
+      if (!mir) throw new NotFoundError("Material issue request not found.");
+
+      await this.assertStoreProjectAccess(tx, principal, mir.projectId);
+      await this.assertProjectWritableInTx(
+        tx,
+        principal.companyId,
+        mir.projectId,
+        mir.isWarrantyCost ? "mir_warranty_create" : "mir_create",
+        { isWarrantyCost: Boolean(mir.isWarrantyCost) },
+      );
+
+      if (
+        [
+          "dispatched",
+          "fulfilled_direct",
+          "completed",
+          "short_closed",
+          "cancelled",
+        ].includes(mir.status)
+      ) {
+        throw new ConflictError(
+          `Cannot cancel MIR ${mir.mirNumber} because it is already ${mir.status}.`,
+        );
+      }
+
+      const mirLines = await tx
+        .select()
+        .from(materialIssueRequestLines)
+        .where(
+          and(
+            eq(materialIssueRequestLines.companyId, principal.companyId),
+            eq(materialIssueRequestLines.mirId, mir.id),
+          ),
+        )
+        .orderBy(asc(materialIssueRequestLines.lineNumber))
+        .for("update");
+
+      if (
+        mirLines.some((l) =>
+          new Decimal(l.directInTransitQty ?? "0").gt(0),
+        )
+      ) {
+        throw new ConflictError(
+          `Cannot cancel MIR ${mir.mirNumber} while a Direct-to-Site Delivery Challan is currently in transit for it.`,
+        );
+      }
+
+      if (mir.requestCategory === "boq_scope") {
+        const qLineIds = Array.from(
+          new Set(
+            mirLines
+              .map((l) => l.quotationLineId)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        );
+
+        if (qLineIds.length > 0) {
+          const activePoLineRows = await tx
+            .select({
+              poId: purchaseOrders.id,
+              poNumber: purchaseOrders.poNumber,
+              poStatus: purchaseOrders.status,
+              poRowVersion: purchaseOrders.rowVersion,
+              poLineId: purchaseOrderLines.id,
+              quotationLineId: purchaseOrderLines.quotationLineId,
+              quantity: purchaseOrderLines.quantity,
+              projectAllocationQty: purchaseOrderLines.projectAllocationQty,
+              storeReplenishmentQty: purchaseOrderLines.storeReplenishmentQty,
+              allocatedReceivedQty: purchaseOrderLines.allocatedReceivedQty,
+              acceptedQuantity: purchaseOrderLines.acceptedQuantity,
+              shortClosedQuantity: purchaseOrderLines.shortClosedQuantity,
+            })
+            .from(purchaseOrderLines)
+            .innerJoin(
+              purchaseOrders,
+              eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId),
+            )
+            .where(
+              and(
+                eq(purchaseOrders.companyId, principal.companyId),
+                eq(purchaseOrders.projectId, mir.projectId),
+                inArray(purchaseOrders.status, [
+                  "draft",
+                  "pending_approval",
+                  "approved",
+                  "issued",
+                  "partially_delivered",
+                ]),
+                inArray(purchaseOrderLines.quotationLineId, qLineIds),
+                sql`not exists (
+                  select 1 from procurement_requisitions pr
+                  where pr.id = ${purchaseOrders.requisitionId}
+                    and pr.request_category = 'site_consumable'
+                )`,
+              ),
+            )
+            .for("update");
+
+          const openLinkedPoLines = activePoLineRows.filter((row) =>
+            new Decimal(row.projectAllocationQty)
+              .minus(row.allocatedReceivedQty)
+              .minus(row.shortClosedQuantity)
+              .gt(0),
+          );
+
+          const openReqRows = await tx
+            .select({
+              reqId: procurementRequisitions.id,
+              reqNumber: procurementRequisitions.requisitionNumber,
+            })
+            .from(procurementRequisitionLines)
+            .innerJoin(
+              procurementRequisitions,
+              eq(
+                procurementRequisitions.id,
+                procurementRequisitionLines.requisitionId,
+              ),
+            )
+            .where(
+              and(
+                eq(procurementRequisitions.companyId, principal.companyId),
+                eq(procurementRequisitions.projectId, mir.projectId),
+                eq(procurementRequisitions.requestCategory, "boq_scope"),
+                inArray(procurementRequisitions.status, [
+                  "pending_approval",
+                  "open",
+                  "sourcing",
+                ]),
+                inArray(procurementRequisitionLines.quotationLineId, qLineIds),
+              ),
+            );
+
+          if (openLinkedPoLines.length > 0 || openReqRows.length > 0) {
+            const linkedPoNumbers = Array.from(
+              new Set(openLinkedPoLines.map((p) => p.poNumber)),
+            );
+            const linkedRequisitionNumbers = Array.from(
+              new Set(openReqRows.map((r) => r.reqNumber)),
+            );
+
+            const isPurchaseManager =
+              isAdministrator(principal) ||
+              hasPermission(principal, "procurement.purchase_order.amend") ||
+              hasPermission(principal, "procurement.purchase_order.approve");
+
+            if (!isPurchaseManager) {
+              throw new AppError(
+                "MIR_LINKED_TO_ACTIVE_PO",
+                "Cannot cancel MIR while active Purchase Orders or Requisitions cover the same items. A Purchase Manager must reallocate PO quantities to Store or amend/short-close the PO first.",
+                409,
+                {
+                  mirNumber: mir.mirNumber,
+                  linkedPoNumbers,
+                  linkedRequisitionNumbers,
+                },
+              );
+            }
+
+            if (openLinkedPoLines.length > 0) {
+              if (!parsed.resolutionAction) {
+                throw new AppError(
+                  "MIR_PO_RESOLUTION_REQUIRED",
+                  "Purchase Manager cancellation requires an explicit PO resolution action ('reallocate_to_store' or 'amend_or_short_close_po').",
+                  409,
+                  {
+                    mirNumber: mir.mirNumber,
+                    linkedPoNumbers,
+                    linkedRequisitionNumbers,
+                  },
+                );
+              }
+
+              const targetPoLines = parsed.purchaseOrderId
+                ? openLinkedPoLines.filter(
+                    (l) => l.poId === parsed.purchaseOrderId,
+                  )
+                : openLinkedPoLines;
+
+              if (parsed.resolutionAction === "reallocate_to_store") {
+                for (const poLine of targetPoLines) {
+                  const movable = Decimal.max(
+                    new Decimal(0),
+                    new Decimal(poLine.projectAllocationQty)
+                      .minus(poLine.allocatedReceivedQty)
+                      .minus(poLine.shortClosedQuantity),
+                  );
+                  if (movable.lte(0)) continue;
+                  await tx
+                    .update(purchaseOrderLines)
+                    .set({
+                      projectAllocationQty: new Decimal(
+                        poLine.projectAllocationQty,
+                      )
+                        .minus(movable)
+                        .toFixed(4),
+                      storeReplenishmentQty: new Decimal(
+                        poLine.storeReplenishmentQty,
+                      )
+                        .plus(movable)
+                        .toFixed(4),
+                    })
+                    .where(eq(purchaseOrderLines.id, poLine.poLineId));
+                }
+              } else if (
+                parsed.resolutionAction === "amend_or_short_close_po"
+              ) {
+                const now = new Date();
+                const targetPoIds = Array.from(
+                  new Set(targetPoLines.map((l) => l.poId)),
+                );
+                for (const poLine of targetPoLines) {
+                  const nextShortClosed = Decimal.max(
+                    new Decimal(poLine.shortClosedQuantity),
+                    new Decimal(poLine.quantity).minus(poLine.acceptedQuantity),
+                  );
+                  await tx
+                    .update(purchaseOrderLines)
+                    .set({
+                      shortClosedQuantity: nextShortClosed.toFixed(4),
+                    })
+                    .where(eq(purchaseOrderLines.id, poLine.poLineId));
+                }
+                for (const poId of targetPoIds) {
+                  const [poRow] = await tx
+                    .select()
+                    .from(purchaseOrders)
+                    .where(eq(purchaseOrders.id, poId))
+                    .for("update")
+                    .limit(1);
+                  if (!poRow) continue;
+                  if (
+                    poRow.status === "draft" ||
+                    poRow.status === "pending_approval"
+                  ) {
+                    await tx
+                      .update(purchaseOrders)
+                      .set({
+                        status: "cancelled",
+                        rowVersion: poRow.rowVersion + 1,
+                        updatedAt: now,
+                      })
+                      .where(eq(purchaseOrders.id, poId));
+                  } else {
+                    const allPoLines = await tx
+                      .select()
+                      .from(purchaseOrderLines)
+                      .where(eq(purchaseOrderLines.purchaseOrderId, poId));
+                    const allClosed = allPoLines.every((pl) =>
+                      new Decimal(pl.acceptedQuantity)
+                        .plus(pl.shortClosedQuantity)
+                        .gte(new Decimal(pl.quantity)),
+                    );
+                    if (allClosed) {
+                      await tx
+                        .update(purchaseOrders)
+                        .set({
+                          status: "short_closed",
+                          shortClosedAt: now,
+                          shortClosedByUserId: principal.userId,
+                          shortCloseReason:
+                            parsed.reason ??
+                            `Short-closed on cancellation of MIR ${mir.mirNumber}`,
+                          rowVersion: poRow.rowVersion + 1,
+                          updatedAt: now,
+                        })
+                        .where(eq(purchaseOrders.id, poId));
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const now = new Date();
+      const locations = await this.repo.ensureWarehouseSystemLocations(
+        principal.companyId,
+        mir.warehouseId,
+        tx,
+      );
+      const sortedLines = [...mirLines].sort((a, b) =>
+        `${a.itemId}:${a.brandOfferingId ?? ""}`.localeCompare(
+          `${b.itemId}:${b.brandOfferingId ?? ""}`,
+        ),
+      );
+      for (const line of sortedLines) {
+        const unDispatchedReserved = Decimal.max(
+          new Decimal(0),
+          new Decimal(line.reservedQty).minus(line.dispatchedQty),
+        );
+        if (line.reservationId) {
+          const [resRow] = await tx
+            .select()
+            .from(stockReservations)
+            .where(
+              and(
+                eq(stockReservations.companyId, principal.companyId),
+                eq(stockReservations.id, line.reservationId),
+              ),
+            )
+            .for("update")
+            .limit(1);
+          if (resRow && resRow.status === "active") {
+            const nextQtyReserved = Decimal.max(
+              new Decimal(resRow.quantityIssued),
+              new Decimal(resRow.quantityReserved).minus(unDispatchedReserved),
+            );
+            await tx
+              .update(stockReservations)
+              .set({
+                quantityReserved: nextQtyReserved.toFixed(4),
+                status: nextQtyReserved.lte(new Decimal(resRow.quantityIssued))
+                  ? "released"
+                  : resRow.status,
+                rowVersion: resRow.rowVersion + 1,
+                updatedAt: now,
+              })
+              .where(eq(stockReservations.id, resRow.id));
+          }
+        }
+        if (unDispatchedReserved.gt(0)) {
+          const bal = await this.repo.getStockBalanceForUpdate(
+            mir.warehouseId,
+            line.itemId,
+            tx,
+            {
+              locationId: locations.mainLocation.id,
+              brandOfferingId: line.brandOfferingId,
+            },
+          );
+          if (bal) {
+            const nextReserved = Decimal.max(
+              new Decimal(0),
+              new Decimal(bal.quantityReserved).minus(unDispatchedReserved),
+            );
+            await this.repo.updateStockBalanceQuantities(
+              bal.id,
+              bal.quantityOnHand,
+              nextReserved.toFixed(4),
+              tx,
+            );
+          }
+        }
+      }
+
+      const [updatedMir] = await tx
+        .update(materialIssueRequests)
+        .set({
+          status: "cancelled",
+          notes: parsed.reason
+            ? `${mir.notes ? `${mir.notes} · ` : ""}Cancelled: ${parsed.reason}`
+            : mir.notes,
+          rowVersion: mir.rowVersion + 1,
+          updatedAt: now,
+        })
+        .where(eq(materialIssueRequests.id, mir.id))
+        .returning();
+
+      await createAuthRepository(tx).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: "inventory.mir_cancelled",
+        targetType: "material_issue_request",
+        targetId: mir.id,
+        requestId,
+        metadata: {
+          mirNumber: mir.mirNumber,
+          projectId: mir.projectId,
+          previousStatus: mir.status,
+          resolutionAction: parsed.resolutionAction ?? null,
+          reason: parsed.reason ?? null,
+        },
+      });
+
+      return updatedMir;
     });
   }
 
@@ -3217,7 +4563,14 @@ export class InventoryService {
       if (mir.requestCategory === "site_consumable" && !mir.approvedByUserId) {
         throw new ConflictError("Site consumable MIR must be approved before dispatch.");
       }
-      if (!["open", "partially_dispatched"].includes(mir.status))
+      if (
+        ![
+          "open",
+          "ready_for_dispatch",
+          "partially_dispatched",
+          "partially_dispatched_awaiting_stock",
+        ].includes(mir.status)
+      )
         throw new ConflictError(`MIR is already ${mir.status}.`);
 
       const dcNumber = await this.repo.allocateDocumentNumber(
@@ -3297,13 +4650,27 @@ export class InventoryService {
       }> = [];
 
       for (const { originalIndex, input, line } of sortedDispatch) {
-        const remaining = new Decimal(line.requestedQty).minus(
-          new Decimal(line.dispatchedQty),
+        const remaining = Decimal.max(
+          new Decimal(0),
+          new Decimal(line.requestedQty)
+            .minus(new Decimal(line.dispatchedQty))
+            .minus(new Decimal(line.directFulfilledQty ?? "0")),
+        );
+        const reservedRemaining = Decimal.max(
+          new Decimal(0),
+          new Decimal(line.reservedQty ?? line.requestedQty).minus(
+            new Decimal(line.dispatchedQty),
+          ),
         );
         const dispatchQty = new Decimal(input.dispatchedQty);
         if (dispatchQty.lte(0) || dispatchQty.gt(remaining)) {
           throw new ConflictError(
             `Dispatch quantity exceeds remaining MIR quantity (${remaining.toFixed(4)}).`,
+          );
+        }
+        if (dispatchQty.gt(reservedRemaining)) {
+          throw new ConflictError(
+            `Dispatch quantity (${dispatchQty.toFixed(4)}) exceeds currently reserved Store stock (${reservedRemaining.toFixed(4)}). Remaining balance awaits GRN stock.`,
           );
         }
 
@@ -3529,12 +4896,33 @@ export class InventoryService {
         .from(materialIssueRequestLines)
         .where(eq(materialIssueRequestLines.mirId, mir.id));
       const fullyDispatched = remainingLines.every((line) =>
-        new Decimal(line.dispatchedQty).gte(new Decimal(line.requestedQty)),
+        new Decimal(line.dispatchedQty)
+          .plus(line.directFulfilledQty ?? "0")
+          .gte(new Decimal(line.requestedQty)),
       );
+      const hasUnreservedShortage = remainingLines.some((line) => {
+        const unfulfilled = Decimal.max(
+          new Decimal(0),
+          new Decimal(line.requestedQty)
+            .minus(line.dispatchedQty)
+            .minus(line.directFulfilledQty ?? "0"),
+        );
+        const reservedRem = Decimal.max(
+          new Decimal(0),
+          new Decimal(line.reservedQty ?? line.requestedQty).minus(
+            line.dispatchedQty,
+          ),
+        );
+        return unfulfilled.gt(reservedRem);
+      });
       await tx
         .update(materialIssueRequests)
         .set({
-          status: fullyDispatched ? "dispatched" : "partially_dispatched",
+          status: fullyDispatched
+            ? "dispatched"
+            : hasUnreservedShortage
+              ? "partially_dispatched_awaiting_stock"
+              : "partially_dispatched",
           rowVersion: mir.rowVersion + 1,
           updatedAt: new Date(),
         })
@@ -3660,15 +5048,45 @@ export class InventoryService {
     });
 
     // Generate immutable Delivery Challan PDF outside DB locks
-    const pdfBytes = await getPdfTemplates().deliveryChallanPdf(
-      txResult.pdfData,
+    await this.renderAndStoreDcPdf(
       principal.companyId,
+      txResult.dc.id,
+      txResult.pdfData,
+    );
+
+    const [enriched] = await this.listDeliveryChallans(principal, {
+      id: txResult.dc.id,
+    });
+    return enriched ?? this.sanitizeDeliveryChallan(txResult.dc, []);
+  }
+
+  private assertPoDirectDcAccess(principal: AuthenticatedPrincipal) {
+    if (isAdministrator(principal)) return;
+    if (
+      hasPermission(principal, "procurement.purchase_order.read") &&
+      (hasPermission(principal, "inventory.dispatch.execute") ||
+        hasPermission(principal, "procurement.purchase_order.issue") ||
+        hasPermission(principal, "procurement.goods_receipt.manage"))
+    ) {
+      return;
+    }
+    throw new ForbiddenError(
+      "Forbidden: requires PO read plus inventory dispatch, PO issue, or goods receipt management permission.",
+    );
+  }
+
+  private async renderAndStoreDcPdf(
+    companyId: string,
+    dcId: string,
+    pdfData: Parameters<ReturnType<typeof getPdfTemplates>["deliveryChallanPdf"]>[0],
+  ) {
+    const pdfBytes = await getPdfTemplates().deliveryChallanPdf(
+      pdfData,
+      companyId,
     );
     const { storageName, absolutePath } = await resolvePrivateDocumentPath({
       entityName:
-        txResult.pdfData.project.title ||
-        txResult.pdfData.project.number ||
-        "Store_Challans",
+        pdfData.project.title || pdfData.project.number || "Store_Challans",
       subfolder: "store_challans",
       generatedFilename: `${randomUUID()}.pdf`,
     });
@@ -3686,8 +5104,8 @@ export class InventoryService {
           })
           .where(
             and(
-              eq(deliveryChallans.companyId, principal.companyId),
-              eq(deliveryChallans.id, txResult.dc.id),
+              eq(deliveryChallans.companyId, companyId),
+              eq(deliveryChallans.id, dcId),
             ),
           );
       });
@@ -3695,11 +5113,927 @@ export class InventoryService {
       await removePrivateFile(storageName);
       throw error;
     }
+  }
+
+  private async releaseDirectInTransitForDcLineInTx(
+    tx: TxOrDb,
+    companyId: string,
+    dcProjectId: string,
+    dcLine: {
+      itemId: string;
+      brandOfferingId: string | null;
+      dispatchedQty: string;
+      purchaseOrderLineId: string | null;
+      directMirAllocationsJsonb: Array<{
+        mirLineId: string;
+        quantity: string;
+      }> | null;
+    },
+  ) {
+    const allocations = Array.isArray(dcLine.directMirAllocationsJsonb)
+      ? dcLine.directMirAllocationsJsonb
+      : [];
+    let releasedFromExplicit = new Decimal(0);
+
+    if (allocations.length > 0) {
+      for (const alloc of allocations) {
+        const take = new Decimal(alloc.quantity);
+        if (take.lte(0)) continue;
+        const [mirLine] = await tx
+          .select()
+          .from(materialIssueRequestLines)
+          .where(
+            and(
+              eq(materialIssueRequestLines.companyId, companyId),
+              eq(materialIssueRequestLines.id, alloc.mirLineId),
+            ),
+          )
+          .for("update")
+          .limit(1);
+        if (!mirLine) continue;
+        const currentInTransit = new Decimal(mirLine.directInTransitQty ?? "0");
+        const dec = Decimal.min(currentInTransit, take);
+        if (dec.gt(0)) {
+          await tx
+            .update(materialIssueRequestLines)
+            .set({
+              directInTransitQty: currentInTransit.minus(dec).toFixed(4),
+              updatedAt: new Date(),
+            })
+            .where(eq(materialIssueRequestLines.id, mirLine.id));
+          releasedFromExplicit = releasedFromExplicit.plus(dec);
+        }
+      }
+      return;
+    }
+
+    let remaining = new Decimal(dcLine.dispatchedQty);
+    if (remaining.lte(0)) return;
+    const waitingLines = await tx
+      .select({
+        id: materialIssueRequestLines.id,
+        directInTransitQty: materialIssueRequestLines.directInTransitQty,
+      })
+      .from(materialIssueRequestLines)
+      .innerJoin(
+        materialIssueRequests,
+        eq(materialIssueRequests.id, materialIssueRequestLines.mirId),
+      )
+      .where(
+        and(
+          eq(materialIssueRequests.companyId, companyId),
+          eq(materialIssueRequests.projectId, dcProjectId),
+          eq(materialIssueRequestLines.itemId, dcLine.itemId),
+          dcLine.brandOfferingId
+            ? eq(materialIssueRequestLines.brandOfferingId, dcLine.brandOfferingId)
+            : isNull(materialIssueRequestLines.brandOfferingId),
+          sql`${materialIssueRequestLines.directInTransitQty} > 0`,
+        ),
+      )
+      .orderBy(
+        asc(materialIssueRequests.createdAt),
+        asc(materialIssueRequestLines.lineNumber),
+      )
+      .for("update");
+
+    for (const wLine of waitingLines) {
+      if (remaining.lte(0)) break;
+      const cur = new Decimal(wLine.directInTransitQty ?? "0");
+      const dec = Decimal.min(cur, remaining);
+      if (dec.lte(0)) continue;
+      remaining = remaining.minus(dec);
+      await tx
+        .update(materialIssueRequestLines)
+        .set({
+          directInTransitQty: cur.minus(dec).toFixed(4),
+          updatedAt: new Date(),
+        })
+        .where(eq(materialIssueRequestLines.id, wLine.id));
+    }
+  }
+
+  async createPoDirectDc(
+    principal: AuthenticatedPrincipal,
+    payload: unknown,
+    requestId = "inventory",
+  ) {
+    this.assertPoDirectDcAccess(principal);
+    const parsed = createPoDirectDcSchema.parse(payload);
+    const uniquePoLineIds = Array.from(
+      new Set(parsed.lines.map((l) => l.purchaseOrderLineId)),
+    );
+    if (uniquePoLineIds.length !== parsed.lines.length) {
+      throw new AppError(
+        "VALIDATION_ERROR",
+        "Each Purchase Order line can appear only once per Delivery Challan.",
+        422,
+      );
+    }
+
+    const txResult = await this.repo.withTransaction(async (tx) => {
+      const [poPeek] = await tx
+        .select({
+          id: purchaseOrders.id,
+          projectId: purchaseOrders.projectId,
+        })
+        .from(purchaseOrders)
+        .where(
+          and(
+            eq(purchaseOrders.companyId, principal.companyId),
+            eq(purchaseOrders.id, parsed.purchaseOrderId),
+          ),
+        )
+        .limit(1);
+      if (!poPeek) throw new NotFoundError("Purchase order not found.");
+      if (!poPeek.projectId) {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          "Direct-to-Site Delivery Challans can only be generated for project-linked Purchase Orders.",
+          422,
+        );
+      }
+
+      await acquireProjectBoqLock(tx, principal.companyId, poPeek.projectId);
+
+      const [po] = await tx
+        .select()
+        .from(purchaseOrders)
+        .where(
+          and(
+            eq(purchaseOrders.companyId, principal.companyId),
+            eq(purchaseOrders.id, parsed.purchaseOrderId),
+          ),
+        )
+        .for("update")
+        .limit(1);
+      if (!po || !po.projectId) {
+        throw new NotFoundError("Purchase order not found.");
+      }
+
+      await this.assertStoreProjectAccess(tx, principal, po.projectId);
+      await this.assertProjectWritableInTx(
+        tx,
+        principal.companyId,
+        po.projectId,
+        "dc_dispatch",
+      );
+
+      if (!["issued", "partially_delivered"].includes(po.status)) {
+        throw new ConflictError(
+          `Direct-to-Site Delivery Challans require an issued PO (current status: ${po.status}).`,
+        );
+      }
+
+      const [currentRev] = await tx
+        .select({ id: purchaseOrderRevisions.id })
+        .from(purchaseOrderRevisions)
+        .where(
+          and(
+            eq(purchaseOrderRevisions.companyId, principal.companyId),
+            eq(purchaseOrderRevisions.purchaseOrderId, po.id),
+          ),
+        )
+        .orderBy(desc(purchaseOrderRevisions.revisionNumber))
+        .limit(1);
+      if (!currentRev) {
+        throw new NotFoundError("Purchase order revision not found.");
+      }
+
+      const poLines = await tx
+        .select()
+        .from(purchaseOrderLines)
+        .where(
+          and(
+            eq(purchaseOrderLines.companyId, principal.companyId),
+            eq(purchaseOrderLines.purchaseOrderId, po.id),
+            eq(purchaseOrderLines.revisionId, currentRev.id),
+            inArray(purchaseOrderLines.id, uniquePoLineIds),
+          ),
+        )
+        .orderBy(asc(purchaseOrderLines.lineNumber))
+        .for("update");
+
+      if (poLines.length !== uniquePoLineIds.length) {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          "One or more Purchase Order lines were not found on the current PO revision.",
+          422,
+        );
+      }
+
+      for (const poLine of poLines) {
+        if (poLine.destinationType !== "direct_to_site") {
+          throw new AppError(
+            "VALIDATION_ERROR",
+            `PO line #${poLine.lineNumber} (${poLine.itemCodeSnapshot}) has destination "${poLine.destinationType}" — only direct_to_site lines can use Direct Delivery Challans.`,
+            422,
+          );
+        }
+      }
+
+      const openDirectDcLines = await tx
+        .select({
+          purchaseOrderLineId: deliveryChallanLines.purchaseOrderLineId,
+          dispatchedQty: deliveryChallanLines.dispatchedQty,
+        })
+        .from(deliveryChallanLines)
+        .innerJoin(
+          deliveryChallans,
+          eq(deliveryChallans.id, deliveryChallanLines.dcId),
+        )
+        .where(
+          and(
+            eq(deliveryChallans.companyId, principal.companyId),
+            eq(deliveryChallans.sourceType, "po_direct"),
+            eq(deliveryChallans.status, "dispatched"),
+            inArray(deliveryChallanLines.purchaseOrderLineId, uniquePoLineIds),
+          ),
+        );
+
+      const inTransitByPoLine = new Map<string, Decimal>();
+      for (const row of openDirectDcLines) {
+        if (!row.purchaseOrderLineId) continue;
+        inTransitByPoLine.set(
+          row.purchaseOrderLineId,
+          (inTransitByPoLine.get(row.purchaseOrderLineId) ?? new Decimal(0)).plus(
+            row.dispatchedQty,
+          ),
+        );
+      }
+
+      let poRequestCategory: "boq_scope" | "site_consumable" = "boq_scope";
+      if (po.requisitionId) {
+        const [reqRow] = await tx
+          .select({ requestCategory: procurementRequisitions.requestCategory })
+          .from(procurementRequisitions)
+          .where(eq(procurementRequisitions.id, po.requisitionId))
+          .limit(1);
+        if (reqRow?.requestCategory === "site_consumable") {
+          poRequestCategory = "site_consumable";
+        }
+      }
+
+      const dcNumber = await this.repo.allocateDocumentNumber(
+        principal.companyId,
+        "DELIVERY_CHALLAN",
+        "DC",
+        tx,
+      );
+      const now = new Date();
+      const [dc] = await tx
+        .insert(deliveryChallans)
+        .values({
+          companyId: principal.companyId,
+          dcNumber,
+          sourceType: "po_direct",
+          mirId: null,
+          purchaseOrderId: po.id,
+          goodsReceiptId: null,
+          vendorChallanNumber: parsed.vendorChallanNumber ?? null,
+          projectId: po.projectId,
+          warehouseId: null,
+          siteLocationId: null,
+          status: "dispatched",
+          dispatchedByUserId: principal.userId,
+          dispatchedAt: now,
+          transporterName: parsed.transporterName ?? null,
+          vehicleNumber: parsed.vehicleNumber ?? null,
+          receiverName: parsed.receiverName ?? null,
+        })
+        .returning();
+      if (!dc) throw new ConflictError("Failed to create Direct-to-Site Delivery Challan.");
+
+      const waitingMirStatusesSql = sql.join(
+        ["awaiting_stock", "partially_dispatched_awaiting_stock"].map(
+          (s) => sql`${s}`,
+        ),
+        sql`, `,
+      );
+      const lineInputMap = new Map(
+        parsed.lines.map((l) => [l.purchaseOrderLineId, l]),
+      );
+      const pdfLines: Array<{
+        lineNumber: number;
+        itemCode: string;
+        itemName: string;
+        brandName?: string | null;
+        manufacturerModel?: string | null;
+        unitSymbol: string;
+        dispatchedQty: string;
+      }> = [];
+
+      for (const [idx, poLine] of poLines.entries()) {
+        const input = lineInputMap.get(poLine.id)!;
+        const dispatchQty = new Decimal(input.dispatchedQty);
+        const alreadyInTransit =
+          inTransitByPoLine.get(poLine.id) ?? new Decimal(0);
+        const remaining = Decimal.max(
+          new Decimal(0),
+          new Decimal(poLine.quantity)
+            .minus(poLine.acceptedQuantity)
+            .minus(poLine.shortClosedQuantity)
+            .minus(alreadyInTransit),
+        );
+        if (dispatchQty.gt(remaining)) {
+          throw new AppError(
+            "EXCEEDS_REMAINING_PO_QTY",
+            `Dispatch quantity (${dispatchQty.toFixed(4)}) exceeds remaining undispatched PO balance (${remaining.toFixed(4)}) for ${poLine.itemNameSnapshot}.`,
+            422,
+          );
+        }
+
+        const scopePredicate =
+          poRequestCategory === "boq_scope" && poLine.quotationLineId
+            ? or(
+                eq(materialIssueRequestLines.quotationLineId, poLine.quotationLineId),
+                and(
+                  eq(materialIssueRequestLines.itemId, poLine.itemId),
+                  poLine.brandOfferingId
+                    ? eq(materialIssueRequestLines.brandOfferingId, poLine.brandOfferingId)
+                    : isNull(materialIssueRequestLines.brandOfferingId),
+                ),
+              )
+            : and(
+                eq(materialIssueRequestLines.itemId, poLine.itemId),
+                poLine.brandOfferingId
+                  ? eq(materialIssueRequestLines.brandOfferingId, poLine.brandOfferingId)
+                  : isNull(materialIssueRequestLines.brandOfferingId),
+              );
+
+        const waitingMirLines = await tx
+          .select({
+            lineId: materialIssueRequestLines.id,
+            requestedQty: materialIssueRequestLines.requestedQty,
+            reservedQty: materialIssueRequestLines.reservedQty,
+            dispatchedQty: materialIssueRequestLines.dispatchedQty,
+            directInTransitQty: materialIssueRequestLines.directInTransitQty,
+            directFulfilledQty: materialIssueRequestLines.directFulfilledQty,
+          })
+          .from(materialIssueRequestLines)
+          .innerJoin(
+            materialIssueRequests,
+            eq(materialIssueRequests.id, materialIssueRequestLines.mirId),
+          )
+          .where(
+            and(
+              eq(materialIssueRequests.companyId, principal.companyId),
+              eq(materialIssueRequests.projectId, po.projectId),
+              eq(materialIssueRequests.requestCategory, poRequestCategory),
+              sql`${materialIssueRequests.status}::text in (${waitingMirStatusesSql})`,
+              scopePredicate,
+            ),
+          )
+          .orderBy(
+            asc(materialIssueRequests.createdAt),
+            asc(materialIssueRequests.id),
+            asc(materialIssueRequestLines.lineNumber),
+          )
+          .for("update");
+
+        let pool = dispatchQty;
+        const allocations: Array<{ mirLineId: string; quantity: string }> = [];
+        for (const wLine of waitingMirLines) {
+          if (pool.lte(0)) break;
+          const covered = Decimal.max(
+            new Decimal(wLine.reservedQty),
+            new Decimal(wLine.dispatchedQty),
+          )
+            .plus(wLine.directFulfilledQty ?? "0")
+            .plus(wLine.directInTransitQty ?? "0");
+          const need = Decimal.max(
+            new Decimal(0),
+            new Decimal(wLine.requestedQty).minus(covered),
+          );
+          const take = Decimal.min(pool, need);
+          if (take.lte(0)) continue;
+
+          pool = pool.minus(take);
+          await tx
+            .update(materialIssueRequestLines)
+            .set({
+              directInTransitQty: new Decimal(wLine.directInTransitQty ?? "0")
+                .plus(take)
+                .toFixed(4),
+              updatedAt: now,
+            })
+            .where(eq(materialIssueRequestLines.id, wLine.lineId));
+          allocations.push({
+            mirLineId: wLine.lineId,
+            quantity: take.toFixed(4),
+          });
+        }
+
+        await tx.insert(deliveryChallanLines).values({
+          companyId: principal.companyId,
+          dcId: dc.id,
+          mirLineId: null,
+          purchaseOrderLineId: poLine.id,
+          directMirAllocationsJsonb: allocations.length > 0 ? allocations : null,
+          lineNumber: idx + 1,
+          itemId: poLine.itemId,
+          brandOfferingId: poLine.brandOfferingId ?? null,
+          dispatchedQty: dispatchQty.toFixed(4),
+        });
+
+        pdfLines.push({
+          lineNumber: idx + 1,
+          itemCode: poLine.itemCodeSnapshot,
+          itemName: poLine.itemNameSnapshot,
+          brandName: poLine.brandNameSnapshot ?? poLine.brandOffered ?? null,
+          manufacturerModel: poLine.modelSkuSnapshot ?? poLine.modelSnapshot ?? null,
+          unitSymbol: poLine.unitSymbolSnapshot,
+          dispatchedQty: dispatchQty.toFixed(4),
+        });
+      }
+
+      const siteTeam = await tx
+        .select({ userId: projectMembers.userId })
+        .from(projectMembers)
+        .where(
+          and(
+            eq(projectMembers.companyId, principal.companyId),
+            eq(projectMembers.projectId, po.projectId),
+            inArray(projectMembers.role, ["site_engineer", "project_manager"]),
+          ),
+        );
+      if (siteTeam.length > 0) {
+        await createNotificationRepository(tx).createMany(
+          siteTeam.map((m) => ({
+            companyId: principal.companyId,
+            recipientUserId: m.userId,
+            type: "inventory.dc_dispatched",
+            severity: "info",
+            title: "Direct site delivery dispatched",
+            message: `Delivery Challan ${dcNumber} for direct-to-site delivery is on the way and ready for Site POD verification.`,
+            link: `/projects/${po.projectId}?tab=materials&materialsView=deliveries`,
+            targetType: "delivery_challan",
+            targetId: dc.id,
+            dedupKey: `dc-dispatched:${dc.id}:${m.userId}`,
+          })),
+        );
+      }
+
+      await createAuthRepository(tx).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: "inventory.po_direct_dc_dispatched",
+        targetType: "delivery_challan",
+        targetId: dc.id,
+        requestId,
+        metadata: {
+          dcNumber,
+          purchaseOrderId: po.id,
+          poNumber: po.poNumber,
+          projectId: po.projectId,
+          vendorChallanNumber: parsed.vendorChallanNumber ?? null,
+        },
+      });
+
+      const [companyRow] = await tx
+        .select({ name: companies.name })
+        .from(companies)
+        .where(eq(companies.id, principal.companyId))
+        .limit(1);
+      const [projectRow] = await tx
+        .select({
+          projectNumber: projects.projectNumber,
+          title: projects.title,
+          siteName: sites.name,
+          addressLine1: sites.addressLine1,
+          city: sites.city,
+          state: sites.state,
+        })
+        .from(projects)
+        .innerJoin(sites, eq(sites.id, projects.siteId))
+        .where(eq(projects.id, po.projectId))
+        .limit(1);
+
+      return {
+        dc,
+        pdfData: {
+          dcNumber,
+          sourceType: "po_direct" as const,
+          mirNumber: null,
+          poNumber: po.poNumber,
+          dispatchedAt: dc.dispatchedAt.toISOString(),
+          companyName:
+            companyRow?.name ?? activeCompanyProfile.defaults.defaultOperationsName,
+          project: {
+            number: projectRow?.projectNumber ?? "",
+            title: projectRow?.title ?? "",
+            siteName: projectRow?.siteName ?? "",
+            siteAddress: [
+              projectRow?.addressLine1,
+              projectRow?.city,
+              projectRow?.state,
+            ]
+              .filter(Boolean)
+              .join(", "),
+          },
+          warehouse: null,
+          dispatchedByName: principal.name,
+          transporterName: dc.transporterName,
+          vehicleNumber: dc.vehicleNumber,
+          receiverName: dc.receiverName,
+          notes: parsed.notes ?? null,
+          lines: pdfLines,
+        },
+      };
+    });
+
+    await this.renderAndStoreDcPdf(
+      principal.companyId,
+      txResult.dc.id,
+      txResult.pdfData,
+    );
 
     const [enriched] = await this.listDeliveryChallans(principal, {
       id: txResult.dc.id,
     });
     return enriched ?? this.sanitizeDeliveryChallan(txResult.dc, []);
+  }
+
+  async backfillPoDirectDcFromGrn(
+    principal: AuthenticatedPrincipal,
+    grnId: string,
+    payload: unknown,
+    requestId = "inventory",
+  ) {
+    this.assertPoDirectDcAccess(principal);
+    const parsed = backfillPoDirectDcSchema.parse(payload ?? {});
+
+    const txResult = await this.repo.withTransaction(async (tx) => {
+      const [grn] = await tx
+        .select()
+        .from(goodsReceipts)
+        .where(
+          and(
+            eq(goodsReceipts.companyId, principal.companyId),
+            eq(goodsReceipts.id, grnId),
+          ),
+        )
+        .for("update")
+        .limit(1);
+      if (!grn) throw new NotFoundError("Goods receipt not found.");
+
+      const [po] = await tx
+        .select()
+        .from(purchaseOrders)
+        .where(
+          and(
+            eq(purchaseOrders.companyId, principal.companyId),
+            eq(purchaseOrders.id, grn.purchaseOrderId),
+          ),
+        )
+        .limit(1);
+      if (!po || !po.projectId) {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          "Only project-linked Purchase Order GRNs can be backfilled to a Site Delivery Challan.",
+          422,
+        );
+      }
+
+      await acquireProjectBoqLock(tx, principal.companyId, po.projectId);
+      await this.assertStoreProjectAccess(tx, principal, po.projectId);
+
+      if (!["accepted", "partially_rejected"].includes(grn.status)) {
+        throw new ConflictError(
+          `Only accepted or partially rejected GRNs can be backfilled (current status: ${grn.status}).`,
+        );
+      }
+
+      const [existingDc] = await tx
+        .select({ id: deliveryChallans.id, dcNumber: deliveryChallans.dcNumber })
+        .from(deliveryChallans)
+        .where(
+          and(
+            eq(deliveryChallans.companyId, principal.companyId),
+            eq(deliveryChallans.goodsReceiptId, grn.id),
+            ne(deliveryChallans.status, "cancelled"),
+          ),
+        )
+        .limit(1);
+      if (existingDc) {
+        throw new ConflictError(
+          `Company Delivery Challan ${existingDc.dcNumber} is already linked to ${grn.grnNumber}.`,
+        );
+      }
+
+      const grnLineRows = await tx
+        .select({
+          grnLineId: goodsReceiptLines.id,
+          acceptedQuantity: goodsReceiptLines.acceptedQuantity,
+          poLineId: purchaseOrderLines.id,
+          destinationType: purchaseOrderLines.destinationType,
+          itemId: purchaseOrderLines.itemId,
+          brandOfferingId: purchaseOrderLines.brandOfferingId,
+          itemCode: purchaseOrderLines.itemCodeSnapshot,
+          itemName: purchaseOrderLines.itemNameSnapshot,
+          brandNameSnapshot: purchaseOrderLines.brandNameSnapshot,
+          brandOffered: purchaseOrderLines.brandOffered,
+          modelSkuSnapshot: purchaseOrderLines.modelSkuSnapshot,
+          modelSnapshot: purchaseOrderLines.modelSnapshot,
+          unitSymbol: purchaseOrderLines.unitSymbolSnapshot,
+        })
+        .from(goodsReceiptLines)
+        .innerJoin(
+          purchaseOrderLines,
+          eq(purchaseOrderLines.id, goodsReceiptLines.purchaseOrderLineId),
+        )
+        .where(
+          and(
+            eq(goodsReceiptLines.companyId, principal.companyId),
+            eq(goodsReceiptLines.goodsReceiptId, grn.id),
+          ),
+        )
+        .orderBy(asc(goodsReceiptLines.lineNumber));
+
+      const eligibleLines = grnLineRows.filter(
+        (row) =>
+          row.destinationType === "direct_to_site" &&
+          new Decimal(row.acceptedQuantity).gt(0),
+      );
+      if (eligibleLines.length === 0) {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          "No direct_to_site accepted lines found on this Goods Receipt.",
+          422,
+        );
+      }
+
+      const eligibleGrnLineIds = eligibleLines.map((l) => l.grnLineId);
+      const postedEntry = await tx
+        .select({ id: stockLedgerEntries.id })
+        .from(stockLedgerEntries)
+        .where(
+          and(
+            eq(stockLedgerEntries.companyId, principal.companyId),
+            eq(stockLedgerEntries.sourceType, "goods_receipt_line"),
+            inArray(stockLedgerEntries.sourceId, eligibleGrnLineIds),
+          ),
+        )
+        .limit(1);
+      if (!postedEntry[0]) {
+        throw new AppError(
+          "GRN_NOT_POSTED",
+          `Goods Receipt ${grn.grnNumber} must be posted to inventory before generating a backfill Company Delivery Challan.`,
+          409,
+        );
+      }
+
+      const dcNumber = await this.repo.allocateDocumentNumber(
+        principal.companyId,
+        "DELIVERY_CHALLAN",
+        "DC",
+        tx,
+      );
+      const now = new Date();
+      const [dc] = await tx
+        .insert(deliveryChallans)
+        .values({
+          companyId: principal.companyId,
+          dcNumber,
+          sourceType: "po_direct",
+          mirId: null,
+          purchaseOrderId: po.id,
+          goodsReceiptId: grn.id,
+          vendorChallanNumber: grn.vendorChallanNumber,
+          projectId: po.projectId,
+          warehouseId: null,
+          siteLocationId: null,
+          status: "verified",
+          dispatchedByUserId: principal.userId,
+          dispatchedAt: grn.receivedAt,
+          transporterName: grn.transporterName,
+          vehicleNumber: grn.vehicleNumber,
+          receiverName: parsed.receiverName ?? null,
+          verifiedByUserId: grn.receivedByUserId,
+          verifiedAt: grn.receivedAt,
+          verificationNotes: `Backfilled from posted direct-to-site GRN ${grn.grnNumber}`,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      if (!dc) throw new ConflictError("Failed to create backfill Delivery Challan.");
+
+      const pdfLines = [];
+      for (const [idx, row] of eligibleLines.entries()) {
+        await tx.insert(deliveryChallanLines).values({
+          companyId: principal.companyId,
+          dcId: dc.id,
+          mirLineId: null,
+          purchaseOrderLineId: row.poLineId,
+          lineNumber: idx + 1,
+          itemId: row.itemId,
+          brandOfferingId: row.brandOfferingId ?? null,
+          dispatchedQty: row.acceptedQuantity,
+          verifiedReceivedQty: row.acceptedQuantity,
+          damagedOrShortQty: "0.0000",
+        });
+        pdfLines.push({
+          lineNumber: idx + 1,
+          itemCode: row.itemCode,
+          itemName: row.itemName,
+          brandName: row.brandNameSnapshot ?? row.brandOffered ?? null,
+          manufacturerModel: row.modelSkuSnapshot ?? row.modelSnapshot ?? null,
+          unitSymbol: row.unitSymbol,
+          dispatchedQty: row.acceptedQuantity,
+        });
+      }
+
+      await createAuthRepository(tx).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: "inventory.po_direct_dc_backfilled",
+        targetType: "delivery_challan",
+        targetId: dc.id,
+        requestId,
+        metadata: {
+          dcNumber,
+          purchaseOrderId: po.id,
+          poNumber: po.poNumber,
+          goodsReceiptId: grn.id,
+          grnNumber: grn.grnNumber,
+        },
+      });
+
+      const [companyRow] = await tx
+        .select({ name: companies.name })
+        .from(companies)
+        .where(eq(companies.id, principal.companyId))
+        .limit(1);
+      const [projectRow] = await tx
+        .select({
+          projectNumber: projects.projectNumber,
+          title: projects.title,
+          siteName: sites.name,
+          addressLine1: sites.addressLine1,
+          city: sites.city,
+          state: sites.state,
+        })
+        .from(projects)
+        .innerJoin(sites, eq(sites.id, projects.siteId))
+        .where(eq(projects.id, po.projectId))
+        .limit(1);
+
+      return {
+        dc,
+        pdfData: {
+          dcNumber,
+          sourceType: "po_direct" as const,
+          mirNumber: null,
+          poNumber: po.poNumber,
+          dispatchedAt: dc.dispatchedAt.toISOString(),
+          companyName:
+            companyRow?.name ?? activeCompanyProfile.defaults.defaultOperationsName,
+          project: {
+            number: projectRow?.projectNumber ?? "",
+            title: projectRow?.title ?? "",
+            siteName: projectRow?.siteName ?? "",
+            siteAddress: [
+              projectRow?.addressLine1,
+              projectRow?.city,
+              projectRow?.state,
+            ]
+              .filter(Boolean)
+              .join(", "),
+          },
+          warehouse: null,
+          dispatchedByName: principal.name,
+          transporterName: dc.transporterName,
+          vehicleNumber: dc.vehicleNumber,
+          receiverName: dc.receiverName,
+          notes: parsed.notes ?? null,
+          lines: pdfLines,
+        },
+      };
+    });
+
+    await this.renderAndStoreDcPdf(
+      principal.companyId,
+      txResult.dc.id,
+      txResult.pdfData,
+    );
+
+    const [enriched] = await this.listDeliveryChallans(principal, {
+      id: txResult.dc.id,
+    });
+    return enriched ?? this.sanitizeDeliveryChallan(txResult.dc, []);
+  }
+
+  async cancelPoDirectDc(
+    principal: AuthenticatedPrincipal,
+    dcId: string,
+    payload: unknown,
+    requestId = "inventory",
+  ) {
+    this.assertPoDirectDcAccess(principal);
+    const parsed = cancelPoDirectDcSchema.parse(payload);
+
+    const updatedId = await this.repo.withTransaction(async (tx) => {
+      const [dcPeek] = await tx
+        .select({
+          id: deliveryChallans.id,
+          projectId: deliveryChallans.projectId,
+          sourceType: deliveryChallans.sourceType,
+        })
+        .from(deliveryChallans)
+        .where(
+          and(
+            eq(deliveryChallans.companyId, principal.companyId),
+            eq(deliveryChallans.id, dcId),
+          ),
+        )
+        .limit(1);
+      if (!dcPeek) throw new NotFoundError("Delivery challan not found.");
+      if (dcPeek.sourceType !== "po_direct") {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          "Only direct-to-site (po_direct) Delivery Challans can be cancelled via this endpoint.",
+          422,
+        );
+      }
+
+      await acquireProjectBoqLock(tx, principal.companyId, dcPeek.projectId);
+
+      const [dc] = await tx
+        .select()
+        .from(deliveryChallans)
+        .where(
+          and(
+            eq(deliveryChallans.companyId, principal.companyId),
+            eq(deliveryChallans.id, dcId),
+          ),
+        )
+        .for("update")
+        .limit(1);
+      if (!dc) throw new NotFoundError("Delivery challan not found.");
+
+      await this.assertStoreProjectAccess(tx, principal, dc.projectId);
+      await this.assertProjectWritableInTx(
+        tx,
+        principal.companyId,
+        dc.projectId,
+        "dc_dispatch",
+      );
+
+      if (dc.status !== "dispatched") {
+        throw new ConflictError(
+          `Delivery challan ${dc.dcNumber} cannot be cancelled in status "${dc.status}".`,
+        );
+      }
+      if (parsed.rowVersion !== undefined && dc.rowVersion !== parsed.rowVersion) {
+        throw new ConflictError(
+          "The delivery challan changed concurrently. Reload and retry.",
+        );
+      }
+
+      const dcLines = await tx
+        .select()
+        .from(deliveryChallanLines)
+        .where(eq(deliveryChallanLines.dcId, dc.id))
+        .for("update");
+
+      for (const dcLine of dcLines) {
+        await this.releaseDirectInTransitForDcLineInTx(
+          tx,
+          principal.companyId,
+          dc.projectId,
+          dcLine,
+        );
+      }
+
+      await tx
+        .update(deliveryChallans)
+        .set({
+          status: "cancelled",
+          verificationNotes: `Cancelled: ${parsed.reason}`,
+          rowVersion: dc.rowVersion + 1,
+          updatedAt: new Date(),
+        })
+        .where(eq(deliveryChallans.id, dc.id));
+
+      await createAuthRepository(tx).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: "inventory.po_direct_dc_cancelled",
+        targetType: "delivery_challan",
+        targetId: dc.id,
+        requestId,
+        metadata: {
+          dcNumber: dc.dcNumber,
+          purchaseOrderId: dc.purchaseOrderId,
+          projectId: dc.projectId,
+          reason: parsed.reason,
+        },
+      });
+
+      return dc.id;
+    });
+
+    const [enriched] = await this.listDeliveryChallans(principal, { id: updatedId });
+    return enriched ?? { id: updatedId };
   }
 
   async assertCanVerifyPod(principal: AuthenticatedPrincipal, dcId: string) {
@@ -3820,6 +6154,24 @@ export class InventoryService {
               "The delivery challan changed concurrently. Reload and retry.",
             );
 
+          if (dc.sourceType === "po_direct") {
+            return this.verifyPoDirectPodInTx(
+              tx,
+              principal,
+              dc,
+              parsed,
+              uploadedPhoto,
+              isOverride,
+              requestId,
+            );
+          }
+
+          if (!dc.warehouseId) {
+            throw new ConflictError(
+              "Store Delivery Challan is missing warehouse reference.",
+            );
+          }
+
           const dcLines = await tx
             .select()
             .from(deliveryChallanLines)
@@ -3931,13 +6283,23 @@ export class InventoryService {
                 tx,
               );
 
+              const siteLocationId =
+                dc.siteLocationId ??
+                (
+                  await this.repo.ensureProjectSiteLocation(
+                    principal.companyId,
+                    dc.warehouseId,
+                    dc.projectId,
+                    tx,
+                  )
+                ).id;
               await this.repo.ensureStockBalance(
                 principal.companyId,
                 dc.warehouseId,
                 dcLine.itemId,
                 tx,
                 {
-                  locationId: dc.siteLocationId,
+                  locationId: siteLocationId,
                   brandOfferingId: dcLine.brandOfferingId,
                 },
               );
@@ -3946,7 +6308,7 @@ export class InventoryService {
                 dcLine.itemId,
                 tx,
                 {
-                  locationId: dc.siteLocationId,
+                  locationId: siteLocationId,
                   brandOfferingId: dcLine.brandOfferingId,
                 },
               );
@@ -3975,7 +6337,7 @@ export class InventoryService {
                   sourceId: dcLine.id,
                   sourceReference: dc.dcNumber,
                   warehouseId: dc.warehouseId,
-                  locationId: dc.siteLocationId,
+                  locationId: siteLocationId,
                   itemId: dcLine.itemId,
                   brandOfferingId: dcLine.brandOfferingId,
                   direction: "in",
@@ -4099,14 +6461,16 @@ export class InventoryService {
               );
             }
 
-            await tx
-              .update(materialIssueRequestLines)
-              .set({
-                verifiedReceivedQty: sql`${materialIssueRequestLines.verifiedReceivedQty} + ${verified.toFixed(4)}`,
-                damagedOrShortQty: sql`${materialIssueRequestLines.damagedOrShortQty} + ${damaged.toFixed(4)}`,
-                updatedAt: new Date(),
-              })
-              .where(eq(materialIssueRequestLines.id, dcLine.mirLineId));
+            if (dcLine.mirLineId) {
+              await tx
+                .update(materialIssueRequestLines)
+                .set({
+                  verifiedReceivedQty: sql`${materialIssueRequestLines.verifiedReceivedQty} + ${verified.toFixed(4)}`,
+                  damagedOrShortQty: sql`${materialIssueRequestLines.damagedOrShortQty} + ${damaged.toFixed(4)}`,
+                  updatedAt: new Date(),
+                })
+                .where(eq(materialIssueRequestLines.id, dcLine.mirLineId));
+            }
           }
 
           let podStorageName = uploadedPhoto.storageName;
@@ -4184,30 +6548,34 @@ export class InventoryService {
               .onConflictDoNothing({ target: [discrepancyReports.dcId] });
           }
 
-          const mirLines = await tx
-            .select()
-            .from(materialIssueRequestLines)
-            .where(eq(materialIssueRequestLines.mirId, dc.mirId));
-          const allReceived = mirLines.every((line) =>
-            new Decimal(line.verifiedReceivedQty).gte(
-              new Decimal(line.requestedQty),
-            ),
-          );
-          const allDispatched = mirLines.every((line) =>
-            new Decimal(line.dispatchedQty).gte(new Decimal(line.requestedQty)),
-          );
-          await tx
-            .update(materialIssueRequests)
-            .set({
-              status: allReceived
-                ? "completed"
-                : allDispatched
-                  ? "dispatched"
-                  : "partially_dispatched",
-              rowVersion: sql`${materialIssueRequests.rowVersion} + 1`,
-              updatedAt: new Date(),
-            })
-            .where(eq(materialIssueRequests.id, dc.mirId));
+          const mirLines = dc.mirId
+            ? await tx
+                .select()
+                .from(materialIssueRequestLines)
+                .where(eq(materialIssueRequestLines.mirId, dc.mirId))
+            : [];
+          if (dc.mirId) {
+            const allReceived = mirLines.every((line) =>
+              new Decimal(line.verifiedReceivedQty).gte(
+                new Decimal(line.requestedQty),
+              ),
+            );
+            const allDispatched = mirLines.every((line) =>
+              new Decimal(line.dispatchedQty).gte(new Decimal(line.requestedQty)),
+            );
+            await tx
+              .update(materialIssueRequests)
+              .set({
+                status: allReceived
+                  ? "completed"
+                  : allDispatched
+                    ? "dispatched"
+                    : "partially_dispatched",
+                rowVersion: sql`${materialIssueRequests.rowVersion} + 1`,
+                updatedAt: new Date(),
+              })
+              .where(eq(materialIssueRequests.id, dc.mirId));
+          }
 
           await this.evaluateLowStockThresholds(
             tx,
@@ -4310,27 +6678,511 @@ export class InventoryService {
     return enriched ?? { id: updatedDcId };
   }
 
-  async resolveDiscrepancy(
+  private async verifyPoDirectPodInTx(
+    tx: TxOrDb,
     principal: AuthenticatedPrincipal,
-    dcId: string,
+    dc: typeof deliveryChallans.$inferSelect,
+    parsed: {
+      rowVersion: number;
+      verificationNotes?: string;
+      lines: Array<{
+        dcLineId: string;
+        verifiedReceivedQty: string;
+        damagedOrShortQty: string;
+        lineRemarks?: string;
+      }>;
+    },
+    uploadedPhoto: {
+      storageName: string;
+      checksumSha256: string;
+      originalName?: string;
+      mimeType?: string;
+      sizeBytes?: number;
+    },
+    isOverride: boolean,
+    requestId: string,
+  ) {
+    if (!dc.purchaseOrderId) {
+      throw new ConflictError("Direct-to-Site Delivery Challan is missing its Purchase Order link.");
+    }
+
+    await acquireProjectBoqLock(tx, principal.companyId, dc.projectId);
+
+    const dcLines = await tx
+      .select()
+      .from(deliveryChallanLines)
+      .where(eq(deliveryChallanLines.dcId, dc.id))
+      .for("update")
+      .orderBy(deliveryChallanLines.lineNumber);
+
+    const submittedIds = parsed.lines.map((line) => line.dcLineId);
+    if (
+      new Set(submittedIds).size !== submittedIds.length ||
+      submittedIds.length !== dcLines.length ||
+      dcLines.some((line) => !submittedIds.includes(line.id))
+    ) {
+      throw new AppError(
+        "VALIDATION_ERROR",
+        "Submit each delivery challan line exactly once.",
+        422,
+      );
+    }
+
+    const [po] = await tx
+      .select()
+      .from(purchaseOrders)
+      .where(
+        and(
+          eq(purchaseOrders.companyId, principal.companyId),
+          eq(purchaseOrders.id, dc.purchaseOrderId),
+        ),
+      )
+      .for("update")
+      .limit(1);
+    if (!po) throw new NotFoundError("Linked purchase order not found.");
+
+    const poLineIds = dcLines
+      .map((l) => l.purchaseOrderLineId)
+      .filter((id): id is string => Boolean(id));
+    if (poLineIds.length !== dcLines.length) {
+      throw new ConflictError("Direct-to-Site DC line is missing purchaseOrderLineId.");
+    }
+
+    const lockedPoLines = await tx
+      .select()
+      .from(purchaseOrderLines)
+      .where(
+        and(
+          eq(purchaseOrderLines.companyId, principal.companyId),
+          inArray(purchaseOrderLines.id, poLineIds),
+        ),
+      )
+      .for("update");
+    const poLineMap = new Map(lockedPoLines.map((pl) => [pl.id, pl]));
+
+    const siteWarehouseId = await this.repo.resolveProjectSiteWarehouseId(
+      principal.companyId,
+      dc.projectId,
+      tx,
+    );
+    const siteLocation = await this.repo.ensureProjectSiteLocation(
+      principal.companyId,
+      siteWarehouseId,
+      dc.projectId,
+      tx,
+    );
+
+    const [projSite] = await tx
+      .select({
+        title: projects.title,
+        siteName: sites.name,
+        addressLine1: sites.addressLine1,
+        city: sites.city,
+        state: sites.state,
+      })
+      .from(projects)
+      .leftJoin(sites, eq(sites.id, projects.siteId))
+      .where(eq(projects.id, dc.projectId))
+      .limit(1);
+    const siteDeliveryAddress =
+      [
+        projSite?.siteName,
+        projSite?.addressLine1,
+        projSite?.city,
+        projSite?.state,
+      ]
+        .filter(Boolean)
+        .join(", ") || po.deliveryLocation;
+
+    const now = new Date();
+    let anyDamage = false;
+    let totalAccepted = new Decimal(0);
+    const grnLineSpecs: Array<{
+      dcLine: (typeof dcLines)[number];
+      poLine: (typeof lockedPoLines)[number];
+      dispatched: Decimal;
+      verified: Decimal;
+      damaged: Decimal;
+      lineRemarks: string | null;
+    }> = [];
+
+    const sortedDcLines = [...dcLines].sort((a, b) =>
+      `${a.itemId}:${a.brandOfferingId ?? ""}`.localeCompare(
+        `${b.itemId}:${b.brandOfferingId ?? ""}`,
+      ),
+    );
+
+    for (const dcLine of sortedDcLines) {
+      const input = parsed.lines.find((l) => l.dcLineId === dcLine.id)!;
+      const verified = new Decimal(input.verifiedReceivedQty);
+      const damaged = new Decimal(input.damagedOrShortQty);
+      const dispatched = new Decimal(dcLine.dispatchedQty);
+      if (!verified.plus(damaged).eq(dispatched)) {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          "Verified received quantity plus damaged/short quantity must equal dispatched quantity.",
+          422,
+        );
+      }
+      if (damaged.gt(0)) anyDamage = true;
+      totalAccepted = totalAccepted.plus(verified);
+
+      const poLine = poLineMap.get(dcLine.purchaseOrderLineId!);
+      if (!poLine) throw new NotFoundError("Linked purchase order line not found.");
+
+      await tx
+        .update(deliveryChallanLines)
+        .set({
+          verifiedReceivedQty: verified.toFixed(4),
+          damagedOrShortQty: damaged.toFixed(4),
+          lineRemarks: input.lineRemarks ?? null,
+        })
+        .where(eq(deliveryChallanLines.id, dcLine.id));
+
+      // Release in-transit hold BEFORE posting GRN so waiting MIRs transition cleanly into direct_fulfilled_qty
+      await this.releaseDirectInTransitForDcLineInTx(
+        tx,
+        principal.companyId,
+        dc.projectId,
+        dcLine,
+      );
+
+      grnLineSpecs.push({
+        dcLine,
+        poLine,
+        dispatched,
+        verified,
+        damaged,
+        lineRemarks: input.lineRemarks ?? null,
+      });
+    }
+
+    const grnNumber = await this.repo.allocateGrnNumber(
+      principal.companyId,
+      tx,
+      now,
+    );
+    const grnStatus = !anyDamage
+      ? "accepted"
+      : totalAccepted.gt(0)
+        ? "partially_rejected"
+        : "inspected";
+
+    const [createdGrn] = await tx
+      .insert(goodsReceipts)
+      .values({
+        companyId: principal.companyId,
+        purchaseOrderId: po.id,
+        grnNumber,
+        vendorChallanNumber: dc.vendorChallanNumber?.trim() || dc.dcNumber,
+        vendorChallanDate: getBusinessDayString(dc.dispatchedAt),
+        receivedAt: now,
+        receivedByUserId: principal.userId,
+        status: grnStatus,
+        deliveryLocation: siteDeliveryAddress,
+        vehicleNumber: dc.vehicleNumber ?? null,
+        transporterName: dc.transporterName ?? null,
+        notes: parsed.verificationNotes ?? `Site POD verified on ${dc.dcNumber}`,
+      })
+      .returning();
+    if (!createdGrn) throw new ConflictError("Failed to create linked GRN.");
+
+    for (const [idx, spec] of grnLineSpecs.entries()) {
+      const [createdGrnLine] = await tx
+        .insert(goodsReceiptLines)
+        .values({
+          companyId: principal.companyId,
+          goodsReceiptId: createdGrn.id,
+          purchaseOrderLineId: spec.poLine.id,
+          lineNumber: idx + 1,
+          deliveredQuantity: spec.dispatched.toFixed(4),
+          acceptedQuantity: spec.verified.toFixed(4),
+          rejectedQuantity: spec.damaged.toFixed(4),
+          rejectionReason: spec.damaged.gt(0)
+            ? spec.lineRemarks?.trim() ||
+              `Damaged/short reported on Site POD (${dc.dcNumber})`
+            : null,
+          inspectionNotes: spec.lineRemarks,
+          inspectedByUserId: principal.userId,
+          inspectedAt: now,
+        })
+        .returning();
+
+      const nextReceived = new Decimal(spec.poLine.receivedQuantity).plus(
+        spec.dispatched,
+      );
+      const nextAccepted = new Decimal(spec.poLine.acceptedQuantity).plus(
+        spec.verified,
+      );
+      const nextRejected = new Decimal(spec.poLine.rejectedQuantity).plus(
+        spec.damaged,
+      );
+      await tx
+        .update(purchaseOrderLines)
+        .set({
+          receivedQuantity: nextReceived.toFixed(4),
+          acceptedQuantity: nextAccepted.toFixed(4),
+          rejectedQuantity: nextRejected.toFixed(4),
+        })
+        .where(eq(purchaseOrderLines.id, spec.poLine.id));
+
+      if (spec.verified.gt(0) && createdGrnLine) {
+        await this.postGoodsReceiptLineInTx(
+          tx,
+          principal,
+          {
+            goodsReceiptLineId: createdGrnLine.id,
+            warehouseId: siteWarehouseId,
+            notes: `Site POD ${dc.dcNumber} -> ${grnNumber}`,
+          },
+          requestId,
+        );
+      }
+    }
+
+    const updatedPoLines = await tx
+      .select()
+      .from(purchaseOrderLines)
+      .where(
+        and(
+          eq(purchaseOrderLines.companyId, principal.companyId),
+          eq(purchaseOrderLines.purchaseOrderId, po.id),
+        ),
+      );
+    const allFullyAccepted = updatedPoLines.every((pl) =>
+      new Decimal(pl.acceptedQuantity).gte(new Decimal(pl.quantity)),
+    );
+    const nextPoStatus = allFullyAccepted ? "delivered" : "partially_delivered";
+    if (po.status !== nextPoStatus) {
+      await tx
+        .update(purchaseOrders)
+        .set({
+          status: nextPoStatus,
+          rowVersion: po.rowVersion + 1,
+          updatedAt: now,
+        })
+        .where(eq(purchaseOrders.id, po.id));
+    }
+
+    let podStorageName = uploadedPhoto.storageName;
+    let podPhotoFileId: string | null = null;
+    podStorageName = await relocateUploadedFileIfPresent(uploadedPhoto.storageName, {
+      entityName: projSite?.title || "Store_Challans",
+      subfolder: "store_challans",
+    });
+    if (
+      projSite &&
+      uploadedPhoto.originalName &&
+      uploadedPhoto.mimeType &&
+      uploadedPhoto.sizeBytes
+    ) {
+      const [pf] = await tx
+        .insert(projectPrivateFiles)
+        .values({
+          companyId: principal.companyId,
+          projectId: dc.projectId,
+          category: "pod_photo",
+          originalName: uploadedPhoto.originalName,
+          storageName: podStorageName,
+          mimeType: uploadedPhoto.mimeType,
+          sizeBytes: uploadedPhoto.sizeBytes,
+          checksumSha256: uploadedPhoto.checksumSha256,
+          uploadedByUserId: principal.userId,
+        })
+        .returning({ id: projectPrivateFiles.id });
+      podPhotoFileId = pf?.id ?? null;
+    }
+
+    const nextDcStatus = anyDamage ? "discrepancy_pending" : "verified";
+    const ownerUserId = anyDamage ? dc.dispatchedByUserId || principal.userId : null;
+    await tx
+      .update(deliveryChallans)
+      .set({
+        status: nextDcStatus,
+        goodsReceiptId: createdGrn.id,
+        siteLocationId: siteLocation.id,
+        ...(ownerUserId ? { ownerUserId } : {}),
+        verifiedByUserId: principal.userId,
+        verifiedAt: now,
+        podPhotoStorageName: podStorageName,
+        podPhotoFileId,
+        podPhotoChecksumSha256: uploadedPhoto.checksumSha256,
+        verificationNotes: parsed.verificationNotes ?? null,
+        rowVersion: dc.rowVersion + 1,
+        updatedAt: now,
+      })
+      .where(eq(deliveryChallans.id, dc.id));
+
+    if (anyDamage && ownerUserId) {
+      const discrepantItemsJsonb = grnLineSpecs
+        .filter((s) => s.damaged.gt(0))
+        .map((s) => ({
+          dcLineId: s.dcLine.id,
+          itemId: s.dcLine.itemId,
+          brandOfferingId: s.dcLine.brandOfferingId ?? null,
+          damagedOrShortQty: s.damaged.toFixed(4),
+        }));
+
+      await tx
+        .insert(discrepancyReports)
+        .values({
+          companyId: principal.companyId,
+          dcId: dc.id,
+          projectId: dc.projectId,
+          warehouseId: null,
+          ownerUserId,
+          status: "open",
+          discrepantItemsJsonb,
+        })
+        .onConflictDoNothing({ target: [discrepancyReports.dcId] });
+
+      const managerRoles = await tx
+        .selectDistinct({ id: users.id })
+        .from(users)
+        .innerJoin(userRoleAssignments, eq(userRoleAssignments.userId, users.id))
+        .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
+        .where(
+          and(
+            eq(users.companyId, principal.companyId),
+            eq(users.status, "active"),
+            inArray(roles.code, ["storekeeper", "purchase_manager", "project_manager"]),
+          ),
+        );
+      if (managerRoles.length > 0) {
+        await createNotificationRepository(tx).createMany(
+          managerRoles.map((m) => ({
+            companyId: principal.companyId,
+            recipientUserId: m.id,
+            type: "inventory.dc_discrepancy",
+            severity: "warning",
+            title: "Direct delivery discrepancy reported",
+            message: `${dc.dcNumber} reported damaged/short qty on Site POD verification (recorded as rejected on GRN ${grnNumber} for vendor claim / RTV).`,
+            link: `/procurement/purchase-orders/${po.id}`,
+            targetType: "delivery_challan",
+            targetId: dc.id,
+            dedupKey: `dc-discrepancy:${dc.id}:${m.id}`,
+          })),
+        );
+      }
+    }
+
+    await createAuthRepository(tx).appendAuditEvent({
+      companyId: principal.companyId,
+      actorUserId: principal.userId,
+      action: "procurement.goods_receipt_created",
+      targetType: "goods_receipt",
+      targetId: createdGrn.id,
+      requestId,
+      metadata: {
+        poId: po.id,
+        poNumber: po.poNumber,
+        grnNumber,
+        viaDeliveryChallanId: dc.id,
+        viaDcNumber: dc.dcNumber,
+        nextPoStatus,
+      },
+    });
+    await createAuthRepository(tx).appendAuditEvent({
+      companyId: principal.companyId,
+      actorUserId: principal.userId,
+      action: "inventory.dc_pod_verified",
+      targetType: "delivery_challan",
+      targetId: dc.id,
+      requestId,
+      metadata: {
+        dcNumber: dc.dcNumber,
+        sourceType: "po_direct",
+        goodsReceiptId: createdGrn.id,
+        grnNumber,
+        status: nextDcStatus,
+        anyDamage,
+        administratorOverride: isOverride,
+      },
+    });
+
+    await onPodVerifiedInTx(tx, {
+      companyId: principal.companyId,
+      projectId: dc.projectId,
+      actorUserId: principal.userId,
+      requestId,
+    });
+
+    return { dcId: dc.id };
+  }
+
+  async resolveDeliveryDiscrepancy(
+    principal: AuthenticatedPrincipal,
+    dcOrReportId: string,
     payload: unknown,
     requestId = "inventory",
   ) {
     this.assertPermission(principal, "inventory.discrepancy.resolve");
-    const parsed = resolveDiscrepancySchema.parse(payload);
-    const resolvedDc = await this.repo.withTransaction(async (tx) => {
-      const [dc] = await tx
+    const parsed = resolveDeliveryDiscrepancySchema.parse(payload);
+
+    const txResult = await this.repo.withTransaction(async (tx) => {
+      const [directDc] = await tx
         .select()
         .from(deliveryChallans)
         .where(
           and(
             eq(deliveryChallans.companyId, principal.companyId),
-            eq(deliveryChallans.id, dcId),
+            eq(deliveryChallans.id, dcOrReportId),
           ),
         )
         .for("update")
         .limit(1);
-      if (!dc) throw new NotFoundError("Delivery challan not found.");
+
+      let dc = directDc ?? null;
+      let existingReport:
+        | (typeof discrepancyReports.$inferSelect)
+        | null = null;
+
+      if (dc) {
+        const [repByDc] = await tx
+          .select()
+          .from(discrepancyReports)
+          .where(
+            and(
+              eq(discrepancyReports.companyId, principal.companyId),
+              eq(discrepancyReports.dcId, dc.id),
+            ),
+          )
+          .for("update")
+          .limit(1);
+        existingReport = repByDc ?? null;
+      } else {
+        const [rep] = await tx
+          .select()
+          .from(discrepancyReports)
+          .where(
+            and(
+              eq(discrepancyReports.companyId, principal.companyId),
+              eq(discrepancyReports.id, dcOrReportId),
+            ),
+          )
+          .for("update")
+          .limit(1);
+        if (rep) {
+          existingReport = rep;
+          const [repDc] = await tx
+            .select()
+            .from(deliveryChallans)
+            .where(
+              and(
+                eq(deliveryChallans.companyId, principal.companyId),
+                eq(deliveryChallans.id, rep.dcId),
+              ),
+            )
+            .for("update")
+            .limit(1);
+          dc = repDc ?? null;
+        }
+      }
+
+      if (!dc) {
+        throw new NotFoundError("Delivery challan discrepancy not found.");
+      }
+
       await this.assertStoreProjectAccess(tx, principal, dc.projectId);
       await this.assertProjectWritableInTx(
         tx,
@@ -4338,14 +7190,66 @@ export class InventoryService {
         dc.projectId,
         "dc_discrepancy_resolve",
       );
-      if (dc.status !== "discrepancy_pending")
+
+      if (dc.status !== "discrepancy_pending") {
         throw new ConflictError(
-          `DC status is "${dc.status}" and cannot be resolved.`,
+          `Delivery challan status is "${dc.status}" and cannot be resolved.`,
         );
-      if (dc.rowVersion !== parsed.rowVersion)
+      }
+      if (parsed.rowVersion !== undefined && dc.rowVersion !== parsed.rowVersion) {
         throw new ConflictError(
           "The delivery challan changed concurrently. Reload and retry.",
         );
+      }
+
+      const isDirectDc = dc.sourceType === "po_direct";
+      if (
+        isDirectDc &&
+        (parsed.resolutionType === "picking_error" ||
+          parsed.resolutionType === "return_damaged_to_store")
+      ) {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          "Store picking-error restock and damaged-return to store apply only to Store DCs. For Direct-to-Site vendor deliveries, use vendor_claim_rtv, write_off, or replacement_dc.",
+          422,
+        );
+      }
+
+      const origMir = dc.mirId
+        ? (
+            await tx
+              .select()
+              .from(materialIssueRequests)
+              .where(
+                and(
+                  eq(materialIssueRequests.companyId, principal.companyId),
+                  eq(materialIssueRequests.id, dc.mirId),
+                ),
+              )
+              .for("update")
+              .limit(1)
+          )[0] ?? null
+        : null;
+
+      let poReqCategory: "boq_scope" | "site_consumable" | null = null;
+      if (!origMir && dc.purchaseOrderId) {
+        const [poRow] = await tx
+          .select({ reqCat: procurementRequisitions.requestCategory })
+          .from(purchaseOrders)
+          .leftJoin(
+            procurementRequisitions,
+            eq(procurementRequisitions.id, purchaseOrders.requisitionId),
+          )
+          .where(eq(purchaseOrders.id, dc.purchaseOrderId))
+          .limit(1);
+        if (poRow?.reqCat === "site_consumable") poReqCategory = "site_consumable";
+      }
+
+      const isBoqScope =
+        (origMir?.requestCategory ?? poReqCategory ?? "boq_scope") === "boq_scope";
+      if (isBoqScope) {
+        await acquireProjectBoqLock(tx, principal.companyId, dc.projectId);
+      }
 
       const dcLines = await tx
         .select()
@@ -4354,131 +7258,96 @@ export class InventoryService {
         .for("update")
         .orderBy(deliveryChallanLines.lineNumber);
 
-      const locations = await this.repo.ensureWarehouseSystemLocations(
-        principal.companyId,
-        dc.warehouseId,
-        tx,
-      );
-      const quarantineLocation = await this.repo.ensureQuarantineLocation(
-        principal.companyId,
-        dc.warehouseId,
-        tx,
-      );
-      const sourceType: StockLedgerSourceType =
-        parsed.resolution === "return_to_store"
-          ? "dc_discrepancy_return"
-          : parsed.resolution === "write_off_transit_loss"
-            ? "dc_discrepancy_writeoff"
-            : "dc_discrepancy_restock";
+      const storeWarehouseId =
+        dc.warehouseId ??
+        (parsed.resolutionType === "replacement_dc"
+          ? await this.repo.resolveProjectSiteWarehouseId(
+              principal.companyId,
+              dc.projectId,
+              tx,
+            )
+          : null);
+
+      const locations = storeWarehouseId
+        ? await this.repo.ensureWarehouseSystemLocations(
+            principal.companyId,
+            storeWarehouseId,
+            tx,
+          )
+        : null;
 
       const damagedLines = dcLines
         .filter((l) => new Decimal(l.damagedOrShortQty).gt(0))
         .sort((a, b) =>
-          `${dc.warehouseId}:${locations.inTransitLocation.id}:${a.itemId}:${a.brandOfferingId ?? ""}`.localeCompare(
-            `${dc.warehouseId}:${locations.inTransitLocation.id}:${b.itemId}:${b.brandOfferingId ?? ""}`,
+          `${storeWarehouseId ?? ""}:${a.itemId}:${a.brandOfferingId ?? ""}`.localeCompare(
+            `${storeWarehouseId ?? ""}:${b.itemId}:${b.brandOfferingId ?? ""}`,
           ),
         );
 
-      for (const dcLine of damagedLines) {
-        const damagedQty = new Decimal(dcLine.damagedOrShortQty);
-        const quarantineBal = await this.repo.getStockBalanceForUpdate(
-          dc.warehouseId,
-          dcLine.itemId,
-          tx,
-          {
-            locationId: quarantineLocation.id,
-            brandOfferingId: dcLine.brandOfferingId,
-          },
-        );
-        const useQuarantine =
-          quarantineBal && new Decimal(quarantineBal.quantityOnHand).gte(damagedQty);
-        const sourceLocationId = useQuarantine
-          ? quarantineLocation.id
-          : locations.inTransitLocation.id;
-        const sourceBalance = useQuarantine
-          ? quarantineBal
-          : await this.repo.getStockBalanceForUpdate(
-              dc.warehouseId,
-              dcLine.itemId,
-              tx,
-              {
-                locationId: locations.inTransitLocation.id,
-                brandOfferingId: dcLine.brandOfferingId,
-              },
-            );
-        if (!sourceBalance || new Decimal(sourceBalance.quantityOnHand).lt(damagedQty)) {
-          throw new ConflictError(
-            "Discrepancy quantity is no longer available in quarantine or IN_TRANSIT.",
-          );
-        }
-        const sourceBefore = new Decimal(sourceBalance.quantityOnHand);
-        const sourceAfter = sourceBefore.minus(damagedQty);
-        await this.repo.updateStockBalanceQuantities(
-          sourceBalance.id,
-          sourceAfter.toFixed(4),
-          sourceBalance.quantityReserved,
-          tx,
-        );
-        const outEntry = await this.repo.allocateDocumentNumber(
+      if (!isDirectDc && dc.warehouseId && locations) {
+        const quarantineLocation = await this.repo.ensureQuarantineLocation(
           principal.companyId,
-          "STOCK_LEDGER_ENTRY",
-          "SLE",
+          dc.warehouseId,
           tx,
         );
-        await this.repo.createStockLedgerEntry(
-          {
-            companyId: principal.companyId,
-            entryNumber: outEntry,
-            postingDate: new Date(),
-            sourceType,
-            sourceId: dcLine.id,
-            sourceReference: `${dc.dcNumber} (${parsed.resolution})`,
-            warehouseId: dc.warehouseId,
-            locationId: sourceLocationId,
-            itemId: dcLine.itemId,
-            brandOfferingId: dcLine.brandOfferingId,
-            direction: "out",
-            quantity: damagedQty.toFixed(4),
-            balanceBefore: sourceBefore.toFixed(4),
-            balanceAfter: sourceAfter.toFixed(4),
-            notes: parsed.resolutionNotes,
-            postedByUserId: principal.userId,
-          },
-          tx,
-        );
+        const damagedLocation =
+          parsed.resolutionType === "return_damaged_to_store"
+            ? await this.repo.ensureDamagedLocation(
+                principal.companyId,
+                dc.warehouseId,
+                tx,
+              )
+            : null;
 
-        if (
-          parsed.resolution === "return_to_store" ||
-          parsed.resolution === "picking_error_restock"
-        ) {
-          await this.repo.ensureStockBalance(
-            principal.companyId,
+        const sourceType: StockLedgerSourceType =
+          parsed.resolutionType === "picking_error"
+            ? "dc_picking_error_restock"
+            : parsed.resolutionType === "return_damaged_to_store"
+              ? "dc_damaged_return"
+              : "dc_discrepancy_writeoff";
+
+        for (const dcLine of damagedLines) {
+          const damagedQty = new Decimal(dcLine.damagedOrShortQty);
+          const quarantineBal = await this.repo.getStockBalanceForUpdate(
             dc.warehouseId,
             dcLine.itemId,
             tx,
             {
-              locationId: locations.mainLocation.id,
+              locationId: quarantineLocation.id,
               brandOfferingId: dcLine.brandOfferingId,
             },
           );
-          const mainBalance = await this.repo.getStockBalanceForUpdate(
-            dc.warehouseId,
-            dcLine.itemId,
-            tx,
-            {
-              locationId: locations.mainLocation.id,
-              brandOfferingId: dcLine.brandOfferingId,
-            },
-          );
-          const mainBefore = new Decimal(mainBalance!.quantityOnHand);
-          const mainAfter = mainBefore.plus(damagedQty);
+          const useQuarantine =
+            quarantineBal && new Decimal(quarantineBal.quantityOnHand).gte(damagedQty);
+          const sourceLocationId = useQuarantine
+            ? quarantineLocation.id
+            : locations.inTransitLocation.id;
+          const sourceBalance = useQuarantine
+            ? quarantineBal
+            : await this.repo.getStockBalanceForUpdate(
+                dc.warehouseId,
+                dcLine.itemId,
+                tx,
+                {
+                  locationId: locations.inTransitLocation.id,
+                  brandOfferingId: dcLine.brandOfferingId,
+                },
+              );
+          if (!sourceBalance || new Decimal(sourceBalance.quantityOnHand).lt(damagedQty)) {
+            throw new ConflictError(
+              "Discrepancy quantity is no longer available in DISCREPANCY_QUARANTINE or IN_TRANSIT.",
+            );
+          }
+
+          const sourceBefore = new Decimal(sourceBalance.quantityOnHand);
+          const sourceAfter = sourceBefore.minus(damagedQty);
           await this.repo.updateStockBalanceQuantities(
-            mainBalance!.id,
-            mainAfter.toFixed(4),
-            mainBalance!.quantityReserved,
+            sourceBalance.id,
+            sourceAfter.toFixed(4),
+            sourceBalance.quantityReserved,
             tx,
           );
-          const inEntry = await this.repo.allocateDocumentNumber(
+          const outEntry = await this.repo.allocateDocumentNumber(
             principal.companyId,
             "STOCK_LEDGER_ENTRY",
             "SLE",
@@ -4487,95 +7356,713 @@ export class InventoryService {
           await this.repo.createStockLedgerEntry(
             {
               companyId: principal.companyId,
-              entryNumber: inEntry,
+              entryNumber: outEntry,
               postingDate: new Date(),
               sourceType,
               sourceId: dcLine.id,
-              sourceReference: `${dc.dcNumber} (${parsed.resolution})`,
+              sourceReference: `${dc.dcNumber} (${parsed.resolutionType})`,
               warehouseId: dc.warehouseId,
-              locationId: locations.mainLocation.id,
+              locationId: sourceLocationId,
               itemId: dcLine.itemId,
               brandOfferingId: dcLine.brandOfferingId,
-              direction: "in",
+              direction: "out",
               quantity: damagedQty.toFixed(4),
-              balanceBefore: mainBefore.toFixed(4),
-              balanceAfter: mainAfter.toFixed(4),
+              balanceBefore: sourceBefore.toFixed(4),
+              balanceAfter: sourceAfter.toFixed(4),
               notes: parsed.resolutionNotes,
               postedByUserId: principal.userId,
             },
             tx,
           );
+
+          const targetLocationId =
+            parsed.resolutionType === "picking_error"
+              ? locations.mainLocation.id
+              : parsed.resolutionType === "return_damaged_to_store"
+                ? damagedLocation!.id
+                : null;
+
+          if (targetLocationId) {
+            await this.repo.ensureStockBalance(
+              principal.companyId,
+              dc.warehouseId,
+              dcLine.itemId,
+              tx,
+              {
+                locationId: targetLocationId,
+                brandOfferingId: dcLine.brandOfferingId,
+              },
+            );
+            const targetBal = await this.repo.getStockBalanceForUpdate(
+              dc.warehouseId,
+              dcLine.itemId,
+              tx,
+              {
+                locationId: targetLocationId,
+                brandOfferingId: dcLine.brandOfferingId,
+              },
+            );
+            const targetBefore = new Decimal(targetBal!.quantityOnHand);
+            const targetAfter = targetBefore.plus(damagedQty);
+            await this.repo.updateStockBalanceQuantities(
+              targetBal!.id,
+              targetAfter.toFixed(4),
+              targetBal!.quantityReserved,
+              tx,
+            );
+            const inEntry = await this.repo.allocateDocumentNumber(
+              principal.companyId,
+              "STOCK_LEDGER_ENTRY",
+              "SLE",
+              tx,
+            );
+            await this.repo.createStockLedgerEntry(
+              {
+                companyId: principal.companyId,
+                entryNumber: inEntry,
+                postingDate: new Date(),
+                sourceType,
+                sourceId: dcLine.id,
+                sourceReference: `${dc.dcNumber} (${parsed.resolutionType})`,
+                warehouseId: dc.warehouseId,
+                locationId: targetLocationId,
+                itemId: dcLine.itemId,
+                brandOfferingId: dcLine.brandOfferingId,
+                direction: "in",
+                quantity: damagedQty.toFixed(4),
+                balanceBefore: targetBefore.toFixed(4),
+                balanceAfter: targetAfter.toFixed(4),
+                notes: parsed.resolutionNotes,
+                postedByUserId: principal.userId,
+              },
+              tx,
+            );
+          }
         }
       }
 
-      await tx
+      const now = new Date();
+
+      // Mark original DC + report resolved FIRST so BOQ pending balance is freed before replacement MIR creation
+      const [updatedDc] = await tx
         .update(deliveryChallans)
         .set({
           status: "resolved",
-          resolutionType:
-            parsed.resolution === "return_to_store" || parsed.resolution === "picking_error_restock"
-              ? "vendor_claim_rtv"
-              : "write_off",
+          resolutionType: parsed.resolutionType,
+          replacementDcId: null,
           discrepancyResolutionNotes: parsed.resolutionNotes,
           resolvedByUserId: principal.userId,
-          resolvedAt: new Date(),
+          resolvedAt: now,
           rowVersion: dc.rowVersion + 1,
-          updatedAt: new Date(),
+          updatedAt: now,
         })
-        .where(eq(deliveryChallans.id, dc.id));
+        .where(eq(deliveryChallans.id, dc.id))
+        .returning();
 
-      await tx
-        .update(discrepancyReports)
-        .set({
-          status: "resolved",
-          resolutionType:
-            parsed.resolution === "return_to_store" || parsed.resolution === "picking_error_restock"
-              ? "vendor_claim_rtv"
-              : "write_off",
-          resolutionNotes: parsed.resolutionNotes,
-          resolvedByUserId: principal.userId,
-          resolvedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(discrepancyReports.companyId, principal.companyId),
-            eq(discrepancyReports.dcId, dc.id),
-            eq(discrepancyReports.status, "open"),
+      let updatedReport:
+        | (typeof discrepancyReports.$inferSelect)
+        | null = null;
+      if (existingReport && existingReport.status === "open") {
+        const [repRow] = await tx
+          .update(discrepancyReports)
+          .set({
+            status: "resolved",
+            resolutionType: parsed.resolutionType,
+            replacementDcId: null,
+            resolutionNotes: parsed.resolutionNotes,
+            resolvedByUserId: principal.userId,
+            resolvedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(discrepancyReports.id, existingReport.id))
+          .returning();
+        updatedReport = repRow ?? null;
+      }
+
+      let replacementMir:
+        | (typeof materialIssueRequests.$inferSelect)
+        | null = null;
+      let replacementDc:
+        | (typeof deliveryChallans.$inferSelect)
+        | null = null;
+
+      if (
+        parsed.resolutionType === "replacement_dc" &&
+        damagedLines.length > 0 &&
+        storeWarehouseId &&
+        locations
+      ) {
+        const origMirLineIds = Array.from(
+          new Set(
+            damagedLines
+              .map((l) => l.mirLineId)
+              .filter((id): id is string => Boolean(id)),
           ),
         );
+        const origMirLines =
+          origMirLineIds.length > 0
+            ? await tx
+                .select()
+                .from(materialIssueRequestLines)
+                .where(inArray(materialIssueRequestLines.id, origMirLineIds))
+            : [];
+        const origMirLineMap = new Map(origMirLines.map((l) => [l.id, l]));
 
-      await this.evaluateLowStockThresholds(
-        tx,
-        principal.companyId,
-        dc.warehouseId,
-        damagedLines.map((l) => ({
-          itemId: l.itemId,
-          brandOfferingId: l.brandOfferingId,
-        })),
-      );
+        const origPoLineIds = Array.from(
+          new Set(
+            damagedLines
+              .map((l) => l.purchaseOrderLineId)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        );
+        const origPoLines =
+          origPoLineIds.length > 0
+            ? await tx
+                .select({
+                  id: purchaseOrderLines.id,
+                  quotationLineId: purchaseOrderLines.quotationLineId,
+                  unitId: purchaseOrderLines.unitId,
+                })
+                .from(purchaseOrderLines)
+                .where(inArray(purchaseOrderLines.id, origPoLineIds))
+            : [];
+        const origPoLineMap = new Map(origPoLines.map((l) => [l.id, l]));
+
+        if (isBoqScope) {
+          const boqBalances = await getProjectBoqBalances(
+            tx,
+            principal.companyId,
+            dc.projectId,
+          );
+          const boqMap = new Map(
+            boqBalances.map((b) => [boqScopeKey(b.itemId, b.brandOfferingId), b]),
+          );
+          const requestedByScope = new Map<string, Decimal>();
+          for (const dLine of damagedLines) {
+            const key = boqScopeKey(dLine.itemId, dLine.brandOfferingId);
+            requestedByScope.set(
+              key,
+              (requestedByScope.get(key) ?? new Decimal(0)).plus(
+                dLine.damagedOrShortQty,
+              ),
+            );
+          }
+          for (const [key, reqQty] of requestedByScope.entries()) {
+            const bal = boqMap.get(key);
+            if (!bal || new Decimal(bal.requestable).lt(reqQty)) {
+              throw new AppError(
+                "BOQ_QUANTITY_EXCEEDED",
+                `Replacement quantity exceeds BOQ requestable balance for ${bal?.itemName ?? key}.`,
+                409,
+              );
+            }
+          }
+        }
+
+        const mirNumber = await this.repo.allocateDocumentNumber(
+          principal.companyId,
+          "MATERIAL_ISSUE_REQUEST",
+          "MIR",
+          tx,
+        );
+          const storeLocations = await this.repo.ensureWarehouseSystemLocations(
+            principal.companyId,
+            storeWarehouseId,
+            tx,
+          );
+          const storeSiteLocation =
+            dc.siteLocationId ??
+            (
+              await this.repo.ensureProjectSiteLocation(
+                principal.companyId,
+                storeWarehouseId,
+                dc.projectId,
+                tx,
+              )
+            ).id;
+
+          const [createdRepMir] = await tx
+          .insert(materialIssueRequests)
+          .values({
+            companyId: principal.companyId,
+            mirNumber,
+            projectId: dc.projectId,
+            requestCategory: origMir?.requestCategory ?? poReqCategory ?? "boq_scope",
+            isWarrantyCost: Boolean(dc.isWarrantyCost),
+            quotationRevisionId: origMir?.quotationRevisionId ?? null,
+            warehouseId: storeWarehouseId,
+            reason:
+              origMir?.reason ??
+              `Replacement for discrepant DC ${dc.dcNumber}`,
+            nonConsumableExceptionBy: origMir?.nonConsumableExceptionBy ?? null,
+            nonConsumableExceptionReason:
+              origMir?.nonConsumableExceptionReason ?? null,
+            approvedByUserId: principal.userId,
+            approvedAt: now,
+            requestedByUserId: principal.userId,
+            status: "open",
+            notes: `Replacement for discrepant DC ${dc.dcNumber}: ${parsed.resolutionNotes}`,
+          })
+          .returning();
+        replacementMir = createdRepMir!;
+
+        const itemRows = await tx
+          .select({ id: items.id, unitId: items.unitId })
+          .from(items)
+          .where(
+            inArray(
+              items.id,
+              Array.from(new Set(damagedLines.map((l) => l.itemId))),
+            ),
+          );
+        const itemUnitMap = new Map(itemRows.map((i) => [i.id, i.unitId]));
+
+        for (const dLine of damagedLines) {
+          await this.repo.ensureStockBalance(
+            principal.companyId,
+            storeWarehouseId,
+            dLine.itemId,
+            tx,
+            {
+              locationId: storeLocations.mainLocation.id,
+              brandOfferingId: dLine.brandOfferingId,
+            },
+          );
+        }
+
+        const freeRemainingMap = new Map<string, Decimal>();
+        const plannedLines: Array<{
+          dcLine: (typeof damagedLines)[number];
+          origMirLine: (typeof origMirLines)[number] | undefined;
+          origPoLine: (typeof origPoLines)[number] | undefined;
+          unitId: string;
+          requested: Decimal;
+          toReserve: Decimal;
+          mainBalanceId: string;
+          mainOnHand: Decimal;
+          mainReserved: Decimal;
+        }> = [];
+
+        for (const dLine of damagedLines) {
+          const origMirLine = dLine.mirLineId
+            ? origMirLineMap.get(dLine.mirLineId)
+            : undefined;
+          const origPoLine = dLine.purchaseOrderLineId
+            ? origPoLineMap.get(dLine.purchaseOrderLineId)
+            : undefined;
+          const resolvedUnitId =
+            origMirLine?.unitId ??
+            origPoLine?.unitId ??
+            itemUnitMap.get(dLine.itemId);
+          if (!resolvedUnitId) {
+            throw new ConflictError("Missing unit for replacement MIR line.");
+          }
+          const mainBal = await this.repo.getStockBalanceForUpdate(
+            storeWarehouseId,
+            dLine.itemId,
+            tx,
+            {
+              locationId: storeLocations.mainLocation.id,
+              brandOfferingId: dLine.brandOfferingId,
+            },
+          );
+          const scopeKey = boqScopeKey(dLine.itemId, dLine.brandOfferingId);
+          const mainOnHand = new Decimal(mainBal?.quantityOnHand ?? "0");
+          const mainReserved = new Decimal(mainBal?.quantityReserved ?? "0");
+          if (!freeRemainingMap.has(scopeKey)) {
+            freeRemainingMap.set(
+              scopeKey,
+              Decimal.max(new Decimal(0), mainOnHand.minus(mainReserved)),
+            );
+          }
+          const free = freeRemainingMap.get(scopeKey)!;
+          const requested = new Decimal(dLine.damagedOrShortQty);
+          const toReserve = Decimal.min(requested, free);
+          freeRemainingMap.set(scopeKey, free.minus(toReserve));
+
+          plannedLines.push({
+            dcLine: dLine,
+            origMirLine,
+            origPoLine,
+            unitId: resolvedUnitId,
+            requested,
+            toReserve,
+            mainBalanceId: mainBal!.id,
+            mainOnHand,
+            mainReserved,
+          });
+        }
+
+        const allCovered = plannedLines.every((p) =>
+          p.toReserve.gte(p.requested),
+        );
+        const anyReserved = plannedLines.some((p) => p.toReserve.gt(0));
+        const canImmediateDispatch = parsed.dispatchImmediately && allCovered;
+
+        const createdRepMirLines: Array<{
+          mirLineId: string;
+          plan: (typeof plannedLines)[number];
+        }> = [];
+
+        for (const [idx, plan] of plannedLines.entries()) {
+          let reservationId: string | null = null;
+          if (!canImmediateDispatch && plan.toReserve.gt(0)) {
+            const reservationNumber = await this.repo.allocateDocumentNumber(
+              principal.companyId,
+              "STOCK_RESERVATION",
+              "RES",
+              tx,
+            );
+            const [resRow] = await tx
+              .insert(stockReservations)
+              .values({
+                companyId: principal.companyId,
+                reservationNumber,
+                projectId: dc.projectId,
+                warehouseId: storeWarehouseId,
+                itemId: plan.dcLine.itemId,
+                brandOfferingId: plan.dcLine.brandOfferingId,
+                quantityReserved: plan.toReserve.toFixed(4),
+                reservedByUserId: principal.userId,
+                notes: `Replacement reservation for ${dc.dcNumber}`,
+              })
+              .returning();
+            reservationId = resRow?.id ?? null;
+
+            const freshMain = await this.repo.getStockBalanceForUpdate(
+              storeWarehouseId,
+              plan.dcLine.itemId,
+              tx,
+              {
+                locationId: storeLocations.mainLocation.id,
+                brandOfferingId: plan.dcLine.brandOfferingId,
+              },
+            );
+            await this.repo.updateStockBalanceQuantities(
+              freshMain!.id,
+              freshMain!.quantityOnHand,
+              new Decimal(freshMain!.quantityReserved)
+                .plus(plan.toReserve)
+                .toFixed(4),
+              tx,
+            );
+          }
+
+          const [repMirLine] = await tx
+            .insert(materialIssueRequestLines)
+            .values({
+              companyId: principal.companyId,
+              mirId: replacementMir.id,
+              lineNumber: idx + 1,
+              requestCategory:
+                origMir?.requestCategory ?? poReqCategory ?? "boq_scope",
+              quotationLineId:
+                plan.origMirLine?.quotationLineId ??
+                plan.origPoLine?.quotationLineId ??
+                null,
+              systemPackCode: plan.origMirLine?.systemPackCode ?? null,
+              itemId: plan.dcLine.itemId,
+              brandOfferingId: plan.dcLine.brandOfferingId,
+              unitId: plan.unitId,
+              requestedQty: plan.requested.toFixed(4),
+              reservedQty: canImmediateDispatch
+                ? plan.requested.toFixed(4)
+                : plan.toReserve.toFixed(4),
+              dispatchedQty: canImmediateDispatch
+                ? plan.requested.toFixed(4)
+                : "0.0000",
+              reservationId,
+            })
+            .returning();
+          createdRepMirLines.push({ mirLineId: repMirLine!.id, plan });
+        }
+
+        if (canImmediateDispatch) {
+          const repDcNumber = await this.repo.allocateDocumentNumber(
+            principal.companyId,
+            "DELIVERY_CHALLAN",
+            "DC",
+            tx,
+          );
+          const [createdRepDc] = await tx
+            .insert(deliveryChallans)
+            .values({
+              companyId: principal.companyId,
+              dcNumber: repDcNumber,
+              sourceType: "discrepancy_replacement",
+              mirId: replacementMir.id,
+              projectId: dc.projectId,
+              warehouseId: storeWarehouseId,
+              siteLocationId: storeSiteLocation,
+              isWarrantyCost: Boolean(dc.isWarrantyCost),
+              status: "dispatched",
+              dispatchedByUserId: principal.userId,
+              dispatchedAt: now,
+              verificationNotes: `Replacement DC for ${dc.dcNumber}`,
+            })
+            .returning();
+          replacementDc = createdRepDc!;
+
+          for (const [idx, item] of createdRepMirLines.entries()) {
+            const freshMain = await this.repo.getStockBalanceForUpdate(
+              storeWarehouseId,
+              item.plan.dcLine.itemId,
+              tx,
+              {
+                locationId: storeLocations.mainLocation.id,
+                brandOfferingId: item.plan.dcLine.brandOfferingId,
+              },
+            );
+            const mainBefore = new Decimal(freshMain!.quantityOnHand);
+            const mainAfter = mainBefore.minus(item.plan.requested);
+            await this.repo.updateStockBalanceQuantities(
+              freshMain!.id,
+              mainAfter.toFixed(4),
+              freshMain!.quantityReserved,
+              tx,
+            );
+            const mainOutSle = await this.repo.allocateDocumentNumber(
+              principal.companyId,
+              "STOCK_LEDGER_ENTRY",
+              "SLE",
+              tx,
+            );
+            await this.repo.createStockLedgerEntry(
+              {
+                companyId: principal.companyId,
+                entryNumber: mainOutSle,
+                postingDate: now,
+                sourceType: "dc_dispatch_out",
+                sourceId: replacementDc.id,
+                sourceReference: repDcNumber,
+                warehouseId: storeWarehouseId,
+                locationId: storeLocations.mainLocation.id,
+                itemId: item.plan.dcLine.itemId,
+                brandOfferingId: item.plan.dcLine.brandOfferingId,
+                direction: "out",
+                quantity: item.plan.requested.toFixed(4),
+                balanceBefore: mainBefore.toFixed(4),
+                balanceAfter: mainAfter.toFixed(4),
+                postedByUserId: principal.userId,
+              },
+              tx,
+            );
+
+            await this.repo.ensureStockBalance(
+              principal.companyId,
+              storeWarehouseId,
+              item.plan.dcLine.itemId,
+              tx,
+              {
+                locationId: storeLocations.inTransitLocation.id,
+                brandOfferingId: item.plan.dcLine.brandOfferingId,
+              },
+            );
+            const transitBal = await this.repo.getStockBalanceForUpdate(
+              storeWarehouseId,
+              item.plan.dcLine.itemId,
+              tx,
+              {
+                locationId: storeLocations.inTransitLocation.id,
+                brandOfferingId: item.plan.dcLine.brandOfferingId,
+              },
+            );
+            const transitBefore = new Decimal(transitBal!.quantityOnHand);
+            const transitAfter = transitBefore.plus(item.plan.requested);
+            await this.repo.updateStockBalanceQuantities(
+              transitBal!.id,
+              transitAfter.toFixed(4),
+              transitBal!.quantityReserved,
+              tx,
+            );
+            const transitInSle = await this.repo.allocateDocumentNumber(
+              principal.companyId,
+              "STOCK_LEDGER_ENTRY",
+              "SLE",
+              tx,
+            );
+            await this.repo.createStockLedgerEntry(
+              {
+                companyId: principal.companyId,
+                entryNumber: transitInSle,
+                postingDate: now,
+                sourceType: "dc_dispatch_in",
+                sourceId: replacementDc.id,
+                sourceReference: repDcNumber,
+                warehouseId: storeWarehouseId,
+                locationId: storeLocations.inTransitLocation.id,
+                itemId: item.plan.dcLine.itemId,
+                brandOfferingId: item.plan.dcLine.brandOfferingId,
+                direction: "in",
+                quantity: item.plan.requested.toFixed(4),
+                balanceBefore: transitBefore.toFixed(4),
+                balanceAfter: transitAfter.toFixed(4),
+                postedByUserId: principal.userId,
+              },
+              tx,
+            );
+
+            await tx.insert(deliveryChallanLines).values({
+              companyId: principal.companyId,
+              dcId: replacementDc.id,
+              mirLineId: item.mirLineId,
+              lineNumber: idx + 1,
+              systemPackCode: item.plan.origMirLine?.systemPackCode ?? null,
+              itemId: item.plan.dcLine.itemId,
+              brandOfferingId: item.plan.dcLine.brandOfferingId,
+              dispatchedQty: item.plan.requested.toFixed(4),
+            });
+          }
+
+          const [dispatchedMir] = await tx
+            .update(materialIssueRequests)
+            .set({ status: "dispatched", updatedAt: now })
+            .where(eq(materialIssueRequests.id, replacementMir.id))
+            .returning();
+          replacementMir = dispatchedMir ?? replacementMir;
+
+          await tx
+            .update(deliveryChallans)
+            .set({ replacementDcId: replacementDc.id, updatedAt: now })
+            .where(eq(deliveryChallans.id, dc.id));
+          if (updatedReport) {
+            const [linkedRep] = await tx
+              .update(discrepancyReports)
+              .set({ replacementDcId: replacementDc.id, updatedAt: now })
+              .where(eq(discrepancyReports.id, updatedReport.id))
+              .returning();
+            updatedReport = linkedRep ?? updatedReport;
+          }
+        } else {
+          const repMirStatus = anyReserved
+            ? "ready_for_dispatch"
+            : "awaiting_stock";
+          const [updatedRepMir] = await tx
+            .update(materialIssueRequests)
+            .set({ status: repMirStatus, updatedAt: now })
+            .where(eq(materialIssueRequests.id, replacementMir.id))
+            .returning();
+          replacementMir = updatedRepMir ?? replacementMir;
+
+          if (repMirStatus === "ready_for_dispatch") {
+            const storekeepers = await tx
+              .selectDistinct({ id: users.id })
+              .from(users)
+              .innerJoin(
+                userRoleAssignments,
+                eq(userRoleAssignments.userId, users.id),
+              )
+              .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
+              .where(
+                and(
+                  eq(users.companyId, principal.companyId),
+                  eq(users.status, "active"),
+                  inArray(roles.code, ["storekeeper"]),
+                ),
+              );
+            if (storekeepers.length > 0) {
+              await createNotificationRepository(tx).createMany(
+                storekeepers.map((sk) => ({
+                  companyId: principal.companyId,
+                  recipientUserId: sk.id,
+                  type: "inventory.mir_created",
+                  severity: "info",
+                  title: "Replacement MIR Ready for Dispatch",
+                  message: `${replacementMir!.mirNumber} (replacement for ${dc.dcNumber}) has stock reserved and is ready for dispatch.`,
+                  link: "/inventory",
+                  targetType: "material_issue_request",
+                  targetId: replacementMir!.id,
+                  dedupKey: `mir-replacement-ready:${replacementMir!.id}:${sk.id}`,
+                })),
+              );
+            }
+          } else {
+            const buyers = await tx
+              .selectDistinct({ id: users.id })
+              .from(users)
+              .innerJoin(
+                userRoleAssignments,
+                eq(userRoleAssignments.userId, users.id),
+              )
+              .innerJoin(roles, eq(roles.id, userRoleAssignments.roleId))
+              .where(
+                and(
+                  eq(users.companyId, principal.companyId),
+                  eq(users.status, "active"),
+                  inArray(roles.code, ["purchase_executive", "purchase_manager"]),
+                ),
+              );
+            if (buyers.length > 0) {
+              await createNotificationRepository(tx).createMany(
+                buyers.map((buyer) => ({
+                  companyId: principal.companyId,
+                  recipientUserId: buyer.id,
+                  type: "inventory.mir_awaiting_stock",
+                  severity: "warning",
+                  title: "Replacement MIR Awaiting Stock",
+                  message: `${replacementMir!.mirNumber} (replacement for ${dc.dcNumber}) has insufficient MAIN stock and requires procurement.`,
+                  link:
+                    replacementMir!.requestCategory === "site_consumable"
+                      ? "/procurement/requisitions?tab=consumable-shortages"
+                      : "/procurement/fulfillment",
+                  targetType: "material_issue_request",
+                  targetId: replacementMir!.id,
+                  dedupKey: `mir-replacement-awaiting:${replacementMir!.id}:${buyer.id}`,
+                })),
+              );
+            }
+          }
+        }
+      }
+
+      if (storeWarehouseId) {
+        await this.evaluateLowStockThresholds(
+          tx,
+          principal.companyId,
+          storeWarehouseId,
+          damagedLines.map((l) => ({
+            itemId: l.itemId,
+            brandOfferingId: l.brandOfferingId,
+          })),
+        );
+      }
 
       await createAuthRepository(tx).appendAuditEvent({
         companyId: principal.companyId,
         actorUserId: principal.userId,
-        action: "inventory.dc_discrepancy_resolved",
+        action: "inventory.discrepancy.resolved",
         targetType: "delivery_challan",
         targetId: dc.id,
         requestId,
         metadata: {
+          dcId: dc.id,
           dcNumber: dc.dcNumber,
-          resolution: parsed.resolution,
+          discrepancyReportId: updatedReport?.id ?? null,
+          resolutionType: parsed.resolutionType,
+          replacementMirId: replacementMir?.id ?? null,
+          replacementDcId: replacementDc?.id ?? null,
+          dispatchImmediately: parsed.dispatchImmediately,
           resolutionNotes: parsed.resolutionNotes,
         },
       });
 
-      return dc;
+      return {
+        dc: { ...updatedDc!, replacementDcId: replacementDc?.id ?? null },
+        discrepancy: updatedReport,
+        replacementMir,
+        replacementDc,
+      };
     });
 
     const [enriched] = await this.listDeliveryChallans(principal, {
-      id: resolvedDc.id,
+      id: txResult.dc.id,
     });
-    return enriched ?? this.sanitizeDeliveryChallan(resolvedDc, []);
+    return {
+      challan: enriched ?? this.sanitizeDeliveryChallan(txResult.dc, []),
+      discrepancy: txResult.discrepancy,
+      replacementMir: txResult.replacementMir,
+      replacementDc: txResult.replacementDc,
+    };
   }
 
   async listDiscrepancies(
@@ -4583,7 +8070,6 @@ export class InventoryService {
     filters?: { projectId?: string; status?: string },
   ) {
     this.assertPermission(principal, "inventory.stock.read");
-    const allowedWarehouses = await resolveAllowedWarehouseIds(this.repo.getDb() as never, principal);
     const hasCompanyStore = hasCompanyStoreVisibility(principal);
     const projectScope = storeProjectScopeCondition(
       principal.companyId,
@@ -4617,429 +8103,19 @@ export class InventoryService {
       .from(discrepancyReports)
       .innerJoin(deliveryChallans, eq(deliveryChallans.id, discrepancyReports.dcId))
       .innerJoin(projects, eq(projects.id, discrepancyReports.projectId))
-      .innerJoin(warehouses, eq(warehouses.id, discrepancyReports.warehouseId))
+      .leftJoin(warehouses, eq(warehouses.id, discrepancyReports.warehouseId))
       .innerJoin(users, eq(users.id, discrepancyReports.ownerUserId))
       .where(
         and(
           eq(discrepancyReports.companyId, principal.companyId),
-          projectScope,
+          or(projectScope, eq(warehouses.inChargeUserId, principal.userId)),
           ...(filters?.projectId ? [eq(discrepancyReports.projectId, filters.projectId)] : []),
           ...(filters?.status ? [eq(discrepancyReports.status, filters.status)] : []),
-          ...(allowedWarehouses
-            ? [inArray(discrepancyReports.warehouseId, allowedWarehouses)]
-            : []),
         ),
       )
       .orderBy(desc(discrepancyReports.createdAt));
 
     return rows;
-  }
-
-  async resolveDiscrepancyReport(
-    principal: AuthenticatedPrincipal,
-    discrepancyIdOrDcId: string,
-    payload: unknown,
-    requestId = "inventory",
-  ) {
-    this.assertPermission(principal, "inventory.discrepancy.resolve");
-    const parsed = resolveDiscrepancyReportSchema.parse(payload);
-
-    return this.repo.withTransaction(async (tx) => {
-      const [report] = await tx
-        .select()
-        .from(discrepancyReports)
-        .where(
-          and(
-            eq(discrepancyReports.companyId, principal.companyId),
-            sql`(${discrepancyReports.id} = ${discrepancyIdOrDcId} or ${discrepancyReports.dcId} = ${discrepancyIdOrDcId})`,
-          ),
-        )
-        .for("update")
-        .limit(1);
-
-      if (!report) {
-        throw new NotFoundError("Discrepancy report not found.");
-      }
-      if (report.status !== "open") {
-        throw new ConflictError(`Discrepancy report is already "${report.status}".`);
-      }
-
-      const [dc] = await tx
-        .select()
-        .from(deliveryChallans)
-        .where(
-          and(
-            eq(deliveryChallans.companyId, principal.companyId),
-            eq(deliveryChallans.id, report.dcId),
-          ),
-        )
-        .for("update")
-        .limit(1);
-      if (!dc) {
-        throw new NotFoundError("Linked delivery challan not found.");
-      }
-      if (parsed.rowVersion !== undefined && dc.rowVersion !== parsed.rowVersion) {
-        throw new ConflictError("The delivery challan changed concurrently. Reload and retry.");
-      }
-
-      await this.assertStoreProjectAccess(tx, principal, dc.projectId);
-      await this.assertProjectWritableInTx(tx, principal.companyId, dc.projectId, "dc_discrepancy_resolve");
-
-      const dcLines = await tx
-        .select()
-        .from(deliveryChallanLines)
-        .where(eq(deliveryChallanLines.dcId, dc.id))
-        .for("update")
-        .orderBy(deliveryChallanLines.lineNumber);
-
-      const locations = await this.repo.ensureWarehouseSystemLocations(
-        principal.companyId,
-        dc.warehouseId,
-        tx,
-      );
-      const quarantineLocation = await this.repo.ensureQuarantineLocation(
-        principal.companyId,
-        dc.warehouseId,
-        tx,
-      );
-
-      const sourceType: StockLedgerSourceType =
-        parsed.resolutionType === "vendor_claim_rtv"
-          ? "dc_discrepancy_return"
-          : "dc_discrepancy_writeoff";
-
-      const damagedLines = dcLines.filter((l) => new Decimal(l.damagedOrShortQty).gt(0));
-      for (const dcLine of damagedLines) {
-        const damagedQty = new Decimal(dcLine.damagedOrShortQty);
-        const qBal = await this.repo.getStockBalanceForUpdate(
-          dc.warehouseId,
-          dcLine.itemId,
-          tx,
-          { locationId: quarantineLocation.id, brandOfferingId: dcLine.brandOfferingId },
-        );
-        const useQ = qBal && new Decimal(qBal.quantityOnHand).gte(damagedQty);
-        const srcLocId = useQ ? quarantineLocation.id : locations.inTransitLocation.id;
-        const srcBal = useQ
-          ? qBal
-          : await this.repo.getStockBalanceForUpdate(
-              dc.warehouseId,
-              dcLine.itemId,
-              tx,
-              { locationId: locations.inTransitLocation.id, brandOfferingId: dcLine.brandOfferingId },
-            );
-        if (!srcBal || new Decimal(srcBal.quantityOnHand).lt(damagedQty)) {
-          throw new ConflictError("Damaged quantity is no longer available in DISCREPANCY_QUARANTINE.");
-        }
-        const before = new Decimal(srcBal.quantityOnHand);
-        const after = before.minus(damagedQty);
-        await this.repo.updateStockBalanceQuantities(
-          srcBal.id,
-          after.toFixed(4),
-          srcBal.quantityReserved,
-          tx,
-        );
-        const entryNum = await this.repo.allocateDocumentNumber(
-          principal.companyId,
-          "STOCK_LEDGER_ENTRY",
-          "SLE",
-          tx,
-        );
-        await this.repo.createStockLedgerEntry(
-          {
-            companyId: principal.companyId,
-            entryNumber: entryNum,
-            postingDate: new Date(),
-            sourceType,
-            sourceId: dcLine.id,
-            sourceReference: `${dc.dcNumber} (${parsed.resolutionType})`,
-            warehouseId: dc.warehouseId,
-            locationId: srcLocId,
-            itemId: dcLine.itemId,
-            brandOfferingId: dcLine.brandOfferingId,
-            direction: "out",
-            quantity: damagedQty.toFixed(4),
-            balanceBefore: before.toFixed(4),
-            balanceAfter: after.toFixed(4),
-            notes: parsed.resolutionNotes,
-            postedByUserId: principal.userId,
-          },
-          tx,
-        );
-      }
-
-      let replacementMirId: string | null = null;
-      let replacementDcId: string | null = null;
-      if (parsed.resolutionType === "replacement_dc" && damagedLines.length > 0) {
-        const mirNumber = await this.repo.allocateDocumentNumber(
-          principal.companyId,
-          "MATERIAL_ISSUE_REQUEST",
-          "MIR",
-          tx,
-        );
-        const [repMir] = await tx
-          .insert(materialIssueRequests)
-          .values({
-            companyId: principal.companyId,
-            mirNumber,
-            projectId: dc.projectId,
-            warehouseId: dc.warehouseId,
-            requestedByUserId: principal.userId,
-            status: "open",
-            notes: `Replacement for discrepant DC ${dc.dcNumber}: ${parsed.resolutionNotes}`,
-          })
-          .returning();
-        replacementMirId = repMir!.id;
-
-        let canDispatchAll = true;
-        const dispatchPayloads: Array<{
-          mirLineId: string;
-          itemId: string;
-          brandOfferingId: string | null;
-          qty: Decimal;
-          mainBalId: string;
-          mainBefore: Decimal;
-          mainReserved: Decimal;
-        }> = [];
-
-        for (const [idx, dcLine] of damagedLines.entries()) {
-          const qty = new Decimal(dcLine.damagedOrShortQty);
-          const [origMirLine] = await tx
-            .select({ unitId: materialIssueRequestLines.unitId })
-            .from(materialIssueRequestLines)
-            .where(eq(materialIssueRequestLines.id, dcLine.mirLineId))
-            .limit(1);
-          const resolvedUnitId =
-            origMirLine?.unitId ??
-            (
-              await tx
-                .select({ unitId: items.unitId })
-                .from(items)
-                .where(eq(items.id, dcLine.itemId))
-                .limit(1)
-            )[0]!.unitId;
-          const [repMirLine] = await tx
-            .insert(materialIssueRequestLines)
-            .values({
-              companyId: principal.companyId,
-              mirId: repMir!.id,
-              lineNumber: idx + 1,
-              quotationLineId: null,
-              itemId: dcLine.itemId,
-              brandOfferingId: dcLine.brandOfferingId,
-              unitId: resolvedUnitId,
-              requestedQty: qty.toFixed(4),
-              reservedQty: "0.0000",
-            })
-            .returning();
-
-          const mainBal = await this.repo.getStockBalanceForUpdate(
-            dc.warehouseId,
-            dcLine.itemId,
-            tx,
-            { locationId: locations.mainLocation.id, brandOfferingId: dcLine.brandOfferingId },
-          );
-          const mainBefore = mainBal ? new Decimal(mainBal.quantityOnHand) : new Decimal(0);
-          const mainReserved = mainBal ? new Decimal(mainBal.quantityReserved) : new Decimal(0);
-          const free = Decimal.max(0, mainBefore.minus(mainReserved));
-          if (!mainBal || free.lt(qty)) {
-            canDispatchAll = false;
-          } else {
-            dispatchPayloads.push({
-              mirLineId: repMirLine!.id,
-              itemId: dcLine.itemId,
-              brandOfferingId: dcLine.brandOfferingId ?? null,
-              qty,
-              mainBalId: mainBal.id,
-              mainBefore,
-              mainReserved,
-            });
-          }
-        }
-
-        if (canDispatchAll && dispatchPayloads.length === damagedLines.length) {
-          const dcNumber = await this.repo.allocateDocumentNumber(
-            principal.companyId,
-            "DELIVERY_CHALLAN",
-            "DC",
-            tx,
-          );
-          const [repDc] = await tx
-            .insert(deliveryChallans)
-            .values({
-              companyId: principal.companyId,
-              dcNumber,
-              mirId: repMir!.id,
-              projectId: dc.projectId,
-              warehouseId: dc.warehouseId,
-              siteLocationId: dc.siteLocationId,
-              status: "dispatched",
-              dispatchedByUserId: principal.userId,
-              dispatchedAt: new Date(),
-              verificationNotes: `Replacement DC for ${dc.dcNumber}`,
-            })
-            .returning();
-          replacementDcId = repDc!.id;
-
-          for (const [idx, item] of dispatchPayloads.entries()) {
-            const mainAfter = item.mainBefore.minus(item.qty);
-            await this.repo.updateStockBalanceQuantities(
-              item.mainBalId,
-              mainAfter.toFixed(4),
-              item.mainReserved.toFixed(4),
-              tx,
-            );
-            const mainOutSle = await this.repo.allocateDocumentNumber(
-              principal.companyId,
-              "STOCK_LEDGER_ENTRY",
-              "SLE",
-              tx,
-            );
-            await this.repo.createStockLedgerEntry(
-              {
-                companyId: principal.companyId,
-                entryNumber: mainOutSle,
-                postingDate: new Date(),
-                sourceType: "dc_dispatch_out",
-                sourceId: repDc!.id,
-                sourceReference: dcNumber,
-                warehouseId: dc.warehouseId,
-                locationId: locations.mainLocation.id,
-                itemId: item.itemId,
-                brandOfferingId: item.brandOfferingId,
-                direction: "out",
-                quantity: item.qty.toFixed(4),
-                balanceBefore: item.mainBefore.toFixed(4),
-                balanceAfter: mainAfter.toFixed(4),
-                postedByUserId: principal.userId,
-              },
-              tx,
-            );
-
-            await this.repo.ensureStockBalance(
-              principal.companyId,
-              dc.warehouseId,
-              item.itemId,
-              tx,
-              { locationId: locations.inTransitLocation.id, brandOfferingId: item.brandOfferingId },
-            );
-            const transitBal = await this.repo.getStockBalanceForUpdate(
-              dc.warehouseId,
-              item.itemId,
-              tx,
-              { locationId: locations.inTransitLocation.id, brandOfferingId: item.brandOfferingId },
-            );
-            const transitBefore = new Decimal(transitBal!.quantityOnHand);
-            const transitAfter = transitBefore.plus(item.qty);
-            await this.repo.updateStockBalanceQuantities(
-              transitBal!.id,
-              transitAfter.toFixed(4),
-              transitBal!.quantityReserved,
-              tx,
-            );
-            const transitInSle = await this.repo.allocateDocumentNumber(
-              principal.companyId,
-              "STOCK_LEDGER_ENTRY",
-              "SLE",
-              tx,
-            );
-            await this.repo.createStockLedgerEntry(
-              {
-                companyId: principal.companyId,
-                entryNumber: transitInSle,
-                postingDate: new Date(),
-                sourceType: "dc_dispatch_in",
-                sourceId: repDc!.id,
-                sourceReference: dcNumber,
-                warehouseId: dc.warehouseId,
-                locationId: locations.inTransitLocation.id,
-                itemId: item.itemId,
-                brandOfferingId: item.brandOfferingId,
-                direction: "in",
-                quantity: item.qty.toFixed(4),
-                balanceBefore: transitBefore.toFixed(4),
-                balanceAfter: transitAfter.toFixed(4),
-                postedByUserId: principal.userId,
-              },
-              tx,
-            );
-
-            await tx.insert(deliveryChallanLines).values({
-              companyId: principal.companyId,
-              dcId: repDc!.id,
-              mirLineId: item.mirLineId,
-              lineNumber: idx + 1,
-              itemId: item.itemId,
-              brandOfferingId: item.brandOfferingId,
-              dispatchedQty: item.qty.toFixed(4),
-            });
-            await tx
-              .update(materialIssueRequestLines)
-              .set({ dispatchedQty: item.qty.toFixed(4), updatedAt: new Date() })
-              .where(eq(materialIssueRequestLines.id, item.mirLineId));
-          }
-
-          await tx
-            .update(materialIssueRequests)
-            .set({ status: "dispatched", updatedAt: new Date() })
-            .where(eq(materialIssueRequests.id, repMir!.id));
-        }
-      }
-
-      const now = new Date();
-      await tx
-        .update(deliveryChallans)
-        .set({
-          status: "resolved",
-          resolutionType: parsed.resolutionType,
-          replacementDcId,
-          discrepancyResolutionNotes: parsed.resolutionNotes,
-          resolvedByUserId: principal.userId,
-          resolvedAt: now,
-          rowVersion: dc.rowVersion + 1,
-          updatedAt: now,
-        })
-        .where(eq(deliveryChallans.id, dc.id));
-
-      const [resolvedReport] = await tx
-        .update(discrepancyReports)
-        .set({
-          status: "resolved",
-          resolutionType: parsed.resolutionType,
-          replacementDcId,
-          resolutionNotes: parsed.resolutionNotes,
-          resolvedByUserId: principal.userId,
-          resolvedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(discrepancyReports.id, report.id))
-        .returning();
-
-      await this.evaluateLowStockThresholds(
-        tx,
-        principal.companyId,
-        dc.warehouseId,
-        damagedLines.map((l) => ({ itemId: l.itemId, brandOfferingId: l.brandOfferingId })),
-      );
-
-      await createAuthRepository(tx).appendAuditEvent({
-        companyId: principal.companyId,
-        actorUserId: principal.userId,
-        action: "inventory.discrepancy.resolved",
-        targetType: "discrepancy_report",
-        targetId: report.id,
-        requestId,
-        metadata: {
-          dcId: dc.id,
-          dcNumber: dc.dcNumber,
-          resolutionType: parsed.resolutionType,
-          replacementMirId,
-          replacementDcId,
-          resolutionNotes: parsed.resolutionNotes,
-        },
-      });
-
-      return { ...resolvedReport!, replacementMirId };
-    });
   }
 
   async listSiteReturns(
@@ -5108,6 +8184,8 @@ export class InventoryService {
               brandName: brands.name,
               unitSymbol: units.symbol,
               quantity: siteReturnLines.quantity,
+              returnCondition: siteReturnLines.returnCondition,
+              damageNotes: siteReturnLines.damageNotes,
               conditionNotes: siteReturnLines.conditionNotes,
             })
             .from(siteReturnLines)
@@ -5246,6 +8324,8 @@ export class InventoryService {
                 itemId: input.itemId,
                 brandOfferingId: input.brandOfferingId ?? null,
                 quantity: new Decimal(input.quantity).toFixed(4),
+                returnCondition: input.returnCondition ?? "usable",
+                damageNotes: input.damageNotes ?? null,
                 conditionNotes: input.conditionNotes ?? null,
               })
               .returning();
@@ -5475,9 +8555,18 @@ export class InventoryService {
         ),
       );
 
-      // Accept moves stock IN_TRANSIT_RETURN -> MAIN
+      // Accept moves stock IN_TRANSIT_RETURN -> MAIN ('usable') or DAMAGED ('damaged')
+      let damagedLocation: { id: string } | null = null;
+      let usableLineCount = 0;
+      let damagedLineCount = 0;
+      const usableItemsForThreshold: Array<{ itemId: string; brandOfferingId: string | null }> = [];
+
       for (const line of sortedLines) {
         const qty = new Decimal(line.quantity);
+        const isDamaged = line.returnCondition === "damaged";
+        if (isDamaged) damagedLineCount++;
+        else usableLineCount++;
+
         const transitRetBal = await this.repo.getStockBalanceForUpdate(
           siteReturn.warehouseId,
           line.itemId,
@@ -5528,31 +8617,45 @@ export class InventoryService {
           tx,
         );
 
+        const targetLocation = isDamaged
+          ? (damagedLocation ??= await this.repo.ensureDamagedLocation(
+              principal.companyId,
+              siteReturn.warehouseId,
+              tx,
+            ))
+          : locations.mainLocation;
+        if (!isDamaged) {
+          usableItemsForThreshold.push({
+            itemId: line.itemId,
+            brandOfferingId: line.brandOfferingId,
+          });
+        }
+
         await this.repo.ensureStockBalance(
           principal.companyId,
           siteReturn.warehouseId,
           line.itemId,
           tx,
           {
-            locationId: locations.mainLocation.id,
+            locationId: targetLocation.id,
             brandOfferingId: line.brandOfferingId,
           },
         );
-        const main = await this.repo.getStockBalanceForUpdate(
+        const destBal = await this.repo.getStockBalanceForUpdate(
           siteReturn.warehouseId,
           line.itemId,
           tx,
           {
-            locationId: locations.mainLocation.id,
+            locationId: targetLocation.id,
             brandOfferingId: line.brandOfferingId,
           },
         );
-        const mainBefore = new Decimal(main!.quantityOnHand);
-        const mainAfter = mainBefore.plus(qty);
+        const destBefore = new Decimal(destBal!.quantityOnHand);
+        const destAfter = destBefore.plus(qty);
         await this.repo.updateStockBalanceQuantities(
-          main!.id,
-          mainAfter.toFixed(4),
-          main!.quantityReserved,
+          destBal!.id,
+          destAfter.toFixed(4),
+          destBal!.quantityReserved,
           tx,
         );
         const inEntry = await this.repo.allocateDocumentNumber(
@@ -5570,14 +8673,16 @@ export class InventoryService {
             sourceId: line.id,
             sourceReference: siteReturn.returnNumber,
             warehouseId: siteReturn.warehouseId,
-            locationId: locations.mainLocation.id,
+            locationId: targetLocation.id,
             itemId: line.itemId,
             brandOfferingId: line.brandOfferingId,
             direction: "in",
             quantity: qty.toFixed(4),
-            balanceBefore: mainBefore.toFixed(4),
-            balanceAfter: mainAfter.toFixed(4),
-            notes: siteReturn.reason,
+            balanceBefore: destBefore.toFixed(4),
+            balanceAfter: destAfter.toFixed(4),
+            notes: isDamaged
+              ? `${siteReturn.reason} [DAMAGED QUARANTINE]${line.damageNotes ? `: ${line.damageNotes}` : ""}`
+              : siteReturn.reason,
             postedByUserId: principal.userId,
           },
           tx,
@@ -5595,15 +8700,14 @@ export class InventoryService {
         })
         .where(eq(siteReturns.id, siteReturn.id))
         .returning();
-      await this.evaluateLowStockThresholds(
-        tx,
-        principal.companyId,
-        siteReturn.warehouseId,
-        lines.map((line) => ({
-          itemId: line.itemId,
-          brandOfferingId: line.brandOfferingId,
-        })),
-      );
+      if (usableItemsForThreshold.length > 0) {
+        await this.evaluateLowStockThresholds(
+          tx,
+          principal.companyId,
+          siteReturn.warehouseId,
+          usableItemsForThreshold,
+        );
+      }
       await createAuthRepository(tx).appendAuditEvent({
         companyId: principal.companyId,
         actorUserId: principal.userId,
@@ -5614,6 +8718,8 @@ export class InventoryService {
         metadata: {
           returnNumber: siteReturn.returnNumber,
           projectId: siteReturn.projectId,
+          usableLineCount,
+          damagedLineCount,
         },
       });
       await onSiteReturnStatusChangedInTx(tx, {
@@ -5949,7 +9055,10 @@ export class InventoryService {
     return {
       id: header.id,
       dcNumber: header.dcNumber,
+      sourceType: header.sourceType,
       mirId: header.mirId,
+      purchaseOrderId: header.purchaseOrderId ?? null,
+      goodsReceiptId: header.goodsReceiptId ?? null,
       projectId: header.projectId,
       warehouseId: header.warehouseId,
       siteLocationId: header.siteLocationId,
@@ -5964,6 +9073,8 @@ export class InventoryService {
       verifiedAt: header.verifiedAt,
       hasPodPhoto: Boolean(header.podPhotoStorageName),
       verificationNotes: header.verificationNotes,
+      resolutionType: header.resolutionType ?? null,
+      replacementDcId: header.replacementDcId ?? null,
       discrepancyResolutionNotes: header.discrepancyResolutionNotes,
       resolvedByUserId: header.resolvedByUserId,
       resolvedAt: header.resolvedAt,
@@ -5987,6 +9098,10 @@ export class InventoryService {
         "Forbidden: missing required permission inventory.stock.read",
       );
     }
+    const canViewVendorChallan =
+      isAdministrator(principal) ||
+      hasPermission(principal, "procurement.purchase_order.read") ||
+      hasPermission(principal, "inventory.receipt.post");
     const conditions = [
       eq(deliveryChallans.companyId, principal.companyId),
       storeProjectScopeCondition(
@@ -6017,8 +9132,13 @@ export class InventoryService {
         .select({
           id: deliveryChallans.id,
           dcNumber: deliveryChallans.dcNumber,
+          sourceType: deliveryChallans.sourceType,
           mirId: deliveryChallans.mirId,
           mirNumber: materialIssueRequests.mirNumber,
+          purchaseOrderId: deliveryChallans.purchaseOrderId,
+          poNumber: purchaseOrders.poNumber,
+          goodsReceiptId: deliveryChallans.goodsReceiptId,
+          vendorChallanNumber: deliveryChallans.vendorChallanNumber,
           projectId: deliveryChallans.projectId,
           projectNumber: projects.projectNumber,
           projectTitle: projects.title,
@@ -6035,6 +9155,8 @@ export class InventoryService {
           verifiedAt: deliveryChallans.verifiedAt,
           podPhotoStorageName: deliveryChallans.podPhotoStorageName,
           verificationNotes: deliveryChallans.verificationNotes,
+          resolutionType: deliveryChallans.resolutionType,
+          replacementDcId: deliveryChallans.replacementDcId,
           discrepancyResolutionNotes:
             deliveryChallans.discrepancyResolutionNotes,
           resolvedByUserId: deliveryChallans.resolvedByUserId,
@@ -6043,12 +9165,16 @@ export class InventoryService {
           createdAt: deliveryChallans.createdAt,
         })
         .from(deliveryChallans)
-        .innerJoin(
+        .leftJoin(
           materialIssueRequests,
           eq(materialIssueRequests.id, deliveryChallans.mirId),
         )
+        .leftJoin(
+          purchaseOrders,
+          eq(purchaseOrders.id, deliveryChallans.purchaseOrderId),
+        )
         .innerJoin(projects, eq(projects.id, deliveryChallans.projectId))
-        .innerJoin(warehouses, eq(warehouses.id, deliveryChallans.warehouseId))
+        .leftJoin(warehouses, eq(warehouses.id, deliveryChallans.warehouseId))
         .where(and(...conditions))
         .orderBy(desc(deliveryChallans.createdAt));
 
@@ -6080,6 +9206,7 @@ export class InventoryService {
               id: deliveryChallanLines.id,
               lineNumber: deliveryChallanLines.lineNumber,
               mirLineId: deliveryChallanLines.mirLineId,
+              purchaseOrderLineId: deliveryChallanLines.purchaseOrderLineId,
               itemId: deliveryChallanLines.itemId,
               itemCode: items.code,
               itemName: items.name,
@@ -6105,13 +9232,20 @@ export class InventoryService {
           return {
             id: header.id,
             dcNumber: header.dcNumber,
-            mirId: header.mirId,
-            mirNumber: header.mirNumber,
+            sourceType: header.sourceType,
+            mirId: header.mirId ?? null,
+            mirNumber: header.mirNumber ?? null,
+            purchaseOrderId: header.purchaseOrderId ?? null,
+            poNumber: header.poNumber ?? null,
+            goodsReceiptId: header.goodsReceiptId ?? null,
+            ...(canViewVendorChallan
+              ? { vendorChallanNumber: header.vendorChallanNumber ?? null }
+              : {}),
             projectId: header.projectId,
             projectNumber: header.projectNumber,
             projectTitle: header.projectTitle,
-            warehouseId: header.warehouseId,
-            warehouseName: header.warehouseName,
+            warehouseId: header.warehouseId ?? null,
+            warehouseName: header.warehouseName ?? null,
             status: header.status,
             dispatchedByUserId: header.dispatchedByUserId,
             dispatchedByUserName: userMap.get(header.dispatchedByUserId) ?? "",
@@ -6130,6 +9264,8 @@ export class InventoryService {
               ? (userMap.get(header.resolvedByUserId) ?? null)
               : null,
             resolvedAt: header.resolvedAt,
+            resolutionType: header.resolutionType ?? null,
+            replacementDcId: header.replacementDcId ?? null,
             discrepancyResolutionNotes: header.discrepancyResolutionNotes,
             rowVersion: header.rowVersion,
             createdAt: header.createdAt,

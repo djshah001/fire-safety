@@ -18,6 +18,7 @@ import {
   itemCategories,
   itemDefaultAccessories,
   itemFamilies,
+  itemFamilySpecifications,
   items,
   leadPurposes,
   leads,
@@ -429,21 +430,33 @@ export function createBoqRepository(executor: DatabaseExecutor) {
       companyId: string,
       filters: { search?: string; categoryId?: string; familyId?: string; limit: number; offset: number },
     ) {
+      const searchTokens = filters.search
+        ? filters.search
+            .toLowerCase()
+            .replace(/\b(?:[a-z]\.){2,}[a-z]?\.?/g, (m) => m.replace(/\./g, ''))
+            .replace(/[-/]+/g, ' ')
+            .replace(/(\d)([a-z])/g, '$1 $2')
+            .replace(/([a-z])(\d)/g, '$1 $2')
+            .split(/\s+/)
+            .filter(Boolean)
+        : [];
+      const tokenFilters = searchTokens.map((token) => {
+        const pattern = `%${token}%`;
+        return or(
+          sql`replace(lower(${items.code}), '.', '') like ${pattern}`,
+          sql`replace(lower(${items.name}), '.', '') like ${pattern}`,
+          sql`replace(lower(coalesce(${items.specification}, '')), '.', '') like ${pattern}`,
+          sql`replace(lower(${itemCategories.name}), '.', '') like ${pattern}`,
+          sql`replace(lower(coalesce(${itemFamilies.name}, '')), '.', '') like ${pattern}`,
+        )!;
+      });
       const where = and(
         eq(items.companyId, companyId),
         eq(items.status, 'active'),
         eq(units.status, 'active'),
         filters.categoryId ? eq(items.categoryId, filters.categoryId) : undefined,
         filters.familyId ? eq(items.familyId, filters.familyId) : undefined,
-        filters.search
-          ? or(
-              ilike(items.code, `%${filters.search}%`),
-              ilike(items.name, `%${filters.search}%`),
-              ilike(items.specification, `%${filters.search}%`),
-              ilike(itemCategories.name, `%${filters.search}%`),
-              ilike(itemFamilies.name, `%${filters.search}%`),
-            )
-          : undefined,
+        ...tokenFilters,
       );
       const [rows, totalRows] = await Promise.all([
         executor
@@ -502,7 +515,7 @@ export function createBoqRepository(executor: DatabaseExecutor) {
     },
 
     async listActiveCategoriesAndFamilies(companyId: string) {
-      const [categories, families] = await Promise.all([
+      const [categories, families, familySpecs] = await Promise.all([
         executor
           .select({
             id: itemCategories.id,
@@ -519,13 +532,49 @@ export function createBoqRepository(executor: DatabaseExecutor) {
             code: itemFamilies.code,
             name: itemFamilies.name,
             categoryId: itemFamilies.categoryId,
+            categoryName: itemCategories.name,
+            defaultUnitId: itemFamilies.defaultUnitId,
+            unitSymbol: units.symbol,
+            allowFractional: units.allowFractional,
             groupVariantsInPdf: itemFamilies.groupVariantsInPdf,
+            allowInlineVariantConfig: itemFamilies.allowInlineVariantConfig,
+            variantCodePrefix: itemFamilies.variantCodePrefix,
+            variantNameTemplate: itemFamilies.variantNameTemplate,
+            variantLabelTemplate: itemFamilies.variantLabelTemplate,
           })
           .from(itemFamilies)
+          .innerJoin(itemCategories, eq(itemCategories.id, itemFamilies.categoryId))
+          .leftJoin(units, eq(units.id, itemFamilies.defaultUnitId))
           .where(and(eq(itemFamilies.companyId, companyId), eq(itemFamilies.status, 'active')))
           .orderBy(asc(itemFamilies.name)),
+        executor
+          .select({
+            familyId: itemFamilySpecifications.familyId,
+            key: itemFamilySpecifications.key,
+            label: itemFamilySpecifications.label,
+            valueType: itemFamilySpecifications.valueType,
+            unitLabel: itemFamilySpecifications.unitLabel,
+            unitOptionsJsonb: itemFamilySpecifications.unitOptionsJsonb,
+            isRequired: itemFamilySpecifications.isRequired,
+            sortOrder: itemFamilySpecifications.sortOrder,
+          })
+          .from(itemFamilySpecifications)
+          .where(eq(itemFamilySpecifications.companyId, companyId))
+          .orderBy(asc(itemFamilySpecifications.sortOrder), asc(itemFamilySpecifications.key)),
       ]);
-      return { categories, families };
+      const specsByFamily = new Map<string, typeof familySpecs>();
+      for (const spec of familySpecs) {
+        const list = specsByFamily.get(spec.familyId) ?? [];
+        list.push(spec);
+        specsByFamily.set(spec.familyId, list);
+      }
+      return {
+        categories,
+        families: families.map((f) => ({
+          ...f,
+          specifications: specsByFamily.get(f.id) ?? [],
+        })),
+      };
     },
 
     async listActiveItems(companyId: string, search?: string) {
@@ -559,7 +608,7 @@ export function createBoqRepository(executor: DatabaseExecutor) {
         .where(and(
           eq(items.companyId, companyId), eq(items.status, 'active'), eq(units.status, 'active'),
           search ? or(ilike(items.code, `%${search}%`), ilike(items.name, `%${search}%`), ilike(items.specification, `%${search}%`), ilike(itemCategories.name, `%${search}%`), ilike(itemFamilies.name, `%${search}%`)) : undefined,
-        )).orderBy(asc(items.name), asc(items.id)).limit(search ? 150 : 300);
+        )).orderBy(asc(items.name), asc(items.id)).limit(search ? 500 : 2000);
       const [accessories, familySpecsMap] = await Promise.all([
         this.listDefaultAccessoriesByParentIds(
           companyId,
@@ -785,16 +834,30 @@ export function createBoqRepository(executor: DatabaseExecutor) {
     },
 
     async deleteLineById(companyId: string, boqId: string, lineId: string) {
+      await executor.delete(estimateCostLines).where(and(
+        eq(estimateCostLines.companyId, companyId),
+        eq(estimateCostLines.boqRevisionId, boqId),
+        eq(estimateCostLines.boqLineId, lineId),
+      ));
       const [row] = await executor.delete(boqLines).where(and(eq(boqLines.companyId, companyId), eq(boqLines.boqRevisionId, boqId), eq(boqLines.id, lineId))).returning();
       return row;
     },
 
     async deleteLinesByIds(companyId: string, boqId: string, lineIds: string[]) {
       if (lineIds.length === 0) return [];
+      await executor.delete(estimateCostLines).where(and(
+        eq(estimateCostLines.companyId, companyId),
+        eq(estimateCostLines.boqRevisionId, boqId),
+        inArray(estimateCostLines.boqLineId, lineIds),
+      ));
       return executor.delete(boqLines).where(and(eq(boqLines.companyId, companyId), eq(boqLines.boqRevisionId, boqId), inArray(boqLines.id, lineIds))).returning();
     },
 
     async deleteAllLines(companyId: string, boqId: string) {
+      await executor.delete(estimateCostLines).where(and(
+        eq(estimateCostLines.companyId, companyId),
+        eq(estimateCostLines.boqRevisionId, boqId),
+      ));
       await executor.delete(boqLines).where(and(eq(boqLines.companyId, companyId), eq(boqLines.boqRevisionId, boqId)));
     },
 
@@ -807,9 +870,19 @@ export function createBoqRepository(executor: DatabaseExecutor) {
 
     async deleteBoqLinesNotIn(companyId: string, boqId: string, keepIds: string[]) {
       if (keepIds.length === 0) {
+        await executor.delete(estimateCostLines).where(and(
+          eq(estimateCostLines.companyId, companyId),
+          eq(estimateCostLines.boqRevisionId, boqId),
+          sql`${estimateCostLines.boqLineId} is not null`,
+        ));
         await executor.delete(boqLines).where(and(eq(boqLines.companyId, companyId), eq(boqLines.boqRevisionId, boqId)));
         return;
       }
+      await executor.delete(estimateCostLines).where(and(
+        eq(estimateCostLines.companyId, companyId),
+        eq(estimateCostLines.boqRevisionId, boqId),
+        sql`${estimateCostLines.boqLineId} is not null and ${estimateCostLines.boqLineId} not in (${sql.join(keepIds.map((id) => sql`${id}`), sql`, `)})`,
+      ));
       await executor.delete(boqLines).where(and(
         eq(boqLines.companyId, companyId),
         eq(boqLines.boqRevisionId, boqId),
@@ -874,6 +947,71 @@ export function createBoqRepository(executor: DatabaseExecutor) {
 
     async deleteEstimateLinesForRevision(companyId: string, boqId: string) {
       await executor.delete(estimateCostLines).where(and(eq(estimateCostLines.companyId, companyId), eq(estimateCostLines.boqRevisionId, boqId)));
+    },
+
+    async clearEstimateSnapshotsForBoqLines(companyId: string, boqId: string, boqLineIds: string[]) {
+      if (boqLineIds.length === 0) return 0;
+      const updated = await executor
+        .update(estimateCostLines)
+        .set({
+          rateVersionId: null,
+          offeringId: null,
+          brandIdSnapshot: null,
+          brandNameSnapshot: null,
+          manufacturerModelSnapshot: null,
+          manufacturerSkuSnapshot: null,
+          isPreferredOfferingSnapshot: false,
+          supplyRate: null,
+          labourRate: null,
+          miscellaneousRate: null,
+          markupPercent: null,
+          markupAmount: null,
+          quotedUnitRate: null,
+          unitRate: '0.00',
+          lineTotal: '0.00',
+          rowVersion: sql`${estimateCostLines.rowVersion} + 1`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(estimateCostLines.companyId, companyId),
+            eq(estimateCostLines.boqRevisionId, boqId),
+            inArray(estimateCostLines.boqLineId, boqLineIds),
+          ),
+        )
+        .returning({ id: estimateCostLines.id });
+      return updated.length;
+    },
+
+    async deleteEstimateLinesForBoqLines(companyId: string, boqId: string, boqLineIds: string[]) {
+      if (boqLineIds.length === 0) return;
+      await executor.delete(estimateCostLines).where(
+        and(
+          eq(estimateCostLines.companyId, companyId),
+          eq(estimateCostLines.boqRevisionId, boqId),
+          inArray(estimateCostLines.boqLineId, boqLineIds),
+        ),
+      );
+    },
+
+    async deleteEstimateLinesForRemovedBoqLines(companyId: string, boqId: string, keepIds: string[]) {
+      if (keepIds.length === 0) {
+        await executor.delete(estimateCostLines).where(
+          and(
+            eq(estimateCostLines.companyId, companyId),
+            eq(estimateCostLines.boqRevisionId, boqId),
+            sql`${estimateCostLines.boqLineId} is not null`,
+          ),
+        );
+        return;
+      }
+      await executor.delete(estimateCostLines).where(
+        and(
+          eq(estimateCostLines.companyId, companyId),
+          eq(estimateCostLines.boqRevisionId, boqId),
+          sql`${estimateCostLines.boqLineId} is not null and ${estimateCostLines.boqLineId} not in (${sql.join(keepIds.map((id) => sql`${id}`), sql`, `)})`,
+        ),
+      );
     },
 
     async updateRevisionMetadata(companyId: string, boqId: string, expectedVersion: number, status: 'draft' | 'costing', values: Partial<typeof boqRevisions.$inferInsert>) {

@@ -17,6 +17,7 @@ import { createQuotationRepository } from './quotation.repository.js';
 type ListInput = {
   search?: string;
   status?: string;
+  boqStatus?: 'no_boq' | 'draft' | 'submitted' | 'returned' | 'approved';
   designerUserId?: string;
   designHeadUserId?: string;
   surveyRequested?: 'yes' | 'no';
@@ -30,7 +31,7 @@ type ListInput = {
   updatedTo?: string;
   page: number;
   pageSize: number;
-  sort: 'title' | 'status' | 'updatedAt' | 'authorizedAt' | 'designDueAt' | 'customerName';
+  sort: 'title' | 'status' | 'updatedAt' | 'authorizedAt' | 'designDueAt' | 'customerName' | 'boqStatus' | 'boqUpdatedAt';
   direction: 'asc' | 'desc';
 };
 
@@ -646,8 +647,8 @@ export class EngineeringService {
     const revision = await repository.findRevision(principal.companyId, jobId, revisionId);
     if (!revision) throw new NotFoundError('Design revision not found.');
     const files = await repository.listFiles(principal.companyId, revisionId);
-    if (!files.some((file) => file.kind === 'cad') || !files.some((file) => file.kind === 'pdf')) {
-      throw new AppError('VALIDATION_ERROR', 'Upload at least one original CAD file and one PDF preview before submission.', 422);
+    if (!files.some((file) => file.kind === 'cad' || file.kind === 'pdf')) {
+      throw new AppError('VALIDATION_ERROR', 'Upload at least one CAD file (.dwg/.dxf) or one PDF preview before submission.', 422);
     }
     return this.database.transaction(async (transaction) => {
       const tx = createEngineeringRepository(transaction);

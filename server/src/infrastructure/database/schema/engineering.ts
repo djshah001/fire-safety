@@ -1032,6 +1032,9 @@ export const quotationRevisions = pgTable(
       .default("0"),
     sectionOrderJsonb: jsonb("section_order_jsonb").$type<string[]>(),
     hideMiscellaneous: boolean("hide_miscellaneous").notNull().default(false),
+    markupBasis: varchar("markup_basis", { length: 30 })
+      .notNull()
+      .default("supply_and_labour"),
     pdfColumnsSnapshotJsonb: jsonb("pdf_columns_snapshot_jsonb").$type<QuotationPdfColumnsConfig>(),
     pdfRenderSnapshotJsonb: jsonb("pdf_render_snapshot_jsonb").$type<QuotationPdfRenderSnapshot>(),
     grandTotal: numeric("grand_total", { precision: 20, scale: 2 })
@@ -1121,6 +1124,10 @@ export const quotationRevisions = pgTable(
     check(
       "quotation_revisions_issue_consistent",
       sql`${table.status} not in ('issued', 'accepted', 'declined') or (${table.issuedAt} is not null and ${table.issuedByUserId} is not null)`,
+    ),
+    check(
+      "quotation_revisions_markup_basis_valid",
+      sql`${table.markupBasis} in ('supply_and_labour', 'supply_only')`,
     ),
   ],
 );

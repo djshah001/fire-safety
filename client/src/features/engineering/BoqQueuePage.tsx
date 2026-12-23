@@ -11,6 +11,7 @@ import { getApiErrorMessage } from "@/api/client";
 import {
   designJobFilterOptionsQuery,
   designJobsQuery,
+  type BoqQueueStatusBucket,
   type DesignJob,
   type DesignStatus,
 } from "@/api/engineering";
@@ -51,10 +52,45 @@ const statuses: DesignStatus[] = [
   "abandoned",
 ];
 
-type Sort = "title" | "status" | "updatedAt";
+type Sort = "title" | "status" | "boqStatus" | "boqUpdatedAt" | "updatedAt";
 
-function readiness(status: DesignStatus) {
-  return status === "customer_approved"
+const boqStatusFilters: BoqQueueStatusBucket[] = [
+  "no_boq",
+  "draft",
+  "submitted",
+  "returned",
+  "approved",
+];
+
+const BOQ_STATUS_LABELS: Record<BoqQueueStatusBucket, { label: string; className: string }> = {
+  no_boq: {
+    label: "No BOQ",
+    className: "border-slate-300 bg-slate-100/70 text-slate-700 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300",
+  },
+  draft: {
+    label: "Draft",
+    className: "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300",
+  },
+  submitted: {
+    label: "In Review",
+    className: "border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300",
+  },
+  returned: {
+    label: "Returned",
+    className: "border-red-300 bg-red-50 text-red-800 dark:border-red-700 dark:bg-red-950/50 dark:text-red-300",
+  },
+  approved: {
+    label: "Approved",
+    className: "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300",
+  },
+};
+
+function readiness(job: DesignJob) {
+  const bucket = job.boqStatusBucket ?? "no_boq";
+  if (bucket !== "no_boq") {
+    return { label: "Active BOQ", variant: "outline" as const };
+  }
+  return job.status === "customer_approved"
     ? { label: "Ready for BOQ", variant: "default" as const }
     : { label: "Waiting for approved design", variant: "secondary" as const };
 }
@@ -67,6 +103,9 @@ export function BoqQueuePage() {
   const status = statuses.includes(params.get("status") as DesignStatus)
     ? (params.get("status") as DesignStatus)
     : undefined;
+  const boqStatus = boqStatusFilters.includes(params.get("boqStatus") as BoqQueueStatusBucket)
+    ? (params.get("boqStatus") as BoqQueueStatusBucket)
+    : undefined;
   const sectorId = params.get("sectorId") || undefined;
   const designerUserId = params.get("designerUserId") || undefined;
   const page = Math.max(1, Number(params.get("page")) || 1);
@@ -74,7 +113,7 @@ export function BoqQueuePage() {
     ? Number(params.get("pageSize"))
     : 20;
   const sort = (
-    ["title", "status", "updatedAt"].includes(params.get("sort") ?? "")
+    ["title", "status", "boqStatus", "boqUpdatedAt", "updatedAt"].includes(params.get("sort") ?? "")
       ? params.get("sort")
       : "updatedAt"
   ) as Sort;
@@ -85,6 +124,7 @@ export function BoqQueuePage() {
     designJobsQuery({
       search: search || undefined,
       status,
+      boqStatus,
       sectorId,
       designerUserId,
       page,
@@ -111,6 +151,13 @@ export function BoqQueuePage() {
       key: "status",
       label: `Design: ${status.replaceAll("_", " ")}`,
       onRemove: () => update({ status: undefined }),
+    });
+  }
+  if (boqStatus) {
+    activeChips.push({
+      key: "boqStatus",
+      label: `BOQ: ${BOQ_STATUS_LABELS[boqStatus].label}`,
+      onRemove: () => update({ boqStatus: undefined }),
     });
   }
   if (sectorId) {
@@ -163,10 +210,50 @@ export function BoqQueuePage() {
       cell: (job) => <StatusBadge status={job.status} />,
     },
     {
+      key: "boqStatus",
+      label: "BOQ status",
+      sort: "boqStatus",
+      cell: (job) => {
+        const bucket = job.boqStatusBucket ?? "no_boq";
+        const meta = BOQ_STATUS_LABELS[bucket];
+        return (
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="outline" className={`text-xs font-medium ${meta.className}`}>
+                {meta.label}
+              </Badge>
+              {job.latestBoqRevisionNumber ? (
+                <span className="font-mono text-[11px] font-medium text-muted-foreground">
+                  R{job.latestBoqRevisionNumber}
+                </span>
+              ) : null}
+            </div>
+            {job.latestBoqRevisionId ? (
+              <p className="text-[11px] text-muted-foreground tabular-nums">
+                {job.boqCustomerLineCount ?? 0} scope
+                {(job.boqLineCount ?? 0) > (job.boqCustomerLineCount ?? 0)
+                  ? ` + ${(job.boqLineCount ?? 0) - (job.boqCustomerLineCount ?? 0)} bundled`
+                  : ""}
+                {job.boqRevisionCount && job.boqRevisionCount > 1
+                  ? ` · ${job.boqRevisionCount} revs`
+                  : ""}
+              </p>
+            ) : (
+              <p className="text-[11px] text-muted-foreground">
+                {job.status === "customer_approved"
+                  ? "Ready to create Rev 1"
+                  : "Awaiting design sign-off"}
+              </p>
+            )}
+          </div>
+        );
+      },
+    },
+    {
       key: "readiness",
       label: "BOQ readiness",
       cell: (job) => {
-        const state = readiness(job.status);
+        const state = readiness(job);
         return <Badge variant={state.variant}>{state.label}</Badge>;
       },
     },
@@ -190,27 +277,46 @@ export function BoqQueuePage() {
     },
     {
       key: "updated",
-      label: "Updated",
-      sort: "updatedAt",
+      label: "BOQ / Job updated",
+      sort: "boqUpdatedAt",
       className: "tabular-nums text-xs",
-      cell: (job) => new Date(job.updatedAt).toLocaleDateString(),
+      cell: (job) => {
+        const dt = job.boqUpdatedAt ?? job.updatedAt;
+        return (
+          <div>
+            <div>{new Date(dt).toLocaleDateString()}</div>
+            {job.boqUpdatedAt && (
+              <div className="text-[10px] text-muted-foreground">BOQ activity</div>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: "action",
       label: "",
       className: "w-36 text-right",
-      cell: (job) => (
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={(event) => {
-            event.stopPropagation();
-            openWorkspace(job);
-          }}
-        >
-          Open BOQ <ExternalLink className="ml-1.5 size-3.5" />
-        </Button>
-      ),
+      cell: (job) => {
+        const bucket = job.boqStatusBucket ?? "no_boq";
+        const ctaLabel =
+          bucket === "no_boq" && job.status === "customer_approved"
+            ? "Start BOQ"
+            : bucket === "submitted"
+              ? "Review BOQ"
+              : "Open BOQ";
+        return (
+          <Button
+            size="sm"
+            variant={bucket === "no_boq" && job.status === "customer_approved" ? "default" : "outline"}
+            onClick={(event) => {
+              event.stopPropagation();
+              openWorkspace(job);
+            }}
+          >
+            {ctaLabel} <ExternalLink className="ml-1.5 size-3.5" />
+          </Button>
+        );
+      },
     },
   ];
 
@@ -241,7 +347,42 @@ export function BoqQueuePage() {
         </AlertDescription>
       </Alert>
 
-      <div className="mt-5">
+      <div className="mt-5 grid gap-2.5 sm:grid-cols-5">
+        {([
+          ["no_boq", "Ready · No BOQ", query.data?.boqSummary?.readyNoBoq ?? 0, "Awaiting BOQ Rev 1"],
+          ["draft", "Draft BOQ", query.data?.boqSummary?.draft ?? 0, "In quantity entry"],
+          ["submitted", "In Review", query.data?.boqSummary?.submitted ?? 0, "Design Head review"],
+          ["returned", "Returned", query.data?.boqSummary?.returned ?? 0, "Needs revision"],
+          ["approved", "Approved BOQ", query.data?.boqSummary?.approved ?? 0, "Ready for quotation"],
+        ] as const).map(([bucketKey, title, countVal, hint]) => {
+          const active = boqStatus === bucketKey;
+          return (
+            <button
+              key={bucketKey}
+              type="button"
+              onClick={() =>
+                update({
+                  boqStatus: active ? undefined : bucketKey,
+                  ...(bucketKey === "no_boq" && !active ? { status: "customer_approved" } : {}),
+                })
+              }
+              className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
+                active
+                  ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                  : "border-border bg-card hover:bg-muted/40"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground">{title}</span>
+                <span className="font-mono text-base font-semibold tabular-nums">{countVal}</span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">{hint}</p>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="mt-4">
         <ListToolbar
           search={search}
           onSearch={(value) => update({ search: value })}
@@ -251,6 +392,7 @@ export function BoqQueuePage() {
           onClear={() =>
             update({
               status: undefined,
+              boqStatus: undefined,
               sectorId: undefined,
               designerUserId: undefined,
             })
@@ -259,7 +401,7 @@ export function BoqQueuePage() {
             <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 size="sm"
-                variant={status === "customer_approved" ? "default" : "outline"}
+                variant={status === "customer_approved" && !boqStatus ? "default" : "outline"}
                 className="h-7 text-xs"
                 onClick={() =>
                   update({
@@ -272,10 +414,45 @@ export function BoqQueuePage() {
               >
                 Ready for BOQ
               </Button>
+              {boqStatusFilters.map((bucket) => (
+                <Button
+                  key={bucket}
+                  size="sm"
+                  variant={boqStatus === bucket ? "default" : "outline"}
+                  className="h-7 text-xs"
+                  onClick={() =>
+                    update({
+                      boqStatus: boqStatus === bucket ? undefined : bucket,
+                    })
+                  }
+                >
+                  {BOQ_STATUS_LABELS[bucket].label}
+                </Button>
+              ))}
             </div>
           }
         >
           <div className="space-y-4">
+            <div className="space-y-2">
+              <Label className="text-xs font-semibold">BOQ revision status</Label>
+              <Select
+                value={boqStatus ?? "all"}
+                onValueChange={(value) => update({ boqStatus: value })}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All BOQ states</SelectItem>
+                  {boqStatusFilters.map((bucket) => (
+                    <SelectItem key={bucket} value={bucket}>
+                      {BOQ_STATUS_LABELS[bucket].label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <Separator />
             <div className="space-y-2">
               <Label className="text-xs font-semibold">Design status</Label>
               <Select

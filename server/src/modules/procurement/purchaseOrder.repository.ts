@@ -1,6 +1,8 @@
-import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
 import {
+  deliveryChallanLines,
+  deliveryChallans,
   goodsReceiptLines,
   goodsReceipts,
   procurementRequisitions,
@@ -10,8 +12,10 @@ import {
   purchaseOrderLines,
   purchaseOrderRevisions,
   purchaseOrders,
+  stockLedgerEntries,
   supplierReturnLines,
   supplierReturns,
+  units,
   users,
   vendorContacts,
   vendors,
@@ -283,6 +287,7 @@ export function createPurchaseOrderRepository(executor: DatabaseExecutor) {
           itemId: purchaseOrderLines.itemId,
           brandOfferingId: purchaseOrderLines.brandOfferingId,
           quotationLineId: purchaseOrderLines.quotationLineId,
+          variationLineId: purchaseOrderLines.variationLineId,
           srrId: purchaseOrderLines.srrId,
           itemCode: purchaseOrderLines.itemCodeSnapshot,
           itemName: purchaseOrderLines.itemNameSnapshot,
@@ -360,9 +365,120 @@ export function createPurchaseOrderRepository(executor: DatabaseExecutor) {
         .where(and(eq(goodsReceiptLines.companyId, companyId), inArray(goodsReceiptLines.goodsReceiptId, receiptIds)))
         .orderBy(asc(goodsReceiptLines.lineNumber));
 
-      return receipts.map((r) => ({
-        ...r,
-        lines: lines.filter((l) => l.goodsReceiptId === r.id),
+      const grnLineIds = lines.map((l) => l.id);
+      const postedGrnLineIds = new Set<string>();
+      if (grnLineIds.length > 0) {
+        const postedRows = await executor
+          .select({ sourceId: stockLedgerEntries.sourceId })
+          .from(stockLedgerEntries)
+          .where(
+            and(
+              eq(stockLedgerEntries.companyId, companyId),
+              eq(stockLedgerEntries.sourceType, 'goods_receipt_line'),
+              inArray(stockLedgerEntries.sourceId, grnLineIds),
+            ),
+          );
+        postedRows.forEach((p) => postedGrnLineIds.add(p.sourceId));
+      }
+
+      const linkedDcs = await executor
+        .select({
+          id: deliveryChallans.id,
+          dcNumber: deliveryChallans.dcNumber,
+          goodsReceiptId: deliveryChallans.goodsReceiptId,
+        })
+        .from(deliveryChallans)
+        .where(
+          and(
+            eq(deliveryChallans.companyId, companyId),
+            inArray(deliveryChallans.goodsReceiptId, receiptIds),
+            ne(deliveryChallans.status, 'cancelled'),
+          ),
+        );
+      const linkedDcMap = new Map(
+        linkedDcs
+          .filter((d) => Boolean(d.goodsReceiptId))
+          .map((d) => [d.goodsReceiptId!, { id: d.id, dcNumber: d.dcNumber }]),
+      );
+
+      return receipts.map((r) => {
+        const rLines = lines.filter((l) => l.goodsReceiptId === r.id);
+        const linked = linkedDcMap.get(r.id);
+        return {
+          ...r,
+          isPostedToInventory: rLines.some((l) => postedGrnLineIds.has(l.id)),
+          linkedDcId: linked?.id ?? null,
+          linkedDcNumber: linked?.dcNumber ?? null,
+          lines: rLines,
+        };
+      });
+    },
+
+    async getDirectDeliveryChallansForPo(companyId: string, poId: string) {
+      const headers = await executor
+        .select({
+          id: deliveryChallans.id,
+          dcNumber: deliveryChallans.dcNumber,
+          sourceType: deliveryChallans.sourceType,
+          purchaseOrderId: deliveryChallans.purchaseOrderId,
+          goodsReceiptId: deliveryChallans.goodsReceiptId,
+          vendorChallanNumber: deliveryChallans.vendorChallanNumber,
+          projectId: deliveryChallans.projectId,
+          status: deliveryChallans.status,
+          dispatchedByUserId: deliveryChallans.dispatchedByUserId,
+          dispatchedByName: users.name,
+          dispatchedAt: deliveryChallans.dispatchedAt,
+          transporterName: deliveryChallans.transporterName,
+          vehicleNumber: deliveryChallans.vehicleNumber,
+          receiverName: deliveryChallans.receiverName,
+          hasPdf: sql<boolean>`${deliveryChallans.pdfStorageName} is not null`,
+          hasPodPhoto: sql<boolean>`${deliveryChallans.podPhotoStorageName} is not null`,
+          verifiedAt: deliveryChallans.verifiedAt,
+          verificationNotes: deliveryChallans.verificationNotes,
+          rowVersion: deliveryChallans.rowVersion,
+          createdAt: deliveryChallans.createdAt,
+        })
+        .from(deliveryChallans)
+        .innerJoin(users, eq(users.id, deliveryChallans.dispatchedByUserId))
+        .where(
+          and(
+            eq(deliveryChallans.companyId, companyId),
+            eq(deliveryChallans.purchaseOrderId, poId),
+            eq(deliveryChallans.sourceType, 'po_direct'),
+          ),
+        )
+        .orderBy(desc(deliveryChallans.createdAt));
+
+      if (headers.length === 0) return [];
+      const dcIds = headers.map((h) => h.id);
+      const dcLines = await executor
+        .select({
+          id: deliveryChallanLines.id,
+          dcId: deliveryChallanLines.dcId,
+          purchaseOrderLineId: deliveryChallanLines.purchaseOrderLineId,
+          lineNumber: deliveryChallanLines.lineNumber,
+          itemId: deliveryChallanLines.itemId,
+          itemCode: purchaseOrderLines.itemCodeSnapshot,
+          itemName: purchaseOrderLines.itemNameSnapshot,
+          unitSymbol: sql<string>`coalesce(${purchaseOrderLines.unitSymbolSnapshot}, ${units.symbol})`,
+          dispatchedQty: deliveryChallanLines.dispatchedQty,
+          verifiedReceivedQty: deliveryChallanLines.verifiedReceivedQty,
+          damagedOrShortQty: deliveryChallanLines.damagedOrShortQty,
+        })
+        .from(deliveryChallanLines)
+        .leftJoin(purchaseOrderLines, eq(purchaseOrderLines.id, deliveryChallanLines.purchaseOrderLineId))
+        .leftJoin(units, eq(units.id, purchaseOrderLines.unitId))
+        .where(
+          and(
+            eq(deliveryChallanLines.companyId, companyId),
+            inArray(deliveryChallanLines.dcId, dcIds),
+          ),
+        )
+        .orderBy(asc(deliveryChallanLines.lineNumber));
+
+      return headers.map((h) => ({
+        ...h,
+        lines: dcLines.filter((l) => l.dcId === h.id),
       }));
     },
 

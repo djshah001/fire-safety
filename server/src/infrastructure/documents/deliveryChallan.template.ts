@@ -8,7 +8,9 @@ import {
 
 export type PdfDeliveryChallan = {
   dcNumber: string;
-  mirNumber: string;
+  sourceType?: 'store_mir' | 'discrepancy_replacement' | 'po_direct';
+  mirNumber?: string | null;
+  poNumber?: string | null;
   dispatchedAt: string;
   companyName: string;
   companyAddress?: string | null;
@@ -25,11 +27,11 @@ export type PdfDeliveryChallan = {
     siteName: string;
     siteAddress: string;
   };
-  warehouse: {
+  warehouse?: {
     code: string;
     name: string;
     address: string;
-  };
+  } | null;
   dispatchedByName: string;
   transporterName?: string | null;
   vehicleNumber?: string | null;
@@ -66,8 +68,12 @@ function formatQty(val: string) {
 }
 
 export function deliveryChallanFooter(dc: PdfDeliveryChallan) {
+  const refLabel =
+    dc.sourceType === 'po_direct'
+      ? `Direct Site Delivery${dc.poNumber ? ` · PO: ${dc.poNumber}` : ''}`
+      : `MIR: ${dc.mirNumber ?? '—'}`;
   return buildPdfDocumentFooterHtml({
-    leftText: `Delivery Challan: ${dc.dcNumber} (MIR: ${dc.mirNumber})`,
+    leftText: `Delivery Challan: ${dc.dcNumber} (${refLabel})`,
     fullFooterDataUrl: dc.fullFooterDataUrl,
     showFooterBanner: dc.showFooterBanner,
   });
@@ -256,16 +262,28 @@ export function buildDeliveryChallanHtml(dc: PdfDeliveryChallan) {
     rightMetaHtml: `
       <div style="font-size:15pt;font-weight:800;letter-spacing:-0.02em;color:#0f172a;">DELIVERY CHALLAN</div>
       <div class="dc-no">${escapeHtml(dc.dcNumber)}</div>
-      <div class="sub">MIR Ref: <strong>${escapeHtml(dc.mirNumber)}</strong></div>
+      <div class="sub">${
+        dc.sourceType === 'po_direct'
+          ? `Direct Site Ref: <strong>${escapeHtml(dc.poNumber ?? 'Authorized PO')}</strong>`
+          : `MIR Ref: <strong>${escapeHtml(dc.mirNumber ?? '—')}</strong>`
+      }</div>
       <div class="sub">Dispatched: ${escapeHtml(dc.dispatchedAt)}</div>
     `,
   })}
 
   <div class="grid">
     <div class="panel">
-      <h3>Dispatching Warehouse</h3>
-      <p class="font-semibold">${escapeHtml(dc.warehouse.code)} — ${escapeHtml(dc.warehouse.name)}</p>
-      <p class="text-slate-600">${escapeHtml(dc.warehouse.address)}</p>
+      ${
+        dc.sourceType === 'po_direct' || !dc.warehouse
+          ? `<h3>Dispatch Mode & Origin</h3>
+             <p class="font-semibold">Direct-to-Site Delivery</p>
+             <p class="text-slate-600">Company-authorized direct site dispatch${
+               dc.poNumber ? ` (Ref: ${escapeHtml(dc.poNumber)})` : ''
+             }</p>`
+          : `<h3>Dispatching Warehouse</h3>
+             <p class="font-semibold">${escapeHtml(dc.warehouse.code)} — ${escapeHtml(dc.warehouse.name)}</p>
+             <p class="text-slate-600">${escapeHtml(dc.warehouse.address)}</p>`
+      }
     </div>
     <div class="panel">
       <h3>Project & Destination Site</h3>
@@ -321,7 +339,11 @@ export function buildDeliveryChallanHtml(dc: PdfDeliveryChallan) {
 
   <div class="signatures">
     <div class="sig-box">
-      <div class="sig-title">Issued By (Storekeeper)</div>
+      <div class="sig-title">${
+        dc.sourceType === 'po_direct'
+          ? 'Authorized Dispatch By'
+          : 'Issued By (Storekeeper)'
+      }</div>
       <div class="sig-sub">Name: ${escapeHtml(dc.dispatchedByName)}</div>
       <div style="margin-top:6px;font-size:8pt;">
         ${buildAuthorizedSignatoryBlock({

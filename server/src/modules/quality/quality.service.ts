@@ -17,6 +17,7 @@ import {
   onNocStatusChangedInTx,
   recomputeQualityGatedTasksAfterTestRejectInTx,
 } from '../execution/systemHooks.service.js';
+import { validateAndCleanupProjectMaterials } from '../inventory/projectClosureCleanup.js';
 import { QualityRepository } from './quality.repository.js';
 import {
   computeSuggestedLiquidatedDamages,
@@ -2105,6 +2106,22 @@ export class QualityService {
       : null;
 
     return this.repo.withTransaction(async (tx) => {
+      let materialCleanupSummary = null;
+      if (typeof (tx as { select?: unknown })?.select === 'function') {
+        materialCleanupSummary = await validateAndCleanupProjectMaterials(
+          tx as never,
+          principal.companyId,
+          projectId,
+          principal.userId,
+          {
+            mode: 'completed',
+            reason: parsed.completionNotes ?? 'Operational completion handover certified',
+            requestId: `handover-certify-${projectId}`,
+            confirmLeftoverSiteStock: parsed.confirmLeftoverSiteStock,
+          },
+        );
+      }
+
       const updatedHandover = await this.repo.updateHandoverRecord(
         principal.companyId,
         projectId,
@@ -2135,7 +2152,9 @@ export class QualityService {
         requestId: `handover-certify-${projectId}`,
       });
 
-      return updatedHandover;
+      return materialCleanupSummary
+        ? { ...updatedHandover, materialCleanupSummary }
+        : updatedHandover;
     });
   }
 
@@ -2381,6 +2400,21 @@ export class QualityService {
     };
 
     const updated = await this.repo.withTransaction(async (tx) => {
+      if (!hasBlockers && typeof (tx as { select?: unknown })?.select === 'function') {
+        await validateAndCleanupProjectMaterials(
+          tx as never,
+          principal.companyId,
+          projectId,
+          principal.userId,
+          {
+            mode: 'completed',
+            reason: parsed.commercialClosureNotes ?? 'Commercial closure executed',
+            requestId: `closure-${projectId}`,
+            confirmLeftoverSiteStock: false,
+          },
+        );
+      }
+
       if (hasBlockers && isAdministrator(principal)) {
         await assertAdminDualApprovalInTx(tx, {
           companyId: principal.companyId,

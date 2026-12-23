@@ -185,6 +185,7 @@ export function createEngineeringRepository(executor: DatabaseExecutor) {
     async listJobs(access: DesignJobAccess, input: {
       search?: string;
       status?: string;
+      boqStatus?: 'no_boq' | 'draft' | 'submitted' | 'returned' | 'approved';
       designerUserId?: string;
       designHeadUserId?: string;
       surveyRequested?: 'yes' | 'no';
@@ -198,14 +199,49 @@ export function createEngineeringRepository(executor: DatabaseExecutor) {
       updatedTo?: string;
       limit: number;
       offset: number;
-      sort: 'title' | 'status' | 'updatedAt' | 'authorizedAt' | 'designDueAt' | 'customerName';
+      sort: 'title' | 'status' | 'updatedAt' | 'authorizedAt' | 'designDueAt' | 'customerName' | 'boqStatus' | 'boqUpdatedAt';
       direction: 'asc' | 'desc';
     }) {
       const now = new Date();
       const soonCutoff = new Date(now.getTime() + 24 * 60 * 60 * 1_000);
       const dayAfter = (dateString: string) => new Date(new Date(`${dateString}T00:00:00.000Z`).getTime() + 86_400_000);
+      const latestBoqJoin = sql`lateral (
+        select
+          br.id as latest_boq_revision_id,
+          br.revision_number as latest_boq_revision_number,
+          br.title as latest_boq_title,
+          br.status::text as latest_boq_status,
+          br.updated_at as latest_boq_updated_at,
+          (select count(*)::int from boq_lines bl where bl.company_id = ${designJobs.companyId} and bl.boq_revision_id = br.id and bl.line_visibility = 'customer') as boq_customer_line_count,
+          (select count(*)::int from boq_lines bl where bl.company_id = ${designJobs.companyId} and bl.boq_revision_id = br.id) as boq_total_line_count,
+          (select count(*)::int from boq_revisions br2 where br2.company_id = ${designJobs.companyId} and br2.design_job_id = ${designJobs.id}) as boq_revision_count
+        from boq_revisions br
+        where br.company_id = ${designJobs.companyId}
+          and br.design_job_id = ${designJobs.id}
+        order by br.revision_number desc
+        limit 1
+      ) latest_boq`;
+      const boqStatusBucketExpr = sql<string>`case
+        when latest_boq.latest_boq_revision_id is null then 'no_boq'
+        when latest_boq.latest_boq_status = 'draft' then 'draft'
+        when latest_boq.latest_boq_status = 'returned' then 'returned'
+        when latest_boq.latest_boq_status = 'approved' then 'approved'
+        else 'submitted'
+      end`;
+      const baseAccessWhere = and(eq(designJobs.companyId, access.companyId), designJobAccessCondition(executor, access));
       const filters = [eq(designJobs.companyId, access.companyId), designJobAccessCondition(executor, access)];
       if (input.status) filters.push(eq(designJobs.status, input.status));
+      if (input.boqStatus === 'no_boq') {
+        filters.push(sql`latest_boq.latest_boq_revision_id is null`);
+      } else if (input.boqStatus === 'draft') {
+        filters.push(sql`latest_boq.latest_boq_status = 'draft'`);
+      } else if (input.boqStatus === 'returned') {
+        filters.push(sql`latest_boq.latest_boq_status = 'returned'`);
+      } else if (input.boqStatus === 'approved') {
+        filters.push(sql`latest_boq.latest_boq_status = 'approved'`);
+      } else if (input.boqStatus === 'submitted') {
+        filters.push(sql`latest_boq.latest_boq_status in ('submitted', 'design_head_review', 'costing', 'purchase_review', 'admin_review')`);
+      }
       if (input.designerUserId === 'unassigned') filters.push(isNull(designJobs.designerUserId));
       else if (input.designerUserId) filters.push(eq(designJobs.designerUserId, input.designerUserId));
       if (input.designHeadUserId) filters.push(eq(designJobs.designHeadUserId, input.designHeadUserId));
@@ -269,6 +305,13 @@ export function createEngineeringRepository(executor: DatabaseExecutor) {
           ilike(designJobs.authorizationNotes, `%${input.search}%`),
         )!);
       }
+      const boqStatusRankExpr = sql<number>`case
+        when latest_boq.latest_boq_revision_id is null then 1
+        when latest_boq.latest_boq_status = 'draft' then 2
+        when latest_boq.latest_boq_status = 'returned' then 3
+        when latest_boq.latest_boq_status = 'approved' then 5
+        else 4
+      end`;
       const sortExpr = {
         title: designJobs.title,
         status: designJobs.status,
@@ -276,11 +319,25 @@ export function createEngineeringRepository(executor: DatabaseExecutor) {
         authorizedAt: designJobs.authorizedAt,
         designDueAt: designJobs.designDueAt,
         customerName: customers.displayName,
+        boqStatus: boqStatusRankExpr,
+        boqUpdatedAt: sql`coalesce(latest_boq.latest_boq_updated_at, ${designJobs.updatedAt})`,
       }[input.sort];
       const order = input.direction === 'asc' ? asc(sortExpr) : desc(sortExpr);
       const where = and(...filters);
-      const [items, totals] = await Promise.all([
-        executor.select(jobFields).from(designJobs)
+      const listJobFields = {
+        ...jobFields,
+        latestBoqRevisionId: sql<string | null>`latest_boq.latest_boq_revision_id`,
+        latestBoqRevisionNumber: sql<number | null>`latest_boq.latest_boq_revision_number`,
+        latestBoqTitle: sql<string | null>`latest_boq.latest_boq_title`,
+        latestBoqStatus: sql<string | null>`latest_boq.latest_boq_status`,
+        boqStatusBucket: boqStatusBucketExpr,
+        boqCustomerLineCount: sql<number>`coalesce(latest_boq.boq_customer_line_count, 0)::int`,
+        boqLineCount: sql<number>`coalesce(latest_boq.boq_total_line_count, 0)::int`,
+        boqRevisionCount: sql<number>`coalesce(latest_boq.boq_revision_count, 0)::int`,
+        boqUpdatedAt: sql<Date | string | null>`latest_boq.latest_boq_updated_at`,
+      };
+      const [items, totals, boqSummaryRows] = await Promise.all([
+        executor.select(listJobFields).from(designJobs)
           .innerJoin(leads, eq(leads.id, designJobs.leadId))
           .innerJoin(opportunities, eq(opportunities.id, designJobs.opportunityId))
           .innerJoin(customers, eq(customers.id, opportunities.customerId))
@@ -290,13 +347,48 @@ export function createEngineeringRepository(executor: DatabaseExecutor) {
           .innerJoin(sql`${users} design_head`, sql`design_head.id = ${designJobs.designHeadUserId}`)
           .innerJoin(sql`${users} authorized_user`, sql`authorized_user.id = ${designJobs.authorizedByUserId}`)
           .leftJoin(sql`${users} updated_user`, sql`updated_user.id = ${designJobs.updatedByUserId}`)
+          .leftJoin(latestBoqJoin, sql`true`)
           .where(where).orderBy(order, asc(designJobs.id)).limit(input.limit).offset(input.offset),
         executor.select({ value: count() }).from(designJobs)
           .innerJoin(leads, eq(leads.id, designJobs.leadId))
           .innerJoin(opportunities, eq(opportunities.id, designJobs.opportunityId))
           .innerJoin(customers, eq(customers.id, opportunities.customerId))
+          .leftJoin(latestBoqJoin, sql`true`)
           .where(where),
+        executor.select({
+          bucket: boqStatusBucketExpr,
+          designStatus: designJobs.status,
+          cnt: count(),
+        }).from(designJobs)
+          .leftJoin(latestBoqJoin, sql`true`)
+          .where(baseAccessWhere)
+          .groupBy(boqStatusBucketExpr, designJobs.status),
       ]);
+      const boqSummary = {
+        noBoq: 0,
+        readyNoBoq: 0,
+        draft: 0,
+        submitted: 0,
+        returned: 0,
+        approved: 0,
+      };
+      for (const row of boqSummaryRows) {
+        const c = Number(row.cnt ?? 0);
+        if (row.bucket === 'no_boq') {
+          boqSummary.noBoq += c;
+          if (row.designStatus === 'customer_approved') {
+            boqSummary.readyNoBoq += c;
+          }
+        } else if (row.bucket === 'draft') {
+          boqSummary.draft += c;
+        } else if (row.bucket === 'submitted') {
+          boqSummary.submitted += c;
+        } else if (row.bucket === 'returned') {
+          boqSummary.returned += c;
+        } else if (row.bucket === 'approved') {
+          boqSummary.approved += c;
+        }
+      }
       const userIds = items.flatMap((j) =>
         j.designerUserId ? [j.designerUserId, j.designHeadUserId] : [j.designHeadUserId],
       );
@@ -309,12 +401,14 @@ export function createEngineeringRepository(executor: DatabaseExecutor) {
       return {
         items: items.map((j) => ({
           ...j,
+          boqUpdatedAt: j.boqUpdatedAt instanceof Date ? j.boqUpdatedAt.toISOString() : j.boqUpdatedAt ?? null,
           designerIsOnLeave: j.designerUserId
             ? Boolean(j.designerIsOnLeave) || onLeaveIds.has(j.designerUserId)
             : j.designerIsOnLeave,
           designHeadIsOnLeave: Boolean(j.designHeadIsOnLeave) || onLeaveIds.has(j.designHeadUserId),
         })),
         total: Number(totals[0]?.value ?? 0),
+        boqSummary,
       };
     },
 

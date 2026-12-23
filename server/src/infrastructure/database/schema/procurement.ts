@@ -4,6 +4,7 @@ import { boqLines, boqRevisions, quotationLines, quotationRevisions } from './en
 import { itemBrandOfferings, items, units, vendorPriceInquiryResponses, vendors } from './masters.js';
 import { users } from './identity.js';
 import { storeReplenishmentRequests } from './inventory.js';
+import { projectVariationLines } from './execution.js';
 import { companies } from './organizations.js';
 import { projects } from './projects.js';
 
@@ -117,6 +118,7 @@ export const procurementRequisitionLines = pgTable('procurement_requisition_line
   itemId: uuid('item_id').notNull().references(() => items.id, { onDelete: 'restrict' }),
   brandOfferingId: uuid('brand_offering_id').references(() => itemBrandOfferings.id, { onDelete: 'restrict' }),
   quotationLineId: uuid('quotation_line_id').references(() => quotationLines.id, { onDelete: 'set null' }),
+  variationLineId: uuid('variation_line_id').references(() => projectVariationLines.id, { onDelete: 'set null' }),
   srrId: uuid('srr_id').references(() => storeReplenishmentRequests.id, { onDelete: 'set null' }),
   itemCodeSnapshot: varchar('item_code_snapshot', { length: 50 }).notNull(),
   itemNameSnapshot: varchar('item_name_snapshot', { length: 160 }).notNull(),
@@ -138,6 +140,9 @@ export const procurementRequisitionLines = pgTable('procurement_requisition_line
   uniqueIndex('procurement_requisition_lines_quotation_line_uidx')
     .on(table.requisitionId, table.quotationLineId)
     .where(sql`${table.quotationLineId} is not null`),
+  uniqueIndex('procurement_requisition_lines_variation_line_uidx')
+    .on(table.requisitionId, table.variationLineId)
+    .where(sql`${table.variationLineId} is not null`),
   index('procurement_requisition_lines_company_idx').on(table.companyId, table.requisitionId),
   check('procurement_requisition_lines_number_positive', sql`${table.lineNumber} > 0`),
   check('procurement_requisition_lines_quantity_positive', sql`${table.quantity} > 0`),
@@ -151,7 +156,7 @@ export const procurementRequisitionLines = pgTable('procurement_requisition_line
   ),
   check(
     'procurement_requisition_lines_scope_line_required',
-    sql`${table.requestCategory} = 'site_consumable' or ${table.quotationLineId} is not null or ${table.boqLineId} is not null or ${table.srrId} is not null`,
+    sql`${table.requestCategory} = 'site_consumable' or ${table.quotationLineId} is not null or ${table.boqLineId} is not null or ${table.srrId} is not null or ${table.variationLineId} is not null`,
   ),
 ]);
 
@@ -387,6 +392,7 @@ export const purchaseOrderLines = pgTable('purchase_order_lines', {
   itemId: uuid('item_id').notNull().references(() => items.id, { onDelete: 'restrict' }),
   brandOfferingId: uuid('brand_offering_id').references(() => itemBrandOfferings.id, { onDelete: 'restrict' }),
   quotationLineId: uuid('quotation_line_id').references(() => quotationLines.id, { onDelete: 'set null' }),
+  variationLineId: uuid('variation_line_id').references(() => projectVariationLines.id, { onDelete: 'set null' }),
   srrId: uuid('srr_id').references(() => storeReplenishmentRequests.id, { onDelete: 'set null' }),
   itemCodeSnapshot: varchar('item_code_snapshot', { length: 50 }).notNull(),
   itemNameSnapshot: varchar('item_name_snapshot', { length: 160 }).notNull(),

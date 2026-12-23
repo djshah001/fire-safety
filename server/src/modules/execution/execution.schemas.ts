@@ -200,6 +200,7 @@ export const variationExtraMaterialItemSchema = z.object({
       .regex(/^-?\d{1,14}(?:\.\d{1,4})?$/, 'Enter a non-zero quantity.')
       .refine((v) => Number(v) !== 0, 'Quantity change must be non-zero.'),
   ]).transform((val) => Number(val).toFixed(4)),
+  unitRate: z.number().min(0).nullable().optional(),
   notes: z.string().trim().max(300).optional(),
 });
 
@@ -216,7 +217,7 @@ export const createVariationSchema = z.object({
   ]),
   scopeDeltaSummary: z.string().trim().min(5).max(2000),
   scheduleImpactDays: z.number().int().min(0).default(0),
-  costImpactAmount: z.number().default(0),
+  costImpactAmount: z.number().nullable().optional(),
   extraMaterialItems: z.array(variationExtraMaterialItemSchema).max(100).default([]),
   idempotencyKey: z.string().trim().min(1).max(100),
 });

@@ -70,6 +70,20 @@ export function createProcurementRouter() {
     },
   );
 
+  router.post(
+    '/requisitions/from-consumable-mir',
+    requireCsrf,
+    requirePermission('procurement.requisition.create'),
+    async (request, response) => {
+      const result = await procurementService.createRequisitionFromConsumableMir(
+        getPrincipal(request),
+        request.body,
+        getRequestId(request),
+      );
+      sendData(request, response, result, 201);
+    },
+  );
+
   router.get('/requisitions', requirePermission('procurement.sourcing.read'), async (request, response) => {
     sendData(request, response, await procurementService.list(getPrincipal(request), requisitionListQuerySchema.parse(request.query)));
   });
@@ -85,9 +99,8 @@ export function createProcurementRouter() {
   });
 
   router.post('/requisitions', requireCsrf, requirePermission('procurement.requisition.create'), async (request, response) => {
-    const result = await procurementService.create(getPrincipal(request), createRequisitionSchema.parse(request.body), getRequestId(request));
-    const { consumablesBudgetSummary, ...requisition } = result;
-    sendData(request, response, { requisition, consumablesBudgetSummary }, 201);
+    const requisition = await procurementService.create(getPrincipal(request), createRequisitionSchema.parse(request.body), getRequestId(request));
+    sendData(request, response, { requisition }, 201);
   });
 
   router.post('/requisitions/:requisitionId/approve', requireCsrf, async (request, response) => {

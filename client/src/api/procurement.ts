@@ -5,12 +5,6 @@ export type RequisitionStatus = 'pending_approval' | 'open' | 'sourcing' | 'sele
 export type RequisitionCategory = 'boq_scope' | 'site_consumable';
 export type Equivalence = 'equivalent' | 'deviation' | 'unknown';
 
-export type ConsumablesBudgetSummary = {
-  spentSoFar: string;
-  allowance: string;
-  willExceedAllowance: boolean;
-};
-
 export type ProcurementRequisition = {
   id: string; requisitionNumber: string; title: string; status: RequisitionStatus;
   requestCategory?: RequisitionCategory;
@@ -92,7 +86,6 @@ export type ProcurementWorkspace = {
     buyerName: string;
     purchaseManagerName: string;
   };
-  consumablesBudgetSummary?: ConsumablesBudgetSummary | null;
   lines: DemandLine[];
   activeVendors: Array<{ id: string; code: string; name: string }>;
   priceInquiries?: Array<{ id: string; inquiryCode: string; title: string; status: string; createdAt: string }>;
@@ -174,7 +167,6 @@ export type ProcurementCreateOptions = {
   selectedWarehouseId: string | null;
   selectedProjectId: string | null;
   acceptedQuotation: RequisitionOptionQuotation | null;
-  consumablesBudgetSummary?: ConsumablesBudgetSummary | null;
   activeCatalogItems?: RequisitionCatalogItem[];
   lines: RequisitionOptionLine[];
 };
@@ -230,7 +222,7 @@ export async function createProcurementRequisition(input: {
     storeReplenishmentQty?: string;
   }>;
 }) {
-  return (await apiClient.post<ApiEnvelope<{ requisition: { id: string }; consumablesBudgetSummary?: ConsumablesBudgetSummary | null }>>('/procurement/requisitions', input)).data.data.requisition;
+  return (await apiClient.post<ApiEnvelope<{ requisition: { id: string } }>>('/procurement/requisitions', input)).data.data.requisition;
 }
 
 export async function approveProcurementRequisition(requisitionId: string, reason?: string) {

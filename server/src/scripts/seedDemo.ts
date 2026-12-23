@@ -25,6 +25,10 @@ import { closeDatabase, pool } from "../infrastructure/database/db.js";
 const demoPassword = process.env.DEMO_SEED_PASSWORD ?? "FireSafetyDemo123!";
 z.string().min(12).max(200).parse(demoPassword);
 
+const preserveExisting =
+  process.argv.includes("--preserve-existing") ||
+  process.env.DEMO_SEED_PRESERVE_EXISTING === "true";
+
 const databaseUrl = new URL(env.DATABASE_URL);
 const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 if (env.NODE_ENV === "production" || !loopbackHosts.has(databaseUrl.hostname)) {
@@ -3886,6 +3890,1259 @@ async function finishDemoInvoicePdf(
   );
 }
 
+function quoteIdent(identifier: string) {
+  return `"${identifier.replaceAll('"', '""')}"`;
+}
+
+const preservedOperationalTables = new Set([
+  "__drizzle_migrations",
+  "companies",
+  "branches",
+  "permissions",
+  "roles",
+  "role_permissions",
+  "users",
+  "user_role_assignments",
+  "scoped_grants",
+  "auth_sessions",
+  "password_reset_tokens",
+  "audit_events",
+]);
+
+async function resetPreviousDemoData(
+  client: PoolClient,
+  companyId: string,
+  activeDemoEmails: string[],
+) {
+  const tableRows = await client.query<{ tablename: string }>(
+    `select tablename from pg_tables where schemaname = 'public' order by tablename`,
+  );
+  const targets = tableRows.rows
+    .map((row) => row.tablename)
+    .filter((table) => !preservedOperationalTables.has(table));
+
+  if (targets.length > 0) {
+    await client.query(
+      `truncate table ${targets.map(quoteIdent).join(", ")} restart identity cascade`,
+    );
+  }
+
+  await client.query(
+    `
+    delete from auth_sessions
+    where user_id in (
+      select id from users where company_id = $1 and employee_code like 'DEMO-%'
+    )
+  `,
+    [companyId],
+  );
+  await client.query(
+    `
+    delete from password_reset_tokens
+    where user_id in (
+      select id from users where company_id = $1 and employee_code like 'DEMO-%'
+    )
+  `,
+    [companyId],
+  );
+  await client.query(
+    `
+    delete from user_role_assignments
+    where user_id in (
+      select id from users
+      where company_id = $1
+        and employee_code like 'DEMO-%'
+        and not (email_normalized = any($2::text[]))
+    )
+  `,
+    [companyId, activeDemoEmails],
+  );
+  await client.query(
+    `
+    delete from users u
+    where u.company_id = $1
+      and u.employee_code like 'DEMO-%'
+      and not (u.email_normalized = any($2::text[]))
+      and not exists (select 1 from audit_events ae where ae.actor_user_id = u.id)
+  `,
+    [companyId, activeDemoEmails],
+  );
+}
+
+async function upsertStockBalance(
+  client: PoolClient,
+  input: {
+    companyId: string;
+    warehouseId: string;
+    locationId: string;
+    itemId: string;
+    brandOfferingId: string | null;
+    quantityOnHand: string;
+    quantityReserved?: string;
+  },
+) {
+  const existing = await client.query<IdRow>(
+    `
+    select id from stock_balances
+    where company_id = $1
+      and warehouse_id = $2
+      and location_id = $3
+      and item_id = $4
+      and brand_offering_id is not distinct from $5::uuid
+    limit 1
+  `,
+    [
+      input.companyId,
+      input.warehouseId,
+      input.locationId,
+      input.itemId,
+      input.brandOfferingId,
+    ],
+  );
+  if (existing.rows[0]) {
+    await client.query(
+      `
+      update stock_balances
+      set quantity_on_hand = $2,
+          quantity_reserved = $3,
+          last_movement_at = now() - interval '1 day',
+          row_version = row_version + 1,
+          updated_at = now()
+      where id = $1
+    `,
+      [existing.rows[0].id, input.quantityOnHand, input.quantityReserved ?? "0.0000"],
+    );
+    return;
+  }
+  await client.query(
+    `
+    insert into stock_balances (
+      company_id, warehouse_id, location_id, item_id, brand_offering_id,
+      quantity_on_hand, quantity_reserved, last_movement_at
+    ) values ($1, $2, $3, $4, $5, $6, $7, now() - interval '1 day')
+  `,
+    [
+      input.companyId,
+      input.warehouseId,
+      input.locationId,
+      input.itemId,
+      input.brandOfferingId,
+      input.quantityOnHand,
+      input.quantityReserved ?? "0.0000",
+    ],
+  );
+}
+
+async function ensureBoqMaterialStatusShowcase(
+  client: PoolClient,
+  input: {
+    companyId: string;
+    projectId: string;
+    adminId: string;
+    purchaseExecutiveId: string;
+    purchaseManagerId: string;
+    receiverId: string;
+    storekeeperId: string;
+    siteEngineerId: string;
+  },
+) {
+  const existingMir = await client.query<IdRow>(
+    `select id from material_issue_requests where company_id = $1 and mir_number = 'MIR-BOQ-2026-0001' limit 1`,
+    [input.companyId],
+  );
+  if (existingMir.rows.length > 0) return;
+
+  const baselineRow = await client.query<{
+    quotationRevisionId: string;
+    boqRevisionId: string;
+  }>(
+    `
+    select pcb.quotation_revision_id as "quotationRevisionId",
+           qr.boq_revision_id as "boqRevisionId"
+    from project_commercial_baselines pcb
+    join quotation_revisions qr on qr.id = pcb.quotation_revision_id
+    where pcb.company_id = $1 and pcb.project_id = $2 and qr.status = 'accepted'
+    limit 1
+  `,
+    [input.companyId, input.projectId],
+  );
+  const baseline = baselineRow.rows[0];
+  if (!baseline) return;
+
+  type BoqShowcaseLine = {
+    quotationLineId: string;
+    boqLineId: string;
+    brandOfferingId: string | null;
+    itemId: string;
+    itemCode: string;
+    itemName: string;
+    specification: string;
+    unitId: string;
+    unitSymbol: string;
+    brandName: string;
+    skuSnapshot: string | null;
+    quantity: string;
+    unitRate: string;
+  };
+
+  const qLines = (
+    await client.query<BoqShowcaseLine>(
+      `
+      select ql.id as "quotationLineId",
+             ql.boq_line_id as "boqLineId",
+             ql.offering_id as "brandOfferingId",
+             bl.item_id as "itemId",
+             i.code as "itemCode",
+             i.name as "itemName",
+             i.specification,
+             bl.unit_id as "unitId",
+             u.symbol as "unitSymbol",
+             coalesce(b.name, ql.brand_name_snapshot, 'Generic') as "brandName",
+             ql.manufacturer_sku_snapshot as "skuSnapshot",
+             ql.quantity::text as "quantity",
+             ql.quoted_unit_rate::text as "unitRate"
+      from quotation_lines ql
+      join boq_lines bl on bl.id = ql.boq_line_id
+      join items i on i.id = bl.item_id
+      join units u on u.id = bl.unit_id
+      left join item_brand_offerings ibo on ibo.id = ql.offering_id
+      left join brands b on b.id = ibo.brand_id
+      where ql.company_id = $1 and ql.quotation_revision_id = $2
+      order by ql.line_number
+    `,
+      [input.companyId, baseline.quotationRevisionId],
+    )
+  ).rows;
+  const byCode = new Map(qLines.map((row) => [row.itemCode, row]));
+  const reqLine = (code: string) => {
+    const found = byCode.get(code);
+    if (!found) {
+      throw new Error(`BOQ Material Status showcase missing quotation item ${code}`);
+    }
+    return found;
+  };
+
+  const whRow = await client.query<{
+    centralWhId: string;
+    centralMainLocId: string;
+    siteWhId: string;
+    siteMainLocId: string;
+  }>(
+    `
+    select max(case when w.code = 'WH-CENTRAL' then w.id::text end)::uuid as "centralWhId",
+           max(case when w.code = 'WH-CENTRAL' and sl.location_type = 'main' then sl.id::text end)::uuid as "centralMainLocId",
+           max(case when w.code = 'WH-SITE-ALPHA' then w.id::text end)::uuid as "siteWhId",
+           max(case when w.code = 'WH-SITE-ALPHA' and sl.location_type = 'main' then sl.id::text end)::uuid as "siteMainLocId"
+    from warehouses w
+    join stock_locations sl on sl.warehouse_id = w.id
+    where w.company_id = $1 and w.code in ('WH-CENTRAL', 'WH-SITE-ALPHA')
+  `,
+    [input.companyId],
+  );
+  const wh = whRow.rows[0];
+  if (!wh?.centralWhId || !wh.centralMainLocId || !wh.siteWhId || !wh.siteMainLocId) {
+    return;
+  }
+
+  const vendorRows = await client.query<{ id: string; code: string }>(
+    `select id, code from vendors where company_id = $1 and code in ('DEMO-VEN-001', 'DEMO-VEN-002')`,
+    [input.companyId],
+  );
+  const sentinelVendor = vendorRows.rows.find((v) => v.code === "DEMO-VEN-001");
+  const flametechVendor = vendorRows.rows.find((v) => v.code === "DEMO-VEN-002");
+  if (!sentinelVendor || !flametechVendor) return;
+
+  // Resolve showcase BOQ items covering all 6 statuses + Phase 1-6 states
+  const r12 = reqLine("DEMO-REF-R12"); // Electric fire pump (1) -> Awaiting Purchase (Open Req)
+  const r15 = reqLine("DEMO-REF-R15"); // Diesel fire pump set (1) -> Awaiting Purchase (Open Req)
+  const r24 = reqLine("DEMO-REF-R24"); // GI Pipe 100mm (24) -> Complete (Direct-to-site PO+GRN + DPR 18 consumed)
+  const r25 = reqLine("DEMO-REF-R25"); // GI Pipe 80mm (6) -> Complete (Store MIR->DC->POD + DPR 6 consumed)
+  const r26 = reqLine("DEMO-REF-R26"); // GI Pipe 65mm (20) -> Partial (Direct PO+GRN 20 + fulfilled_direct MIR + DPR 14 + Return 4 + store 2)
+  const r27 = reqLine("DEMO-REF-R27"); // GI Pipe 50mm (20) -> Partial (DC POD 8 + DPR 5 + store 6 < req 12)
+  const r28 = reqLine("DEMO-REF-R28"); // GI Pipe 25mm (70) -> Disputed (partially_dispatched_awaiting_stock 40/70 + POD discrepancy 35 ok / 5 short)
+  const r30 = reqLine("DEMO-REF-R30"); // Foot valve 100mm (1) -> Complete
+  const r31 = reqLine("DEMO-REF-R31"); // Ball valve (2) -> Complete
+  const r32 = reqLine("DEMO-REF-R32"); // Air release valve (1) -> Complete
+  const r40 = reqLine("DEMO-REF-R40"); // MS structural pipe support (80) -> Pending Delivery (MIR ready_for_dispatch + stock reserved 80/80)
+  const r50 = reqLine("DEMO-REF-R50"); // Pressure switch (3) -> Partial (POD 1 + Open PO 2 + store 1)
+  const r51 = reqLine("DEMO-REF-R51"); // ABC fire extinguisher (3) -> Available (cancelled MIR + store 8)
+  const r52 = reqLine("DEMO-REF-R52"); // CO2 fire extinguisher (1) -> Available (store 4)
+  const r53 = reqLine("DEMO-REF-R53"); // Fire sprinkler (50) -> Pending Delivery (DC inTransit 30 + MIR awaiting_stock 20 + Open PO 20)
+  const r57 = reqLine("DEMO-REF-R57"); // Manual call point (2) -> Available (store 5)
+  const r58 = reqLine("DEMO-REF-R58"); // Fire alarm hooter (2) -> Available (store 5)
+  const r59 = reqLine("DEMO-REF-R59"); // Smoke detector (10) -> Available (store 18)
+  const r60 = reqLine("DEMO-REF-R60"); // Two-core fire alarm cable (150) -> Pending Delivery (MIR awaiting_stock 150 + Open PO 150)
+
+  // 1. Central Warehouse Stock Balances (brand_offering_id matched)
+  const centralStockSpecs: Array<{
+    item: BoqShowcaseLine;
+    onHand: string;
+    reserved?: string;
+    sleNumber: string;
+  }> = [
+    { item: r25, onHand: "10.0000", sleNumber: "SLE-BOQ-2026-0001" },
+    { item: r26, onHand: "2.0000", sleNumber: "SLE-BOQ-2026-0002" },
+    { item: r27, onHand: "6.0000", sleNumber: "SLE-BOQ-2026-0003" },
+    { item: r40, onHand: "80.0000", reserved: "80.0000", sleNumber: "SLE-BOQ-2026-0004" },
+    { item: r50, onHand: "1.0000", sleNumber: "SLE-BOQ-2026-0005" },
+    { item: r51, onHand: "8.0000", sleNumber: "SLE-BOQ-2026-0006" },
+    { item: r52, onHand: "4.0000", sleNumber: "SLE-BOQ-2026-0007" },
+    { item: r57, onHand: "5.0000", sleNumber: "SLE-BOQ-2026-0008" },
+    { item: r58, onHand: "5.0000", sleNumber: "SLE-BOQ-2026-0009" },
+    { item: r59, onHand: "18.0000", sleNumber: "SLE-BOQ-2026-0010" },
+  ];
+
+  const openShowcaseDoc = await one<IdRow>(
+    client,
+    `
+    insert into stock_documents (
+      company_id, document_number, document_type, status, destination_warehouse_id,
+      document_date, notes, posted_at, posted_by_user_id, row_version
+    ) values (
+      $1, 'STK-DOC-2026-00002', 'opening_balance', 'posted', $2,
+      current_date - 8, 'BOQ showcase catalogue warehouse opening inventory.', now() - interval '8 days', $3, 1
+    )
+    on conflict (company_id, document_number) do update set status = excluded.status
+    returning id
+  `,
+    [input.companyId, wh.centralWhId, input.adminId],
+  );
+
+  for (let i = 0; i < centralStockSpecs.length; i++) {
+    const spec = centralStockSpecs[i]!;
+    await client.query(
+      `
+      insert into stock_document_lines (
+        company_id, stock_document_id, line_number, item_id, brand_offering_id, quantity, unit_rate, notes
+      ) values ($1, $2, $3, $4, $5, $6, $7, 'BOQ showcase warehouse balance')
+      on conflict (stock_document_id, line_number) do nothing
+    `,
+      [
+        input.companyId,
+        openShowcaseDoc.id,
+        i + 1,
+        spec.item.itemId,
+        spec.item.brandOfferingId,
+        spec.onHand,
+        spec.item.unitRate,
+      ],
+    );
+    await upsertStockBalance(client, {
+      companyId: input.companyId,
+      warehouseId: wh.centralWhId,
+      locationId: wh.centralMainLocId,
+      itemId: spec.item.itemId,
+      brandOfferingId: spec.item.brandOfferingId,
+      quantityOnHand: spec.onHand,
+      quantityReserved: spec.reserved ?? "0.0000",
+    });
+    await client.query(
+      `
+      insert into stock_ledger_entries (
+        company_id, entry_number, posting_date, source_type, source_id, source_reference,
+        warehouse_id, location_id, item_id, brand_offering_id, direction, quantity, balance_before, balance_after,
+        unit_cost, notes, posted_by_user_id
+      ) values (
+        $1, $2, now() - interval '8 days', 'opening_balance', $3, 'STK-DOC-2026-00002',
+        $4, $5, $6, $7, 'in', $8, '0.0000', $8, $9, 'Warehouse opening balance for BOQ showcase', $10
+      )
+      on conflict (company_id, entry_number) do nothing
+    `,
+      [
+        input.companyId,
+        spec.sleNumber,
+        openShowcaseDoc.id,
+        wh.centralWhId,
+        wh.centralMainLocId,
+        spec.item.itemId,
+        spec.item.brandOfferingId,
+        spec.onHand,
+        spec.item.unitRate,
+        input.storekeeperId,
+      ],
+    );
+  }
+
+  // Reserve 80 supports for ready_for_dispatch MIR-BOQ-2026-0005
+  const resSupport = await one<IdRow>(
+    client,
+    `
+    insert into stock_reservations (
+      company_id, reservation_number, project_id, warehouse_id, item_id, brand_offering_id,
+      quantity_reserved, quantity_issued, status, reserved_by_user_id, notes, row_version
+    ) values (
+      $1, 'RES-BOQ-2026-0001', $2, $3, $4, $5,
+      '80.0000', '0.0000', 'active', $6, 'Reserved automatically for MIR-BOQ-2026-0005 (ready_for_dispatch)', 1
+    )
+    on conflict (company_id, reservation_number) do update set status = excluded.status
+    returning id
+  `,
+    [
+      input.companyId,
+      input.projectId,
+      wh.centralWhId,
+      r40.itemId,
+      r40.brandOfferingId,
+      input.storekeeperId,
+    ],
+  );
+
+  // 2. BOQ Procurement Requisitions & Purchase Orders (Open + Direct-to-Site + Warehouse)
+  const reqOpen = await one<IdRow>(
+    client,
+    `
+    insert into procurement_requisitions (
+      company_id, project_id, boq_revision_id, quotation_revision_id, requisition_number, title,
+      request_category, approved_by_user_id, approved_at, status, buyer_user_id, purchase_manager_user_id,
+      required_by, delivery_location, notes, row_version
+    ) values (
+      $1, $2, $3, $4, 'DEMO-REQ-BOQ-001', 'Fire Pump Room Equipment Requisition',
+      'boq_scope', $5, now() - interval '2 days', 'open', $6, $5,
+      current_date + 18, 'Alpha Towers Site Store, Ahmedabad', 'Awaiting RFQ/PO creation for main pump equipment.', 1
+    )
+    on conflict (company_id, requisition_number) do update set status = excluded.status
+    returning id
+  `,
+    [
+      input.companyId,
+      input.projectId,
+      baseline.boqRevisionId,
+      baseline.quotationRevisionId,
+      input.purchaseManagerId,
+      input.purchaseExecutiveId,
+    ],
+  );
+
+  for (const [idx, item] of [r12, r15].entries()) {
+    await client.query(
+      `
+      insert into procurement_requisition_lines (
+        company_id, requisition_id, boq_line_id, line_number, request_category, item_id, brand_offering_id,
+        quotation_line_id, item_code_snapshot, item_name_snapshot, brand_name_snapshot, model_sku_snapshot,
+        specification_snapshot, unit_id, unit_symbol_snapshot, quantity, project_allocation_qty, store_replenishment_qty, destination_type
+      ) values (
+        $1, $2, $3, $4, 'boq_scope', $5, $6,
+        $7, $8, $9, $10, $11,
+        $12, $13, $14, $15, $15, '0.0000', 'direct_to_site'
+      )
+      on conflict (requisition_id, line_number) do nothing
+    `,
+      [
+        input.companyId,
+        reqOpen.id,
+        item.boqLineId,
+        idx + 1,
+        item.itemId,
+        item.brandOfferingId,
+        item.quotationLineId,
+        item.itemCode,
+        item.itemName,
+        item.brandName,
+        item.skuSnapshot,
+        item.specification,
+        item.unitId,
+        item.unitSymbol,
+        item.quantity,
+      ],
+    );
+  }
+
+  // Closed Requisition feeding BOQ POs
+  const reqClosed = await one<IdRow>(
+    client,
+    `
+    insert into procurement_requisitions (
+      company_id, project_id, boq_revision_id, quotation_revision_id, requisition_number, title,
+      request_category, approved_by_user_id, approved_at, status, buyer_user_id, purchase_manager_user_id,
+      required_by, delivery_location, notes, row_version
+    ) values (
+      $1, $2, $3, $4, 'DEMO-REQ-BOQ-002', 'GI Piping, Sprinklers & Detection BOQ Procurement',
+      'boq_scope', $5, now() - interval '6 days', 'selected', $6, $5,
+      current_date + 7, 'Alpha Towers & WH-CENTRAL', 'Processed into Direct-to-Site & Warehouse POs.', 1
+    )
+    on conflict (company_id, requisition_number) do update set status = excluded.status
+    returning id
+  `,
+    [
+      input.companyId,
+      input.projectId,
+      baseline.boqRevisionId,
+      baseline.quotationRevisionId,
+      input.purchaseManagerId,
+      input.purchaseExecutiveId,
+    ],
+  );
+
+  // Helper to seed BOQ Requisition line + PO + Revision + Line
+  const seedPoWithLine = async (cfg: {
+    poNumber: string;
+    title: string;
+    vendorId: string;
+    poStatus: "delivered" | "issued" | "partially_delivered";
+    destinationType: "direct_to_site" | "warehouse";
+    lines: Array<{
+      item: BoqShowcaseLine;
+      qty: string;
+      acceptedQty: string;
+      receivedQty: string;
+      reqLineNum: number;
+    }>;
+  }) => {
+    const lineTotals = cfg.lines.map((l) => {
+      const rate = new Decimal(l.item.unitRate);
+      const sub = rate.mul(l.qty).toDecimalPlaces(2);
+      const tax = sub.mul("0.18").toDecimalPlaces(2);
+      const total = sub.plus(tax);
+      return { ...l, rate, sub, tax, total };
+    });
+    const subtotal = lineTotals.reduce((acc, l) => acc.plus(l.sub), new Decimal(0));
+    const taxAmount = lineTotals.reduce((acc, l) => acc.plus(l.tax), new Decimal(0));
+    const grandTotal = subtotal.plus(taxAmount);
+
+    const po = await one<IdRow>(
+      client,
+      `
+      insert into purchase_orders (
+        company_id, project_id, vendor_id, requisition_id, po_number, title,
+        status, currency, payment_terms, delivery_terms, delivery_location,
+        delivery_due_date, billing_address, shipping_address, notes,
+        current_revision_number, subtotal, tax_amount, grand_total, created_by_user_id, row_version
+      ) values (
+        $1, $2, $3, $4, $5, $6,
+        $7::purchase_order_status, 'INR', '30 days net', 'Site/Warehouse delivery',
+        $8, current_date + 10, 'Fire Safety HQ, Ahmedabad', $8,
+        'BOQ-linked showcase purchase order.', 0, $9, $10, $11, $12, 1
+      )
+      on conflict (company_id, po_number) do update set status = excluded.status
+      returning id
+    `,
+      [
+        input.companyId,
+        input.projectId,
+        cfg.vendorId,
+        reqClosed.id,
+        cfg.poNumber,
+        cfg.title,
+        cfg.poStatus,
+        cfg.destinationType === "direct_to_site"
+          ? "Alpha Towers Site Store, SG Highway"
+          : "WH-CENTRAL, Vatva, Ahmedabad",
+        subtotal.toFixed(2),
+        taxAmount.toFixed(2),
+        grandTotal.toFixed(2),
+        input.purchaseExecutiveId,
+      ],
+    );
+
+    const rev = await one<IdRow>(
+      client,
+      `
+      insert into purchase_order_revisions (
+        company_id, purchase_order_id, revision_number, status, subtotal, tax_amount, grand_total,
+        prepared_by_user_id, submitted_at, approved_by_user_id, approved_at, approval_notes, issued_at, row_version
+      ) values (
+        $1, $2, 0, 'issued', $3, $4, $5,
+        $6, now() - interval '6 days', $7, now() - interval '5 days', 'Approved against BOQ showcase plan.', now() - interval '5 days', 1
+      )
+      on conflict (purchase_order_id, revision_number) do update set status = excluded.status
+      returning id
+    `,
+      [
+        input.companyId,
+        po.id,
+        subtotal.toFixed(2),
+        taxAmount.toFixed(2),
+        grandTotal.toFixed(2),
+        input.purchaseExecutiveId,
+        input.purchaseManagerId,
+      ],
+    );
+
+    const poLineIds: string[] = [];
+    for (let idx = 0; idx < lineTotals.length; idx++) {
+      const l = lineTotals[idx]!;
+      const reqLineRow = await one<IdRow>(
+        client,
+        `
+        insert into procurement_requisition_lines (
+          company_id, requisition_id, boq_line_id, line_number, request_category, item_id, brand_offering_id,
+          quotation_line_id, item_code_snapshot, item_name_snapshot, brand_name_snapshot, model_sku_snapshot,
+          specification_snapshot, unit_id, unit_symbol_snapshot, quantity, project_allocation_qty, store_replenishment_qty, destination_type
+        ) values (
+          $1, $2, $3, $4, 'boq_scope', $5, $6,
+          $7, $8, $9, $10, $11,
+          $12, $13, $14, $15, $15, '0.0000', $16::po_line_destination_type
+        )
+        on conflict (requisition_id, line_number) do update set quantity = excluded.quantity
+        returning id
+      `,
+        [
+          input.companyId,
+          reqClosed.id,
+          l.item.boqLineId,
+          l.reqLineNum,
+          l.item.itemId,
+          l.item.brandOfferingId,
+          l.item.quotationLineId,
+          l.item.itemCode,
+          l.item.itemName,
+          l.item.brandName,
+          l.item.skuSnapshot,
+          l.item.specification,
+          l.item.unitId,
+          l.item.unitSymbol,
+          l.qty,
+          cfg.destinationType,
+        ],
+      );
+
+      const poLineRow = await one<IdRow>(
+        client,
+        `
+        insert into purchase_order_lines (
+          company_id, purchase_order_id, revision_id, line_number, item_id, brand_offering_id, quotation_line_id,
+          item_code_snapshot, item_name_snapshot, brand_name_snapshot, model_sku_snapshot, specification_snapshot,
+          brand_offered, unit_id, unit_symbol_snapshot, quantity, project_allocation_qty, store_replenishment_qty,
+          allocated_received_qty, store_received_qty, destination_type,
+          unit_rate, tax_percent, tax_amount, line_total,
+          received_quantity, accepted_quantity, rejected_quantity, requisition_line_id
+        ) values (
+          $1, $2, $3, $4, $5, $6, $7,
+          $8, $9, $10, $11, $12,
+          $10, $13, $14, $15, $15, '0.0000',
+          $16, '0.0000', $17::po_line_destination_type,
+          $18, '18.00', $19, $20,
+          $21, $16, '0.0000', $22
+        )
+        on conflict (revision_id, line_number) do update set received_quantity = excluded.received_quantity
+        returning id
+      `,
+        [
+          input.companyId,
+          po.id,
+          rev.id,
+          idx + 1,
+          l.item.itemId,
+          l.item.brandOfferingId,
+          l.item.quotationLineId,
+          l.item.itemCode,
+          l.item.itemName,
+          l.item.brandName,
+          l.item.skuSnapshot,
+          l.item.specification,
+          l.item.unitId,
+          l.item.unitSymbol,
+          l.qty,
+          l.acceptedQty,
+          cfg.destinationType,
+          l.rate.toFixed(2),
+          l.tax.toFixed(2),
+          l.total.toFixed(2),
+          l.receivedQty,
+          reqLineRow.id,
+        ],
+      );
+      poLineIds.push(poLineRow.id);
+    }
+    return { poId: po.id, poLineIds };
+  };
+
+  // Direct-to-Site Delivered PO (GI Pipe 100mm: 24m + GI Pipe 65mm: 20m)
+  const directPo = await seedPoWithLine({
+    poNumber: "DEMO-PO-BOQ-DIR-01",
+    title: "Direct-to-Site GI Piping Delivery - Alpha Towers",
+    vendorId: flametechVendor.id,
+    poStatus: "delivered",
+    destinationType: "direct_to_site",
+    lines: [
+      { item: r24, qty: "24.0000", receivedQty: "24.0000", acceptedQty: "24.0000", reqLineNum: 1 },
+      { item: r26, qty: "20.0000", receivedQty: "20.0000", acceptedQty: "20.0000", reqLineNum: 2 },
+    ],
+  });
+
+  // Open Warehouse POs (Sprinklers 20, Cable 150, Pressure switch 2)
+  await seedPoWithLine({
+    poNumber: "DEMO-PO-BOQ-WH-01",
+    title: "Sprinklers, Fire Cable & Switches Warehouse Order",
+    vendorId: sentinelVendor.id,
+    poStatus: "issued",
+    destinationType: "warehouse",
+    lines: [
+      { item: r53, qty: "20.0000", receivedQty: "0.0000", acceptedQty: "0.0000", reqLineNum: 3 },
+      { item: r60, qty: "150.0000", receivedQty: "0.0000", acceptedQty: "0.0000", reqLineNum: 4 },
+      { item: r50, qty: "2.0000", receivedQty: "0.0000", acceptedQty: "0.0000", reqLineNum: 5 },
+    ],
+  });
+
+  // Posted Direct-to-Site GRN for r24 (24) & r26 (20)
+  const directGrn = await one<IdRow>(
+    client,
+    `
+    insert into goods_receipts (
+      company_id, purchase_order_id, grn_number, vendor_challan_number, vendor_challan_date,
+      received_at, received_by_user_id, status, delivery_location, vehicle_number, transporter_name, notes, row_version
+    ) values (
+      $1, $2, 'DEMO-GRN-BOQ-DIR-01', 'FT-CH-2026-419', current_date - 4,
+      now() - interval '4 days', $3, 'accepted', 'Alpha Towers Site Store, SG Highway',
+      'GJ-01-BV-4410', 'Gujarat Heavy Haulage', 'Direct-to-site accepted GRN posted to site store inventory.', 1
+    )
+    on conflict (company_id, grn_number) do update set status = excluded.status
+    returning id
+  `,
+    [input.companyId, directPo.poId, input.receiverId],
+  );
+
+  for (const [idx, info] of [
+    { item: r24, poLineId: directPo.poLineIds[0]!, qty: "24.0000", sleNum: "SLE-BOQ-2026-0011" },
+    { item: r26, poLineId: directPo.poLineIds[1]!, qty: "20.0000", sleNum: "SLE-BOQ-2026-0012" },
+  ].entries()) {
+    const grnLine = await one<IdRow>(
+      client,
+      `
+      insert into goods_receipt_lines (
+        company_id, goods_receipt_id, purchase_order_line_id, line_number,
+        delivered_quantity, accepted_quantity, rejected_quantity, inspection_notes,
+        inspected_by_user_id, inspected_at
+      ) values (
+        $1, $2, $3, $4,
+        $5, $5, '0.0000', 'Checked galvanized coating & wall thickness at site.',
+        $6, now() - interval '4 days'
+      )
+      on conflict (goods_receipt_id, line_number) do update set accepted_quantity = excluded.accepted_quantity
+      returning id
+    `,
+      [input.companyId, directGrn.id, info.poLineId, idx + 1, info.qty, input.receiverId],
+    );
+
+    await client.query(
+      `
+      insert into stock_ledger_entries (
+        company_id, entry_number, posting_date, source_type, source_id, source_reference,
+        warehouse_id, location_id, item_id, brand_offering_id, direction, quantity,
+        balance_before, balance_after, unit_cost, notes, posted_by_user_id
+      ) values (
+        $1, $2, now() - interval '4 days', 'goods_receipt_line', $3, 'DEMO-GRN-BOQ-DIR-01',
+        $4, $5, $6, $7, 'in', $8,
+        '0.0000', $8, $9, 'Direct-to-site GRN posted to site store.', $10
+      )
+      on conflict (company_id, entry_number) do nothing
+    `,
+      [
+        input.companyId,
+        info.sleNum,
+        grnLine.id,
+        wh.siteWhId,
+        wh.siteMainLocId,
+        info.item.itemId,
+        info.item.brandOfferingId,
+        info.qty,
+        info.item.unitRate,
+        input.receiverId,
+      ],
+    );
+  }
+
+  // 3. MIRs + Delivery Challans + PODs (covering every workflow status)
+  const insertMir = async (cfg: {
+    mirNumber: string;
+    status:
+      | "dispatched"
+      | "ready_for_dispatch"
+      | "awaiting_stock"
+      | "partially_dispatched_awaiting_stock"
+      | "fulfilled_direct"
+      | "cancelled";
+    notes: string;
+    lines: Array<{
+      item: BoqShowcaseLine;
+      requested: string;
+      reserved?: string;
+      dispatched?: string;
+      directFulfilled?: string;
+      verified?: string;
+      damaged?: string;
+      reservationId?: string | null;
+    }>;
+  }) => {
+    const mir = await one<IdRow>(
+      client,
+      `
+      insert into material_issue_requests (
+        company_id, mir_number, project_id, quotation_revision_id, warehouse_id,
+        request_category, status, requested_by_user_id, notes, row_version
+      ) values (
+        $1, $2, $3, $4, $5,
+        'boq_scope', $6::material_issue_request_status, $7, $8, 1
+      )
+      on conflict (company_id, mir_number) do update set status = excluded.status
+      returning id
+    `,
+      [
+        input.companyId,
+        cfg.mirNumber,
+        input.projectId,
+        baseline.quotationRevisionId,
+        wh.centralWhId,
+        cfg.status,
+        input.siteEngineerId,
+        cfg.notes,
+      ],
+    );
+
+    const mirLineIds: string[] = [];
+    for (let idx = 0; idx < cfg.lines.length; idx++) {
+      const l = cfg.lines[idx]!;
+      const mirLine = await one<IdRow>(
+        client,
+        `
+        insert into material_issue_request_lines (
+          company_id, mir_id, line_number, request_category, quotation_line_id, item_id, brand_offering_id, unit_id,
+          requested_qty, reserved_qty, dispatched_qty, direct_fulfilled_qty, verified_received_qty, damaged_or_short_qty, reservation_id
+        ) values (
+          $1, $2, $3, 'boq_scope', $4, $5, $6, $7,
+          $8, $9, $10, $11, $12, $13, $14
+        )
+        on conflict (mir_id, line_number) do update set dispatched_qty = excluded.dispatched_qty
+        returning id
+      `,
+        [
+          input.companyId,
+          mir.id,
+          idx + 1,
+          l.item.quotationLineId,
+          l.item.itemId,
+          l.item.brandOfferingId,
+          l.item.unitId,
+          l.requested,
+          l.reserved ?? "0.0000",
+          l.dispatched ?? "0.0000",
+          l.directFulfilled ?? "0.0000",
+          l.verified ?? "0.0000",
+          l.damaged ?? "0.0000",
+          l.reservationId ?? null,
+        ],
+      );
+      mirLineIds.push(mirLine.id);
+    }
+    return { mirId: mir.id, mirLineIds };
+  };
+
+  // MIR-1: Dispatched & POD Verified (R25=6, R30=1, R31=2, R32=1, R27=8, R50=1)
+  const mir1 = await insertMir({
+    mirNumber: "MIR-BOQ-2026-0001",
+    status: "dispatched",
+    notes: "Initial riser pipes, valves & pressure switch batch dispatched & verified.",
+    lines: [
+      { item: r25, requested: "6.0000", dispatched: "6.0000", verified: "6.0000" },
+      { item: r30, requested: "1.0000", dispatched: "1.0000", verified: "1.0000" },
+      { item: r31, requested: "2.0000", dispatched: "2.0000", verified: "2.0000" },
+      { item: r32, requested: "1.0000", dispatched: "1.0000", verified: "1.0000" },
+      { item: r27, requested: "8.0000", dispatched: "8.0000", verified: "8.0000" },
+      { item: r50, requested: "1.0000", dispatched: "1.0000", verified: "1.0000" },
+    ],
+  });
+
+  const dc1 = await one<IdRow>(
+    client,
+    `
+    insert into delivery_challans (
+      company_id, dc_number, mir_id, project_id, warehouse_id, site_location_id,
+      status, dispatched_by_user_id, dispatched_at, transporter_name, vehicle_number, receiver_name,
+      verified_by_user_id, verified_at, verification_notes, row_version
+    ) values (
+      $1, 'DC-BOQ-2026-0001', $2, $3, $4, $5,
+      'verified', $6, now() - interval '5 days', 'Shree Ganesh Transport', 'GJ-01-CD-2091', 'Demo Site Engineer',
+      $7, now() - interval '4 days', 'All riser piping and valves checked against packing list.', 1
+    )
+    on conflict (company_id, dc_number) do update set status = excluded.status
+    returning id
+  `,
+    [
+      input.companyId,
+      mir1.mirId,
+      input.projectId,
+      wh.centralWhId,
+      wh.siteMainLocId,
+      input.storekeeperId,
+      input.siteEngineerId,
+    ],
+  );
+
+  for (const [idx, info] of [
+    { item: r25, qty: "6.0000" },
+    { item: r30, qty: "1.0000" },
+    { item: r31, qty: "2.0000" },
+    { item: r32, qty: "1.0000" },
+    { item: r27, qty: "8.0000" },
+    { item: r50, qty: "1.0000" },
+  ].entries()) {
+    await client.query(
+      `
+      insert into delivery_challan_lines (
+        company_id, dc_id, mir_line_id, line_number, item_id, brand_offering_id,
+        dispatched_qty, verified_received_qty, damaged_or_short_qty, line_remarks
+      ) values ($1, $2, $3, $4, $5, $6, $7, $7, '0.0000', 'Received in good condition')
+      on conflict (dc_id, line_number) do nothing
+    `,
+      [
+        input.companyId,
+        dc1.id,
+        mir1.mirLineIds[idx]!,
+        idx + 1,
+        info.item.itemId,
+        info.item.brandOfferingId,
+        info.qty,
+      ],
+    );
+  }
+
+  // MIR-2: Partially Dispatched Awaiting Stock (R28: 70 requested, 40 dispatched, 30 short) + POD discrepancy_pending (35 ok, 5 damaged/short)
+  const mir2 = await insertMir({
+    mirNumber: "MIR-BOQ-2026-0002",
+    status: "partially_dispatched_awaiting_stock",
+    notes: "40m GI 25mm dispatched from store; 30m awaiting stock replenishment.",
+    lines: [
+      {
+        item: r28,
+        requested: "70.0000",
+        dispatched: "40.0000",
+        verified: "35.0000",
+        damaged: "5.0000",
+      },
+    ],
+  });
+
+  const dc2 = await one<IdRow>(
+    client,
+    `
+    insert into delivery_challans (
+      company_id, dc_number, mir_id, project_id, warehouse_id, site_location_id,
+      status, dispatched_by_user_id, dispatched_at, transporter_name, vehicle_number, receiver_name,
+      verified_by_user_id, verified_at, owner_user_id, verification_notes, row_version
+    ) values (
+      $1, 'DC-BOQ-2026-0002', $2, $3, $4, $5,
+      'discrepancy_pending', $6, now() - interval '2 days', 'Ahmedabad Logistics', 'GJ-01-EF-8812', 'Demo Site Engineer',
+      $7, now() - interval '1 day', $6, '1 pipe length (5m) bent in transit; reported short/damaged on POD.', 1
+    )
+    on conflict (company_id, dc_number) do update set status = excluded.status
+    returning id
+  `,
+    [
+      input.companyId,
+      mir2.mirId,
+      input.projectId,
+      wh.centralWhId,
+      wh.siteMainLocId,
+      input.storekeeperId,
+      input.siteEngineerId,
+    ],
+  );
+
+  const dc2Line = await one<IdRow>(
+    client,
+    `
+    insert into delivery_challan_lines (
+      company_id, dc_id, mir_line_id, line_number, item_id, brand_offering_id,
+      dispatched_qty, verified_received_qty, damaged_or_short_qty, line_remarks
+    ) values ($1, $2, $3, 1, $4, $5, '40.0000', '35.0000', '5.0000', '5m pipe damaged in transit')
+    on conflict (dc_id, line_number) do update set damaged_or_short_qty = excluded.damaged_or_short_qty
+    returning id
+  `,
+    [input.companyId, dc2.id, mir2.mirLineIds[0]!, r28.itemId, r28.brandOfferingId],
+  );
+
+  await client.query(
+    `
+    insert into discrepancy_reports (
+      company_id, dc_id, project_id, warehouse_id, owner_user_id, status, discrepant_items_jsonb
+    ) values (
+      $1, $2, $3, $4, $5, 'open', $6::jsonb
+    )
+    on conflict (dc_id) do nothing
+  `,
+    [
+      input.companyId,
+      dc2.id,
+      input.projectId,
+      wh.centralWhId,
+      input.storekeeperId,
+      JSON.stringify([
+        {
+          dcLineId: dc2Line.id,
+          itemId: r28.itemId,
+          brandOfferingId: r28.brandOfferingId,
+          damagedOrShortQty: "5.0000",
+        },
+      ]),
+    ],
+  );
+
+  // MIR-3: Dispatched & In Transit (30 sprinklers, no POD yet)
+  const mir3 = await insertMir({
+    mirNumber: "MIR-BOQ-2026-0003",
+    status: "dispatched",
+    notes: "First lot of 30 sprinklers dispatched to site; POD awaiting arrival.",
+    lines: [{ item: r53, requested: "30.0000", dispatched: "30.0000" }],
+  });
+
+  const dc3 = await one<IdRow>(
+    client,
+    `
+    insert into delivery_challans (
+      company_id, dc_number, mir_id, project_id, warehouse_id, site_location_id,
+      status, dispatched_by_user_id, dispatched_at, transporter_name, vehicle_number, receiver_name, row_version
+    ) values (
+      $1, 'DC-BOQ-2026-0003', $2, $3, $4, $5,
+      'dispatched', $6, now() - interval '4 hours', 'City Express Cargo', 'GJ-01-HT-5504', 'Demo Site Engineer', 1
+    )
+    on conflict (company_id, dc_number) do update set status = excluded.status
+    returning id
+  `,
+    [
+      input.companyId,
+      mir3.mirId,
+      input.projectId,
+      wh.centralWhId,
+      wh.siteMainLocId,
+      input.storekeeperId,
+    ],
+  );
+
+  await client.query(
+    `
+    insert into delivery_challan_lines (
+      company_id, dc_id, mir_line_id, line_number, item_id, brand_offering_id,
+      dispatched_qty, verified_received_qty, damaged_or_short_qty, line_remarks
+    ) values ($1, $2, $3, 1, $4, $5, '30.0000', '0.0000', '0.0000', 'In transit to site')
+    on conflict (dc_id, line_number) do nothing
+  `,
+    [input.companyId, dc3.id, mir3.mirLineIds[0]!, r53.itemId, r53.brandOfferingId],
+  );
+
+  // MIR-4: Awaiting Stock (Sprinklers remaining 20 + Alarm cable 150)
+  await insertMir({
+    mirNumber: "MIR-BOQ-2026-0004",
+    status: "awaiting_stock",
+    notes: "Waiting for PO DEMO-PO-BOQ-WH-01 GRN posting to auto-unlock.",
+    lines: [
+      { item: r53, requested: "20.0000" },
+      { item: r60, requested: "150.0000" },
+    ],
+  });
+
+  // MIR-5: Ready for Dispatch (80 MS structural supports reserved at WH-CENTRAL)
+  await insertMir({
+    mirNumber: "MIR-BOQ-2026-0005",
+    status: "ready_for_dispatch",
+    notes: "Stock reserved in WH-CENTRAL; storekeeper to issue Delivery Challan.",
+    lines: [
+      {
+        item: r40,
+        requested: "80.0000",
+        reserved: "80.0000",
+        reservationId: resSupport.id,
+      },
+    ],
+  });
+
+  // MIR-6: Fulfilled Direct via Direct-to-Site GRN (R26 20m)
+  await insertMir({
+    mirNumber: "MIR-BOQ-2026-0006",
+    status: "fulfilled_direct",
+    notes: "Auto-fulfilled by Direct-to-Site GRN DEMO-GRN-BOQ-DIR-01.",
+    lines: [{ item: r26, requested: "20.0000", directFulfilled: "20.0000" }],
+  });
+
+  // MIR-7: Cancelled MIR releasing BOQ capacity (ABC extinguishers 3)
+  await insertMir({
+    mirNumber: "MIR-BOQ-2026-0007",
+    status: "cancelled",
+    notes: "Cancelled after revising floor installation sequence.",
+    lines: [{ item: r51, requested: "3.0000" }],
+  });
+
+  // 4. Site Store Balances (Site minus consumption minus return)
+  const siteStockSpecs: Array<{ item: BoqShowcaseLine; onHand: string }> = [
+    { item: r24, onHand: "6.0000" },  // 24 direct GRN - 18 DPR consumed
+    { item: r25, onHand: "0.0000" },  // 6 verified - 6 DPR consumed
+    { item: r26, onHand: "2.0000" },  // 20 direct GRN - 14 DPR consumed - 4 returned
+    { item: r27, onHand: "3.0000" },  // 8 verified - 5 DPR consumed
+    { item: r28, onHand: "35.0000" }, // 35 verified
+    { item: r30, onHand: "0.0000" },  // 1 verified - 1 DPR consumed
+    { item: r31, onHand: "2.0000" },  // 2 verified
+    { item: r32, onHand: "1.0000" },  // 1 verified
+    { item: r50, onHand: "1.0000" },  // 1 verified
+  ];
+  for (const spec of siteStockSpecs) {
+    await upsertStockBalance(client, {
+      companyId: input.companyId,
+      warehouseId: wh.siteWhId,
+      locationId: wh.siteMainLocId,
+      itemId: spec.item.itemId,
+      brandOfferingId: spec.item.brandOfferingId,
+      quantityOnHand: spec.onHand,
+    });
+  }
+
+  // 5. Posted Approved DPR Consumption (DPR-2026-00003) on BOQ items
+  const dpr3 = await one<IdRow>(
+    client,
+    `
+    insert into daily_progress_reports (
+      company_id, project_id, report_number, report_date, site_engineer_user_id,
+      status, current_revision_number, submitted_at, reviewed_at, reviewed_by_user_id, review_notes, row_version
+    ) values (
+      $1, $2, 'DPR-2026-00003', current_date - 1, $3,
+      'approved', 1, now() - interval '1 day', now() - interval '20 hours', $4,
+      'Verified riser piping & foot valve installation against BOQ lines.', 1
+    )
+    on conflict (company_id, report_number) do update set status = excluded.status
+    returning id
+  `,
+    [input.companyId, input.projectId, input.siteEngineerId, input.purchaseManagerId],
+  );
+
+  const dprRev3 = await one<IdRow>(
+    client,
+    `
+    insert into daily_report_revisions (
+      company_id, daily_report_id, revision_number, weather_condition, work_summary,
+      obstacles_encountered, corrective_actions, general_notes, manpower_count,
+      manpower_details, equipment_details, site_photos, submitted_at, submitted_by_user_id
+    ) values (
+      $1, $2, 1, 'clear',
+      'Installed 18m of 100mm GI riser, 6m of 80mm branch, 14m of 65mm branch, 5m of 50mm run, and 1 foot valve.',
+      null, null, 'Posted BOQ site material consumption.', 5,
+      '[{"trade":"Fitter","count":3},{"trade":"Helper","count":2}]'::jsonb,
+      '[{"equipmentName":"Threading Machine","count":1,"status":"operational"}]'::jsonb,
+      '[]'::jsonb, now() - interval '1 day', $3
+    )
+    on conflict (daily_report_id, revision_number) do update set work_summary = excluded.work_summary
+    returning id
+  `,
+    [input.companyId, dpr3.id, input.siteEngineerId],
+  );
+
+  for (const [idx, c] of [
+    { item: r24, qty: "18.0000", before: "24.0000", after: "6.0000", sle: "SLE-BOQ-2026-0021" },
+    { item: r25, qty: "6.0000", before: "6.0000", after: "0.0000", sle: "SLE-BOQ-2026-0022" },
+    { item: r26, qty: "14.0000", before: "20.0000", after: "6.0000", sle: "SLE-BOQ-2026-0023" },
+    { item: r27, qty: "5.0000", before: "8.0000", after: "3.0000", sle: "SLE-BOQ-2026-0024" },
+    { item: r30, qty: "1.0000", before: "1.0000", after: "0.0000", sle: "SLE-BOQ-2026-0025" },
+  ].entries()) {
+    const sle = await one<IdRow>(
+      client,
+      `
+      insert into stock_ledger_entries (
+        company_id, entry_number, posting_date, source_type, source_id, source_reference,
+        warehouse_id, location_id, item_id, brand_offering_id, direction, quantity,
+        balance_before, balance_after, unit_cost, notes, posted_by_user_id
+      ) values (
+        $1, $2, now() - interval '20 hours', 'site_consumption', $3, 'DPR-2026-00003 (Rev 1)',
+        $4, $5, $6, $7, 'out', $8,
+        $9, $10, $11, 'BOQ site installation consumption', $12
+      )
+      on conflict (company_id, entry_number) do update set source_id = excluded.source_id
+      returning id
+    `,
+      [
+        input.companyId,
+        c.sle,
+        dprRev3.id,
+        wh.siteWhId,
+        wh.siteMainLocId,
+        c.item.itemId,
+        c.item.brandOfferingId,
+        c.qty,
+        c.before,
+        c.after,
+        c.item.unitRate,
+        input.purchaseManagerId,
+      ],
+    );
+    await client.query(
+      `
+      insert into daily_report_material_consumption (
+        company_id, daily_report_revision_id, project_id, item_id, brand_offering_id, quantity_consumed,
+        notes, stock_ledger_entry_id, is_reversed, unique_consumption_key
+      ) values (
+        $1, $2, $3, $4, $5, $6,
+        'Installed on Alpha Towers main hydrant loop', $7, false, $8
+      )
+      on conflict (company_id, unique_consumption_key) do nothing
+    `,
+      [
+        input.companyId,
+        dprRev3.id,
+        input.projectId,
+        c.item.itemId,
+        c.item.brandOfferingId,
+        c.qty,
+        sle.id,
+        `demo-boq-dpr-3:${idx}:${c.item.itemId}`,
+      ],
+    );
+  }
+
+  // 6. Accepted Site Return (RTN-BOQ-2026-0001: 4m of 65mm GI pipe returned to Central Store)
+  const siteReturn = await one<IdRow>(
+    client,
+    `
+    insert into site_returns (
+      company_id, return_number, project_id, warehouse_id, site_location_id,
+      status, submitted_by_user_id, submitted_at, accepted_by_user_id, accepted_at,
+      reason, notes, row_version
+    ) values (
+      $1, 'RTN-BOQ-2026-0001', $2, $3, $4,
+      'accepted', $5, now() - interval '12 hours', $6, now() - interval '10 hours',
+      'Surplus cut-length GI 65mm pipes returned after Shaft A completion.',
+      'Verified reusable full-length pipes returned into WH-CENTRAL.', 1
+    )
+    on conflict (company_id, return_number) do update set status = excluded.status
+    returning id
+  `,
+    [
+      input.companyId,
+      input.projectId,
+      wh.centralWhId,
+      wh.siteMainLocId,
+      input.siteEngineerId,
+      input.storekeeperId,
+    ],
+  );
+
+  await client.query(
+    `
+    insert into site_return_lines (
+      company_id, site_return_id, line_number, item_id, brand_offering_id, quantity, condition_notes
+    ) values ($1, $2, 1, $3, $4, '4.0000', 'Unused galvanized length with intact threads')
+    on conflict (site_return_id, line_number) do nothing
+  `,
+    [input.companyId, siteReturn.id, r26.itemId, r26.brandOfferingId],
+  );
+
+  // Keep document counters above seeded BOQ showcase document numbers
+  for (const [docType, nextVal] of [
+    ["MATERIAL_ISSUE_REQUEST", 8],
+    ["DELIVERY_CHALLAN", 4],
+    ["SITE_RETURN", 2],
+    ["STOCK_RESERVATION", 2],
+    ["STOCK_DOCUMENT", 3],
+    ["DAILY_PROGRESS_REPORT", 4],
+  ] as const) {
+    await client.query(
+      `
+      insert into document_counters (company_id, document_type, period_key, next_value, updated_at)
+      values ($1, $2, extract(year from current_date)::int::text, $3, now())
+      on conflict (company_id, document_type, period_key) do update
+        set next_value = greatest(document_counters.next_value, excluded.next_value),
+            updated_at = now()
+    `,
+      [input.companyId, docType, nextVal],
+    );
+  }
+}
+
 async function seedCurrentWorkflows(
   client: PoolClient,
   input: {
@@ -4441,6 +5698,14 @@ async function seed() {
           ]
         : []),
     ];
+    if (!preserveExisting) {
+      stage = "reset previous demo & operational seed data";
+      await resetPreviousDemoData(
+        client,
+        company.id,
+        userDefinitions.map((definition) => definition.email.toLowerCase()),
+      );
+    }
     const userIds = new Map<string, string>();
     for (const definition of userDefinitions) {
       userIds.set(
@@ -4456,6 +5721,7 @@ async function seed() {
     const purchaseManagerId = userIds.get("DEMO-PM")!;
     const purchaseExecutiveId = userIds.get("DEMO-PE")!;
     const receiverId = userIds.get("DEMO-RC")!;
+    const storekeeperId = userIds.get("DEMO-SK")!;
     const siteEngineerId = userIds.get("DEMO-SENG")!;
     const accountantId = userIds.get("DEMO-ACC") ?? adminId;
 
@@ -4691,38 +5957,6 @@ async function seed() {
         ownerUserId: executiveId,
         ...customers[1],
       }),
-      await seedLead(client, company.id, adminId, {
-        leadNumber: "DEMO-LEAD-010",
-        inquiryName: "Pagination example: retail extinguishers",
-        companyName: "Demo Retail One",
-        email: "lead10@example.test",
-        stage: "new",
-        serviceCategoryId: suppressionId,
-        sectorCode: "COMMERCIAL",
-        ownerUserId: executiveId,
-      }),
-      await seedLead(client, company.id, adminId, {
-        leadNumber: "DEMO-LEAD-011",
-        inquiryName: "Pagination example: office alarm",
-        companyName: "Demo Office Two",
-        email: "lead11@example.test",
-        stage: "contacted",
-        serviceCategoryId: detectionId,
-        sectorCode: "COMMERCIAL",
-        ownerUserId: managerId,
-      }),
-      await seedLead(client, company.id, adminId, {
-        leadNumber: "DEMO-LEAD-012",
-        inquiryName: "Pagination example: declined consultation",
-        companyName: "Demo Office Three",
-        email: "lead12@example.test",
-        stage: "lost",
-        lostReason: "Synthetic lost record for pagination and filtering.",
-        serviceCategoryId: suppressionId,
-        purposeCode: "OTHER",
-        sectorCode: "COMMERCIAL",
-        ownerUserId: executiveId,
-      }),
     ];
     const leadOwnerIds = [
       executiveId,
@@ -4733,9 +5967,6 @@ async function seed() {
       executiveId,
       executiveId,
       executiveId,
-      executiveId,
-      executiveId,
-      managerId,
       executiveId,
     ];
     for (const [index, lead] of leads.entries()) {
@@ -5103,68 +6334,6 @@ async function seed() {
       });
     }
     stage = "project register";
-    const demoProject = await one<IdRow>(
-      client,
-      `
-      insert into projects (
-        company_id, project_number, opportunity_id, customer_id, site_id, title,
-        start_date, target_completion_date, start_reason, started_by_user_id
-      )
-      select $1, 'DEMO-PRJ-001', opportunity.id, opportunity.customer_id, opportunity.site_id,
-        'Demo unawarded project started from approved design', current_date, current_date + 30,
-        'Synthetic local example proving that approved design can start work before quotation acceptance.', $3
-      from opportunities opportunity
-      where opportunity.id = $2 and opportunity.site_id is not null
-      on conflict (company_id, opportunity_id) do update set title = excluded.title
-      returning id
-    `,
-      [company.id, opportunities[3]!.id, managerId],
-    );
-    for (const [userId, role] of [
-      [managerId, "project_manager"],
-      [designerId, "design"],
-      [designHeadId, "design"],
-      [executiveId, "sales"],
-    ] as const) {
-      await client.query(
-        `
-        insert into project_members (company_id, project_id, user_id, role, assigned_by_user_id)
-        values ($1, $2, $3, $4, $5)
-        on conflict (project_id, user_id) do nothing
-      `,
-        [company.id, demoProject.id, userId, role, managerId],
-      );
-    }
-    await client.query(
-      `
-      insert into project_design_baselines (
-        company_id, project_id, design_job_id, design_revision_id,
-        design_customer_decision_id, customer_evidence_snapshot, created_by_user_id
-      )
-      select $1, $2, $3, revision.id, decision.id, decision.evidence_reference, $5
-      from design_package_revisions revision
-      join design_customer_decisions decision on decision.revision_id = revision.id and decision.decision = 'approved'
-      where revision.id = $4
-      on conflict (project_id) do nothing
-    `,
-      [
-        company.id,
-        demoProject.id,
-        designJobs[2]!.id,
-        downstreamDesigns[2]!.id,
-        managerId,
-      ],
-    );
-    await client.query(
-      `
-      insert into notifications (company_id, recipient_user_id, type, severity, title, message, link, target_type, target_id, dedup_key)
-      values ($1, $2, 'project.started', 'success', 'Demo project assigned',
-        'An unawarded project was started from an approved design and assigned to you.',
-        '/projects/' || $3::text, 'project', $3::uuid, 'demo-project-started:' || $3::text)
-      on conflict (company_id, recipient_user_id, dedup_key) do nothing
-    `,
-      [company.id, designerId, demoProject.id],
-    );
     const downstreamBoqs: Array<IdRow | undefined> = [];
     for (const [jobIndex, scenario] of [
       [0, "Demo approved BOQ ready for quotation"],
@@ -5191,8 +6360,8 @@ async function seed() {
         company_id, project_number, opportunity_id, customer_id, site_id, title,
         start_date, target_completion_date, start_reason, started_by_user_id
       ) select $1, 'DEMO-PRJ-PROC-001', opportunity.id, opportunity.customer_id, opportunity.site_id,
-        'Demo project ready for vendor comparison', current_date, current_date + 45,
-        'Synthetic approved-design project for procurement sourcing tests; commercial award is independent.', $3
+        'Demo Alpha Towers Fire Safety Installation', current_date, current_date + 45,
+        'Awarded project linked to accepted quotation DEMO-QUOTE-PLANNED, full BOQ Material Status, procurement, store fulfillment, DPR, quality & billing.', $3
       from opportunities opportunity where opportunity.id = $2 and opportunity.site_id is not null
       on conflict (company_id, opportunity_id) do update set title = excluded.title
       returning id
@@ -5376,6 +6545,19 @@ async function seed() {
         accountantId,
         adminId,
       });
+      if (schema.warehouses) {
+        stage = "BOQ Material Status & fulfillment showcase fixtures";
+        await ensureBoqMaterialStatusShowcase(client, {
+          companyId: company.id,
+          projectId: procurementProject.id,
+          adminId,
+          purchaseExecutiveId,
+          purchaseManagerId,
+          receiverId,
+          storekeeperId,
+          siteEngineerId,
+        });
+      }
       await client.query("commit");
       transactionOpen = false;
       stage = "issued demo invoice PDF rendering";
@@ -5386,9 +6568,9 @@ async function seed() {
       [
         `Demo seed complete for ${company.name}.`,
         `Created/refreshed ${userDefinitions.length} demo users, ${customers.length} customers and ${leads.length + currentWorkflows.scenarioCount} lead fixtures.`,
-        `Ensured ${opportunities.length + currentWorkflows.scenarioCount} assigned opportunities, ${designJobs.length + currentWorkflows.scenarioCount} design jobs, 1 survey draft, 2 projects, ${2 + currentWorkflows.quotationCount} quotation checkpoints and 2 sourcing comparisons.`,
-        `Added ${referenceProducts.length} BOQ reference products, ${schema.warehouses ? "3 inventory warehouses & stock ledger fixtures, " : ""}${schema.projectMilestones ? "4 execution milestones, tasks & DPR site reports, " : ""}${schema.qualityInspections ? "quality inspections, test reports & statutory handover records, " : ""}${schema.invoices ? "commercial finance baseline, invoices, cash/non-cash receipts & 3-way matched vendor bills, " : ""}${currentWorkflows.scenarioCount} DEMO-LATEST-* checkpoints, including full-catalogue PDFs and accepted payment-plan examples.`,
-        "Workflow starts: DEMO-LEAD-003 authorize design; 006 upload/review design; 007 finalize the survey draft and build BOQ; 004 build quotation; 008 approve quotation; 009 issue and record decision; DEMO-REQ-001 compare/select a supplier; DEMO-REQ-SUB-001 review a technical deviation as design head; DEMO-PRJ-PROC-001 test DPR site stock (DPR-2026-00002), failed inspection retest punch closure (PCH-2026-00003), milestone billing (MS-02), receipts, and 3-way bill match (DEMO-VB-2026-0002).",
+        `Ensured ${opportunities.length + currentWorkflows.scenarioCount} assigned opportunities, ${designJobs.length + currentWorkflows.scenarioCount} design jobs, 1 survey draft, 1 awarded showcase project (DEMO-PRJ-PROC-001), ${2 + currentWorkflows.quotationCount} quotation checkpoints and 2 sourcing comparisons.`,
+        `Added ${referenceProducts.length} BOQ reference products, ${schema.warehouses ? "3 inventory warehouses, BOQ Material Status showcase (all 6 states, shortage-aware MIRs, DCs/PODs, direct-to-site PO/GRN, site return), " : ""}${schema.projectMilestones ? "4 execution milestones, tasks & DPR site reports, " : ""}${schema.qualityInspections ? "quality inspections, test reports & statutory handover records, " : ""}${schema.invoices ? "commercial finance baseline, invoices, cash/non-cash receipts & 3-way matched vendor bills, " : ""}${currentWorkflows.scenarioCount} DEMO-LATEST-* checkpoints, including full-catalogue PDFs and accepted payment-plan examples.`,
+        "Workflow starts: DEMO-LEAD-003 authorize design; 006 upload/review design; 007 finalize the survey draft and build BOQ; 004 build quotation; 008 approve quotation; 009 issue and record decision; DEMO-REQ-001 compare/select a supplier; DEMO-REQ-SUB-001 review a technical deviation as design head; DEMO-PRJ-PROC-001 inspect all 39 BOQ Material Status rows, test DPR site stock (DPR-2026-00002), failed inspection retest punch closure (PCH-2026-00003), milestone billing (MS-02), receipts, and 3-way bill match (DEMO-VB-2026-0002).",
         "Login: demo.admin@example.test (or demo.accountant@example.test)",
         `Password: ${demoPassword}`,
         "All demo user emails are printed in README.md.",

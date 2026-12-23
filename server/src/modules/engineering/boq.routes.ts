@@ -8,6 +8,7 @@ import {
   boqApplyTemplateSchema,
   boqBatchQuantitiesSchema,
   boqBulkDeleteLinesSchema,
+  boqBulkDuplicateLinesSchema,
   boqBulkUpdateLinesSchema,
   boqLineParamsSchema,
   boqParamsSchema,
@@ -45,6 +46,22 @@ export function createBoqRouter() {
   router.get('/design-jobs/:jobId/boqs/:boqId/export/customer-excel', async (request, response) => {
     const { jobId, boqId } = boqParamsSchema.parse(request.params);
     const result = await boqService.exportCustomerExcel(getPrincipal(request), jobId, boqId);
+    response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    response.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(result.filename)}"`);
+    response.send(result.buffer);
+  });
+
+  router.get('/design-jobs/:jobId/boqs/:boqId/export/technical-excel', async (request, response) => {
+    const { jobId, boqId } = boqParamsSchema.parse(request.params);
+    const result = await boqService.exportTechnicalExcel(getPrincipal(request), jobId, boqId);
+    response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    response.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(result.filename)}"`);
+    response.send(result.buffer);
+  });
+
+  router.get('/boq-templates/:templateId/export/excel', requirePermission('engineering.boq.template.manage'), async (request, response) => {
+    const { templateId } = boqTemplateParamsSchema.parse(request.params);
+    const result = await boqService.exportTemplateExcel(getPrincipal(request), templateId);
     response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     response.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(result.filename)}"`);
     response.send(result.buffer);
@@ -193,6 +210,18 @@ export function createBoqRouter() {
     const { boqId } = boqRevisionParamsSchema.parse(request.params);
     const jobId = await boqService.resolveJobIdForBoq(principal, boqId);
     sendData(request, response, await boqService.bulkDeleteLines(principal, jobId, boqId, boqBulkDeleteLinesSchema.parse(request.body), getRequestId(request)));
+  });
+
+  router.post('/design-jobs/:jobId/boqs/:boqId/lines/duplicate', requireCsrf, requirePermission('engineering.design.write'), async (request, response) => {
+    const { jobId, boqId } = boqParamsSchema.parse(request.params);
+    sendData(request, response, await boqService.duplicateLines(getPrincipal(request), jobId, boqId, boqBulkDuplicateLinesSchema.parse(request.body), getRequestId(request)));
+  });
+
+  router.post('/boqs/:boqId/lines/duplicate', requireCsrf, requirePermission('engineering.design.write'), async (request, response) => {
+    const principal = getPrincipal(request);
+    const { boqId } = boqRevisionParamsSchema.parse(request.params);
+    const jobId = await boqService.resolveJobIdForBoq(principal, boqId);
+    sendData(request, response, await boqService.duplicateLines(principal, jobId, boqId, boqBulkDuplicateLinesSchema.parse(request.body), getRequestId(request)));
   });
 
   router.patch('/design-jobs/:jobId/boqs/:boqId/lines/bulk-update', requireCsrf, requirePermission('engineering.design.write'), async (request, response) => {

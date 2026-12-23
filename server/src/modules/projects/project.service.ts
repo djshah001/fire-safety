@@ -31,7 +31,6 @@ import {
   purchaseOrders,
   qualityInspections,
   receipts,
-  siteReturns,
   stockBalances,
   stockLocations,
   stockReservations,
@@ -55,6 +54,7 @@ import {
 } from '../../infrastructure/documents/documentNumberPrefix.js';
 import { isCompanyManagementOrAdmin } from '../platform/auditWriter.js';
 import { getBusinessDayString } from '../platform/platform.businessDays.js';
+import { validateAndCleanupProjectMaterials } from '../inventory/projectClosureCleanup.js';
 import { createProjectRepository } from './project.repository.js';
 import { assertProjectWritable } from './projectWriteLock.js';
 
@@ -1354,35 +1354,17 @@ export class ProjectService {
           throw new ForbiddenError('Only Management or System Admin can cancel a project.');
         }
 
-        const unverifiedTransitDcs = await transaction
-          .select({ id: deliveryChallans.id })
-          .from(deliveryChallans)
-          .where(
-            and(
-              eq(deliveryChallans.companyId, principal.companyId),
-              eq(deliveryChallans.projectId, projectId),
-              inArray(deliveryChallans.status, ['dispatched', 'discrepancy_pending']),
-            ),
-          )
-          .limit(1);
-        const openDiscrepancies = await transaction
-          .select({ id: discrepancyReports.id })
-          .from(discrepancyReports)
-          .where(
-            and(
-              eq(discrepancyReports.companyId, principal.companyId),
-              eq(discrepancyReports.projectId, projectId),
-              eq(discrepancyReports.status, 'open'),
-            ),
-          )
-          .limit(1);
-        if (unverifiedTransitDcs.length > 0 || openDiscrepancies.length > 0) {
-          throw new AppError(
-            'UNVERIFIED_TRANSIT_DCS_EXIST',
-            'Cannot cancel project while IN_TRANSIT Delivery Challans or open POD discrepancies exist. Verify POD or resolve discrepancies first.',
-            409,
-          );
-        }
+        await validateAndCleanupProjectMaterials(
+          transaction,
+          principal.companyId,
+          projectId,
+          principal.userId,
+          {
+            mode: 'cancelled',
+            reason: input.reason ?? 'Project cancelled',
+            requestId,
+          },
+        );
 
         const hasActivity = await tx.hasExecutionOrCommercialActivity(principal.companyId, projectId);
         if (hasActivity) {
@@ -1932,77 +1914,17 @@ export class ProjectService {
         );
       }
 
-      const [unverifiedTransitDcs, openDiscrepancies] = await Promise.all([
-        tx
-          .select({ id: deliveryChallans.id })
-          .from(deliveryChallans)
-          .where(
-            and(
-              eq(deliveryChallans.companyId, principal.companyId),
-              eq(deliveryChallans.projectId, projectId),
-              inArray(deliveryChallans.status, ['dispatched', 'discrepancy_pending']),
-            ),
-          )
-          .limit(1),
-        tx
-          .select({ id: discrepancyReports.id })
-          .from(discrepancyReports)
-          .where(
-            and(
-              eq(discrepancyReports.companyId, principal.companyId),
-              eq(discrepancyReports.projectId, projectId),
-              eq(discrepancyReports.status, 'open'),
-            ),
-          )
-          .limit(1),
-      ]);
-      if (unverifiedTransitDcs.length > 0 || openDiscrepancies.length > 0) {
-        throw new AppError(
-          'UNVERIFIED_TRANSIT_DCS_EXIST',
-          'Cannot cancel project while IN_TRANSIT Delivery Challans or open POD discrepancies exist.',
-          409,
-        );
-      }
-
-      const [siteBalances, pendingRtns] = await Promise.all([
-        tx
-          .select({
-            itemId: stockBalances.itemId,
-            quantityOnHand: stockBalances.quantityOnHand,
-          })
-          .from(stockBalances)
-          .innerJoin(stockLocations, eq(stockLocations.id, stockBalances.locationId))
-          .where(
-            and(
-              eq(stockBalances.companyId, principal.companyId),
-              eq(stockLocations.locationType, 'site'),
-              eq(stockLocations.projectId, projectId),
-            ),
-          ),
-        tx
-          .select({ id: siteReturns.id })
-          .from(siteReturns)
-          .where(
-            and(
-              eq(siteReturns.companyId, principal.companyId),
-              eq(siteReturns.projectId, projectId),
-              eq(siteReturns.status, 'submitted'),
-            ),
-          )
-          .limit(1),
-      ]);
-      const leftoverSiteQty = siteBalances.reduce(
-        (acc, b) => acc.plus(new Decimal(b.quantityOnHand)),
-        new Decimal(0),
+      const materialCleanup = await validateAndCleanupProjectMaterials(
+        tx,
+        principal.companyId,
+        projectId,
+        principal.userId,
+        {
+          mode: 'cancelled',
+          reason: input.reason,
+          requestId,
+        },
       );
-      if (leftoverSiteQty.gt('0.0001') || pendingRtns.length > 0) {
-        throw new AppError(
-          'SITE_STOCK_RETURN_REQUIRED',
-          'All remaining SITE stock must be returned to Main Store via accepted Site Return (RTN) before project cancellation.',
-          409,
-          { leftoverSiteQty: leftoverSiteQty.toFixed(4), pendingRtnExists: pendingRtns.length > 0 },
-        );
-      }
 
       const now = new Date();
       // 1. Short-close all open vendor Purchase Orders for this project
@@ -2043,61 +1965,6 @@ export class ProjectService {
               .update(purchaseOrderLines)
               .set({ shortClosedQuantity: remaining.toFixed(4) })
               .where(eq(purchaseOrderLines.id, line.id));
-          }
-        }
-      }
-
-      // 2. Release active MAIN stock reservations
-      const activeReservations = await tx
-        .select()
-        .from(stockReservations)
-        .where(
-          and(
-            eq(stockReservations.companyId, principal.companyId),
-            eq(stockReservations.projectId, projectId),
-            eq(stockReservations.status, 'active'),
-          ),
-        );
-      for (const res of activeReservations) {
-        const remainingQty = Decimal.max(
-          0,
-          new Decimal(res.quantityReserved).minus(new Decimal(res.quantityIssued)),
-        );
-        await tx
-          .update(stockReservations)
-          .set({ status: 'released', updatedAt: now })
-          .where(eq(stockReservations.id, res.id));
-
-        if (remainingQty.gt(0)) {
-          const [mainLoc] = await tx
-            .select({ id: stockLocations.id })
-            .from(stockLocations)
-            .where(
-              and(
-                eq(stockLocations.companyId, principal.companyId),
-                eq(stockLocations.warehouseId, res.warehouseId),
-                eq(stockLocations.locationType, 'main'),
-              ),
-            )
-            .limit(1);
-          if (mainLoc) {
-            await tx
-              .update(stockBalances)
-              .set({
-                quantityReserved: sql`GREATEST(0, ${stockBalances.quantityReserved} - ${remainingQty.toFixed(4)})`,
-                updatedAt: now,
-              })
-              .where(
-                and(
-                  eq(stockBalances.companyId, principal.companyId),
-                  eq(stockBalances.warehouseId, res.warehouseId),
-                  eq(stockBalances.locationId, mainLoc.id),
-                  eq(stockBalances.itemId, res.itemId),
-                  res.brandOfferingId
-                    ? eq(stockBalances.brandOfferingId, res.brandOfferingId)
-                    : isNull(stockBalances.brandOfferingId),
-                ),
-              );
           }
         }
       }
@@ -2436,7 +2303,7 @@ export class ProjectService {
           invoiceId,
           creditNoteId,
           shortClosedPoCount: openPos.length,
-          releasedReservationCount: activeReservations.length,
+          releasedReservationCount: materialCleanup.releasedReservationsCount,
         },
       });
 
@@ -2451,7 +2318,7 @@ export class ProjectService {
         invoiceId,
         creditNoteId,
         shortClosedPoCount: openPos.length,
-        releasedReservationCount: activeReservations.length,
+        releasedReservationCount: materialCleanup.releasedReservationsCount,
       };
     });
 

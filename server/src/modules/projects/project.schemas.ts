@@ -286,3 +286,50 @@ export const projectFileParamsSchema = z.object({
   projectId: uuid,
   fileId: uuid,
 });
+
+const brandFilterValue = z.union([uuid, z.literal('null'), z.literal('none')]);
+
+export const projectBoqStatusQuerySchema = z.object({
+  search: z.string().trim().max(120).optional(),
+  status: z.enum([
+    'complete',
+    'disputed',
+    'pending_delivery',
+    'available',
+    'partial',
+    'awaiting_purchase',
+  ]).optional(),
+  section: z.string().trim().max(120).optional(),
+  hideComplete: z.coerce.boolean().optional(),
+  actionableOnly: z.coerce.boolean().optional(),
+  sort: z.enum([
+    'default',
+    'itemCode',
+    'itemName',
+    'section',
+    'approved',
+    'requested',
+    'inTransit',
+    'delivered',
+    'consumed',
+    'onSite',
+    'onOrder',
+    'storeAvailable',
+    'requestable',
+    'shortage',
+    'remaining',
+    'deliveryPct',
+    'status',
+  ]).optional(),
+  direction: z.enum(['asc', 'desc']).optional(),
+});
+
+export const projectBoqStatusHistoryParamsSchema = z.object({
+  projectId: uuid,
+  itemId: uuid,
+});
+
+export const projectBoqStatusHistoryQuerySchema = z.object({
+  brandId: brandFilterValue.optional(),
+  brandOfferingId: brandFilterValue.optional(),
+});

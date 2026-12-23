@@ -599,14 +599,7 @@ export function RequisitionWorkspacePage() {
       </div>
 
       {requisition.requestCategory === "site_consumable" && (
-        <Alert
-          className="mt-5"
-          variant={
-            data.consumablesBudgetSummary?.willExceedAllowance
-              ? "destructive"
-              : "default"
-          }
-        >
+        <Alert className="mt-5">
           <CircleAlert className="size-4" />
           <AlertTitle className="text-xs font-semibold">
             Site Consumable Request{requisition.status === "pending_approval" ? " — Pending Approval" : ""}
@@ -621,11 +614,6 @@ export function RequisitionWorkspacePage() {
               <p>
                 <strong>Non-Consumable Exception Reason:</strong>{" "}
                 {requisition.nonConsumableExceptionReason}
-              </p>
-            )}
-            {data.consumablesBudgetSummary && (
-              <p className="font-mono">
-                Consumables Spent: INR {Number(data.consumablesBudgetSummary.spentSoFar).toLocaleString("en-IN", { minimumFractionDigits: 2 })} vs. Project Misc Allowance: INR {Number(data.consumablesBudgetSummary.allowance).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
               </p>
             )}
           </AlertDescription>

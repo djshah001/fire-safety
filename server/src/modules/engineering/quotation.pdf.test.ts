@@ -1014,4 +1014,87 @@ describe("quotation print template", () => {
     expect(techHeaders).not.toContain("AMOUNT");
     expect(techHeaders).toContain("Qty");
   });
+
+  it("hides zero-value Discount column, Rounding Adjustment, Additional Discount, empty headings, renders Amount in Words, and supports 3 separate PDF colors", () => {
+    const base = fixture();
+    const zeroHiddenHtml = buildQuotationHtml({
+      ...base,
+      termsPlacement: "end_of_boq",
+      lineDiscountTotal: "0.00",
+      additionalDiscount: "0.00",
+      roundingAdjustment: "0.004",
+      grandTotal: "39912.50",
+      exclusions: "",
+      deliveryTerms: "",
+      paymentTerms: "",
+      remarks: "   ",
+      sectionBandColor: "#1E3A8A",
+      subSectionBandColor: "#DBEAFE",
+      totalRowColor: "#EFF6FF",
+      lines: [
+        {
+          ...base.lines[0]!,
+          familyId: "fam-1",
+          familyCode: "DET",
+          familyName: "Detectors",
+          familyScopeDescription: "Shared detector scope",
+          groupVariantsInDocuments: true,
+          specificationValues: { diameter: "100" },
+          familySpecsMeta: [{ key: "diameter", label: "Nominal Diameter", unitLabel: "mm", sortOrder: 0 }],
+          itemName: "Detector 100 mm",
+          specification: "Shared detector scope\nNominal diameter: 100 mm",
+          discountAmount: "0.00",
+          lineTotal: "39912.00",
+        },
+        {
+          ...base.lines[0]!,
+          lineNumber: 2,
+          familyId: "fam-1",
+          familyCode: "DET",
+          familyName: "Detectors",
+          familyScopeDescription: "Shared detector scope",
+          groupVariantsInDocuments: true,
+          specificationValues: { diameter: "150" },
+          familySpecsMeta: [{ key: "diameter", label: "Nominal Diameter", unitLabel: "mm", sortOrder: 0 }],
+          itemName: "Detector 150 mm",
+          specification: "Shared detector scope\nNominal diameter: 150 mm",
+          discountAmount: "0.00",
+          lineTotal: "0.00",
+        },
+      ],
+    });
+
+    expect(zeroHiddenHtml).not.toContain(">Discount</th>");
+    expect(zeroHiddenHtml).not.toContain("<th>Line discounts</th>");
+    expect(zeroHiddenHtml).not.toContain("<th>Additional discount</th>");
+    expect(zeroHiddenHtml).not.toContain("<th>Rounding adjustment</th>");
+    expect(zeroHiddenHtml).not.toContain("<h3>Remarks</h3>");
+    expect(zeroHiddenHtml).not.toContain("<h3>Terms and conditions / exclusions</h3>");
+    expect(zeroHiddenHtml).toContain("Amount in Words: INR Thirty Nine Thousand Nine Hundred Twelve and Fifty Paise Only");
+    expect(zeroHiddenHtml).toContain("background-color:#1E3A8A;color:#FFFFFF");
+    expect(zeroHiddenHtml).toContain("background-color:#DBEAFE;color:#111827");
+    expect(zeroHiddenHtml).toContain("background-color:#EFF6FF;color:#111827");
+
+    const withDiscountsHtml = buildQuotationHtml({
+      ...base,
+      termsPlacement: "end_of_boq",
+      lineDiscountTotal: "100.00",
+      additionalDiscount: "50.00",
+      roundingAdjustment: "-0.50",
+      grandTotal: "39761.50",
+      remarks: "Site handover in 15 days.",
+      lines: [
+        {
+          ...base.lines[0]!,
+          discountAmount: "100.00",
+        },
+      ],
+    });
+    expect(withDiscountsHtml).toContain(">Discount</th>");
+    expect(withDiscountsHtml).toContain("<th>Line discounts</th>");
+    expect(withDiscountsHtml).toContain("<th>Additional discount</th>");
+    expect(withDiscountsHtml).toContain("<th>Rounding adjustment</th>");
+    expect(withDiscountsHtml).toContain("<h3>Remarks</h3>");
+    expect(withDiscountsHtml).toContain("Site handover in 15 days.");
+  });
 });

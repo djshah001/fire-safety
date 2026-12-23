@@ -503,7 +503,7 @@ export async function onPodVerifiedInTx(
     .where(eq(deliveryChallanLines.companyId, params.companyId));
   const dcPackOverrideByMirLine = new Map<string, string>();
   for (const dcl of dcVerifiedLines) {
-    if (dcl.systemPackCode && new Decimal(dcl.verifiedQty ?? '0').gt(0)) {
+    if (dcl.mirLineId && dcl.systemPackCode && new Decimal(dcl.verifiedQty ?? '0').gt(0)) {
       dcPackOverrideByMirLine.set(dcl.mirLineId, dcl.systemPackCode);
     }
   }

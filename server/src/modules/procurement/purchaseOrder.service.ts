@@ -137,13 +137,45 @@ export class PurchaseOrderService {
     const currentRevision = revisions[0];
     if (!currentRevision) throw new NotFoundError('Purchase order revision history is missing.');
 
-    const [lines, receipts, vendorContact, dispatches, supplierReturnsList] = await Promise.all([
+    const [lines, receipts, vendorContact, dispatches, supplierReturnsList, directDeliveryChallans] = await Promise.all([
       repo.getLinesForRevision(principal.companyId, currentRevision.id),
       repo.getGoodsReceiptsForPo(principal.companyId, poId),
       repo.getPrimaryVendorContact(principal.companyId, po.vendorId),
       repo.getDispatchesForPo(principal.companyId, poId),
       repo.getSupplierReturnsForPo(principal.companyId, poId),
+      repo.getDirectDeliveryChallansForPo(principal.companyId, poId),
     ]);
+
+    const directInTransitByLine = new Map<string, Decimal>();
+    for (const ddc of directDeliveryChallans) {
+      if (ddc.status !== 'dispatched') continue;
+      for (const dl of ddc.lines) {
+        if (!dl.purchaseOrderLineId) continue;
+        directInTransitByLine.set(
+          dl.purchaseOrderLineId,
+          (directInTransitByLine.get(dl.purchaseOrderLineId) ?? new Decimal(0)).plus(dl.dispatchedQty),
+        );
+      }
+    }
+
+    const enrichedLines = lines.map((l) => {
+      const inTransitDirectQty = directInTransitByLine.get(l.id) ?? new Decimal(0);
+      const remainingDirectDispatchableQty =
+        l.destinationType === 'direct_to_site'
+          ? Decimal.max(
+              new Decimal(0),
+              new Decimal(l.quantity)
+                .minus(l.acceptedQuantity)
+                .minus(l.shortClosedQuantity)
+                .minus(inTransitDirectQty),
+            )
+          : new Decimal(0);
+      return {
+        ...l,
+        inTransitDirectQty: inTransitDirectQty.toFixed(4),
+        remainingDirectDispatchableQty: remainingDirectDispatchableQty.toFixed(4),
+      };
+    });
 
     const isSysAdmin = isAdministrator(principal);
     const hasAcceptedDeliveries = lines.some((l) => new Decimal(l.acceptedQuantity).gt(0));
@@ -152,6 +184,14 @@ export class PurchaseOrderService {
     );
     const hasRejectedReceipts = receipts.some((r) =>
       r.lines.some((l) => new Decimal(l.rejectedQuantity).gt(0)),
+    );
+    const hasDirectDispatchPerm =
+      isSysAdmin ||
+      hasPermission(principal, 'inventory.dispatch.execute') ||
+      hasPermission(principal, 'procurement.purchase_order.issue') ||
+      hasPermission(principal, 'procurement.goods_receipt.manage');
+    const hasRemainingDirectLines = enrichedLines.some(
+      (l) => l.destinationType === 'direct_to_site' && new Decimal(l.remainingDirectDispatchableQty).gt(0),
     );
 
     const capabilities = {
@@ -188,6 +228,12 @@ export class PurchaseOrderService {
       canReceive:
         ['issued', 'partially_delivered'].includes(po.status) &&
         hasPermission(principal, 'procurement.goods_receipt.manage'),
+      canCreateDirectDc:
+        Boolean(po.projectId) &&
+        ['issued', 'partially_delivered'].includes(po.status) &&
+        hasDirectDispatchPerm &&
+        hasRemainingDirectLines,
+      canCancelDirectDc: hasDirectDispatchPerm,
       canInspect:
         hasPermission(principal, 'procurement.goods_receipt.inspect'),
       canApproveOverdelivery:
@@ -202,8 +248,9 @@ export class PurchaseOrderService {
       purchaseOrder: po,
       currentRevision,
       revisions,
-      lines,
+      lines: enrichedLines,
       goodsReceipts: receipts,
+      directDeliveryChallans,
       vendorContact,
       dispatches,
       supplierReturns: supplierReturnsList,
@@ -263,6 +310,7 @@ export class PurchaseOrderService {
         itemId: rfqLine.itemId,
         brandOfferingId: reqLine?.brandOfferingId ?? null,
         quotationLineId: reqLine?.quotationLineId ?? null,
+        variationLineId: reqLine?.variationLineId ?? null,
         srrId: reqLine?.srrId ?? null,
         itemCodeSnapshot: rfqLine.itemCodeSnapshot,
         itemNameSnapshot: rfqLine.itemNameSnapshot,
@@ -498,6 +546,7 @@ export class PurchaseOrderService {
             itemId: rfqLine.itemId,
             brandOfferingId: reqLine?.brandOfferingId ?? null,
             quotationLineId: reqLine?.quotationLineId ?? null,
+            variationLineId: reqLine?.variationLineId ?? null,
             srrId: reqLine?.srrId ?? null,
             itemCodeSnapshot: rfqLine.itemCodeSnapshot,
             itemNameSnapshot: rfqLine.itemNameSnapshot,
@@ -1159,6 +1208,7 @@ export class PurchaseOrderService {
           itemId: l.itemId,
           brandOfferingId: l.brandOfferingId,
           quotationLineId: l.quotationLineId,
+          variationLineId: l.variationLineId ?? null,
           srrId: l.srrId,
           itemCodeSnapshot: l.itemCode,
           itemNameSnapshot: l.itemName,

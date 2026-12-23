@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import { blendWithWhite } from './colorPalette.js';
+
+export const markupBasisEnum = z.enum(['supply_and_labour', 'supply_only']);
+export type MarkupBasisSetting = z.infer<typeof markupBasisEnum>;
 
 export const quotationPricingModeEnum = z.enum([
   'lump_sum_parent',
@@ -22,6 +26,8 @@ export const termsPlacementEnum = z.enum(['after_summary', 'end_of_boq']);
 export type PdfTermsPlacement = z.infer<typeof termsPlacementEnum>;
 
 export const DEFAULT_SECTION_BAND_COLOR = '#8B1E1E';
+export const DEFAULT_SUB_SECTION_BAND_COLOR = '#F1E4E4';
+export const DEFAULT_TOTAL_ROW_COLOR = '#F6EDED';
 
 export const DEFAULT_DOCUMENT_TITLES = {
   summaryPageTitle: 'Bill Of Quantities (BOQ) — Summary',
@@ -56,7 +62,7 @@ export type PdfDocumentLabelsConfig = z.infer<typeof documentLabelsSchema>;
 export const sectionBandColorSchema = z
   .string()
   .trim()
-  .regex(/^#[0-9A-Fa-f]{6}$/, 'Section band color must be a valid 6-digit hex value (e.g. #8B1E1E).')
+  .regex(/^#[0-9A-Fa-f]{6}$/, 'Color must be a valid 6-digit hex value (e.g. #8B1E1E).')
   .transform((v) => v.toUpperCase());
 
 export const quotationPdfColumnsSchema = z.object({
@@ -78,8 +84,11 @@ export const companyQuotationSettingsSchema = z
       .min(1, 'Select at least one allowed parent pricing mode.')
       .default(['lump_sum_parent', 'rollup_children']),
     defaultParentPricingMode: quotationPricingModeEnum.default('rollup_children'),
+    defaultMarkupBasis: markupBasisEnum.default('supply_and_labour'),
     defaultPdfTemplate: pdfTemplateStyleEnum.default('professional'),
     sectionBandColor: sectionBandColorSchema.default(DEFAULT_SECTION_BAND_COLOR),
+    subSectionBandColor: sectionBandColorSchema.optional(),
+    totalRowColor: sectionBandColorSchema.optional(),
     headerMode: pdfHeaderModeEnum.optional(),
     showFooterBanner: z.boolean().default(true),
     showSummaryCover: z.boolean().optional(),
@@ -128,8 +137,11 @@ export const companyQuotationSettingsSchema = z
 export type CompanyQuotationSettings = {
   allowedParentPricingModes: QuotationPricingMode[];
   defaultParentPricingMode: QuotationPricingMode;
+  defaultMarkupBasis?: MarkupBasisSetting;
   defaultPdfTemplate: PdfTemplateStyle;
   sectionBandColor: string;
+  subSectionBandColor?: string;
+  totalRowColor?: string;
   headerMode: PdfHeaderMode;
   showFooterBanner?: boolean;
   showSummaryCover?: boolean;
@@ -156,6 +168,8 @@ export type QuotationLineGroupingSnapshot = {
 export type QuotationPdfRenderSnapshot = {
   template: PdfTemplateStyle;
   sectionBandColor: string;
+  subSectionBandColor?: string;
+  totalRowColor?: string;
   headerMode: PdfHeaderMode;
   fullLetterheadStorageName: string | null;
   fullFooterStorageName?: string | null;
@@ -189,8 +203,11 @@ export const DEFAULT_QUOTATION_PDF_COLUMNS: QuotationPdfColumnsConfig = {
 export const DEFAULT_COMPANY_QUOTATION_SETTINGS: CompanyQuotationSettings = {
   allowedParentPricingModes: ['lump_sum_parent', 'rollup_children'],
   defaultParentPricingMode: 'rollup_children',
+  defaultMarkupBasis: 'supply_and_labour',
   defaultPdfTemplate: 'professional',
   sectionBandColor: DEFAULT_SECTION_BAND_COLOR,
+  subSectionBandColor: DEFAULT_SUB_SECTION_BAND_COLOR,
+  totalRowColor: DEFAULT_TOTAL_ROW_COLOR,
   headerMode: 'logo_and_text',
   showFooterBanner: true,
   showSummaryCover: true,
@@ -237,8 +254,11 @@ export function resolveCompanyQuotationSettings(
     return {
       allowedParentPricingModes: [...DEFAULT_COMPANY_QUOTATION_SETTINGS.allowedParentPricingModes],
       defaultParentPricingMode: DEFAULT_COMPANY_QUOTATION_SETTINGS.defaultParentPricingMode,
+      defaultMarkupBasis: DEFAULT_COMPANY_QUOTATION_SETTINGS.defaultMarkupBasis,
       defaultPdfTemplate: DEFAULT_COMPANY_QUOTATION_SETTINGS.defaultPdfTemplate,
       sectionBandColor: DEFAULT_SECTION_BAND_COLOR,
+      subSectionBandColor: DEFAULT_SUB_SECTION_BAND_COLOR,
+      totalRowColor: DEFAULT_TOTAL_ROW_COLOR,
       headerMode: defaultHeaderMode,
       showFooterBanner: true,
       showSummaryCover: effectiveTemplate === 'professional',
@@ -292,6 +312,21 @@ export function resolveCompanyQuotationSettings(
   const sectionBandColor = /^#[0-9A-Fa-f]{6}$/.test(rawColor)
     ? rawColor.toUpperCase()
     : DEFAULT_SECTION_BAND_COLOR;
+
+  const rawSubColor = typeof obj.subSectionBandColor === 'string' ? obj.subSectionBandColor.trim() : '';
+  const subSectionBandColor = /^#[0-9A-Fa-f]{6}$/.test(rawSubColor)
+    ? rawSubColor.toUpperCase()
+    : blendWithWhite(sectionBandColor, 0.12);
+
+  const rawTotalColor = typeof obj.totalRowColor === 'string' ? obj.totalRowColor.trim() : '';
+  const totalRowColor = /^#[0-9A-Fa-f]{6}$/.test(rawTotalColor)
+    ? rawTotalColor.toUpperCase()
+    : blendWithWhite(sectionBandColor, 0.08);
+
+  const defaultMarkupBasis: MarkupBasisSetting =
+    obj.defaultMarkupBasis === 'supply_only' || obj.defaultMarkupBasis === 'supply_and_labour'
+      ? obj.defaultMarkupBasis
+      : 'supply_and_labour';
 
   const headerMode: PdfHeaderMode =
     obj.headerMode === 'full_letterhead' || obj.headerMode === 'logo_and_text'
@@ -411,8 +446,11 @@ export function resolveCompanyQuotationSettings(
   return {
     allowedParentPricingModes,
     defaultParentPricingMode,
+    defaultMarkupBasis,
     defaultPdfTemplate,
     sectionBandColor,
+    subSectionBandColor,
+    totalRowColor,
     headerMode,
     showFooterBanner,
     showSummaryCover,

@@ -443,3 +443,200 @@ export async function updateProjectCommercialTerms(
     await apiClient.patch<ApiEnvelope<ProjectDetail>>(`/projects/${projectId}/commercial-terms`, input)
   ).data.data;
 }
+
+export type BoqStatusCode =
+  | 'complete'
+  | 'disputed'
+  | 'pending_delivery'
+  | 'available'
+  | 'partial'
+  | 'awaiting_purchase';
+
+export type ProjectBoqStatusItem = {
+  projectId: string;
+  quotationRevisionId: string;
+  quotationLineIds: string[];
+  variationLineIds?: string[];
+  isVariationOnly?: boolean;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  unitId: string;
+  unitSymbol: string;
+  brandOfferingId: string | null;
+  brandId: string | null;
+  brandName: string | null;
+  baseApproved?: string;
+  section?: string;
+  variationApproved?: string;
+  approved: string;
+  grossDelivered: string;
+  usableReturned?: string;
+  damagedReturned?: string;
+  returned: string;
+  netDelivered: string;
+  pending: string;
+  requestable: string;
+  consumed: string;
+  onSite: string;
+  requested: string;
+  inTransit: string;
+  disputedQty: string;
+  onOrder: string;
+  storeAvailable: string;
+  remainingQty?: string;
+  shortageQty?: string;
+  deliveryPct?: number;
+  status: BoqStatusCode;
+};
+
+export type ProjectBoqStatusSortField =
+  | 'default'
+  | 'itemCode'
+  | 'itemName'
+  | 'section'
+  | 'approved'
+  | 'requested'
+  | 'inTransit'
+  | 'delivered'
+  | 'consumed'
+  | 'onSite'
+  | 'onOrder'
+  | 'storeAvailable'
+  | 'requestable'
+  | 'shortage'
+  | 'remaining'
+  | 'deliveryPct'
+  | 'status';
+
+export type ProjectBoqStatusResponse = {
+  projectId: string;
+  quotationRevisionId: string | null;
+  canViewCommercial: boolean;
+  sections?: string[];
+  summary?: {
+    totalLines: number;
+    actionableCount: number;
+    overallDeliveryPct: number;
+    statusCounts: Record<BoqStatusCode, number>;
+  };
+  items: ProjectBoqStatusItem[];
+};
+
+export function projectBoqStatusExcelUrl(
+  projectId: string,
+  filters?: {
+    search?: string;
+    status?: BoqStatusCode;
+    section?: string;
+    hideComplete?: boolean;
+    actionableOnly?: boolean;
+    sort?: ProjectBoqStatusSortField;
+    direction?: 'asc' | 'desc';
+  },
+) {
+  const baseUrl = import.meta.env.VITE_API_BASE_URL || '/api/v1';
+  const params = new URLSearchParams();
+  if (filters?.search?.trim()) params.set('search', filters.search.trim());
+  if (filters?.status) params.set('status', filters.status);
+  if (filters?.section) params.set('section', filters.section);
+  if (filters?.hideComplete) params.set('hideComplete', 'true');
+  if (filters?.actionableOnly) params.set('actionableOnly', 'true');
+  if (filters?.sort && filters.sort !== 'default') {
+    params.set('sort', filters.sort);
+    if (filters.direction) params.set('direction', filters.direction);
+  }
+  const qs = params.toString();
+  return `${baseUrl}/projects/${projectId}/boq-status/export.xlsx${qs ? `?${qs}` : ''}`;
+}
+
+export type BoqFulfillmentHistoryEvent = {
+  eventType: 'mir' | 'delivery_challan' | 'pod_verified' | 'site_return';
+  documentId: string;
+  documentNumber: string;
+  parentDocumentNumber?: string | null;
+  date: string;
+  actorName: string | null;
+  quantity: string;
+  verifiedQuantity?: string | null;
+  damagedQuantity?: string | null;
+  status: string;
+  notes?: string | null;
+};
+
+export type BoqProcurementHistoryEvent = {
+  eventType: 'requisition' | 'po' | 'grn';
+  documentId: string;
+  documentNumber: string;
+  poId?: string | null;
+  poNumber?: string | null;
+  date: string;
+  actorName: string | null;
+  quantity: string;
+  acceptedQuantity?: string | null;
+  rejectedQuantity?: string | null;
+  destinationType?: string | null;
+  brandOffered?: string | null;
+  postedToInventory?: boolean;
+  status: string;
+  vendorId?: string | null;
+  vendorName?: string | null;
+  unitRate?: string | null;
+  taxAmount?: string | null;
+  lineTotal?: string | null;
+  poTotalValue?: string | null;
+};
+
+export type ProjectBoqItemHistoryResponse = {
+  projectId: string;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  unitSymbol: string;
+  brandOfferingId: string | null;
+  brandName: string | null;
+  canViewCommercial: boolean;
+  summary: ProjectBoqStatusItem | null;
+  fulfillmentHistory: BoqFulfillmentHistoryEvent[];
+  procurementHistory: BoqProcurementHistoryEvent[];
+};
+
+export const projectBoqStatusQuery = (projectId?: string, enabled = true) =>
+  queryOptions({
+    queryKey: ['projects', 'boq-status', projectId] as const,
+    enabled: Boolean(projectId) && enabled,
+    queryFn: async ({ signal }) =>
+      (
+        await apiClient.get<ApiEnvelope<ProjectBoqStatusResponse>>(
+          `/projects/${projectId}/boq-status`,
+          { signal },
+        )
+      ).data.data,
+  });
+
+export const projectBoqItemHistoryQuery = (
+  projectId: string | undefined,
+  itemId: string | undefined,
+  brandOfferingId?: string | null,
+  enabled = true,
+) =>
+  queryOptions({
+    queryKey: [
+      'projects',
+      'boq-status-history',
+      projectId,
+      itemId,
+      brandOfferingId ?? 'none',
+    ] as const,
+    enabled: Boolean(projectId) && Boolean(itemId) && enabled,
+    queryFn: async ({ signal }) =>
+      (
+        await apiClient.get<ApiEnvelope<ProjectBoqItemHistoryResponse>>(
+          `/projects/${projectId}/boq-status/${itemId}/history`,
+          {
+            params: { brandId: brandOfferingId ?? 'none' },
+            signal,
+          },
+        )
+      ).data.data,
+  });

@@ -99,6 +99,21 @@ export function requirePermission(permissionCode: string): RequestHandler {
   };
 }
 
+export function requireAnyPermission(...permissionCodes: string[]): RequestHandler {
+  return (request, _response, next) => {
+    const principal = getPrincipal(request);
+    if (principal.mustChangePassword) {
+      next(new ForbiddenError('Change the temporary password before using this feature.'));
+      return;
+    }
+    if (!permissionCodes.some((permissionCode) => hasPermission(principal, permissionCode))) {
+      next(new ForbiddenError());
+      return;
+    }
+    next();
+  };
+}
+
 export function requireCompanyPermission(permissionCode: string): RequestHandler {
   return (request, _response, next) => {
     const principal = getPrincipal(request);

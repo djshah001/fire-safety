@@ -42,6 +42,88 @@ export function quotationTerms(exclusions: string, paymentTerms: string) {
   };
 }
 
+export function isEffectiveZero(value: string | number | null | undefined): boolean {
+  if (value === null || value === undefined) return true;
+  const trimmed = String(value).trim();
+  if (!trimmed) return true;
+  try {
+    return new Decimal(trimmed).abs().lt('0.01');
+  } catch {
+    return true;
+  }
+}
+
+const ONES_WORDS = [
+  '',
+  'One',
+  'Two',
+  'Three',
+  'Four',
+  'Five',
+  'Six',
+  'Seven',
+  'Eight',
+  'Nine',
+  'Ten',
+  'Eleven',
+  'Twelve',
+  'Thirteen',
+  'Fourteen',
+  'Fifteen',
+  'Sixteen',
+  'Seventeen',
+  'Eighteen',
+  'Nineteen',
+];
+const TENS_WORDS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+function twoDigitsToWords(n: number): string {
+  if (n === 0) return '';
+  if (n < 20) return ONES_WORDS[n] ?? '';
+  const tens = Math.floor(n / 10);
+  const ones = n % 10;
+  return ones === 0 ? (TENS_WORDS[tens] ?? '') : `${TENS_WORDS[tens] ?? ''} ${ONES_WORDS[ones] ?? ''}`.trim();
+}
+
+function integerToIndianWords(num: number): string {
+  if (num === 0) return 'Zero';
+  const parts: string[] = [];
+  const crore = Math.floor(num / 10_000_000);
+  const lakh = Math.floor((num % 10_000_000) / 100_000);
+  const thousand = Math.floor((num % 100_000) / 1_000);
+  const hundred = Math.floor((num % 1_000) / 100);
+  const rest = num % 100;
+  if (crore > 0) parts.push(`${integerToIndianWords(crore)} Crore`);
+  if (lakh > 0) parts.push(`${twoDigitsToWords(lakh)} Lakh`);
+  if (thousand > 0) parts.push(`${twoDigitsToWords(thousand)} Thousand`);
+  if (hundred > 0) parts.push(`${ONES_WORDS[hundred]} Hundred`);
+  if (rest > 0) parts.push(twoDigitsToWords(rest));
+  return parts.join(' ').trim();
+}
+
+export function formatAmountInWords(amountStr: string, currency = 'INR'): string {
+  let dec: Decimal;
+  try {
+    dec = new Decimal(amountStr?.trim() || '0').abs().toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+  } catch {
+    dec = new Decimal(0);
+  }
+  const fixed = dec.toFixed(2);
+  const [wholeStr = '0', paiseStr = '00'] = fixed.split('.');
+  const whole = Number.parseInt(wholeStr, 10);
+  const paise = Number.parseInt(paiseStr, 10);
+  const prefix = (currency || 'INR').trim().toUpperCase();
+  if (!Number.isSafeInteger(whole)) {
+    return `${prefix} ${formatMoneyIndian(fixed)} Only`;
+  }
+  const wholeWords = integerToIndianWords(whole);
+  const subunit = prefix === 'INR' ? 'Paise' : 'Cents';
+  if (paise > 0) {
+    return `${prefix} ${wholeWords} and ${twoDigitsToWords(paise)} ${subunit} Only`;
+  }
+  return `${prefix} ${wholeWords} Only`;
+}
+
 export function formatMoneyIndian(value: string, precision = 2): string {
   const safeVal = value?.trim() || '0';
   let dec: Decimal;

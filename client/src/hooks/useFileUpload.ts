@@ -32,9 +32,14 @@ export function validateFilesAgainstPolicy(files: File[], policy?: UploadPolicyE
   const extSet = new Set(policy.allowedExtensions.map((e) => e.toLowerCase()));
   for (const file of files) {
     const ext = fileExtension(file.name);
-    const mimeOk = Boolean(file.type) && mimeSet.has(file.type.toLowerCase());
+    const mimeLower = file.type.toLowerCase();
+    const mimeOk = Boolean(file.type) && mimeSet.has(mimeLower);
     const extOk = Boolean(ext) && extSet.has(ext);
-    if (!mimeOk && !extOk) {
+    const cadFallbackOk =
+      ['.dwg', '.dxf', '.dwf'].includes(ext) &&
+      extOk &&
+      (mimeLower === '' || mimeLower === 'application/octet-stream' || mimeOk);
+    if (!mimeOk && !extOk && !cadFallbackOk) {
       return `${file.name}: Unsupported file type. Allowed: ${policy.allowedExtensions.join(', ')}.`;
     }
     const maxBytes = (ext ? policy.maxFileBytesByExtension?.[ext] : undefined) ?? policy.maxFileBytes;

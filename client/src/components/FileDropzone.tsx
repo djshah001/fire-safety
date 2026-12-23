@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 const DEFAULT_MAX_FILE_BYTES = 20 * 1024 * 1024;
+const CAD_EXTENSIONS = new Set([".dwg", ".dxf", ".dwf"]);
 
 function formatFileSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -102,9 +103,14 @@ export function FileDropzone({
     const hasExtConstraint = Boolean(allowedExtensions && allowedExtensions.size > 0);
 
     if (hasMimeConstraint || hasExtConstraint) {
+      const mimeLower = file.type.toLowerCase();
       const mimeOk = hasMimeConstraint && Boolean(file.type) && allowedMimeTypes!.has(file.type);
       const extOk = hasExtConstraint && allowedExtensions!.has(ext);
-      if (!mimeOk && !extOk) {
+      const cadFallbackOk =
+        CAD_EXTENSIONS.has(ext) &&
+        (!hasExtConstraint || extOk) &&
+        (mimeLower === "" || mimeLower === "application/octet-stream" || mimeOk);
+      if (!mimeOk && !extOk && !cadFallbackOk) {
         return `${file.name}: Unsupported file type.`;
       }
     }

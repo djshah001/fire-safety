@@ -355,7 +355,6 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
 
   const isConsumableMode = requestCategory === "site_consumable";
   const hasNonConsumableSelected = consumableLines.some((l) => l.itemType !== "consumable");
-  const consumablesBudgetSummary = options.data?.consumablesBudgetSummary ?? null;
   const activeCatalogItems = options.data?.activeCatalogItems ?? [];
 
   const createMutation = useMutation({
@@ -626,26 +625,6 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                     </AlertDescription>
                   </Alert>
                 )}
-
-              {isConsumableMode && projectId && consumablesBudgetSummary && (
-                <Alert
-                  variant={
-                    consumablesBudgetSummary.willExceedAllowance
-                      ? "destructive"
-                      : "default"
-                  }
-                >
-                  <AlertCircle className="size-4" />
-                  <AlertTitle className="text-xs font-semibold">
-                    Consumables Spent: INR {Number(consumablesBudgetSummary.spentSoFar).toLocaleString("en-IN", { minimumFractionDigits: 2 })} vs. Project Misc Allowance: INR {Number(consumablesBudgetSummary.allowance).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-                  </AlertTitle>
-                  <AlertDescription className="text-xs">
-                    {consumablesBudgetSummary.willExceedAllowance
-                      ? "Warning: site consumables spend already exceeds this project's quoted miscellaneous allowance. Approval is required before RFQ."
-                      : "Site consumable requisitions start in pending approval before RFQ can be raised."}
-                  </AlertDescription>
-                </Alert>
-              )}
 
               {/* Header Details */}
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

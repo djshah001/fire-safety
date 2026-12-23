@@ -111,7 +111,13 @@ export async function renderCustomerBoqOrQuotationExcel(input: {
   const columns = resolvedSettings.pdfColumns;
   const titles = resolvedSettings.titles ?? { ...DEFAULT_DOCUMENT_TITLES };
   const labels = resolvedSettings.labels ?? { ...DEFAULT_DOCUMENT_LABELS };
-  const palette = deriveBrandPalette(doc.sectionBandColor ?? resolvedSettings.sectionBandColor);
+  const palette = deriveBrandPalette(
+    doc.sectionBandColor ?? resolvedSettings.sectionBandColor,
+    {
+      subSectionBandColor: doc.subSectionBandColor ?? resolvedSettings.subSectionBandColor,
+      totalRowColor: doc.totalRowColor ?? resolvedSettings.totalRowColor,
+    },
+  );
   const presentation = buildBoqPresentation(doc.lines, {
     sectionOrder: doc.sectionOrder,
   });
@@ -669,6 +675,142 @@ export async function renderCustomerBoqOrQuotationExcel(input: {
   }
 
   summarySheet.pageSetup.printArea = `A1:C${Math.max(summaryHeaderRow, sRow - 1)}`;
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  return Buffer.from(buffer);
+}
+
+export async function renderTechnicalBoqExcel(input: {
+  title: string;
+  subtitle?: string;
+  sectionOrder?: string[] | null;
+  lines: Array<{
+    id: string;
+    parentLineId: string | null;
+    lineVisibility: 'customer' | 'internal_bundled';
+    section: string;
+    itemCode: string;
+    itemName: string;
+    specification: string | null;
+    quantity: string;
+    unitSymbol: string;
+    notes: string | null;
+  }>;
+}): Promise<Buffer> {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Fire Safety ERP';
+  const sheet = workbook.addWorksheet('Technical BOQ', {
+    views: [{ state: 'frozen', ySplit: 4 }],
+  });
+
+  sheet.addRow([safeText(input.title)]);
+  sheet.getRow(1).font = { name: 'Arial', size: 12, bold: true };
+  sheet.addRow([safeText(input.subtitle ?? 'Technical Bill of Quantities (All Scope & Bundled Items · Commercial Pricing Omitted)')]);
+  sheet.getRow(2).font = { name: 'Arial', size: 9, italic: true };
+  sheet.addRow([]);
+
+  const headerRow = sheet.addRow([
+    'Sr. No.',
+    'Section',
+    'Visibility',
+    'Item Code',
+    'Item Name',
+    'Specification / Variant',
+    'Quantity',
+    'UoM',
+    'Notes',
+  ]);
+  headerRow.font = { name: 'Arial', size: 9.5, bold: true };
+  headerRow.eachCell((cell) => {
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFE2E8F0' },
+    };
+    cell.border = THIN_BORDER;
+  });
+
+  const sections: string[] = [];
+  const seenSections = new Set<string>();
+  const addSectionKey = (raw: string | undefined) => {
+    const trimmed = raw?.trim() || 'General';
+    const norm = trimmed.toLowerCase();
+    if (!seenSections.has(norm)) {
+      seenSections.add(norm);
+      sections.push(trimmed);
+    }
+  };
+  for (const sec of input.sectionOrder ?? []) addSectionKey(sec);
+  for (const line of input.lines) addSectionKey(line.section);
+
+  let parentSeq = 0;
+  for (const secName of sections) {
+    const normSec = secName.toLowerCase();
+    const secLines = input.lines.filter(
+      (l) => (l.section?.trim() || 'General').toLowerCase() === normSec,
+    );
+    if (secLines.length === 0) continue;
+
+    const secRow = sheet.addRow([safeText(secName)]);
+    sheet.mergeCells(`A${secRow.number}:I${secRow.number}`);
+    secRow.font = { name: 'Arial', size: 10, bold: true };
+    secRow.eachCell((cell) => {
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFF1F5F9' },
+      };
+      cell.border = THIN_BORDER;
+    });
+
+    const parentNoMap = new Map<string, number>();
+    const childSeqMap = new Map<string, number>();
+    for (const line of secLines) {
+      if (line.lineVisibility !== 'internal_bundled') {
+        parentSeq += 1;
+        parentNoMap.set(line.id, parentSeq);
+      }
+    }
+
+    for (const line of secLines) {
+      let srNo = '';
+      if (line.lineVisibility !== 'internal_bundled') {
+        srNo = String(parentNoMap.get(line.id) ?? '');
+      } else {
+        const pId = line.parentLineId ?? '';
+        const childCount = (childSeqMap.get(pId) ?? 0) + 1;
+        childSeqMap.set(pId, childCount);
+        srNo = `${parentNoMap.get(pId) ?? '?'}.${childCount}`;
+      }
+      const dataRow = sheet.addRow([
+        srNo,
+        safeText(line.section),
+        line.lineVisibility === 'internal_bundled' ? 'Bundled Accessory' : 'Customer Scope',
+        safeText(line.itemCode),
+        safeText(line.itemName),
+        safeText(line.specification),
+        Number(line.quantity),
+        safeText(line.unitSymbol),
+        safeText(line.notes),
+      ]);
+      dataRow.getCell(7).numFmt = '#,##0.####';
+      dataRow.eachCell((cell) => {
+        cell.font = { name: 'Arial', size: 9 };
+        cell.border = THIN_BORDER;
+      });
+    }
+  }
+
+  sheet.columns.forEach((col, idx) => {
+    if (idx === 0) col.width = 10;
+    else if (idx === 1) col.width = 22;
+    else if (idx === 2) col.width = 18;
+    else if (idx === 3) col.width = 18;
+    else if (idx === 4) col.width = 34;
+    else if (idx === 5) col.width = 40;
+    else if (idx === 6 || idx === 7) col.width = 12;
+    else col.width = 28;
+  });
 
   const buffer = await workbook.xlsx.writeBuffer();
   return Buffer.from(buffer);

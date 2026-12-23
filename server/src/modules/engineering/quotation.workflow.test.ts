@@ -665,4 +665,143 @@ describe('quotationService inline pricing workflow', () => {
       lineTotal: '0.00',
     }));
   });
+
+  it('applies preferred master offerings cleanly across lines and exports valid queue XLSX', async () => {
+    const lineId = 'f0000000-0000-4000-8000-000000000001';
+    const boqLineId = 'e1000000-0000-4000-8000-000000000001';
+    const prefOfferingId = '11000000-0000-4000-8000-000000000001';
+    const updateLine = vi.fn().mockResolvedValue({ id: lineId, rowVersion: 2 });
+    const updateDraft = vi.fn().mockResolvedValue({
+      id: revisionId,
+      rowVersion: 2,
+      status: 'draft',
+      currency: 'INR',
+      subtotal: '1150.00',
+      lineDiscountTotal: '0.00',
+      grandTotal: '1150.00',
+    });
+
+    const service = new QuotationService(makeFakeDb());
+    vi.spyOn(await import('./engineering.repository.js'), 'createEngineeringRepository').mockReturnValue({
+      findJob: vi.fn().mockResolvedValue({ id: jobId, companyId }),
+    } as never);
+    vi.spyOn(await import('./quotation.repository.js'), 'createQuotationRepository').mockReturnValue({
+      listQueue: vi.fn().mockResolvedValue({
+        items: [
+          {
+            jobId,
+            jobTitle: 'Industrial Plant Fire Protection',
+            leadNumber: 'LD-2026-0001',
+            customerName: 'Apex Industries',
+            sectorName: 'Industrial',
+            quotationNumber: 'FS-QUO-2026-000010',
+            revisionNumber: 2,
+            quotationStatusBucket: 'issued',
+            opportunityCommercialState: 'quoted',
+            approvedBoqRevisionNumber: 1,
+            lineCount: 1,
+            zeroRateCount: 0,
+            missingOfferingCount: 0,
+            currency: 'INR',
+            grandTotal: '1150.00',
+            validUntil: '2026-12-30',
+            updatedAt: '2026-12-23T10:00:00.000Z',
+          },
+        ],
+        total: 1,
+        quoteSummary: {
+          notPrepared: 0,
+          readyToQuote: 0,
+          draft: 0,
+          submitted: 0,
+          returned: 0,
+          approved: 0,
+          issued: 1,
+          accepted: 0,
+          declined: 0,
+          pipelineValue: '1150.00',
+        },
+      }),
+      findRevision: vi.fn().mockResolvedValue({
+        revision: {
+          id: revisionId,
+          status: 'draft',
+          currency: 'INR',
+          rowVersion: 1,
+          markupBasis: 'supply_and_labour',
+          hideMiscellaneous: false,
+          additionalDiscount: '0.00',
+          taxAmount: '0.00',
+          roundingAdjustment: '0.00',
+          subtotal: '0.00',
+          grandTotal: '0.00',
+        },
+        quotation: { id: quotationId, quotationNumber: 'FS-QUO-2026-000010', designJobId: jobId },
+      }),
+      listLines: vi.fn().mockResolvedValue([
+        {
+          id: lineId,
+          boqLineId,
+          parentLineId: null,
+          lineVisibility: 'customer',
+          bundlePricingMode: 'rollup_children',
+          quantity: '1.0000',
+          offeringId: null,
+          supplyRate: '0.0000',
+          labourRate: '0.0000',
+          miscellaneousRate: '0.0000',
+          markupPercent: '0.0000',
+          isRateOverridden: false,
+          lineSubtotal: '0.00',
+          discountAmount: '0.00',
+          lineTotal: '0.00',
+          notes: null,
+          rowVersion: 1,
+        },
+      ]),
+      listMasterOfferingOptionsForBoqLines: vi.fn().mockResolvedValue([
+        {
+          boqLineId,
+          id: prefOfferingId,
+          costOptionId: 'cost-1',
+          brandId: 'brand-1',
+          brandName: 'Kirloskar',
+          manufacturerModel: 'KDS-2280',
+          manufacturerSku: 'KIR-1',
+          isPreferred: true,
+          supplyRate: '1000.0000',
+          labourRate: '150.0000',
+          miscellaneousRate: '0.0000',
+          markupPercent: '0.0000',
+        },
+      ]),
+      listCostOptionsForBoqLines: vi.fn().mockResolvedValue([]),
+      updateDraft,
+      updateLine,
+      addContributor: vi.fn().mockResolvedValue(undefined),
+    } as never);
+    vi.spyOn(await import('../auth/auth.repository.js'), 'createAuthRepository').mockReturnValue({
+      appendAuditEvent: vi.fn().mockResolvedValue({}),
+    } as never);
+
+    const applied = await service.applyPreferredOfferings(salesPrincipal, jobId, revisionId, {
+      expectedVersion: 1,
+      lineIds: [lineId],
+    }, 'req-pref-1');
+    expect(applied.appliedCount).toBe(1);
+    expect(updateLine).toHaveBeenCalledWith(companyId, revisionId, lineId, 1, expect.objectContaining({
+      offeringId: prefOfferingId,
+      brandNameSnapshot: 'Kirloskar',
+      supplyRate: '1000.0000',
+      labourRate: '150.0000',
+      lineTotal: '1150.00',
+    }));
+
+    const exported = await service.exportQueueExcel(salesPrincipal, {
+      sort: 'updatedAt',
+      direction: 'desc',
+    });
+    expect(exported.filename).toBe('Quotation-Status-Pipeline.xlsx');
+    expect(exported.buffer.subarray(0, 2).toString('utf8')).toBe('PK');
+  });
 });

@@ -824,7 +824,16 @@ export class QualityRepository {
           and(
             eq(materialIssueRequests.companyId, companyId),
             eq(materialIssueRequests.projectId, projectId),
-            inArray(materialIssueRequests.status, ['pending_approval', 'open', 'partially_dispatched', 'dispatched']),
+            inArray(materialIssueRequests.status, [
+              'pending_approval',
+              'open',
+              'ready_for_dispatch',
+              'awaiting_stock',
+              'partially_dispatched',
+              'partially_dispatched_awaiting_stock',
+              'dispatched',
+              'fulfilled_direct',
+            ]),
           ),
         ),
       this.db

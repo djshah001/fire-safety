@@ -1,8 +1,12 @@
 import { queryOptions } from "@tanstack/react-query";
-import type {
-  PdfTemplateStyle,
-  QuotationPdfRenderSnapshot,
+import {
+  calculateQuotationLinePricing,
+  type MarkupBasis,
+  type PdfTemplateStyle,
+  type QuotationPdfRenderSnapshot,
 } from "@fire-safety/shared/pdf-templates";
+
+export type { MarkupBasis };
 import { apiClient, type ApiEnvelope } from "@/api/client";
 import type { DesignJob, DocumentBrandingPreviewConfig } from "@/api/engineering";
 
@@ -14,6 +18,30 @@ export type QuotationStatus =
   | "issued"
   | "accepted"
   | "declined";
+
+export type QuotationQueueStatusFilter = QuotationStatus | "not_prepared";
+
+export type QuotationQueueSortField =
+  | "quotationNumber"
+  | "title"
+  | "status"
+  | "commercialState"
+  | "revisionNumber"
+  | "updatedAt"
+  | "grandTotal";
+
+export type QuotationQueueSummary = {
+  notPrepared: number;
+  readyToQuote: number;
+  draft: number;
+  submitted: number;
+  returned: number;
+  approved: number;
+  issued: number;
+  accepted: number;
+  declined: number;
+  pipelineValue: string;
+};
 
 export type QuotationDocumentDetails = {
   senderName?: string;
@@ -48,22 +76,38 @@ export type QuotationQueueItem = {
   revisionId: string | null;
   revisionNumber: number | null;
   status: QuotationStatus | null;
+  quotationStatusBucket?: QuotationQueueStatusFilter;
   currency: string | null;
   grandTotal: string | null;
+  validityDays?: number | null;
+  issuedAt?: string | null;
+  validUntil?: string | null;
   updatedAt: string | null;
+  jobUpdatedAt?: string | null;
+  revisionCount?: number;
+  lineCount?: number;
+  missingOfferingCount?: number;
+  zeroRateCount?: number;
+  approvedBoqRevisionNumber?: number | null;
 };
 
-type Page<T> = { items: T[]; total: number; page: number; pageSize: number };
+type Page<T> = {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+  quoteSummary?: QuotationQueueSummary;
+};
 
 export const quotationQueueQuery = (filters: {
   search?: string;
-  status?: QuotationStatus;
+  status?: QuotationQueueStatusFilter;
   commercialState?: "unawarded" | "quoted" | "awarded" | "lost" | "on_hold";
   sectorId?: string;
   assigneeUserId?: string;
   page: number;
   pageSize: number;
-  sort: "quotationNumber" | "title" | "status" | "updatedAt" | "grandTotal";
+  sort: QuotationQueueSortField;
   direction: "asc" | "desc";
 }) =>
   queryOptions({
@@ -78,6 +122,24 @@ export const quotationQueueQuery = (filters: {
       return response.data.data;
     },
   });
+
+export function quotationQueueExcelUrl(filters: {
+  search?: string;
+  status?: QuotationQueueStatusFilter;
+  commercialState?: "unawarded" | "quoted" | "awarded" | "lost" | "on_hold";
+  sectorId?: string;
+  assigneeUserId?: string;
+  sort?: QuotationQueueSortField;
+  direction?: "asc" | "desc";
+}) {
+  const params = Object.fromEntries(
+    Object.entries(filters).filter(([, v]) => v !== undefined && v !== ""),
+  );
+  return apiClient.getUri({
+    url: "/engineering/quotations/export.xlsx",
+    params,
+  });
+}
 
 export type QuotationReadinessItem = {
   key: string;
@@ -164,6 +226,7 @@ export type QuotationLine = {
   miscellaneousRate: string;
   markupPercent: string;
   markupAmount: string;
+  updatedSupplyRate?: string;
   quotedUnitRate: string;
   discountAmount: string;
   lineSubtotal: string;
@@ -176,6 +239,7 @@ export type QuotationRevision = {
   documentDetails: QuotationDocumentDetails;
   sectionOrder?: string[] | null;
   hideMiscellaneous?: boolean;
+  markupBasis?: MarkupBasis;
   id: string;
   quotationId: string;
   boqRevisionId: string;
@@ -275,6 +339,7 @@ export type QuotationWorkspace = {
   quotationPolicy?: {
     allowedParentPricingModes: Array<"rollup_children" | "lump_sum_parent">;
     defaultParentPricingMode: "rollup_children" | "lump_sum_parent";
+    defaultMarkupBasis?: MarkupBasis;
   };
   documentBranding?: DocumentBrandingPreviewConfig;
 };
@@ -349,6 +414,20 @@ export async function updateQuotationMiscVisibility(
     `/engineering/design-jobs/${jobId}/quotations/${revisionId}/miscellaneous-visibility`,
     input,
   );
+}
+
+export async function updateQuotationMarkupBasis(
+  jobId: string,
+  revisionId: string,
+  input: { expectedVersion: number; markupBasis: MarkupBasis },
+) {
+  const response = await apiClient.patch<
+    ApiEnvelope<{ revision: QuotationRevision; lines: QuotationLine[] }>
+  >(
+    `/engineering/design-jobs/${jobId}/quotations/${revisionId}/markup-basis`,
+    input,
+  );
+  return response.data.data;
 }
 
 export const quotationPreviewUrl = (
@@ -435,22 +514,8 @@ export async function bulkMarkupQuotation(
   return response.data.data;
 }
 
-function parseScaled4(raw: string): bigint | null {
-  const trimmed = raw.trim();
-  if (!/^\d{1,14}(?:\.\d{1,4})?$/.test(trimmed)) return null;
-  const [whole = "0", frac = ""] = trimmed.split(".");
-  return BigInt(whole) * 10_000n + BigInt(frac.padEnd(4, "0"));
-}
-
-function roundDivHalfUp(numerator: bigint, denominator: bigint): bigint {
-  return (numerator + denominator / 2n) / denominator;
-}
-
-function formatScaled(value: bigint, decimals: number): string {
-  const factor = BigInt(10 ** decimals);
-  const whole = value / factor;
-  const frac = value % factor;
-  return `${whole.toString()}.${frac.toString().padStart(decimals, "0")}`;
+function isValidNonNeg4(raw: string): boolean {
+  return /^\d{1,14}(?:\.\d{1,4})?$/.test(raw.trim());
 }
 
 export function calculateQuotationLinePreview(input: {
@@ -459,41 +524,44 @@ export function calculateQuotationLinePreview(input: {
   labourRate: string;
   miscellaneousRate: string;
   markupPercent: string;
+  markupBasis?: MarkupBasis;
 }): {
   valid: boolean;
   markupAmount: string;
+  updatedSupplyRate: string;
   quotedUnitRate: string;
   lineTotal: string;
 } {
-  const qty = parseScaled4(input.quantity);
-  const supply = parseScaled4(input.supplyRate);
-  const labour = parseScaled4(input.labourRate);
-  const misc = parseScaled4(input.miscellaneousRate);
-  const markupPct = parseScaled4(input.markupPercent);
   if (
-    qty === null ||
-    supply === null ||
-    labour === null ||
-    misc === null ||
-    markupPct === null ||
-    markupPct > 10_000_000n
+    !isValidNonNeg4(input.quantity) ||
+    !isValidNonNeg4(input.supplyRate) ||
+    !isValidNonNeg4(input.labourRate) ||
+    !isValidNonNeg4(input.miscellaneousRate) ||
+    !isValidNonNeg4(input.markupPercent) ||
+    Number(input.markupPercent.trim()) > 1000
   ) {
     return {
       valid: false,
       markupAmount: "0.0000",
+      updatedSupplyRate: "0.0000",
       quotedUnitRate: "0.0000",
       lineTotal: "0.00",
     };
   }
-  const base = supply + labour;
-  const markupAmount = roundDivHalfUp(base * markupPct, 1_000_000n);
-  const quotedUnitRate = base + markupAmount + misc;
-  const lineTotal2 = roundDivHalfUp(qty * quotedUnitRate, 1_000_000n);
+  const res = calculateQuotationLinePricing({
+    quantity: input.quantity.trim(),
+    supplyRate: input.supplyRate.trim(),
+    labourRate: input.labourRate.trim(),
+    miscellaneousRate: input.miscellaneousRate.trim(),
+    markupPercent: input.markupPercent.trim(),
+    markupBasis: input.markupBasis,
+  });
   return {
     valid: true,
-    markupAmount: formatScaled(markupAmount, 4),
-    quotedUnitRate: formatScaled(quotedUnitRate, 4),
-    lineTotal: formatScaled(lineTotal2, 2),
+    markupAmount: res.markupAmount,
+    updatedSupplyRate: res.updatedSupplyRate,
+    quotedUnitRate: res.quotedUnitRate,
+    lineTotal: res.lineAmount,
   };
 }
 
@@ -595,4 +663,19 @@ export function quotationCustomerExcelUrl(jobId: string, revisionId: string) {
   return apiClient.getUri({
     url: `/engineering/design-jobs/${jobId}/quotations/${revisionId}/export/customer-excel`,
   });
+}
+
+export async function applyPreferredQuotationOfferings(
+  jobId: string,
+  revisionId: string,
+  input: {
+    expectedVersion: number;
+    lineIds?: string[];
+    onlyUnselected?: boolean;
+  },
+) {
+  const response = await apiClient.post<
+    ApiEnvelope<{ appliedCount: number; revision: QuotationRevision; lines: QuotationLine[] }>
+  >(`/engineering/design-jobs/${jobId}/quotations/${revisionId}/lines/apply-preferred`, input);
+  return response.data.data;
 }

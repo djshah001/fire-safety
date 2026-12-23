@@ -169,6 +169,7 @@ export const createMirSchema = z.object({
   nonConsumableExceptionReason: z.string().trim().max(1000).optional().nullable(),
   lines: z.array(z.object({
     quotationLineId: z.string().uuid().optional().nullable(),
+    variationLineId: z.string().uuid().optional().nullable(),
     itemId: z.string().uuid(),
     brandOfferingId: z.string().uuid().optional().nullable(),
     unitId: z.string().uuid(),
@@ -187,11 +188,11 @@ export const createMirSchema = z.object({
       });
     }
     value.lines.forEach((line, index) => {
-      if (!line.quotationLineId) {
+      if (!line.quotationLineId && !line.variationLineId) {
         ctx.addIssue({
           code: 'custom',
           path: ['lines', index, 'quotationLineId'],
-          message: 'Quotation line reference is required for BOQ Scope MIR lines.',
+          message: 'Quotation line or approved variation line reference is required for BOQ Scope MIR lines.',
         });
       }
     });
@@ -219,11 +220,6 @@ export const approveMirSchema = z.object({
   }
 });
 
-export const consumablesBudgetQuerySchema = z.object({
-  projectId: z.string().uuid(),
-  additionalEstimatedSpend: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
-});
-
 export const dispatchMirSchema = z.object({
   lines: z.array(z.object({
     mirLineId: z.string().uuid(),
@@ -248,16 +244,17 @@ export const verifyPodSchema = z.object({
   })).min(1).max(200),
 });
 
-export const resolveDiscrepancySchema = z.object({
-  rowVersion: z.number().int().positive(),
-  resolution: z.enum(['return_to_store', 'write_off_transit_loss', 'picking_error_restock']),
-  resolutionNotes: z.string().trim().min(3).max(2000),
-});
-
-export const resolveDiscrepancyReportSchema = z.object({
-  resolutionType: z.enum(['vendor_claim_rtv', 'write_off', 'replacement_dc']),
+export const resolveDeliveryDiscrepancySchema = z.object({
+  resolutionType: z.enum([
+    'picking_error',
+    'replacement_dc',
+    'write_off',
+    'return_damaged_to_store',
+    'vendor_claim_rtv',
+  ]),
   resolutionNotes: z.string().trim().min(3).max(2000),
   rowVersion: z.number().int().positive().optional(),
+  dispatchImmediately: z.boolean().optional().default(false),
 });
 
 export const createSiteReturnSchema = z.object({
@@ -270,6 +267,8 @@ export const createSiteReturnSchema = z.object({
     itemId: z.string().uuid(),
     brandOfferingId: z.string().uuid().optional().nullable(),
     quantity: z.string().regex(/^\d+(\.\d{1,4})?$/, 'Enter a positive decimal quantity'),
+    returnCondition: z.enum(['usable', 'damaged']).optional().default('usable'),
+    damageNotes: z.string().trim().max(1000).optional().nullable(),
     conditionNotes: z.string().trim().max(1000).optional(),
   })).min(1).max(200),
 });
@@ -277,5 +276,49 @@ export const createSiteReturnSchema = z.object({
 export const rejectSiteReturnSchema = z.object({
   reason: z.string().trim().min(3).max(1000),
   rowVersion: z.number().int().positive().optional(),
+});
+
+export const cancelMirSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(5, 'Provide a cancellation reason (at least 5 characters).')
+    .max(1000)
+    .optional(),
+  resolutionAction: z
+    .enum(['reallocate_to_store', 'amend_or_short_close_po'])
+    .optional(),
+  purchaseOrderId: z.string().uuid().optional(),
+});
+
+export const createPoDirectDcSchema = z.object({
+  purchaseOrderId: z.string().uuid(),
+  vendorChallanNumber: z.string().trim().min(1).max(100).optional(),
+  transporterName: z.string().trim().max(160).optional(),
+  vehicleNumber: z.string().trim().max(50).optional(),
+  receiverName: z.string().trim().max(160).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  lines: z
+    .array(
+      z.object({
+        purchaseOrderLineId: z.string().uuid(),
+        dispatchedQty: z
+          .string()
+          .regex(/^\d+(\.\d{1,4})?$/, 'Enter a positive decimal quantity')
+          .refine((val) => Number(val) > 0, 'Dispatch quantity must be greater than zero'),
+      }),
+    )
+    .min(1)
+    .max(200),
+});
+
+export const backfillPoDirectDcSchema = z.object({
+  receiverName: z.string().trim().max(160).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const cancelPoDirectDcSchema = z.object({
+  rowVersion: z.number().int().positive().optional(),
+  reason: z.string().trim().min(3).max(1000),
 });
 

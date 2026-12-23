@@ -1,12 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  AlertTriangle,
   ClipboardList,
+  Copy,
   Loader2,
   MessageSquare,
   Package,
   Plus,
   RotateCcw,
+  ShoppingCart,
   TrendingUp,
 } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -20,9 +23,11 @@ import { toast } from "sonner";
 import type { CurrentUser } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
 import {
+  createRequisitionFromConsumableMir,
   createRequisitionFromSrr,
   inventoryQueryKeys,
   replenishmentRequestsQuery,
+  siteConsumableShortagesQuery,
 } from "@/api/inventory";
 import {
   procurementRequisitionsQuery,
@@ -30,6 +35,11 @@ import {
   type RequisitionStatus,
 } from "@/api/procurement";
 import { priceInquiriesQuery } from "@/api/priceInquiry";
+import {
+  buildRfqInquiryMessage,
+  buildWhatsAppInquiryUrl,
+  copyTextWithFallback,
+} from "@/lib/rfqInquiryMessage";
 import { CreateRequisitionSheet } from "./CreateRequisitionSheet";
 import { PriceInquirySheet } from "./PriceInquirySheet";
 import { PriceComparisonSheet } from "./PriceComparisonSheet";
@@ -42,7 +52,7 @@ import {
   type ServerColumn,
 } from "@/components/data-table/ServerDataTable";
 import { StatusBadge } from "@/components/data-table/StatusBadge";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -86,7 +96,11 @@ type Sort =
   | "requiredBy"
   | "updatedAt";
 const statuses: RequisitionStatus[] = ["pending_approval", "open", "sourcing", "selected"];
-type ProcurementTab = "requisitions" | "replenishment" | "inquiries";
+type ProcurementTab =
+  | "requisitions"
+  | "replenishment"
+  | "consumable-shortages"
+  | "inquiries";
 
 export function RequisitionsPage() {
   const { user } = useOutletContext<{ user: CurrentUser }>();
@@ -102,14 +116,20 @@ export function RequisitionsPage() {
   const canReadStock =
     user.permissions.includes("system.access.all") ||
     user.permissions.includes("inventory.stock.read");
+  const canReadShortages =
+    user.permissions.includes("system.access.all") ||
+    user.permissions.includes("procurement.sourcing.read") ||
+    user.permissions.includes("procurement.requisition.create");
 
   const rawTab = params.get("tab") ?? "requisitions";
   const activeTab: ProcurementTab =
     rawTab === "replenishment" && canReadStock
       ? "replenishment"
-      : rawTab === "inquiries"
-        ? "inquiries"
-        : "requisitions";
+      : rawTab === "consumable-shortages" && canReadShortages
+        ? "consumable-shortages"
+        : rawTab === "inquiries"
+          ? "inquiries"
+          : "requisitions";
 
   const search = params.get("search") ?? "";
   const status = statuses.includes(params.get("status") as RequisitionStatus)
@@ -151,6 +171,39 @@ export function RequisitionsPage() {
       canReadStock && activeTab === "replenishment",
     ),
   );
+  const consumableShortagesQuery = useQuery(
+    siteConsumableShortagesQuery(canReadShortages),
+  );
+  const [convertingMirId, setConvertingMirId] = useState<string | null>(null);
+  const consumableToReqMutation = useMutation({
+    mutationFn: (mirId: string) => {
+      setConvertingMirId(mirId);
+      return createRequisitionFromConsumableMir({ mirId });
+    },
+    onSuccess: (res) => {
+      toast.success(
+        `Consumable shortage requisition ${res.requisitionNumber} created!`,
+      );
+      setConvertingMirId(null);
+      queryClient.invalidateQueries({
+        queryKey: ["procurement", "requisitions"],
+      });
+      queryClient.invalidateQueries({
+        queryKey: inventoryQueryKeys.siteConsumableShortages,
+      });
+      queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      navigate(`/procurement/requisitions/${res.requisitionId}`);
+    },
+    onError: (err) => {
+      setConvertingMirId(null);
+      toast.error(
+        getApiErrorMessage(
+          err,
+          "Failed to create requisition from consumable MIR",
+        ),
+      );
+    },
+  });
   const [selectedSrrIds, setSelectedSrrIds] = useState<string[]>([]);
   const srrToReqMutation = useMutation({
     mutationFn: () => createRequisitionFromSrr({ srrIds: selectedSrrIds }),
@@ -328,6 +381,35 @@ export function RequisitionsPage() {
         }
         className="mt-6"
       >
+        {canReadShortages &&
+          (consumableShortagesQuery.data?.length ?? 0) > 0 &&
+          activeTab !== "consumable-shortages" && (
+            <Alert className="mb-4 border-amber-500/40 bg-amber-500/5">
+              <AlertTriangle className="size-4 text-amber-600" />
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <AlertTitle className="text-xs font-semibold">
+                    Site Consumable Shortages Waiting on Purchase (
+                    {consumableShortagesQuery.data!.length})
+                  </AlertTitle>
+                  <AlertDescription className="text-xs text-muted-foreground">
+                    Approved project consumable MIRs are in{" "}
+                    <code>awaiting_stock</code> due to zero or partial Store stock.
+                  </AlertDescription>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs"
+                  onClick={() => update({ tab: "consumable-shortages" })}
+                >
+                  Review Shortages →
+                </Button>
+              </div>
+            </Alert>
+          )}
+
         <TabsList className="h-auto w-full justify-start gap-2 overflow-x-auto rounded-none border-b bg-transparent p-0">
           <TabsTrigger
             value="requisitions"
@@ -366,6 +448,34 @@ export function RequisitionsPage() {
                 </Badge>
               )}
               {activeTab === "replenishment" && (
+                <motion.span
+                  layoutId="procurement-active-tab-indicator"
+                  transition={TRANSITION_FAST}
+                  className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-primary"
+                />
+              )}
+            </TabsTrigger>
+          )}
+
+          {canReadShortages && (
+            <TabsTrigger
+              value="consumable-shortages"
+              className="relative rounded-none bg-transparent px-3 py-2 text-xs font-medium text-muted-foreground shadow-none hover:text-foreground data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
+            >
+              Site Consumable Shortages
+              {consumableShortagesQuery.data && (
+                <Badge
+                  variant={
+                    consumableShortagesQuery.data.length > 0
+                      ? "default"
+                      : "secondary"
+                  }
+                  className="ml-1.5 h-5 px-1.5 font-mono text-[10px] tabular-nums"
+                >
+                  {consumableShortagesQuery.data.length}
+                </Badge>
+              )}
+              {activeTab === "consumable-shortages" && (
                 <motion.span
                   layoutId="procurement-active-tab-indicator"
                   transition={TRANSITION_FAST}
@@ -665,6 +775,207 @@ export function RequisitionsPage() {
           </TabsContent>
         )}
 
+        {canReadShortages && (
+          <TabsContent value="consumable-shortages" className="mt-4">
+            <motion.div
+              key="tab-consumable-shortages"
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={TRANSITION_FAST}
+            >
+              <Card className="overflow-hidden shadow-xs">
+                <CardHeader className="flex-row items-center justify-between border-b bg-card/60 p-4 pb-3">
+                  <div>
+                    <CardTitle className="text-sm font-semibold">
+                      Out-of-Stock Site Consumable MIR Queue
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Approved project consumable MIRs waiting for warehouse stock. Convert once into a Purchase Requisition—posting the resulting GRN FIFO-unlocks the MIR automatically.
+                    </CardDescription>
+                  </div>
+                  <Badge variant="outline" className="font-mono text-[11px]">
+                    {consumableShortagesQuery.data?.length ?? 0} waiting
+                  </Badge>
+                </CardHeader>
+                <CardContent className="p-0">
+                  {consumableShortagesQuery.isPending ? (
+                    <div className="space-y-3 p-6">
+                      <Skeleton className="h-10 w-full" />
+                      <Skeleton className="h-10 w-full" />
+                    </div>
+                  ) : (consumableShortagesQuery.data ?? []).length === 0 ? (
+                    <div className="grid min-h-48 place-items-center p-6 text-center">
+                      <div>
+                        <ShoppingCart className="mx-auto size-6 text-muted-foreground/40" />
+                        <p className="mt-2 text-xs font-semibold text-foreground">
+                          No site consumable shortages waiting
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          Approved site consumable MIRs with zero or partial warehouse stock appear here for sourcing.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur-xs">
+                          <TableRow className="hover:bg-transparent">
+                            <TableHead className="px-3 py-2 text-xs font-semibold">
+                              MIR #
+                            </TableHead>
+                            <TableHead className="px-3 py-2 text-xs font-semibold">
+                              Project &amp; Warehouse
+                            </TableHead>
+                            <TableHead className="px-3 py-2 text-xs font-semibold">
+                              Item &amp; Shortfall Qty
+                            </TableHead>
+                            <TableHead className="px-3 py-2 text-xs font-semibold">
+                              Reason
+                            </TableHead>
+                            <TableHead className="px-3 py-2 text-xs font-semibold">
+                              Requested By
+                            </TableHead>
+                            <TableHead className="px-3 py-2 text-right text-xs font-semibold">
+                              Action
+                            </TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {(consumableShortagesQuery.data ?? []).map((mir) => {
+                            const hasRemainingToOrder = mir.lines.some(
+                              (l) => Number(l.netShortfallToOrder) > 0,
+                            );
+                            const isConverting =
+                              consumableToReqMutation.isPending &&
+                              convertingMirId === mir.mirId;
+                            return (
+                              <TableRow
+                                key={mir.mirId}
+                                className="transition-colors duration-150 hover:bg-muted/40"
+                              >
+                                <TableCell className="px-3 py-2.5 align-top font-mono text-xs font-semibold">
+                                  <div>{mir.mirNumber}</div>
+                                  <Badge
+                                    variant="outline"
+                                    className="mt-1 px-1.5 py-0 text-[10px] capitalize"
+                                  >
+                                    {mir.status.replace(/_/g, " ")}
+                                  </Badge>
+                                </TableCell>
+                                <TableCell className="px-3 py-2.5 align-top text-xs">
+                                  <div className="font-mono font-medium text-foreground">
+                                    {mir.projectNumber}
+                                  </div>
+                                  <div className="text-muted-foreground">
+                                    {mir.projectTitle}
+                                  </div>
+                                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                                    Store: {mir.warehouseName}
+                                  </div>
+                                </TableCell>
+                                <TableCell className="px-3 py-2.5 align-top text-xs">
+                                  <div className="space-y-1">
+                                    {mir.lines.map((line) => (
+                                      <div
+                                        key={line.mirLineId}
+                                        className="flex flex-wrap items-center gap-1.5"
+                                      >
+                                        <span className="font-mono font-medium">
+                                          {line.itemCode}
+                                        </span>
+                                        <span>· {line.itemName}</span>
+                                        <Badge
+                                          variant="secondary"
+                                          className="h-4 px-1.5 font-mono text-[10px] tabular-nums"
+                                        >
+                                          Short:{" "}
+                                          {Number(line.shortfallQty).toLocaleString(
+                                            "en-IN",
+                                            { maximumFractionDigits: 4 },
+                                          )}{" "}
+                                          {line.unitSymbol}
+                                        </Badge>
+                                        {Number(line.alreadyRequisitionedQty) >
+                                          0 && (
+                                          <span className="font-mono text-[10px] text-muted-foreground">
+                                            (Req:{" "}
+                                            {Number(
+                                              line.alreadyRequisitionedQty,
+                                            ).toLocaleString("en-IN", {
+                                              maximumFractionDigits: 4,
+                                            })}
+                                            )
+                                          </span>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </TableCell>
+                                <TableCell className="max-w-xs px-3 py-2.5 align-top text-xs">
+                                  <p>{mir.reason || "—"}</p>
+                                  {mir.nonConsumableExceptionReason && (
+                                    <p className="mt-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-800 dark:text-amber-300">
+                                      Exception:{" "}
+                                      {mir.nonConsumableExceptionReason}
+                                    </p>
+                                  )}
+                                </TableCell>
+                                <TableCell className="px-3 py-2.5 align-top text-xs text-muted-foreground">
+                                  <div>{mir.requestedByUserName}</div>
+                                  <div className="font-mono text-[11px] tabular-nums">
+                                    {new Date(mir.createdAt).toLocaleDateString(
+                                      "en-IN",
+                                    )}
+                                  </div>
+                                </TableCell>
+                                <TableCell className="px-3 py-2.5 text-right align-top">
+                                  {!hasRemainingToOrder ? (
+                                    <Badge
+                                      variant="secondary"
+                                      className="px-2 py-0.5 text-[11px]"
+                                    >
+                                      Requisition Open
+                                    </Badge>
+                                  ) : canCreate ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      className="h-7 gap-1 text-xs"
+                                      disabled={
+                                        consumableToReqMutation.isPending
+                                      }
+                                      onClick={() =>
+                                        consumableToReqMutation.mutate(
+                                          mir.mirId,
+                                        )
+                                      }
+                                    >
+                                      {isConverting ? (
+                                        <Loader2 className="size-3 animate-spin" />
+                                      ) : (
+                                        <ShoppingCart className="size-3" />
+                                      )}
+                                      Create Requisition
+                                    </Button>
+                                  ) : (
+                                    <span className="text-[11px] text-muted-foreground">
+                                      Awaiting Buyer
+                                    </span>
+                                  )}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </motion.div>
+          </TabsContent>
+        )}
+
         <TabsContent value="inquiries" className="mt-4">
           <motion.div
             key="tab-inquiries"
@@ -760,15 +1071,64 @@ export function RequisitionsPage() {
                         </span>
                       )}
                     </div>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      className="h-8 w-full text-xs"
-                      onClick={() => setComparisonInquiryId(pi.id)}
-                    >
-                      <TrendingUp className="mr-1.5 size-3.5 text-primary" />
-                      View & Compare Prices
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="h-8 flex-1 text-xs"
+                        onClick={() => setComparisonInquiryId(pi.id)}
+                      >
+                        <TrendingUp className="mr-1.5 size-3.5 text-primary" />
+                        View &amp; Compare Prices
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 px-2.5 text-xs"
+                        aria-label={`Copy inquiry message for ${pi.inquiryCode}`}
+                        title="Copy Inquiry Message"
+                        onClick={async () => {
+                          const msg = buildRfqInquiryMessage({
+                            companyName: pi.companyName,
+                            inquiryCode: pi.inquiryCode,
+                            requiredByDate: pi.requiredByDate ?? pi.responseDueDate,
+                            deliveryCity: pi.deliveryCity,
+                            items: pi.items,
+                          });
+                          const ok = await copyTextWithFallback(msg);
+                          if (ok) toast.success("Inquiry message copied!");
+                          else toast.error("Could not copy inquiry message.");
+                        }}
+                      >
+                        <Copy className="mr-1 size-3.5" />
+                        Copy Msg
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="outline"
+                        className="size-8 text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950"
+                        aria-label={`Open ${pi.inquiryCode} in WhatsApp`}
+                        title="Open in WhatsApp"
+                        onClick={() => {
+                          const msg = buildRfqInquiryMessage({
+                            companyName: pi.companyName,
+                            inquiryCode: pi.inquiryCode,
+                            requiredByDate: pi.requiredByDate ?? pi.responseDueDate,
+                            deliveryCity: pi.deliveryCity,
+                            items: pi.items,
+                          });
+                          window.open(
+                            buildWhatsAppInquiryUrl(null, msg),
+                            "_blank",
+                            "noopener,noreferrer",
+                          );
+                        }}
+                      >
+                        <MessageSquare className="size-3.5" />
+                      </Button>
+                    </div>
                   </motion.div>
                 ))}
               </motion.div>

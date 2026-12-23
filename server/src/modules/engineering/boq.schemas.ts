@@ -93,6 +93,8 @@ export const boqBulkDeleteLinesSchema = z.object({
   ),
 }).strict();
 
+export const boqBulkDuplicateLinesSchema = boqBulkDeleteLinesSchema;
+
 const boqBulkPatchSchema = z.object({
   sectionName: z.string().trim().min(1).max(120).optional(),
   quantity: nonNegativeDecimal.optional(),

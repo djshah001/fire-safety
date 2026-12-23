@@ -60,6 +60,10 @@ export async function renderDemoQuotationPdf(
       headerMode: quotation.headerMode ?? branding.quotationSettings.headerMode,
       sectionBandColor:
         quotation.sectionBandColor ?? branding.quotationSettings.sectionBandColor,
+      subSectionBandColor:
+        quotation.subSectionBandColor ?? branding.quotationSettings.subSectionBandColor,
+      totalRowColor:
+        quotation.totalRowColor ?? branding.quotationSettings.totalRowColor,
       isProductionCommercialEnabled:
         quotation.isProductionCommercialEnabled ??
         branding.isProductionCommercialEnabled,

@@ -1,4 +1,4 @@
-import { pdfTemplateStyleEnum, type PdfTemplateStyle } from '@fire-safety/shared/pdf-templates';
+import { markupBasisEnum, pdfTemplateStyleEnum, type PdfTemplateStyle } from '@fire-safety/shared/pdf-templates';
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 import { AppError } from '../../core/errors/appError.js';
@@ -11,15 +11,26 @@ const signedMoney = z.string().trim().regex(/^-?\d{1,16}(?:\.\d{1,2})?$/, 'Enter
 const percentage = z.string().trim().regex(/^\d{1,3}(?:\.\d{1,2})?$/, 'Enter a percentage with at most two decimal places.').refine((value) => new Decimal(value).lte(100), 'Percentage must be between 0 and 100.');
 const markup = z.string().trim().regex(/^\d{1,4}(?:\.\d{1,4})?$/, 'Enter a markup percentage from 0 to 1000 with at most four decimal places.').refine((value) => new Decimal(value).lte(1000), 'Markup must not exceed 1000%.');
 
+export const quotationQueueStatusEnum = z.enum([
+  'not_prepared',
+  'draft',
+  'submitted',
+  'returned',
+  'approved',
+  'issued',
+  'accepted',
+  'declined',
+]);
+
 export const quotationListQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
-  status: z.enum(['draft', 'submitted', 'returned', 'approved', 'issued', 'accepted', 'declined']).optional(),
+  status: quotationQueueStatusEnum.optional(),
   commercialState: z.enum(['unawarded', 'quoted', 'awarded', 'lost', 'on_hold']).optional(),
   sectorId: uuid.optional(),
   assigneeUserId: uuid.optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(10).max(100).default(20),
-  sort: z.enum(['quotationNumber', 'title', 'status', 'updatedAt', 'grandTotal']).default('updatedAt'),
+  sort: z.enum(['quotationNumber', 'title', 'status', 'commercialState', 'revisionNumber', 'updatedAt', 'grandTotal']).default('updatedAt'),
   direction: z.enum(['asc', 'desc']).default('desc'),
 });
 
@@ -66,6 +77,7 @@ export const quotationHeaderSchema = z.object({
   roundingAdjustment: signedMoney,
   sectionOrder: z.array(z.string().trim().min(1).max(120)).max(200).nullable().optional(),
   hideMiscellaneous: z.boolean().optional(),
+  markupBasis: markupBasisEnum.optional(),
   expectedVersion: version,
 }).superRefine((value, context) => {
   if (new Decimal(value.taxAmount).gt(0) && !value.taxLabel) {
@@ -122,6 +134,10 @@ export const quotationMiscVisibilitySchema = z.object({
   expectedVersion: version,
   hideMiscellaneous: z.boolean(),
 }).strict();
+export const quotationMarkupBasisSchema = z.object({
+  expectedVersion: version,
+  markupBasis: markupBasisEnum,
+}).strict();
 export const quotationBulkMarkupSchema = z.object({
   expectedVersion: version,
   lineIds: z.array(uuid).min(1).max(2_000).refine(
@@ -130,6 +146,15 @@ export const quotationBulkMarkupSchema = z.object({
   ).optional(),
   sectionName: z.string().trim().min(1).max(120).optional(),
   markupPercent: markup,
+}).strict();
+
+export const quotationApplyPreferredSchema = z.object({
+  expectedVersion: version,
+  lineIds: z.array(uuid).min(1).max(2_000).refine(
+    (ids) => new Set(ids).size === ids.length,
+    'Line IDs must be unique.',
+  ).optional(),
+  onlyUnselected: z.boolean().optional().default(false),
 }).strict();
 export const quotationReviewSchema = z.object({
   decision: z.enum(['approved', 'returned']),

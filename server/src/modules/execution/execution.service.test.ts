@@ -298,6 +298,7 @@ describe('ExecutionService', () => {
     });
 
     expect(variation.variationNumber).toBe('VAR-2026-00001');
+    expect('costImpactAmount' in variation).toBe(false);
 
     // 2. Project Manager performs technical review
     const reviewed = await service.reviewVariationInternal(managerPrincipal, projectId, 'var-1', {
@@ -306,6 +307,7 @@ describe('ExecutionService', () => {
     });
 
     expect(reviewed?.status).toBe('approved_internal');
+    expect('costImpactAmount' in (reviewed ?? {})).toBe(false);
 
     // 3. Customer approval recorded
     const approved = await service.recordVariationCustomerApproval(managerPrincipal, projectId, 'var-1', {
@@ -313,6 +315,59 @@ describe('ExecutionService', () => {
     });
 
     expect(approved?.status).toBe('customer_approved');
+    expect('costImpactAmount' in (approved ?? {})).toBe(false);
+  });
+
+  it('strips variation costImpactAmount on read/write for non-Admin and exposes it strictly to system_admin', async () => {
+    const mockRepo = {
+      checkProjectAccess: vi.fn().mockResolvedValue(true),
+      allocateDocumentNumber: vi.fn().mockResolvedValue('VAR-2026-00002'),
+      createVariation: vi.fn().mockImplementation(async (data) => ({ id: 'var-2', status: 'draft', ...data })),
+      listVariations: vi.fn().mockResolvedValue([
+        {
+          id: 'var-2',
+          projectId,
+          variationNumber: 'VAR-2026-00002',
+          title: 'Extra cabling',
+          costImpactAmount: '45000.00',
+          status: 'draft',
+        },
+      ]),
+    } as unknown as ExecutionRepository;
+    const service = new ExecutionService(mockRepo);
+
+    // Non-admin list strips costImpactAmount
+    const seList = await service.listVariations(engineerPrincipal, projectId);
+    expect(seList).toHaveLength(1);
+    expect('costImpactAmount' in seList[0]!).toBe(false);
+
+    // Non-admin create forces stored costImpactAmount to 0.00 even if supplied and strips from response
+    const seCreated = await service.createVariation(engineerPrincipal, projectId, {
+      title: 'Site loop extension',
+      description: 'Extended ground floor detector loop.',
+      reasonCategory: 'site_condition',
+      scopeDeltaSummary: '+4 detectors',
+      costImpactAmount: 99999,
+      scheduleImpactDays: 1,
+      idempotencyKey: 'var-key-non-admin',
+    });
+    expect('costImpactAmount' in seCreated).toBe(false);
+    expect((mockRepo.createVariation as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]?.costImpactAmount).toBe('0.00');
+
+    // Admin list & create preserve costImpactAmount
+    const adminList = await service.listVariations(adminPrincipal, projectId);
+    expect(adminList[0]?.costImpactAmount).toBe('45000.00');
+
+    const adminCreated = await service.createVariation(adminPrincipal, projectId, {
+      title: 'Admin priced variation',
+      description: 'Approved commercial variation.',
+      reasonCategory: 'customer_request',
+      scopeDeltaSummary: '+20m riser',
+      costImpactAmount: 18500,
+      scheduleImpactDays: 2,
+      idempotencyKey: 'var-key-admin',
+    });
+    expect(adminCreated.costImpactAmount).toBe('18500.00');
   });
 
   it('rejects milestone billing sum > 100%, task dependency cycles, and un-completed predecessors', async () => {

@@ -27,6 +27,7 @@ import {
   boqCatalogQuery,
   boqCustomerExcelUrl,
   boqPdfUrl,
+  boqTechnicalExcelUrl,
   boqWorkspaceQuery,
   createBoqRevision,
   reviewBoq,
@@ -782,12 +783,20 @@ export function BoqWorkspacePage() {
                           professionalUrl={boqPdfUrl(job.id, revision.id, "professional")}
                           localUrl={boqPdfUrl(job.id, revision.id, "local")}
                           extraItems={
-                            <DropdownMenuItem asChild>
-                              <a href={boqCustomerExcelUrl(job.id, revision.id)}>
-                                <FileSpreadsheet className="mr-2 size-3.5" />
-                                Export Customer Excel
-                              </a>
-                            </DropdownMenuItem>
+                            <>
+                              <DropdownMenuItem asChild>
+                                <a href={boqCustomerExcelUrl(job.id, revision.id)}>
+                                  <FileSpreadsheet className="mr-2 size-3.5" />
+                                  Export Customer Excel
+                                </a>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem asChild>
+                                <a href={boqTechnicalExcelUrl(job.id, revision.id)}>
+                                  <FileSpreadsheet className="mr-2 size-3.5" />
+                                  Export Technical Excel (All Rows)
+                                </a>
+                              </DropdownMenuItem>
+                            </>
                           }
                         />
                         <FullscreenToggleButton
@@ -855,6 +864,12 @@ export function BoqWorkspacePage() {
                       lines={gridLines}
                       resetKey={`${revision.id}:${revision.rowVersion}`}
                       catalogItems={catalog.data ?? []}
+                      configurableFamilies={workspace.data?.families}
+                      boqStatus={revision.status}
+                      canReactivateInactive={
+                        user.permissions.includes("system.access.all") ||
+                        user.permissions.includes("procurement.item.manage")
+                      }
                       sections={allSections}
                       sectionOrder={revision.sectionOrder}
                       availableCategories={workspace.data?.categories}

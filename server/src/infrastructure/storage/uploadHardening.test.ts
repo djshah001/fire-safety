@@ -153,5 +153,37 @@ describe('upload hardening, policy endpoint, and storage startup guards', () => 
       });
     expect(jsPdf.status).toBe(415);
     expect(jsPdf.body.error.code).toBe('UPLOAD_ACTIVE_CONTENT_FORBIDDEN');
+
+    // CAD (.dwg / .dxf) with application/octet-stream or empty MIME fallback -> 200
+    const cadUpload = createPrivateUpload({ policy: 'crmAttachment' });
+    const cadApp = express();
+    cadApp.post('/cad', cadUpload.single('file'), (_req, res) => res.json({ ok: true }));
+    cadApp.use(errorHandler);
+
+    const dwgOctet = await request(cadApp)
+      .post('/cad')
+      .attach('file', Buffer.from('AC1032\x00\x00\x00\x00'), {
+        filename: 'floor-plan.dwg',
+        contentType: 'application/octet-stream',
+      });
+    expect(dwgOctet.status).toBe(200);
+
+    const dxfEmptyMime = await request(cadApp)
+      .post('/cad')
+      .attach('file', Buffer.from('0\nSECTION\n2\nHEADER\n0\nENDSEC\n0\nEOF\n'), {
+        filename: 'riser.dxf',
+        contentType: '',
+      });
+    expect(dxfEmptyMime.status).toBe(200);
+
+    // Non-CAD PDF claiming application/octet-stream -> still rejected 415
+    const pdfOctet = await request(cadApp)
+      .post('/cad')
+      .attach('file', Buffer.from('%PDF-1.7\n'), {
+        filename: 'disguised.pdf',
+        contentType: 'application/octet-stream',
+      });
+    expect(pdfOctet.status).toBe(415);
+    expect(pdfOctet.body.error.code).toBe('UPLOAD_TYPE_NOT_ALLOWED');
   });
 });

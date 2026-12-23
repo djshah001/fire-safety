@@ -57,6 +57,9 @@ export const companyCommercialSettings = pgTable(
       .$type<CompanyQuotationSettings>()
       .notNull()
       .default({} as CompanyQuotationSettings),
+    defaultMarkupBasis: varchar('default_markup_basis', { length: 30 })
+      .notNull()
+      .default('supply_and_labour'),
     isProductionCommercialEnabled: boolean('is_production_commercial_enabled')
       .notNull()
       .default(false),
@@ -117,6 +120,10 @@ export const companyCommercialSettings = pgTable(
     check(
       'company_commercial_settings_expense_receipt_nonneg',
       sql`${table.expenseReceiptThreshold} >= 0`,
+    ),
+    check(
+      'company_commercial_settings_default_markup_basis_valid',
+      sql`${table.defaultMarkupBasis} in ('supply_and_labour', 'supply_only')`,
     ),
   ],
 );

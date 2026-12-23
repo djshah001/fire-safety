@@ -12,6 +12,9 @@ import {
   createReviewDelegateSchema,
   parseProjectDocumentsTreeQuery,
   parseProjectListQuery,
+  projectBoqStatusHistoryParamsSchema,
+  projectBoqStatusHistoryQuerySchema,
+  projectBoqStatusQuerySchema,
   projectFileListQuerySchema,
   projectFileParamsSchema,
   projectFileUploadQuerySchema,
@@ -32,6 +35,7 @@ import { projectFilesService } from './projectFiles.service.js';
 import { projectService } from './project.service.js';
 import { reviewDelegationService } from './reviewDelegation.js';
 import { documentTreeService } from '../platform/documentTree.service.js';
+import { boqStatusService } from '../inventory/boqStatus.service.js';
 
 export function createProjectRouter() {
   const router = Router();
@@ -48,6 +52,24 @@ export function createProjectRouter() {
   router.get('/:projectId/workspace-summary', requirePermission('project.read'), async (request, response) => {
     const { projectId } = projectParamsSchema.parse(request.params);
     sendData(request, response, await projectService.getWorkspaceSummary(getPrincipal(request), projectId));
+  });
+  router.get('/:projectId/boq-status', requirePermission('project.read'), async (request, response) => {
+    const { projectId } = projectParamsSchema.parse(request.params);
+    const query = projectBoqStatusQuerySchema.parse(request.query);
+    sendData(request, response, await boqStatusService.getProjectBoqStatus(getPrincipal(request), projectId, query));
+  });
+  router.get('/:projectId/boq-status/export.xlsx', requirePermission('project.read'), async (request, response) => {
+    const { projectId } = projectParamsSchema.parse(request.params);
+    const query = projectBoqStatusQuerySchema.parse(request.query);
+    const result = await boqStatusService.exportProjectBoqStatusExcel(getPrincipal(request), projectId, query);
+    response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    response.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(result.filename)}"`);
+    response.send(result.buffer);
+  });
+  router.get('/:projectId/boq-status/:itemId/history', requirePermission('project.read'), async (request, response) => {
+    const { projectId, itemId } = projectBoqStatusHistoryParamsSchema.parse(request.params);
+    const query = projectBoqStatusHistoryQuerySchema.parse(request.query);
+    sendData(request, response, await boqStatusService.getProjectBoqItemHistory(getPrincipal(request), projectId, itemId, query));
   });
   router.get('/review-delegates', requirePermission('project.read'), async (request, response) => {
     const query = reviewDelegateListQuerySchema.parse(request.query);

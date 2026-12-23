@@ -1,6 +1,7 @@
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
+import { ForbiddenError } from '../../core/errors/appError.js';
 import { projectMembers, warehouses } from '../../infrastructure/database/schema/index.js';
 import { administratorScope, isAdministrator } from '../../core/security/administrator.js';
 import { hasCompanyPermission } from '../auth/auth.middleware.js';
@@ -79,6 +80,53 @@ export function storeProjectScopeCondition(
       )
     )
   )`;
+}
+
+export async function assertStoreProjectAccess(
+  executor: DatabaseExecutor,
+  principal: AuthenticatedPrincipal,
+  projectId: string,
+): Promise<void> {
+  if (hasCompanyStoreVisibility(principal)) return;
+  const [member] = await executor
+    .select({ userId: projectMembers.userId })
+    .from(projectMembers)
+    .where(
+      and(
+        eq(projectMembers.companyId, principal.companyId),
+        eq(projectMembers.projectId, projectId),
+        eq(projectMembers.userId, principal.userId),
+        sql`exists (select 1 from users u where u.id = ${principal.userId} and u.company_id = ${principal.companyId} and u.status = 'active')`,
+        sql`(
+          exists (
+            select 1 from user_role_assignments ura
+            join roles r on r.id = ura.role_id
+            join role_permissions rp on rp.role_id = r.id
+            where ura.company_id = ${principal.companyId}
+              and ura.user_id = ${principal.userId}
+              and r.company_id = ${principal.companyId}
+              and r.is_active = true
+              and ura.valid_from <= now()
+              and (ura.valid_until is null or ura.valid_until > now())
+              and rp.permission_code in ('project.read', 'inventory.pod.verify', 'inventory.stock.read', 'inventory.site_return.create')
+          )
+          or exists (
+            select 1 from scoped_grants sg
+            where sg.company_id = ${principal.companyId}
+              and sg.user_id = ${principal.userId}
+              and sg.permission_code in ('project.read', 'inventory.pod.verify', 'inventory.stock.read', 'inventory.site_return.create')
+              and sg.valid_from <= now()
+              and (sg.valid_until is null or sg.valid_until > now())
+          )
+        )`,
+      ),
+    )
+    .limit(1);
+  if (!member) {
+    throw new ForbiddenError(
+      'Forbidden: you do not have active assigned project access for this project.',
+    );
+  }
 }
 
 export async function resolveAllowedWarehouseIds(

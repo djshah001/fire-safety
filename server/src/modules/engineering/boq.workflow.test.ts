@@ -490,4 +490,134 @@ describe('BOQ inline quantity, template switch, reorder, bulk actions & stale-ra
     expect(deleteBoqLinesNotIn).toHaveBeenCalledWith(companyId, boqId, [line1Id, childId]);
     expect(synced.technicalLines).toHaveLength(2);
   });
+
+  it('syncBoqLines clears stale estimate_cost_lines snapshots when itemId changes in draft/returned', async () => {
+    const service = makeService();
+    vi.spyOn(await import('./engineering.repository.js'), 'createEngineeringRepository').mockReturnValue({
+      findJob: vi.fn().mockResolvedValue(mockJob()),
+    } as never);
+    const clearEstimateSnapshotsForBoqLines = vi.fn().mockResolvedValue(1);
+    const updateLineUnchecked = vi.fn().mockResolvedValue({ id: line1Id, rowVersion: 2 });
+    vi.spyOn(await import('./boq.repository.js'), 'createBoqRepository').mockReturnValue({
+      findRevisionById: vi.fn().mockResolvedValue({ id: boqId, designJobId: jobId, status: 'draft', rowVersion: 1 }),
+      findActiveItemsByIds: vi.fn().mockResolvedValue([
+        { id: item2Id, code: 'PMP-ELCX-032', name: 'New Pump 75 HP', specification: 'Spec', categoryName: 'Pumps', unitId: unitNosId, unitSymbol: 'Nos', allowFractional: false },
+      ]),
+      bumpRevisionForSync: vi.fn().mockResolvedValue({ id: boqId, rowVersion: 2 }),
+      listLines: vi.fn()
+        .mockResolvedValueOnce([makeLine(line1Id, 1, item1Id, '1.0000', 'Pump House')])
+        .mockResolvedValueOnce([makeLine(line1Id, 1, item2Id, '1.0000', 'Pump House')]),
+      offsetBoqLineOrders: vi.fn().mockResolvedValue(undefined),
+      updateLineUnchecked,
+      clearEstimateSnapshotsForBoqLines,
+      deleteBoqLinesNotIn: vi.fn().mockResolvedValue(undefined),
+      addContributor: vi.fn().mockResolvedValue(undefined),
+      listLineMeta: vi.fn().mockResolvedValue([]),
+    } as never);
+    vi.spyOn(await import('../auth/auth.repository.js'), 'createAuthRepository').mockReturnValue({
+      appendAuditEvent: vi.fn().mockResolvedValue({}),
+    } as never);
+
+    const res = await service.syncBoqLines(designerPrincipal, boqId, {
+      rowVersion: 1,
+      lines: [
+        {
+          id: line1Id,
+          clientId: line1Id,
+          parentClientId: null,
+          lineVisibility: 'customer',
+          itemId: item2Id,
+          unitId: unitNosId,
+          sectionName: 'Pump House',
+          quantity: '1',
+          sortOrder: 1,
+        },
+      ],
+    }, 'req-swap-item');
+
+    expect(res.rowVersion).toBe(2);
+    expect(updateLineUnchecked).toHaveBeenCalledWith(companyId, boqId, line1Id, expect.objectContaining({
+      itemId: item2Id,
+      brand: null,
+      model: null,
+    }));
+    expect(clearEstimateSnapshotsForBoqLines).toHaveBeenCalledWith(companyId, boqId, [line1Id]);
+  });
+
+  it('duplicateLines clones customer parent + bundled child rows sequentially and exportTechnicalExcel emits valid XLSX', async () => {
+    const service = makeService();
+    vi.spyOn(await import('./engineering.repository.js'), 'createEngineeringRepository').mockReturnValue({
+      findJob: vi.fn().mockResolvedValue(mockJob()),
+    } as never);
+    const parentLine = makeLine(line1Id, 1, item1Id, '2.0000', 'Hydrant');
+    const childLine = {
+      ...makeLine(line2Id, 2, item2Id, '4.0000', 'Hydrant'),
+      parentLineId: line1Id,
+      lineVisibility: 'internal_bundled' as const,
+    };
+    const clonedParentId = '00000000-0000-4000-8000-000000000091';
+    const clonedChildId = '00000000-0000-4000-8000-000000000092';
+    const createLine = vi.fn()
+      .mockResolvedValueOnce({ ...parentLine, id: clonedParentId })
+      .mockResolvedValueOnce({ ...childLine, id: clonedChildId, parentLineId: clonedParentId });
+    const renumberLines = vi.fn().mockResolvedValue(undefined);
+    const repoMock = {
+      findRevision: vi.fn().mockResolvedValue({
+        id: boqId,
+        designJobId: jobId,
+        revisionNumber: 1,
+        title: 'BOQ R1',
+        status: 'draft',
+        estimateCurrency: 'INR',
+        sectionOrderJsonb: ['Hydrant'],
+        rowVersion: 1,
+      }),
+      listRevisions: vi.fn().mockResolvedValue([{
+        id: boqId,
+        designJobId: jobId,
+        revisionNumber: 1,
+        title: 'BOQ R1',
+        status: 'draft',
+        estimateCurrency: 'INR',
+        sectionOrderJsonb: ['Hydrant'],
+        templateId: null,
+        createdByUserId: designerPrincipal.userId,
+        submittedByUserId: null,
+        rowVersion: 2,
+      }]),
+      listActiveTemplatesSummary: vi.fn().mockResolvedValue([]),
+      listEligibleDesignRevisions: vi.fn().mockResolvedValue([]),
+      listActiveCategoriesAndFamilies: vi.fn().mockResolvedValue({ categories: [], families: [] }),
+      listReviews: vi.fn().mockResolvedValue([]),
+      bumpRevisionForSync: vi.fn().mockResolvedValue({ id: boqId, rowVersion: 2 }),
+      listLines: vi.fn().mockResolvedValue([parentLine, childLine]),
+      offsetBoqLineOrders: vi.fn().mockResolvedValue(undefined),
+      createLine,
+      renumberLines,
+      addContributor: vi.fn().mockResolvedValue(undefined),
+      listLineMeta: vi.fn().mockResolvedValue([]),
+    };
+    vi.spyOn(await import('./boq.repository.js'), 'createBoqRepository').mockReturnValue(repoMock as never);
+    vi.spyOn(await import('../auth/auth.repository.js'), 'createAuthRepository').mockReturnValue({
+      appendAuditEvent: vi.fn().mockResolvedValue({}),
+    } as never);
+
+    const dupResult = await service.duplicateLines(designerPrincipal, jobId, boqId, {
+      expectedVersion: 1,
+      lineIds: [line1Id],
+    }, 'req-dup-lines');
+
+    expect(dupResult.rowVersion).toBe(2);
+    expect(createLine).toHaveBeenCalledTimes(2);
+    expect(renumberLines).toHaveBeenCalledWith(companyId, boqId, [
+      line1Id,
+      childLine.id,
+      clonedParentId,
+      clonedChildId,
+    ]);
+
+    const xlsxResult = await service.exportTechnicalExcel(designerPrincipal, jobId, boqId);
+    expect(xlsxResult.filename).toBe('BOQ-R1-Technical.xlsx');
+    expect(xlsxResult.buffer.subarray(0, 2).toString('utf8')).toBe('PK');
+  });
 });

@@ -78,5 +78,9 @@ describe('useFileUpload helpers & error mapping', () => {
     const oversizedDxf = new File([new Uint8Array(10)], 'huge.dxf', { type: 'application/dxf' });
     Object.defineProperty(oversizedDxf, 'size', { value: 105 * 1024 * 1024 });
     expect(validateFilesAgainstPolicy([oversizedDxf], crmPolicy)).toContain('100.0 MiB');
+
+    const octetDwg = new File([new Uint8Array(10)], 'layout.dwg', { type: 'application/octet-stream' });
+    Object.defineProperty(octetDwg, 'size', { value: 1024 });
+    expect(validateFilesAgainstPolicy([octetDwg], crmPolicy)).toBeNull();
   });
 });

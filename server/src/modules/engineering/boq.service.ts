@@ -21,7 +21,10 @@ import { createBoqRepository } from './boq.repository.js';
 import { createEngineeringRepository } from './engineering.repository.js';
 import { createQuotationRepository } from './quotation.repository.js';
 import { getPdfTemplates } from '../../infrastructure/documents/templates/registry.js';
-import { renderCustomerBoqOrQuotationExcel } from './customerExcel.js';
+import {
+  renderCustomerBoqOrQuotationExcel,
+  renderTechnicalBoqExcel,
+} from './customerExcel.js';
 import { quotationDefaults } from './quotation.defaults.js';
 
 type TemplateInput = {
@@ -192,6 +195,8 @@ export class BoqService {
       return {
         defaultPdfTemplate: defaults.defaultPdfTemplate,
         sectionBandColor: defaults.sectionBandColor,
+        subSectionBandColor: defaults.subSectionBandColor,
+        totalRowColor: defaults.totalRowColor,
         headerMode: defaults.headerMode,
         showFooterBanner: defaults.showFooterBanner !== false,
         showSummaryCover: defaults.showSummaryCover ?? (defaults.defaultPdfTemplate === 'professional'),
@@ -232,6 +237,8 @@ export class BoqService {
       return {
         defaultPdfTemplate: resolved.defaultPdfTemplate,
         sectionBandColor: resolved.sectionBandColor,
+        subSectionBandColor: resolved.subSectionBandColor,
+        totalRowColor: resolved.totalRowColor,
         headerMode: resolved.headerMode,
         showFooterBanner: resolved.showFooterBanner !== false,
         showSummaryCover: resolved.showSummaryCover ?? (resolved.defaultPdfTemplate === 'professional'),
@@ -265,6 +272,8 @@ export class BoqService {
       return {
         defaultPdfTemplate: defaults.defaultPdfTemplate,
         sectionBandColor: defaults.sectionBandColor,
+        subSectionBandColor: defaults.subSectionBandColor,
+        totalRowColor: defaults.totalRowColor,
         headerMode: defaults.headerMode,
         showFooterBanner: defaults.showFooterBanner !== false,
         showSummaryCover: defaults.showSummaryCover ?? (defaults.defaultPdfTemplate === 'professional'),
@@ -357,6 +366,8 @@ export class BoqService {
         template: effectiveTemplate,
         headerMode: brandingPreview.headerMode,
         sectionBandColor: brandingPreview.sectionBandColor,
+        subSectionBandColor: brandingPreview.subSectionBandColor,
+        totalRowColor: brandingPreview.totalRowColor,
         showFooterBanner: brandingPreview.showFooterBanner,
         showSummaryCover:
           templateOverride && templateOverride !== brandingPreview.defaultPdfTemplate
@@ -421,6 +432,68 @@ export class BoqService {
     return {
       buffer,
       filename: `BOQ-R${boq.revisionNumber}-Customer.xlsx`,
+    };
+  }
+
+  async exportTechnicalExcel(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    boqId: string,
+  ) {
+    const workspace = await this.getWorkspace(principal, jobId);
+    const boq = workspace.boqs.find((entry) => entry.id === boqId);
+    if (!boq) throw new NotFoundError('BOQ revision not found.');
+    const buffer = await renderTechnicalBoqExcel({
+      title: `${workspace.job.title} — ${boq.title} (Rev ${boq.revisionNumber})`,
+      subtitle: `Lead: ${workspace.job.leadNumber} · Customer: ${workspace.job.customerName ?? '—'} · Status: ${boq.status}`,
+      sectionOrder: boq.sectionOrder ?? null,
+      lines: boq.technicalLines.map((l) => ({
+        id: l.id,
+        parentLineId: l.parentLineId,
+        lineVisibility: l.lineVisibility,
+        section: l.section,
+        itemCode: l.itemCode,
+        itemName: l.itemName,
+        specification: l.specification,
+        quantity: l.quantity,
+        unitSymbol: l.unitSymbol,
+        notes: l.notes,
+      })),
+    });
+    return {
+      buffer,
+      filename: `BOQ-R${boq.revisionNumber}-Technical.xlsx`,
+    };
+  }
+
+  async exportTemplateExcel(
+    principal: AuthenticatedPrincipal,
+    templateId: string,
+  ) {
+    const template = await this.getTemplate(principal, templateId);
+    const templateTitle = `${template.code} — ${template.name}`;
+    const buffer = await renderTechnicalBoqExcel({
+      title: `BOQ Template: ${templateTitle}`,
+      subtitle: `Sector: ${template.sectorName ?? '—'} · Status: ${template.status}`,
+      sectionOrder: template.sectionOrder ?? null,
+      lines: template.items.map((item) => ({
+        id: item.id,
+        parentLineId: item.parentLineId,
+        lineVisibility: (item.lineVisibility === 'internal_bundled'
+          ? 'internal_bundled'
+          : 'customer') as 'customer' | 'internal_bundled',
+        section: item.section,
+        itemCode: item.itemCode,
+        itemName: item.itemName,
+        specification: item.specification,
+        quantity: item.defaultQuantity,
+        unitSymbol: item.unitSymbol,
+        notes: item.notes,
+      })),
+    });
+    return {
+      buffer,
+      filename: `${template.code || 'BOQ-Template'}.xlsx`,
     };
   }
 
@@ -522,6 +595,7 @@ export class BoqService {
       eligibleDesignRevisions,
       availableTemplates,
       categories: categoriesAndFamilies.categories,
+      families: categoriesAndFamilies.families,
       canCreateBoq,
       boqs,
       documentBranding,
@@ -942,9 +1016,14 @@ export class BoqService {
 
       const existingLines = await tx.listLines(principal.companyId, boqId);
       const existingIds = new Set(existingLines.map((l) => l.id));
+      const existingItemIdByLineId = new Map(existingLines.map((l) => [l.id, l.itemId]));
+      const swappedLineIds: string[] = [];
       for (const line of sorted) {
         if (line.id && !existingIds.has(line.id)) {
           throw validationError('One or more line IDs do not belong to this BOQ revision.');
+        }
+        if (line.id && existingItemIdByLineId.get(line.id) !== line.itemId) {
+          swappedLineIds.push(line.id);
         }
       }
 
@@ -957,6 +1036,7 @@ export class BoqService {
       for (const line of sorted) {
         if (line.lineVisibility !== 'customer') continue;
         const catalogItem = itemMap.get(line.itemId)!;
+        const itemChanged = Boolean(line.id && existingItemIdByLineId.get(line.id) !== catalogItem.id);
         const spec = line.description?.trim()
           || catalogItem.specification
           || 'As per approved design and active item master.';
@@ -970,6 +1050,7 @@ export class BoqService {
           itemCodeSnapshot: catalogItem.code,
           itemNameSnapshot: catalogItem.name,
           specificationSnapshot: spec,
+          ...(itemChanged ? { brand: null, model: null } : {}),
           unitId: catalogItem.unitId,
           unitSymbolSnapshot: catalogItem.unitSymbol,
           quantity: new Decimal(line.quantity).toFixed(4),
@@ -994,6 +1075,7 @@ export class BoqService {
           throw validationError('Bundled accessory parent line could not be resolved.');
         }
         const catalogItem = itemMap.get(line.itemId)!;
+        const itemChanged = Boolean(line.id && existingItemIdByLineId.get(line.id) !== catalogItem.id);
         const spec = line.description?.trim()
           || catalogItem.specification
           || 'As per approved design and active item master.';
@@ -1007,6 +1089,7 @@ export class BoqService {
           itemCodeSnapshot: catalogItem.code,
           itemNameSnapshot: catalogItem.name,
           specificationSnapshot: spec,
+          ...(itemChanged ? { brand: null, model: null } : {}),
           unitId: catalogItem.unitId,
           unitSymbolSnapshot: catalogItem.unitSymbol,
           quantity: new Decimal(line.quantity).toFixed(4),
@@ -1022,6 +1105,16 @@ export class BoqService {
         keptIds.push(persisted!.id);
       }
 
+      // Clear stale costing snapshots on any BOQ line whose itemId was swapped
+      let clearedCostSnapshots = 0;
+      if (swappedLineIds.length > 0) {
+        clearedCostSnapshots = await tx.clearEstimateSnapshotsForBoqLines(
+          principal.companyId,
+          boqId,
+          swappedLineIds,
+        );
+      }
+
       // Pass 3: Delete removed lines
       await tx.deleteBoqLinesNotIn(principal.companyId, boqId, keptIds);
 
@@ -1033,7 +1126,13 @@ export class BoqService {
         targetType: 'boq_revision',
         targetId: boqId,
         requestId,
-        metadata: { designJobId: rev.designJobId, rowVersion: bumped.rowVersion, lineCount: keptIds.length },
+        metadata: {
+          designJobId: rev.designJobId,
+          rowVersion: bumped.rowVersion,
+          lineCount: keptIds.length,
+          swappedLineCount: swappedLineIds.length,
+          clearedCostSnapshots,
+        },
       });
       return { rowVersion: bumped.rowVersion, sectionOrder: bumped.sectionOrderJsonb ?? null, technicalLines: await this.enrichedLines(tx, principal.companyId, boqId) };
     });
@@ -1605,6 +1704,146 @@ export class BoqService {
         targetId: boqId,
         requestId,
         metadata: { designJobId: jobId, deletedCount: deleted.length },
+      });
+      return { rowVersion: updated.rowVersion, technicalLines: await this.enrichedLines(tx, principal.companyId, boqId) };
+    });
+  }
+
+  async duplicateLines(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    boqId: string,
+    input: { expectedVersion: number; lineIds: string[] },
+    requestId: string,
+  ) {
+    await this.designer(principal, jobId);
+    const revision = await this.revision(principal, jobId, boqId);
+    if (!['draft', 'returned'].includes(revision.status)) {
+      throw new ConflictError('BOQ lines can only be duplicated while in draft or returned status.');
+    }
+    const repository = createBoqRepository(this.database);
+    const existing = await repository.listLines(principal.companyId, boqId);
+    const selectedSet = new Set(input.lineIds);
+    const existingIds = new Set(existing.map((line) => line.id));
+    if (input.lineIds.some((id) => !existingIds.has(id))) {
+      throw validationError('One or more selected BOQ lines were not found in this revision.');
+    }
+
+    return this.database.transaction(async (transaction) => {
+      const tx = createBoqRepository(transaction);
+      const updated = await tx.bumpRevisionForSync(principal.companyId, boqId, input.expectedVersion);
+      if (!updated) throw new ConflictError('The BOQ changed. Refresh and try again.');
+
+      await tx.offsetBoqLineOrders(principal.companyId, boqId);
+
+      const childrenByParentId = new Map<string, typeof existing>();
+      for (const line of existing) {
+        if (line.lineVisibility === 'internal_bundled' && line.parentLineId) {
+          const list = childrenByParentId.get(line.parentLineId) ?? [];
+          list.push(line);
+          childrenByParentId.set(line.parentLineId, list);
+        }
+      }
+
+      const orderedIds: string[] = [];
+      let nextTempOrder = 2_000_000;
+      let duplicatedCount = 0;
+
+      for (const line of existing) {
+        if (line.lineVisibility === 'internal_bundled') continue;
+        orderedIds.push(line.id);
+        const originalChildren = childrenByParentId.get(line.id) ?? [];
+        const parentSelected = selectedSet.has(line.id);
+
+        for (const child of originalChildren) {
+          orderedIds.push(child.id);
+          if (!parentSelected && selectedSet.has(child.id)) {
+            nextTempOrder += 1;
+            const clonedChild = await tx.createLine({
+              companyId: principal.companyId,
+              boqRevisionId: boqId,
+              parentLineId: child.parentLineId,
+              lineVisibility: 'internal_bundled',
+              lineNumber: nextTempOrder,
+              sortOrder: nextTempOrder,
+              section: child.section,
+              itemId: child.itemId,
+              itemCodeSnapshot: child.itemCodeSnapshot,
+              itemNameSnapshot: child.itemNameSnapshot,
+              specificationSnapshot: child.specificationSnapshot,
+              brand: child.brand,
+              model: child.model,
+              unitId: child.unitId,
+              unitSymbolSnapshot: child.unitSymbolSnapshot,
+              quantity: child.quantity,
+              notes: child.notes,
+            });
+            orderedIds.push(clonedChild.id);
+            duplicatedCount += 1;
+          }
+        }
+
+        if (parentSelected) {
+          nextTempOrder += 1;
+          const clonedParent = await tx.createLine({
+            companyId: principal.companyId,
+            boqRevisionId: boqId,
+            parentLineId: null,
+            lineVisibility: 'customer',
+            lineNumber: nextTempOrder,
+            sortOrder: nextTempOrder,
+            section: line.section,
+            itemId: line.itemId,
+            itemCodeSnapshot: line.itemCodeSnapshot,
+            itemNameSnapshot: line.itemNameSnapshot,
+            specificationSnapshot: line.specificationSnapshot,
+            brand: line.brand,
+            model: line.model,
+            unitId: line.unitId,
+            unitSymbolSnapshot: line.unitSymbolSnapshot,
+            quantity: line.quantity,
+            notes: line.notes,
+          });
+          orderedIds.push(clonedParent.id);
+          duplicatedCount += 1;
+
+          for (const child of originalChildren) {
+            nextTempOrder += 1;
+            const clonedChild = await tx.createLine({
+              companyId: principal.companyId,
+              boqRevisionId: boqId,
+              parentLineId: clonedParent.id,
+              lineVisibility: 'internal_bundled',
+              lineNumber: nextTempOrder,
+              sortOrder: nextTempOrder,
+              section: child.section,
+              itemId: child.itemId,
+              itemCodeSnapshot: child.itemCodeSnapshot,
+              itemNameSnapshot: child.itemNameSnapshot,
+              specificationSnapshot: child.specificationSnapshot,
+              brand: child.brand,
+              model: child.model,
+              unitId: child.unitId,
+              unitSymbolSnapshot: child.unitSymbolSnapshot,
+              quantity: child.quantity,
+              notes: child.notes,
+            });
+            orderedIds.push(clonedChild.id);
+            duplicatedCount += 1;
+          }
+        }
+      }
+
+      await tx.renumberLines(principal.companyId, boqId, orderedIds);
+      await tx.addContributor(principal.companyId, boqId, principal.userId, 'quantity');
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'engineering.boq_lines_duplicated',
+        targetType: 'boq_revision',
+        targetId: boqId,
+        requestId,
+        metadata: { designJobId: jobId, selectedCount: input.lineIds.length, duplicatedCount },
       });
       return { rowVersion: updated.rowVersion, technicalLines: await this.enrichedLines(tx, principal.companyId, boqId) };
     });

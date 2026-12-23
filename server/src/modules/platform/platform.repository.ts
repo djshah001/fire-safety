@@ -2127,7 +2127,13 @@ export class PlatformRepository {
           .where(
             and(
               eq(materialIssueRequests.companyId, ctx.companyId),
-              inArray(materialIssueRequests.status, ['open', 'partially_dispatched']),
+              inArray(materialIssueRequests.status, [
+                'open',
+                'ready_for_dispatch',
+                'awaiting_stock',
+                'partially_dispatched',
+                'partially_dispatched_awaiting_stock',
+              ]),
               mirProjectFilter,
             ),
           )

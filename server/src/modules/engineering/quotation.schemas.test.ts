@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { paymentPlanSchema, quotationDocumentDetailsSchema, quotationHeaderSchema, quotationLineSchema, quotationLinesBatchPricingSchema, quotationReviewSchema } from './quotation.schemas.js';
+import {
+  paymentPlanSchema,
+  quotationApplyPreferredSchema,
+  quotationDocumentDetailsSchema,
+  quotationHeaderSchema,
+  quotationLineSchema,
+  quotationLinesBatchPricingSchema,
+  quotationListQuerySchema,
+  quotationReviewSchema,
+} from './quotation.schemas.js';
 
 describe('quotation schemas', () => {
   it('bounds letterhead/contact fields and refuses client-provided asset paths', () => {
@@ -45,5 +54,22 @@ describe('quotation schemas', () => {
       expectedVersion: 2,
       updates: [{ lineId, lineTotal: '5000.00' }],
     })).toThrow();
+  });
+
+  it('validates quotation queue not_prepared status, extended sort keys, and preferred offering batch payload', () => {
+    expect(quotationListQuerySchema.parse({
+      status: 'not_prepared',
+      sort: 'commercialState',
+      direction: 'asc',
+    })).toMatchObject({ status: 'not_prepared', sort: 'commercialState', direction: 'asc' });
+    expect(quotationListQuerySchema.parse({ sort: 'revisionNumber' }).sort).toBe('revisionNumber');
+    expect(() => quotationListQuerySchema.parse({ status: 'bad_status' })).toThrow();
+
+    const lineId = '00000000-0000-4000-8000-000000000010';
+    expect(quotationApplyPreferredSchema.parse({
+      expectedVersion: 3,
+      lineIds: [lineId],
+      onlyUnselected: true,
+    })).toMatchObject({ expectedVersion: 3, onlyUnselected: true });
   });
 });

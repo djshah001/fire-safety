@@ -12,7 +12,11 @@ import {
   vendorPriceLists,
   vendors,
 } from "../../infrastructure/database/schema/masters.js";
+import { sites } from "../../infrastructure/database/schema/crm.js";
+import { companies } from "../../infrastructure/database/schema/organizations.js";
+import { companyCommercialSettings } from "../../infrastructure/database/schema/platform.js";
 import { procurementRequisitions } from "../../infrastructure/database/schema/procurement.js";
+import { projects } from "../../infrastructure/database/schema/projects.js";
 import { administratorScope } from "../../core/security/administrator.js";
 import { msg91WhatsAppService } from "../../infrastructure/notifications/msg91.js";
 import { env } from "../../config/env.js";
@@ -102,6 +106,55 @@ async function enrichInquiryItemsWithBrands(items: any[]): Promise<any[]> {
   }));
 }
 
+async function getCompanySenderName(companyId: string): Promise<string> {
+  const [settings] = await db
+    .select({
+      tradeName: companyCommercialSettings.tradeName,
+      legalName: companyCommercialSettings.legalName,
+    })
+    .from(companyCommercialSettings)
+    .where(eq(companyCommercialSettings.companyId, companyId))
+    .limit(1);
+  if (settings?.tradeName?.trim()) return settings.tradeName.trim();
+  if (settings?.legalName?.trim()) return settings.legalName.trim();
+  const [company] = await db
+    .select({ name: companies.name })
+    .from(companies)
+    .where(eq(companies.id, companyId))
+    .limit(1);
+  return company?.name?.trim() || "Fire Safety";
+}
+
+async function getRequisitionDeliveryContext(
+  companyId: string,
+  requisitionIds: string[],
+): Promise<Map<string, { requiredBy: string; deliveryCity: string | null }>> {
+  const uniqueIds = [...new Set(requisitionIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return new Map();
+  const rows = await db
+    .select({
+      id: procurementRequisitions.id,
+      requiredBy: procurementRequisitions.requiredBy,
+      deliveryLocation: procurementRequisitions.deliveryLocation,
+      siteCity: sites.city,
+    })
+    .from(procurementRequisitions)
+    .leftJoin(projects, eq(projects.id, procurementRequisitions.projectId))
+    .leftJoin(sites, eq(sites.id, projects.siteId))
+    .where(
+      and(
+        eq(procurementRequisitions.companyId, companyId),
+        inArray(procurementRequisitions.id, uniqueIds),
+      ),
+    );
+  const map = new Map<string, { requiredBy: string; deliveryCity: string | null }>();
+  for (const row of rows) {
+    const city = row.siteCity?.trim() || row.deliveryLocation?.trim() || null;
+    map.set(row.id, { requiredBy: row.requiredBy, deliveryCity: city });
+  }
+  return map;
+}
+
 export class PriceInquiryService {
   async createInquiry(
     principal: AuthenticatedPrincipal,
@@ -150,7 +203,21 @@ export class PriceInquiryService {
 
     if (!inquiry)
       throw new AppError("INTERNAL_ERROR", "Failed to create inquiry.", 500);
-    return { inquiry };
+    const [companyName, reqMap] = await Promise.all([
+      getCompanySenderName(principal.companyId),
+      inquiry.requisitionId
+        ? getRequisitionDeliveryContext(principal.companyId, [inquiry.requisitionId])
+        : Promise.resolve(new Map<string, { requiredBy: string; deliveryCity: string | null }>()),
+    ]);
+    const reqCtx = inquiry.requisitionId ? reqMap.get(inquiry.requisitionId) : undefined;
+    return {
+      inquiry: {
+        ...inquiry,
+        companyName,
+        requiredByDate: inquiry.responseDueDate ?? reqCtx?.requiredBy ?? null,
+        deliveryCity: reqCtx?.deliveryCity ?? null,
+      },
+    };
   }
 
   async listInquiries(
@@ -188,8 +255,24 @@ export class PriceInquiryService {
         .where(and(...conditions)),
     ]);
 
+    const [companyName, reqMap] = await Promise.all([
+      getCompanySenderName(principal.companyId),
+      getRequisitionDeliveryContext(
+        principal.companyId,
+        items.map((i) => i.requisitionId).filter((id): id is string => Boolean(id)),
+      ),
+    ]);
+
     return {
-      items,
+      items: items.map((item) => {
+        const reqCtx = item.requisitionId ? reqMap.get(item.requisitionId) : undefined;
+        return {
+          ...item,
+          companyName,
+          requiredByDate: item.responseDueDate ?? reqCtx?.requiredBy ?? null,
+          deliveryCity: reqCtx?.deliveryCity ?? null,
+        };
+      }),
       total: countResult[0]?.count ?? 0,
       page,
       pageSize,
@@ -233,9 +316,9 @@ export class PriceInquiryService {
       .orderBy(desc(vendorPriceInquiryResponses.submittedAt));
 
     const vendorIds = [...new Set(invitations.map((i) => i.vendor.id))];
-    const priceListData =
+    const [priceListData, primaryContacts, companyName, reqMap, enrichedItems] = await Promise.all([
       vendorIds.length > 0
-        ? await db
+        ? db
             .select()
             .from(vendorPriceLists)
             .where(
@@ -244,18 +327,52 @@ export class PriceInquiryService {
                 inArray(vendorPriceLists.vendorId, vendorIds),
               ),
             )
-        : [];
+        : Promise.resolve([]),
+      vendorIds.length > 0
+        ? db
+            .select({
+              vendorId: vendorContacts.vendorId,
+              phone: vendorContacts.phone,
+            })
+            .from(vendorContacts)
+            .where(
+              and(
+                eq(vendorContacts.companyId, principal.companyId),
+                inArray(vendorContacts.vendorId, vendorIds),
+                eq(vendorContacts.isPrimary, true),
+              ),
+            )
+        : Promise.resolve([]),
+      getCompanySenderName(principal.companyId),
+      inquiry.requisitionId
+        ? getRequisitionDeliveryContext(principal.companyId, [inquiry.requisitionId])
+        : Promise.resolve(new Map<string, { requiredBy: string; deliveryCity: string | null }>()),
+      enrichInquiryItemsWithBrands((inquiry.items as any[]) ?? []),
+    ]);
 
-    const enrichedItems = await enrichInquiryItemsWithBrands(
-      (inquiry.items as any[]) ?? [],
-    );
+    const phoneByVendor = new Map<string, string>();
+    for (const contact of primaryContacts) {
+      if (contact.phone?.trim() && !phoneByVendor.has(contact.vendorId)) {
+        phoneByVendor.set(contact.vendorId, contact.phone.trim());
+      }
+    }
+    const reqCtx = inquiry.requisitionId ? reqMap.get(inquiry.requisitionId) : undefined;
 
     return {
       inquiry: {
         ...inquiry,
         items: enrichedItems,
+        companyName,
+        requiredByDate: inquiry.responseDueDate ?? reqCtx?.requiredBy ?? null,
+        deliveryCity: reqCtx?.deliveryCity ?? null,
       },
-      invitations,
+      invitations: invitations.map((row) => ({
+        ...row,
+        vendor: {
+          ...row.vendor,
+          primaryPhone: row.invitation.whatsappNumber || phoneByVendor.get(row.vendor.id) || null,
+        },
+      })),
       responses,
       priceListData,
     };

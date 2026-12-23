@@ -5,8 +5,32 @@ export type WarehouseType = 'central_warehouse' | 'regional_depot' | 'project_si
 export type StockTransferStatus = 'draft' | 'dispatched' | 'received' | 'cancelled';
 export type StockReservationStatus = 'active' | 'fulfilled' | 'released';
 export type StockDocumentType = 'opening_balance' | 'site_issue' | 'site_return' | 'adjustment';
-export type MirStatus = 'pending_approval' | 'open' | 'partially_dispatched' | 'dispatched' | 'completed' | 'short_closed' | 'cancelled';
+export type MirStatus =
+  | 'pending_approval'
+  | 'open'
+  | 'ready_for_dispatch'
+  | 'awaiting_stock'
+  | 'partially_dispatched'
+  | 'partially_dispatched_awaiting_stock'
+  | 'dispatched'
+  | 'fulfilled_direct'
+  | 'completed'
+  | 'short_closed'
+  | 'cancelled';
 export type MirCategory = 'boq_scope' | 'site_consumable';
+export type StockLocationType =
+  | 'main'
+  | 'in_transit'
+  | 'in_transit_return'
+  | 'site'
+  | 'staging'
+  | 'discrepancy_quarantine'
+  | 'damaged';
+export type DiscrepancyResolutionType =
+  | 'picking_error'
+  | 'replacement_dc'
+  | 'write_off'
+  | 'return_damaged_to_store';
 export type DcStatus = 'dispatched' | 'verified' | 'discrepancy_pending' | 'resolved' | 'cancelled';
 export type SrrStatus = 'open' | 'ordered' | 'dismissed';
 export type SiteReturnStatus = 'submitted' | 'accepted' | 'rejected' | 'cancelled';
@@ -38,7 +62,7 @@ export type StockBalance = {
   locationId: string;
   locationCode: string;
   locationName: string;
-  locationType: 'main' | 'in_transit' | 'in_transit_return' | 'site' | 'staging' | 'discrepancy_quarantine';
+  locationType: StockLocationType;
   projectId: string | null;
   itemId: string;
   itemCode: string;
@@ -190,6 +214,7 @@ export const inventoryQueryKeys = {
     ['inventory', 'site-returns', filters] as const,
   projectSiteBalances: (projectId?: string) =>
     ['inventory', 'projects', projectId ?? 'none', 'site-balances'] as const,
+  siteConsumableShortages: ['inventory', 'site-consumable-shortages'] as const,
 };
 
 export const warehousesQuery = (includeInactive = false) =>
@@ -206,7 +231,7 @@ export const warehousesQuery = (includeInactive = false) =>
 
 export const stockBalancesQuery = (filters?: {
   warehouseId?: string;
-  locationType?: 'main' | 'in_transit' | 'in_transit_return' | 'site' | 'staging' | 'discrepancy_quarantine';
+  locationType?: StockLocationType;
   projectId?: string;
   search?: string;
   categoryId?: string;
@@ -508,6 +533,7 @@ export type MirLine = {
   requestedQty: string;
   reservedQty: string;
   dispatchedQty: string;
+  directFulfilledQty?: string;
   verifiedReceivedQty: string;
   damagedOrShortQty: string;
 };
@@ -536,11 +562,6 @@ export type MaterialIssueRequest = {
   rowVersion: number;
   createdAt: string;
   lines: MirLine[];
-  consumablesBudgetSummary?: {
-    spentSoFar: string;
-    allowance: string;
-    willExceedAllowance: boolean;
-  } | null;
 };
 
 export const mirQuery = (filters?: { warehouseId?: string; projectId?: string; status?: string }) =>
@@ -555,38 +576,28 @@ export const mirQuery = (filters?: { warehouseId?: string; projectId?: string; s
       ).data.data.requests,
   });
 
-export const consumablesBudgetQuery = (projectId?: string, additionalEstimatedSpend?: string) =>
+export type ConsumableCatalogItem = {
+  id: string;
+  code: string;
+  name: string;
+  itemType: 'standard' | 'consumable';
+  unitId: string;
+  unitSymbol: string;
+  allowFractional: boolean;
+};
+
+export const consumableCatalogQuery = (enabled = true) =>
   queryOptions({
-    queryKey: ['inventory', 'consumables-budget', projectId ?? '', additionalEstimatedSpend ?? '0'] as const,
-    enabled: Boolean(projectId),
+    queryKey: ['inventory', 'consumable-catalog'] as const,
+    enabled,
     queryFn: async ({ signal }) =>
       (
         await apiClient.get<
           ApiEnvelope<{
-            projectId: string;
-            consumablesBudgetSummary: {
-              spentSoFar: string;
-              allowance: string;
-              willExceedAllowance: boolean;
-            };
-            catalogItems?: Array<{
-              id: string;
-              code: string;
-              name: string;
-              itemType: 'standard' | 'consumable';
-              unitId: string;
-              unitSymbol: string;
-              allowFractional: boolean;
-            }>;
+            catalogItems: ConsumableCatalogItem[];
           }>
-        >('/inventory/consumables-budget', {
-          params: {
-            projectId,
-            ...(additionalEstimatedSpend ? { additionalEstimatedSpend } : {}),
-          },
-          signal,
-        })
-      ).data.data,
+        >('/inventory/consumable-catalog', { signal })
+      ).data.data.catalogItems,
   });
 
 export async function createMir(input: {
@@ -599,6 +610,7 @@ export async function createMir(input: {
   notes?: string;
   lines: Array<{
     quotationLineId?: string | null;
+    variationLineId?: string | null;
     itemId: string;
     brandOfferingId?: string | null;
     unitId: string;
@@ -625,12 +637,34 @@ export async function approveMir(
   ).data.data.request;
 }
 
+export async function cancelMir(
+  mirId: string,
+  input: {
+    reason?: string;
+    resolutionAction?: 'reallocate_to_store' | 'amend_or_short_close_po';
+    purchaseOrderId?: string;
+  } = {},
+) {
+  return (
+    await apiClient.post<ApiEnvelope<{ request: MaterialIssueRequest }>>(
+      `/inventory/material-issue-requests/${mirId}/cancel`,
+      input,
+    )
+  ).data.data.request;
+}
+
 // ─── Delivery Challans ─────────────────────────────────────────────────────
+
+export type DeliveryChallanSourceType =
+  | 'store_mir'
+  | 'discrepancy_replacement'
+  | 'po_direct';
 
 export type DcLine = {
   id: string;
   lineNumber: number;
-  mirLineId: string;
+  mirLineId: string | null;
+  purchaseOrderLineId?: string | null;
   itemId: string;
   itemCode: string;
   itemName: string;
@@ -646,13 +680,18 @@ export type DcLine = {
 export type DeliveryChallan = {
   id: string;
   dcNumber: string;
-  mirId: string;
-  mirNumber: string;
+  sourceType: DeliveryChallanSourceType;
+  mirId: string | null;
+  mirNumber: string | null;
+  purchaseOrderId?: string | null;
+  poNumber?: string | null;
+  goodsReceiptId?: string | null;
+  vendorChallanNumber?: string | null;
   projectId: string;
   projectNumber: string;
   projectTitle: string;
-  warehouseId: string;
-  warehouseName: string;
+  warehouseId: string | null;
+  warehouseName: string | null;
   status: DcStatus;
   dispatchedByUserId: string;
   dispatchedByUserName: string;
@@ -667,6 +706,8 @@ export type DeliveryChallan = {
   verificationNotes: string | null;
   resolvedByUserName: string | null;
   resolvedAt: string | null;
+  resolutionType?: DiscrepancyResolutionType | 'vendor_claim_rtv' | null;
+  replacementDcId?: string | null;
   discrepancyResolutionNotes: string | null;
   rowVersion: number;
   createdAt: string;
@@ -705,6 +746,47 @@ export async function dispatchMir(mirId: string, input: {
   ).data.data.challan;
 }
 
+export async function createPoDirectDc(input: {
+  purchaseOrderId: string;
+  vendorChallanNumber?: string;
+  transporterName?: string;
+  vehicleNumber?: string;
+  receiverName?: string;
+  notes?: string;
+  lines: Array<{ purchaseOrderLineId: string; dispatchedQty: string }>;
+}) {
+  return (
+    await apiClient.post<ApiEnvelope<{ challan: DeliveryChallan }>>(
+      '/inventory/delivery-challans/from-po',
+      input
+    )
+  ).data.data.challan;
+}
+
+export async function backfillPoDirectDcFromGrn(
+  grnId: string,
+  input?: { receiverName?: string; notes?: string },
+) {
+  return (
+    await apiClient.post<ApiEnvelope<{ challan: DeliveryChallan }>>(
+      `/inventory/delivery-challans/from-grn/${grnId}`,
+      input ?? {}
+    )
+  ).data.data.challan;
+}
+
+export async function cancelPoDirectDc(
+  dcId: string,
+  input: { rowVersion?: number; reason: string },
+) {
+  return (
+    await apiClient.post<ApiEnvelope<{ challan: DeliveryChallan }>>(
+      `/inventory/delivery-challans/${dcId}/cancel`,
+      input
+    )
+  ).data.data.challan;
+}
+
 export async function verifyPod(dcId: string, formData: FormData) {
   return (
     await apiClient.post<ApiEnvelope<{ challan: DeliveryChallan }>>(
@@ -715,17 +797,28 @@ export async function verifyPod(dcId: string, formData: FormData) {
   ).data.data.challan;
 }
 
-export async function resolveDiscrepancy(dcId: string, input: {
-  rowVersion: number;
-  resolution: 'return_to_store' | 'write_off_transit_loss' | 'picking_error_restock';
-  resolutionNotes: string;
-}) {
+export async function resolveDeliveryDiscrepancy(
+  dcOrReportId: string,
+  input: {
+    resolutionType: DiscrepancyResolutionType;
+    resolutionNotes: string;
+    rowVersion?: number;
+    dispatchImmediately?: boolean;
+  },
+) {
   return (
-    await apiClient.post<ApiEnvelope<{ challan: DeliveryChallan }>>(
-      `/inventory/delivery-challans/${dcId}/resolve-discrepancy`,
-      input
+    await apiClient.post<
+      ApiEnvelope<{
+        challan: DeliveryChallan;
+        discrepancy: DiscrepancyReport | null;
+        replacementMir: MaterialIssueRequest | null;
+        replacementDc: DeliveryChallan | null;
+      }>
+    >(
+      `/inventory/delivery-challans/${dcOrReportId}/resolve-discrepancy`,
+      input,
     )
-  ).data.data.challan;
+  ).data.data;
 }
 
 // ─── Site Returns ──────────────────────────────────────────────────────────
@@ -740,6 +833,8 @@ export type SiteReturnLine = {
   brandName: string | null;
   unitSymbol: string;
   quantity: string;
+  returnCondition?: 'usable' | 'damaged';
+  damageNotes?: string | null;
   conditionNotes: string | null;
 };
 
@@ -786,6 +881,8 @@ export async function createSiteReturn(input: {
     itemId: string;
     brandOfferingId?: string | null;
     quantity: string;
+    returnCondition?: 'usable' | 'damaged';
+    damageNotes?: string | null;
     conditionNotes?: string;
   }>;
 }) {
@@ -846,7 +943,7 @@ export type AcceptedQuotationSummary = {
   revisionNumber: number;
   title: string;
   customerName: string;
-  grandTotal: string;
+  grandTotal: string | null;
   currency: string;
   acceptedAt: string;
   projectId: string;
@@ -855,7 +952,12 @@ export type AcceptedQuotationSummary = {
 };
 
 export type FulfillmentPlanLine = {
-  quotationLineId: string;
+  quotationLineId: string | null;
+  variationLineId?: string | null;
+  isVariationOnly?: boolean;
+  parentLineId?: string | null;
+  lineVisibility?: "customer" | "internal_bundled";
+  bundlePricingMode?: "rollup_children" | "lump_sum_parent";
   itemId: string;
   itemCode: string;
   itemName: string;
@@ -863,11 +965,21 @@ export type FulfillmentPlanLine = {
   brandName: string | null;
   unitId: string;
   unitSymbol: string;
+  baseQuotedQty?: string;
+  variationApprovedQty?: string;
   quotedQty: string;
   alreadyRequestedFromStoreQty: string;
+  awaitingStockMirQty?: string;
+  reservedInMirQty?: string;
+  inTransitFromStoreQty?: string;
+  disputedDeliveryQty?: string;
+  returnedToStoreQty?: string;
   alreadyDispatchedQty: string;
   alreadyVerifiedAtSiteQty: string;
   alreadyOrderedForProjectQty: string;
+  openPoProjectRemainingQty?: string;
+  alreadyInRequisitionsQty?: string;
+  mirRequestableQty?: string;
   remainingProjectNeed: string;
   warehouseOnHand: string;
   warehouseReserved: string;
@@ -928,8 +1040,13 @@ export const fulfillmentPlanQuery = (quotationRevisionId?: string, warehouseId?:
 export async function createRequisitionFromFulfillmentPlan(input: {
   quotationRevisionId: string;
   projectId: string;
+  title?: string;
+  requiredBy?: string;
+  deliveryLocation?: string;
+  notes?: string;
   lines: Array<{
-    quotationLineId: string;
+    quotationLineId?: string | null;
+    variationLineId?: string | null;
     projectAllocationQty: string;
     storeReplenishmentQty: string;
     destinationType: 'warehouse' | 'direct_to_site';
@@ -952,6 +1069,72 @@ export async function createRequisitionFromSrr(input: { srrIds: string[]; notes?
   ).data.data;
 }
 
+export type SiteConsumableShortageLine = {
+  mirLineId: string;
+  lineNumber: number;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  itemType: 'standard' | 'consumable';
+  brandOfferingId: string | null;
+  brandName: string | null;
+  unitId: string;
+  unitSymbol: string;
+  requestedQty: string;
+  reservedQty: string;
+  dispatchedQty: string;
+  directFulfilledQty: string;
+  shortfallQty: string;
+  alreadyRequisitionedQty: string;
+  netShortfallToOrder: string;
+};
+
+export type SiteConsumableShortage = {
+  mirId: string;
+  mirNumber: string;
+  projectId: string;
+  projectNumber: string;
+  projectTitle: string;
+  warehouseId: string;
+  warehouseCode: string;
+  warehouseName: string;
+  status: string;
+  reason: string | null;
+  nonConsumableExceptionReason: string | null;
+  requestedByUserName: string;
+  approvedAt: string | null;
+  createdAt: string;
+  lines: SiteConsumableShortageLine[];
+};
+
+export const siteConsumableShortagesQuery = (enabled = true) =>
+  queryOptions({
+    queryKey: inventoryQueryKeys.siteConsumableShortages,
+    enabled,
+    queryFn: async ({ signal }) =>
+      (
+        await apiClient.get<ApiEnvelope<{ shortages: SiteConsumableShortage[] }>>(
+          '/inventory/site-consumable-shortages',
+          { signal }
+        )
+      ).data.data.shortages,
+  });
+
+export async function createRequisitionFromConsumableMir(input: {
+  mirId: string;
+  title?: string;
+  requiredBy?: string;
+  deliveryLocation?: string;
+  notes?: string;
+}) {
+  return (
+    await apiClient.post<ApiEnvelope<{ requisitionId: string; requisitionNumber: string }>>(
+      '/procurement/requisitions/from-consumable-mir',
+      input
+    )
+  ).data.data;
+}
+
 export type DiscrepancyReport = {
   id: string;
   dcId: string;
@@ -964,7 +1147,7 @@ export type DiscrepancyReport = {
   ownerUserId: string;
   ownerName: string;
   status: 'open' | 'resolved';
-  resolutionType: 'vendor_claim_rtv' | 'write_off' | 'replacement_dc' | null;
+  resolutionType: DiscrepancyResolutionType | 'vendor_claim_rtv' | null;
   replacementDcId: string | null;
   discrepantItemsJsonb: Array<{
     dcLineId: string;
@@ -989,19 +1172,3 @@ export const inventoryDiscrepanciesQuery = (filters?: { projectId?: string; stat
         )
       ).data.data.discrepancies,
   });
-
-export async function resolveDiscrepancyReport(
-  discrepancyId: string,
-  input: {
-    resolutionType: 'vendor_claim_rtv' | 'write_off' | 'replacement_dc';
-    resolutionNotes: string;
-    rowVersion?: number;
-  },
-) {
-  return (
-    await apiClient.post<ApiEnvelope<{ discrepancy: DiscrepancyReport }>>(
-      `/inventory/discrepancies/${discrepancyId}/resolve`,
-      input,
-    )
-  ).data.data.discrepancy;
-}

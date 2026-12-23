@@ -31,11 +31,14 @@ const OPPORTUNITY_ALLOWED_MIME = new Set([
   "image/jpeg",
   "image/png",
   "application/acad",
+  "application/x-acad",
+  "application/autocad_dwg",
   "application/x-autocad",
   "application/dwg",
   "image/vnd.dwg",
   "application/dxf",
   "image/vnd.dxf",
+  "application/octet-stream",
 ]);
 const OPPORTUNITY_ALLOWED_EXT = new Set([".pdf", ".jpg", ".jpeg", ".png", ".dwg", ".dxf"]);
 const OPPORTUNITY_MAX_BYTES_BY_EXT: Record<string, number> = {

@@ -9,6 +9,8 @@ export const designFileParamsSchema = z.object({ jobId: uuid, revisionId: uuid, 
 export const surveyRevisionParamsSchema = z.object({ jobId: uuid, surveyRevisionId: uuid });
 export const surveyFileParamsSchema = z.object({ jobId: uuid, surveyRevisionId: uuid, fileId: uuid });
 
+export const boqQueueStatusFilterEnum = z.enum(['no_boq', 'draft', 'submitted', 'returned', 'approved']);
+
 export const designJobListQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
   status: z.enum([
@@ -25,6 +27,7 @@ export const designJobListQuerySchema = z.object({
     'cancelled',
     'abandoned',
   ]).optional(),
+  boqStatus: boqQueueStatusFilterEnum.optional(),
   designerUserId: z.union([z.literal('unassigned'), uuid]).optional(),
   designHeadUserId: uuid.optional(),
   surveyRequested: z.enum(['yes', 'no']).optional(),
@@ -38,7 +41,7 @@ export const designJobListQuerySchema = z.object({
   updatedTo: z.iso.date().optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(10).max(100).default(20),
-  sort: z.enum(['title', 'status', 'updatedAt', 'authorizedAt', 'designDueAt', 'customerName']).default('updatedAt'),
+  sort: z.enum(['title', 'status', 'updatedAt', 'authorizedAt', 'designDueAt', 'customerName', 'boqStatus', 'boqUpdatedAt']).default('updatedAt'),
   direction: z.enum(['asc', 'desc']).default('desc'),
 });
 

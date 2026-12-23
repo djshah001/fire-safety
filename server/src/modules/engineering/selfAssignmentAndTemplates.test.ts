@@ -358,4 +358,53 @@ describe('Design Head Self-Assignment & BOQ Template Service Logic', () => {
       ),
     ).rejects.toMatchObject({ statusCode: 409 });
   });
+
+  it('allows design revision submission with PDF-only or CAD-only, and rejects when neither is attached', async () => {
+    const appendAuditEvent = vi.fn().mockResolvedValue({});
+    const transitionRevision = vi.fn().mockResolvedValue({ id: revId, revisionNumber: 1, status: 'submitted' });
+    const submitJobForReview = vi.fn().mockResolvedValue(true);
+    const listFiles = vi.fn();
+
+    vi.spyOn(await import('./engineering.repository.js'), 'createEngineeringRepository').mockReturnValue({
+      findJob: vi.fn().mockResolvedValue({
+        id: jobId,
+        title: 'Plant Hydrant',
+        status: 'in_progress',
+        designHeadUserId: peerHeadId,
+        designerUserId: headId,
+        rowVersion: 1,
+      }),
+      findRevision: vi.fn().mockResolvedValue({ id: revId, revisionNumber: 1, status: 'draft' }),
+      listFiles,
+      transitionRevision,
+      submitJobForReview,
+    } as never);
+    vi.spyOn(await import('../notifications/notification.repository.js'), 'createNotificationRepository').mockReturnValue({
+      create: vi.fn().mockResolvedValue({}),
+    } as never);
+    vi.spyOn(await import('../auth/auth.repository.js'), 'createAuthRepository').mockReturnValue({
+      appendAuditEvent,
+    } as never);
+
+    const fakeDb = {
+      transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(fakeDb),
+    };
+    const engService = new EngineeringService(fakeDb as never);
+
+    // 0 files -> 422
+    listFiles.mockResolvedValueOnce([]);
+    await expect(engService.submitRevision(headPrincipal, jobId, revId, 1, 'req-empty')).rejects.toMatchObject({
+      statusCode: 422,
+    });
+
+    // PDF only -> passes
+    listFiles.mockResolvedValueOnce([{ id: 'f-pdf', kind: 'pdf' }]);
+    const pdfOnly = await engService.submitRevision(headPrincipal, jobId, revId, 1, 'req-pdf-only');
+    expect(pdfOnly.status).toBe('submitted');
+
+    // CAD only -> passes
+    listFiles.mockResolvedValueOnce([{ id: 'f-cad', kind: 'cad' }]);
+    const cadOnly = await engService.submitRevision(headPrincipal, jobId, revId, 1, 'req-cad-only');
+    expect(cadOnly.status).toBe('submitted');
+  });
 });

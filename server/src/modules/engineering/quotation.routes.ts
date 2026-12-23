@@ -9,6 +9,7 @@ import {
   createQuotationRevisionSchema,
   parseOptionalPdfTemplateParam,
   paymentPlanSchema,
+  quotationApplyPreferredSchema,
   quotationBulkMarkupSchema,
   quotationCustomerDecisionSchema,
   quotationDocumentParamsSchema,
@@ -22,6 +23,7 @@ import {
   quotationReviewSchema,
   quotationSectionOrderSchema,
   quotationMiscVisibilitySchema,
+  quotationMarkupBasisSchema,
   quotationVersionSchema,
 } from './quotation.schemas.js';
 import { quotationService } from './quotation.service.js';
@@ -32,6 +34,14 @@ export function createQuotationRouter() {
 
   router.get('/quotations', requirePermission('engineering.quotation.read'), async (request, response) => {
     sendData(request, response, await quotationService.listQueue(getPrincipal(request), quotationListQuerySchema.parse(request.query)));
+  });
+
+  router.get('/quotations/export.xlsx', requirePermission('engineering.quotation.read'), async (request, response) => {
+    const query = quotationListQuerySchema.parse(request.query);
+    const result = await quotationService.exportQueueExcel(getPrincipal(request), query);
+    response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    response.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(result.filename)}"`);
+    response.send(result.buffer);
   });
 
   router.patch('/design-jobs/:jobId/quotations/:revisionId/document-details', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {
@@ -76,6 +86,12 @@ export function createQuotationRouter() {
     sendData(request, response, { revision });
   });
 
+  router.patch('/design-jobs/:jobId/quotations/:revisionId/markup-basis', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {
+    const { jobId, revisionId } = quotationParamsSchema.parse(request.params);
+    const result = await quotationService.updateMarkupBasis(getPrincipal(request), jobId, revisionId, quotationMarkupBasisSchema.parse(request.body), getRequestId(request));
+    sendData(request, response, result);
+  });
+
   router.patch('/design-jobs/:jobId/quotations/:revisionId/lines/pricing', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {
     const { jobId, revisionId } = quotationParamsSchema.parse(request.params);
     const result = await quotationService.updateLinesPricingBatch(getPrincipal(request), jobId, revisionId, quotationLinesBatchPricingSchema.parse(request.body), getRequestId(request));
@@ -93,6 +109,32 @@ export function createQuotationRouter() {
     const { revisionId } = quotationParamsSchema.pick({ revisionId: true }).parse(request.params);
     const jobId = await quotationService.resolveJobIdForRevision(principal, revisionId, 'engineering.quotation.write');
     const result = await quotationService.bulkMarkup(principal, jobId, revisionId, quotationBulkMarkupSchema.parse(request.body), getRequestId(request));
+    sendData(request, response, result);
+  });
+
+  router.post('/design-jobs/:jobId/quotations/:revisionId/lines/apply-preferred', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {
+    const { jobId, revisionId } = quotationParamsSchema.parse(request.params);
+    const result = await quotationService.applyPreferredOfferings(
+      getPrincipal(request),
+      jobId,
+      revisionId,
+      quotationApplyPreferredSchema.parse(request.body),
+      getRequestId(request),
+    );
+    sendData(request, response, result);
+  });
+
+  router.post('/quotations/:revisionId/lines/apply-preferred', requireCsrf, requirePermission('engineering.quotation.write'), async (request, response) => {
+    const principal = getPrincipal(request);
+    const { revisionId } = quotationParamsSchema.pick({ revisionId: true }).parse(request.params);
+    const jobId = await quotationService.resolveJobIdForRevision(principal, revisionId, 'engineering.quotation.write');
+    const result = await quotationService.applyPreferredOfferings(
+      principal,
+      jobId,
+      revisionId,
+      quotationApplyPreferredSchema.parse(request.body),
+      getRequestId(request),
+    );
     sendData(request, response, result);
   });
 

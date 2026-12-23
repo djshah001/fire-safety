@@ -1898,7 +1898,7 @@ function RevisionCard({
                 <Button
                   size="sm"
                   disabled={
-                    busy || cadFiles.length === 0 || pdfFiles.length === 0
+                    busy || (cadFiles.length === 0 && pdfFiles.length === 0)
                   }
                   onClick={() => onQuick("submit")}
                 >

@@ -662,7 +662,7 @@ describe("Migration 0055 — Bundled Accessories, Site Consumables & Inline BOQ 
       });
     expect(createReq.status).toBe(201);
     expect(createReq.body.data.requisition.status).toBe("pending_approval");
-    expect(createReq.body.data.consumablesBudgetSummary.allowance).toBe("500.00");
+    expect(createReq.body.data.consumablesBudgetSummary).toBeUndefined();
     const reqId = createReq.body.data.requisition.id as string;
 
     // 3. B-09 anti-self-approval blocks engineer from approving own requisition
@@ -743,7 +743,7 @@ describe("Migration 0055 — Bundled Accessories, Site Consumables & Inline BOQ 
       .set("X-CSRF-Token", manager.csrf)
       .send({ decision: "approved", notes: "Verified" });
     expect(peerApproveMir.status).toBe(200);
-    expect(peerApproveMir.body.data.request.status).toBe("open");
+    expect(peerApproveMir.body.data.request.status).toBe("ready_for_dispatch");
 
     // 7. Project P&L exposes misc allowance & bundle/consumable fields
     const pnlRes = await manager.agent.get(`/api/v1/finance/projects/${fx.projectId}/pnl`);

@@ -10,12 +10,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { Decimal } from 'decimal.js';
 import { eq } from 'drizzle-orm';
+import ExcelJS from 'exceljs';
 import {
   resolveCompanyQuotationSettings,
   type CompanyQuotationSettings,
   type PdfTemplateStyle,
   type QuotationPdfRenderSnapshot,
 } from '../../core/documents/quotationSettings.js';
+import { neutralizeSpreadsheetCell } from '../data-exchange/utils/excel-builder.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/appError.js';
 import { db, type Database } from '../../infrastructure/database/db.js';
 import { companyCommercialSettings } from '../../infrastructure/database/schema/platform.js';
@@ -27,7 +29,7 @@ import { hasPermission } from '../auth/auth.middleware.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { createNotificationRepository } from '../notifications/notification.repository.js';
 import { createProjectRepository } from '../projects/project.repository.js';
-import { calculateQuotedLine } from './boq.calculation.js';
+import { calculateQuotationLinePricing, calculateQuotedLine, type MarkupBasis } from './boq.calculation.js';
 import { createEngineeringRepository } from './engineering.repository.js';
 import { assertAdminDualApprovalInTx } from '../platform/dualApproval.service.js';
 import { renderCustomerBoqOrQuotationExcel } from './customerExcel.js';
@@ -41,6 +43,7 @@ type HeaderInput = {
   additionalDiscount: string; taxLabel?: string; taxAmount: string; roundingAdjustment: string;
   sectionOrder?: string[] | null;
   hideMiscellaneous?: boolean;
+  markupBasis?: MarkupBasis;
   expectedVersion: number;
 };
 
@@ -468,12 +471,15 @@ function revisionDto(revision: RevisionRow, options: {
   isContributor: boolean;
 }) {
   const metaMap = new Map((options.lineMeta ?? []).map((m) => [m.quotationLineId, m]));
+  const revisionMarkupBasis: MarkupBasis =
+    revision.markupBasis === 'supply_only' ? 'supply_only' : 'supply_and_labour';
   const base = {
     id: revision.id, quotationId: revision.quotationId, boqRevisionId: revision.boqRevisionId,
     revisionNumber: revision.revisionNumber, status: revision.status, title: revision.title,
     documentDetails: revision.documentDetails,
     sectionOrder: revision.sectionOrderJsonb ?? null,
     hideMiscellaneous: Boolean(revision.hideMiscellaneous),
+    markupBasis: revisionMarkupBasis,
     pdfRenderSnapshot: revision.pdfRenderSnapshotJsonb ?? null,
     customerName: revision.customerNameSnapshot, currency: revision.currency, validityDays: revision.validityDays,
     exclusions: revision.exclusions, deliveryTerms: revision.deliveryTerms, paymentTerms: revision.paymentTerms,
@@ -531,6 +537,14 @@ function revisionDto(revision: RevisionRow, options: {
         defaultMiscRate: line.defaultMiscRate ?? line.miscellaneousRate,
         supplyRate: line.supplyRate, labourRate: line.labourRate, miscellaneousRate: line.miscellaneousRate,
         markupPercent: line.markupPercent, markupAmount: line.markupAmount,
+        updatedSupplyRate: calculateQuotationLinePricing({
+          quantity: line.quantity,
+          supplyRate: line.supplyRate,
+          labourRate: line.labourRate,
+          miscellaneousRate: line.miscellaneousRate,
+          markupPercent: line.markupPercent,
+          markupBasis: revisionMarkupBasis,
+        }).updatedSupplyRate,
       } : {}),
       isRateOverridden: line.isRateOverridden ?? false,
       unitSymbol: line.unitSymbolSnapshot, quantity: line.quantity, unitRate: line.unitRate,
@@ -552,11 +566,12 @@ function revisionDto(revision: RevisionRow, options: {
 }
 
 function redactRevisionHeader<T extends RevisionRow>(revision: T, canViewPaymentPlan: boolean) {
-  const { cashPercentage, nonCashPercentage, ...safe } = revision;
+    const { cashPercentage, nonCashPercentage, ...safe } = revision;
   const base = {
     ...safe,
     sectionOrder: revision.sectionOrderJsonb ?? null,
     hideMiscellaneous: Boolean(revision.hideMiscellaneous),
+    markupBasis: (revision.markupBasis === 'supply_only' ? 'supply_only' : 'supply_and_labour') as MarkupBasis,
   };
   return canViewPaymentPlan
     ? {
@@ -583,13 +598,124 @@ export class QuotationService {
     return job;
   }
 
-  async listQueue(principal: AuthenticatedPrincipal, input: { search?: string; status?: RevisionRow['status']; commercialState?: 'unawarded' | 'quoted' | 'awarded' | 'lost' | 'on_hold'; sectorId?: string; assigneeUserId?: string; page: number; pageSize: number; sort: 'quotationNumber' | 'title' | 'status' | 'updatedAt' | 'grandTotal'; direction: 'asc' | 'desc' }) {
+  async listQueue(
+    principal: AuthenticatedPrincipal,
+    input: {
+      search?: string;
+      status?: 'not_prepared' | RevisionRow['status'];
+      commercialState?: 'unawarded' | 'quoted' | 'awarded' | 'lost' | 'on_hold';
+      sectorId?: string;
+      assigneeUserId?: string;
+      page: number;
+      pageSize: number;
+      sort: 'quotationNumber' | 'title' | 'status' | 'commercialState' | 'revisionNumber' | 'updatedAt' | 'grandTotal';
+      direction: 'asc' | 'desc';
+    },
+  ) {
     this.assertPermission(principal, 'engineering.quotation.read');
     const result = await createQuotationRepository(this.database).listQueue(
       { companyId: principal.companyId, userId: principal.userId },
       { ...input, limit: input.pageSize, offset: (input.page - 1) * input.pageSize },
     );
     return { ...result, page: input.page, pageSize: input.pageSize };
+  }
+
+  async exportQueueExcel(
+    principal: AuthenticatedPrincipal,
+    input: {
+      search?: string;
+      status?: 'not_prepared' | RevisionRow['status'];
+      commercialState?: 'unawarded' | 'quoted' | 'awarded' | 'lost' | 'on_hold';
+      sectorId?: string;
+      assigneeUserId?: string;
+      sort: 'quotationNumber' | 'title' | 'status' | 'commercialState' | 'revisionNumber' | 'updatedAt' | 'grandTotal';
+      direction: 'asc' | 'desc';
+    },
+  ) {
+    this.assertPermission(principal, 'engineering.quotation.read');
+    const result = await createQuotationRepository(this.database).listQueue(
+      { companyId: principal.companyId, userId: principal.userId },
+      { ...input, limit: 2_000, offset: 0 },
+    );
+
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'Fire Safety ERP';
+    const sheet = workbook.addWorksheet('Quotation Pipeline', {
+      views: [{ state: 'frozen', ySplit: 4 }],
+    });
+
+    sheet.addRow([neutralizeSpreadsheetCell('Quotation Pipeline & Status Report')]);
+    sheet.getRow(1).font = { bold: true, size: 12 };
+    sheet.addRow([
+      neutralizeSpreadsheetCell(
+        `Records: ${result.items.length} · Ready to Quote: ${result.quoteSummary.readyToQuote} · Active Pipeline: INR ${result.quoteSummary.pipelineValue}`,
+      ),
+    ]);
+    sheet.addRow([]);
+
+    const header = sheet.addRow([
+      'Quotation #',
+      'Rev',
+      'Lead #',
+      'Design Job',
+      'Customer',
+      'Sector',
+      'Quote Status',
+      'Commercial State',
+      'Approved BOQ',
+      'Lines',
+      'Rates Needed',
+      'Missing Make',
+      'Currency',
+      'Grand Total',
+      'Valid Until',
+      'Last Updated',
+    ]);
+    header.font = { bold: true };
+    header.eachCell((cell) => {
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFE2E8F0' },
+      };
+    });
+
+    for (const row of result.items) {
+      sheet.addRow([
+        neutralizeSpreadsheetCell(row.quotationNumber ?? 'Not Prepared'),
+        row.revisionNumber ?? 0,
+        neutralizeSpreadsheetCell(row.leadNumber),
+        neutralizeSpreadsheetCell(row.jobTitle),
+        neutralizeSpreadsheetCell(row.customerName ?? ''),
+        neutralizeSpreadsheetCell(row.sectorName ?? ''),
+        neutralizeSpreadsheetCell((row.quotationStatusBucket ?? 'not_prepared').replace(/_/g, ' ')),
+        neutralizeSpreadsheetCell(row.opportunityCommercialState.replace(/_/g, ' ')),
+        row.approvedBoqRevisionNumber ? `R${row.approvedBoqRevisionNumber}` : 'Pending BOQ',
+        row.lineCount ?? 0,
+        row.zeroRateCount ?? 0,
+        row.missingOfferingCount ?? 0,
+        neutralizeSpreadsheetCell(row.currency ?? 'INR'),
+        row.grandTotal ? Number(row.grandTotal) : 0,
+        neutralizeSpreadsheetCell(row.validUntil ?? ''),
+        neutralizeSpreadsheetCell((row.updatedAt ?? row.jobUpdatedAt ?? '').slice(0, 10)),
+      ]);
+      const last = sheet.lastRow;
+      if (last) {
+        last.getCell(14).numFmt = '#,##,##0.00';
+      }
+    }
+
+    sheet.columns.forEach((col, idx) => {
+      if (idx === 3 || idx === 4) col.width = 30;
+      else if (idx === 0 || idx === 2 || idx === 5) col.width = 18;
+      else col.width = 15;
+    });
+
+    const raw = await workbook.xlsx.writeBuffer();
+    return {
+      buffer: Buffer.from(raw as ArrayBuffer),
+      filename: 'Quotation-Status-Pipeline.xlsx',
+    };
   }
 
   private async buildOfferingOptionsForLines(
@@ -651,10 +777,18 @@ export class QuotationService {
         .where(eq(companyCommercialSettings.companyId, companyId))
         .limit(1)
         .then((rows) => rows[0]);
-      const settings = resolveCompanyQuotationSettings(row?.quotationSettingsJsonb, {
-        hasFullLetterhead: Boolean(row?.fullLetterheadStorageName),
-        hasBrochure: Boolean(row?.brochureStorageName),
-      });
+      const settings = resolveCompanyQuotationSettings(
+        {
+          ...(row?.quotationSettingsJsonb && typeof row.quotationSettingsJsonb === 'object'
+            ? row.quotationSettingsJsonb
+            : {}),
+          ...(row?.defaultMarkupBasis ? { defaultMarkupBasis: row.defaultMarkupBasis } : {}),
+        },
+        {
+          hasFullLetterhead: Boolean(row?.fullLetterheadStorageName),
+          hasBrochure: Boolean(row?.brochureStorageName),
+        },
+      );
       const senderContact = [row?.contactPhone, row?.contactEmail].filter(Boolean).join(' | ') || null;
       return {
         settings,
@@ -775,10 +909,13 @@ export class QuotationService {
       quotationPolicy: {
         allowedParentPricingModes: companySettings.allowedParentPricingModes,
         defaultParentPricingMode: companySettings.defaultParentPricingMode,
+        defaultMarkupBasis: companySettings.defaultMarkupBasis ?? 'supply_and_labour',
       },
       documentBranding: {
         defaultPdfTemplate: companySettings.defaultPdfTemplate,
         sectionBandColor: companySettings.sectionBandColor,
+        subSectionBandColor: companySettings.subSectionBandColor,
+        totalRowColor: companySettings.totalRowColor,
         headerMode: companySettings.headerMode,
         showFooterBanner: companySettings.showFooterBanner !== false,
         showSummaryCover: companySettings.showSummaryCover ?? (companySettings.defaultPdfTemplate === 'professional'),
@@ -911,6 +1048,13 @@ export class QuotationService {
     ]);
     const offeringOptions = mergeOfferingOptions(masterOfferings, legacyCostOptions);
 
+    const snapshotMarkupBasis: MarkupBasis =
+      source?.revision.markupBasis === 'supply_only'
+        ? 'supply_only'
+        : source?.revision.markupBasis === 'supply_and_labour'
+          ? 'supply_and_labour'
+          : (companySettings.defaultMarkupBasis ?? 'supply_and_labour');
+
     return this.database.transaction(async (transaction) => {
       const tx = createQuotationRepository(transaction);
       const now = new Date();
@@ -929,6 +1073,7 @@ export class QuotationService {
         currency: boq.estimateCurrency,
         sectionOrderJsonb: source?.revision.sectionOrderJsonb ?? boq.sectionOrderJsonb ?? null,
         hideMiscellaneous: Boolean(source?.revision.hideMiscellaneous),
+        markupBasis: snapshotMarkupBasis,
         documentDetails: source?.revision.documentDetails ?? { senderName: context.companyName, documentDate: todayDate },
       });
       const sourceLines = source ? await tx.listLines(principal.companyId, source.revision.id) : [];
@@ -985,6 +1130,7 @@ export class QuotationService {
               labourRate,
               miscellaneousRate,
               markupPercent,
+              markupBasis: snapshotMarkupBasis,
             });
         const unitRate = new Decimal(calc.quotedUnitRate).toFixed(2);
         const copiedMode = copied?.bundlePricingMode as
@@ -1078,7 +1224,46 @@ export class QuotationService {
   async updateHeader(principal: AuthenticatedPrincipal, jobId: string, revisionId: string, input: HeaderInput, requestId: string) {
     const found = await this.draft(principal, jobId, revisionId);
     const repository = createQuotationRepository(this.database);
-    const calculated = totals(await repository.listLines(principal.companyId, revisionId), input.additionalDiscount, input.taxAmount, input.roundingAdjustment);
+    const currentLines = await repository.listLines(principal.companyId, revisionId);
+    const currentBasis: MarkupBasis = found.revision.markupBasis === 'supply_only' ? 'supply_only' : 'supply_and_labour';
+    const nextBasis: MarkupBasis = input.markupBasis ?? currentBasis;
+    const basisChanged = nextBasis !== currentBasis;
+    const lumpSumParentIds = new Set(
+      currentLines
+        .filter((l) => l.lineVisibility === 'customer' && l.bundlePricingMode === 'lump_sum_parent')
+        .map((l) => l.id),
+    );
+    const basisLineUpdates = basisChanged
+      ? currentLines
+          .filter((l) => !(l.lineVisibility === 'internal_bundled' && l.parentLineId && lumpSumParentIds.has(l.parentLineId)))
+          .map((line) => {
+            const calc = calculateQuotedLine({
+              quantity: line.quantity,
+              supplyRate: line.supplyRate,
+              labourRate: line.labourRate,
+              miscellaneousRate: found.revision.hideMiscellaneous ? '0.0000' : line.miscellaneousRate,
+              markupPercent: line.markupPercent,
+              markupBasis: nextBasis,
+            });
+            return {
+              lineId: line.id,
+              expectedLineVersion: line.rowVersion,
+              values: {
+                unitRate: new Decimal(calc.quotedUnitRate).toFixed(2),
+                markupAmount: calc.markupAmount,
+                quotedUnitRate: calc.quotedUnitRate,
+                lineSubtotal: calc.lineAmount,
+                lineTotal: calc.lineAmount,
+              },
+            };
+          })
+      : [];
+    const patchMap = new Map(basisLineUpdates.map((u) => [u.lineId, u.values]));
+    const prospective = currentLines.map((entry) => {
+      const patched = patchMap.get(entry.id);
+      return patched ? { ...entry, lineSubtotal: patched.lineSubtotal, discountAmount: entry.discountAmount } : entry;
+    });
+    const calculated = totals(prospective, input.additionalDiscount, input.taxAmount, input.roundingAdjustment);
     return this.database.transaction(async (transaction) => {
       const tx = createQuotationRepository(transaction);
       const updated = await tx.updateDraft(principal.companyId, revisionId, input.expectedVersion, {
@@ -1086,11 +1271,16 @@ export class QuotationService {
         deliveryTerms: input.deliveryTerms, paymentTerms: input.paymentTerms, taxLabel: input.taxLabel,
         ...(input.sectionOrder !== undefined ? { sectionOrderJsonb: normalizeQuotationSectionOrder(input.sectionOrder) ?? null } : {}),
         ...(input.hideMiscellaneous !== undefined ? { hideMiscellaneous: input.hideMiscellaneous } : {}),
+        ...(input.markupBasis !== undefined ? { markupBasis: input.markupBasis } : {}),
         ...calculated,
       });
       if (!updated) throw new ConflictError('The quotation changed. Refresh and try again.');
+      for (const patch of basisLineUpdates) {
+        const updatedLine = await tx.updateLine(principal.companyId, revisionId, patch.lineId, patch.expectedLineVersion, patch.values);
+        if (!updatedLine) throw new ConflictError('A quotation line changed concurrently. Refresh and try again.');
+      }
       await tx.addContributor(principal.companyId, revisionId, principal.userId);
-      await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: 'engineering.quotation_header_updated', targetType: 'quotation_revision', targetId: revisionId, requestId, metadata: { designJobId: jobId, grandTotal: calculated.grandTotal, previousVersion: found.revision.rowVersion } });
+      await createAuthRepository(transaction).appendAuditEvent({ companyId: principal.companyId, actorUserId: principal.userId, action: 'engineering.quotation_header_updated', targetType: 'quotation_revision', targetId: revisionId, requestId, metadata: { designJobId: jobId, grandTotal: calculated.grandTotal, markupBasis: nextBasis, previousVersion: found.revision.rowVersion } });
       return redactRevisionHeader(updated, hasPermission(principal, 'engineering.payment_plan.read'));
     });
   }
@@ -1149,6 +1339,8 @@ export class QuotationService {
       };
     }> = [];
 
+    const revisionMarkupBasis: MarkupBasis =
+      found.revision.markupBasis === 'supply_only' ? 'supply_only' : 'supply_and_labour';
     if (input.hideMiscellaneous) {
       for (const line of currentLines) {
         if (new Decimal(line.miscellaneousRate).eq(0)) continue;
@@ -1158,6 +1350,7 @@ export class QuotationService {
           labourRate: line.labourRate,
           miscellaneousRate: '0.0000',
           markupPercent: line.markupPercent,
+          markupBasis: revisionMarkupBasis,
         });
         const isRateOverridden =
           !new Decimal(line.supplyRate).eq(line.defaultSupplyRate ?? line.supplyRate) ||
@@ -1228,6 +1421,100 @@ export class QuotationService {
     });
   }
 
+  async updateMarkupBasis(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    revisionId: string,
+    input: { expectedVersion: number; markupBasis: MarkupBasis },
+    requestId: string,
+  ) {
+    const found = await this.draft(principal, jobId, revisionId);
+    const repository = createQuotationRepository(this.database);
+    const currentLines = await repository.listLines(principal.companyId, revisionId);
+    const lumpSumParentIds = new Set(
+      currentLines
+        .filter((l) => l.lineVisibility === 'customer' && l.bundlePricingMode === 'lump_sum_parent')
+        .map((l) => l.id),
+    );
+
+    const lineUpdates = currentLines
+      .filter((line) => !(line.lineVisibility === 'internal_bundled' && line.parentLineId && lumpSumParentIds.has(line.parentLineId)))
+      .map((line) => {
+        const calc = calculateQuotedLine({
+          quantity: line.quantity,
+          supplyRate: line.supplyRate,
+          labourRate: line.labourRate,
+          miscellaneousRate: found.revision.hideMiscellaneous ? '0.0000' : line.miscellaneousRate,
+          markupPercent: line.markupPercent,
+          markupBasis: input.markupBasis,
+        });
+        return {
+          lineId: line.id,
+          expectedLineVersion: line.rowVersion,
+          values: {
+            unitRate: new Decimal(calc.quotedUnitRate).toFixed(2),
+            markupAmount: calc.markupAmount,
+            quotedUnitRate: calc.quotedUnitRate,
+            lineSubtotal: calc.lineAmount,
+            lineTotal: calc.lineAmount,
+          },
+        };
+      });
+
+    const patchMap = new Map(lineUpdates.map((u) => [u.lineId, u.values]));
+    const prospective = currentLines.map((entry) => {
+      const patched = patchMap.get(entry.id);
+      return patched ? { ...entry, lineSubtotal: patched.lineSubtotal, discountAmount: entry.discountAmount } : entry;
+    });
+    const calculated = totals(
+      prospective,
+      found.revision.additionalDiscount,
+      found.revision.taxAmount,
+      found.revision.roundingAdjustment,
+    );
+
+    return this.database.transaction(async (transaction) => {
+      const tx = createQuotationRepository(transaction);
+      const updatedRevision = await tx.updateDraft(principal.companyId, revisionId, input.expectedVersion, {
+        markupBasis: input.markupBasis,
+        ...calculated,
+      });
+      if (!updatedRevision) throw new ConflictError('The quotation changed. Refresh and try again.');
+
+      for (const patch of lineUpdates) {
+        const updatedLine = await tx.updateLine(
+          principal.companyId,
+          revisionId,
+          patch.lineId,
+          patch.expectedLineVersion,
+          patch.values,
+        );
+        if (!updatedLine) throw new ConflictError('A quotation line changed concurrently. Refresh and try again.');
+      }
+
+      await tx.addContributor(principal.companyId, revisionId, principal.userId);
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'engineering.quotation_markup_basis_updated',
+        targetType: 'quotation_revision',
+        targetId: revisionId,
+        requestId,
+        metadata: {
+          designJobId: jobId,
+          markupBasis: input.markupBasis,
+          recalculatedLines: lineUpdates.length,
+          grandTotal: updatedRevision.grandTotal,
+        },
+      });
+      const lines = await tx.listLines(principal.companyId, revisionId);
+      return {
+        revision: redactRevisionHeader(updatedRevision, hasPermission(principal, 'engineering.payment_plan.read')),
+        lines,
+      };
+    });
+  }
+
   private resolveLinePricing(
     line: QuotationLineRow,
     offeringOptions: UnifiedOfferingOption[],
@@ -1240,7 +1527,7 @@ export class QuotationService {
       markupPercent?: string;
       notes?: string | null;
     },
-    options: { lockZeroForBundled?: boolean; restoreFromDefaultsIfZeroed?: boolean; hideMiscellaneous?: boolean } = {},
+    options: { lockZeroForBundled?: boolean; restoreFromDefaultsIfZeroed?: boolean; hideMiscellaneous?: boolean; markupBasis?: MarkupBasis } = {},
   ) {
     if (input.bundlePricingMode && line.lineVisibility === 'internal_bundled') {
       throw validationError('Bundle pricing mode can only be set on parent customer lines.');
@@ -1330,6 +1617,7 @@ export class QuotationService {
       labourRate,
       miscellaneousRate,
       markupPercent,
+      markupBasis: options.markupBasis,
     });
     const unitRate = new Decimal(calc.quotedUnitRate).toFixed(2);
 
@@ -1412,6 +1700,8 @@ export class QuotationService {
       affectedLines.map((entry) => entry.boqLineId),
       found.revision.currency,
     );
+    const revisionMarkupBasis: MarkupBasis =
+      found.revision.markupBasis === 'supply_only' ? 'supply_only' : 'supply_and_labour';
     const nextValues = this.resolveLinePricing(
       line,
       offeringOptions,
@@ -1424,7 +1714,7 @@ export class QuotationService {
         markupPercent: input.markupPercent,
         notes: input.notes === undefined ? null : input.notes,
       },
-      { lockZeroForBundled: isParentLumpSum, hideMiscellaneous: Boolean(found.revision.hideMiscellaneous) },
+      { lockZeroForBundled: isParentLumpSum, hideMiscellaneous: Boolean(found.revision.hideMiscellaneous), markupBasis: revisionMarkupBasis },
     );
 
     const childPatches = new Map<string, { expectedLineVersion: number; values: ReturnType<QuotationService['resolveLinePricing']> }>();
@@ -1441,6 +1731,7 @@ export class QuotationService {
               lockZeroForBundled: input.bundlePricingMode === 'lump_sum_parent',
               restoreFromDefaultsIfZeroed: input.bundlePricingMode === 'rollup_children',
               hideMiscellaneous: Boolean(found.revision.hideMiscellaneous),
+              markupBasis: revisionMarkupBasis,
             },
           ),
         });
@@ -1539,6 +1830,8 @@ export class QuotationService {
       found.revision.currency,
     );
 
+    const revisionMarkupBasis: MarkupBasis =
+      found.revision.markupBasis === 'supply_only' ? 'supply_only' : 'supply_and_labour';
     const patches = new Map<string, { expectedLineVersion: number; values: ReturnType<QuotationService['resolveLinePricing']> }>();
     for (const update of input.updates) {
       const existing = byId.get(update.lineId)!;
@@ -1551,6 +1844,7 @@ export class QuotationService {
         lockZeroForBundled,
         restoreFromDefaultsIfZeroed,
         hideMiscellaneous: Boolean(found.revision.hideMiscellaneous),
+        markupBasis: revisionMarkupBasis,
       });
       patches.set(update.lineId, {
         expectedLineVersion: update.expectedLineVersion ?? existing.rowVersion,
@@ -1567,12 +1861,12 @@ export class QuotationService {
       if (parentMode === 'lump_sum_parent' && (parentWasUpdated || !new Decimal(line.lineTotal).eq(0))) {
         patches.set(line.id, {
           expectedLineVersion: line.rowVersion,
-          values: this.resolveLinePricing(line, offeringOptions, {}, { lockZeroForBundled: true }),
+          values: this.resolveLinePricing(line, offeringOptions, {}, { lockZeroForBundled: true, markupBasis: revisionMarkupBasis }),
         });
       } else if (parentMode === 'rollup_children' && switchedToRollupParents.has(line.parentLineId)) {
         patches.set(line.id, {
           expectedLineVersion: line.rowVersion,
-          values: this.resolveLinePricing(line, offeringOptions, {}, { restoreFromDefaultsIfZeroed: true }),
+          values: this.resolveLinePricing(line, offeringOptions, {}, { restoreFromDefaultsIfZeroed: true, markupBasis: revisionMarkupBasis }),
         });
       }
     }
@@ -1612,6 +1906,117 @@ export class QuotationService {
     });
   }
 
+  async applyPreferredOfferings(
+    principal: AuthenticatedPrincipal,
+    jobId: string,
+    revisionId: string,
+    input: { expectedVersion: number; lineIds?: string[]; onlyUnselected?: boolean },
+    requestId: string,
+  ) {
+    const found = await this.draft(principal, jobId, revisionId);
+    const repository = createQuotationRepository(this.database);
+    const currentLines = await repository.listLines(principal.companyId, revisionId);
+    const lumpSumParentIds = new Set(
+      currentLines
+        .filter((l) => l.lineVisibility === 'customer' && l.bundlePricingMode === 'lump_sum_parent')
+        .map((l) => l.id),
+    );
+    const requestedSet = input.lineIds?.length ? new Set(input.lineIds) : null;
+    const targets = currentLines.filter((line) => {
+      if (line.lineVisibility === 'internal_bundled' && line.parentLineId && lumpSumParentIds.has(line.parentLineId)) {
+        return false;
+      }
+      if (input.onlyUnselected && line.offeringId) return false;
+      if (requestedSet) return requestedSet.has(line.id);
+      return true;
+    });
+    if (targets.length === 0) {
+      return {
+        appliedCount: 0,
+        revision: redactRevisionHeader(found.revision, hasPermission(principal, 'engineering.payment_plan.read')),
+        lines: currentLines,
+      };
+    }
+
+    const offeringOptions = await this.buildOfferingOptionsForLines(
+      repository,
+      principal.companyId,
+      targets.map((line) => line.boqLineId),
+      found.revision.currency,
+    );
+    const revisionMarkupBasis: MarkupBasis =
+      found.revision.markupBasis === 'supply_only' ? 'supply_only' : 'supply_and_labour';
+    const patches = new Map<string, { expectedLineVersion: number; values: ReturnType<QuotationService['resolveLinePricing']> }>();
+
+    for (const line of targets) {
+      const optionsForLine = offeringOptions.filter((opt) => opt.boqLineId === line.boqLineId);
+      const preferred = optionsForLine.find((opt) => opt.isPreferred) ?? optionsForLine[0];
+      if (!preferred) continue;
+      if (line.offeringId === preferred.id && !line.isRateOverridden) continue;
+      const values = this.resolveLinePricing(
+        line,
+        offeringOptions,
+        {
+          offeringId: preferred.id,
+          supplyRate: new Decimal(preferred.supplyRate ?? '0').toFixed(4),
+          labourRate: new Decimal(preferred.labourRate ?? '0').toFixed(4),
+          miscellaneousRate: found.revision.hideMiscellaneous
+            ? '0.0000'
+            : new Decimal(preferred.miscellaneousRate ?? '0').toFixed(4),
+          markupPercent: new Decimal(preferred.markupPercent ?? '0').toFixed(4),
+        },
+        {
+          hideMiscellaneous: Boolean(found.revision.hideMiscellaneous),
+          markupBasis: revisionMarkupBasis,
+        },
+      );
+      patches.set(line.id, { expectedLineVersion: line.rowVersion, values });
+    }
+
+    if (patches.size === 0) {
+      return {
+        appliedCount: 0,
+        revision: redactRevisionHeader(found.revision, hasPermission(principal, 'engineering.payment_plan.read')),
+        lines: currentLines,
+      };
+    }
+
+    const prospective = currentLines.map((entry) => {
+      const patch = patches.get(entry.id);
+      return patch ? { ...entry, lineSubtotal: patch.values.lineSubtotal, discountAmount: patch.values.discountAmount } : entry;
+    });
+    const calculated = totals(prospective, found.revision.additionalDiscount, found.revision.taxAmount, found.revision.roundingAdjustment);
+
+    return this.database.transaction(async (transaction) => {
+      const tx = createQuotationRepository(transaction);
+      const updatedRevision = await tx.updateDraft(principal.companyId, revisionId, input.expectedVersion, calculated);
+      if (!updatedRevision) throw new ConflictError('The quotation changed. Refresh and try again.');
+
+      for (const [lineId, patch] of patches.entries()) {
+        const updatedLine = await tx.updateLine(principal.companyId, revisionId, lineId, patch.expectedLineVersion, patch.values);
+        if (!updatedLine) throw new ConflictError('A quotation line changed concurrently. Refresh and try again.');
+      }
+
+      await tx.addContributor(principal.companyId, revisionId, principal.userId);
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'engineering.quotation_preferred_offerings_applied',
+        targetType: 'quotation_revision',
+        targetId: revisionId,
+        requestId,
+        metadata: { designJobId: jobId, appliedCount: patches.size, grandTotal: calculated.grandTotal },
+      });
+
+      const lines = await tx.listLines(principal.companyId, revisionId);
+      return {
+        appliedCount: patches.size,
+        revision: redactRevisionHeader(updatedRevision, hasPermission(principal, 'engineering.payment_plan.read')),
+        lines,
+      };
+    });
+  }
+
   async bulkMarkup(
     principal: AuthenticatedPrincipal,
     jobId: string,
@@ -1643,11 +2048,13 @@ export class QuotationService {
       targets.map((line) => line.boqLineId),
       found.revision.currency,
     );
+    const revisionMarkupBasis: MarkupBasis =
+      found.revision.markupBasis === 'supply_only' ? 'supply_only' : 'supply_and_labour';
     const patches = new Map<string, { expectedLineVersion: number; values: ReturnType<QuotationService['resolveLinePricing']> }>();
     for (const line of targets) {
       const values = this.resolveLinePricing(line, offeringOptions, {
         markupPercent: input.markupPercent,
-      }, { hideMiscellaneous: Boolean(found.revision.hideMiscellaneous) });
+      }, { hideMiscellaneous: Boolean(found.revision.hideMiscellaneous), markupBasis: revisionMarkupBasis });
       patches.set(line.id, { expectedLineVersion: line.rowVersion, values });
     }
     const prospective = currentLines.map((entry) => {
@@ -1902,6 +2309,8 @@ export class QuotationService {
       template: snapshot?.template,
       headerMode: snapshot?.headerMode,
       sectionBandColor: snapshot?.sectionBandColor,
+      subSectionBandColor: snapshot?.subSectionBandColor,
+      totalRowColor: snapshot?.totalRowColor,
       showFooterBanner: snapshot?.showFooterBanner,
       showSummaryCover: snapshot?.showSummaryCover,
       showBrochurePage: snapshot?.showBrochurePage,
@@ -2041,6 +2450,8 @@ export class QuotationService {
     const pdfRenderSnapshot: QuotationPdfRenderSnapshot = {
       template: effectiveTemplate,
       sectionBandColor: companySettings.sectionBandColor,
+      subSectionBandColor: companySettings.subSectionBandColor,
+      totalRowColor: companySettings.totalRowColor,
       headerMode: companySettings.headerMode,
       fullLetterheadStorageName: brandingSource.fullLetterheadStorageName,
       fullFooterStorageName: brandingSource.fullFooterStorageName,

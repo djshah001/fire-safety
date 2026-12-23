@@ -1,16 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Building, Loader2, ShieldCheck, Trash2 } from "lucide-react";
+import { Building, Eye, Loader2, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import {
   DEFAULT_DOCUMENT_LABELS,
   DEFAULT_DOCUMENT_TITLES,
   DEFAULT_SECTION_BAND_COLOR,
+  DEFAULT_SUB_SECTION_BAND_COLOR,
+  DEFAULT_TOTAL_ROW_COLOR,
   contrastRatio,
   deriveBrandPalette,
   normalizeSectionBandColor,
   pickHighestContrastTextColor,
+  type MarkupBasis,
+  type SharedDocumentData,
 } from "@fire-safety/shared/pdf-templates";
+import { LiveDocumentPreview } from "@/components/shared/LiveDocumentPreview";
 
 import {
   companyDocumentBrandingQuery,
@@ -105,6 +110,22 @@ export function CompanySettingsPage() {
   const [sectionBandColor, setSectionBandColor] = useState<string>(
     () => brandingQuery.data?.quotationSettings?.sectionBandColor ?? DEFAULT_SECTION_BAND_COLOR,
   );
+  const [subSectionBandColor, setSubSectionBandColor] = useState<string>(
+    () =>
+      brandingQuery.data?.quotationSettings?.subSectionBandColor ??
+      DEFAULT_SUB_SECTION_BAND_COLOR,
+  );
+  const [totalRowColor, setTotalRowColor] = useState<string>(
+    () =>
+      brandingQuery.data?.quotationSettings?.totalRowColor ??
+      DEFAULT_TOTAL_ROW_COLOR,
+  );
+  const [defaultMarkupBasis, setDefaultMarkupBasis] = useState<MarkupBasis>(
+    () =>
+      brandingQuery.data?.quotationSettings?.defaultMarkupBasis ??
+      "supply_and_labour",
+  );
+  const [showColorPreview, setShowColorPreview] = useState(false);
   const [showFooterBanner, setShowFooterBanner] = useState<boolean>(
     () => brandingQuery.data?.quotationSettings?.showFooterBanner ?? true,
   );
@@ -154,6 +175,9 @@ export function CompanySettingsPage() {
     setDefaultPdfTemplate(b.defaultPdfTemplate);
     setHeaderMode(b.headerMode);
     setSectionBandColor(b.sectionBandColor);
+    setSubSectionBandColor(b.subSectionBandColor ?? DEFAULT_SUB_SECTION_BAND_COLOR);
+    setTotalRowColor(b.totalRowColor ?? DEFAULT_TOTAL_ROW_COLOR);
+    setDefaultMarkupBasis(b.defaultMarkupBasis ?? "supply_and_labour");
     setShowFooterBanner(b.showFooterBanner ?? true);
     setShowSummaryCover(b.showSummaryCover ?? (b.defaultPdfTemplate === "professional"));
     setShowBrochurePage(b.showBrochurePage ?? false);
@@ -276,19 +300,42 @@ export function CompanySettingsPage() {
     () => normalizeSectionBandColor(sectionBandColor, DEFAULT_SECTION_BAND_COLOR),
     [sectionBandColor],
   );
+  const normalizedHexSubBand = useMemo(
+    () => normalizeSectionBandColor(subSectionBandColor, DEFAULT_SUB_SECTION_BAND_COLOR),
+    [subSectionBandColor],
+  );
+  const normalizedHexTotalRow = useMemo(
+    () => normalizeSectionBandColor(totalRowColor, DEFAULT_TOTAL_ROW_COLOR),
+    [totalRowColor],
+  );
   const derivedPalette = useMemo(
-    () => deriveBrandPalette(normalizedHexBand),
-    [normalizedHexBand],
+    () =>
+      deriveBrandPalette(normalizedHexBand, {
+        subSectionBandColor: normalizedHexSubBand,
+        totalRowColor: normalizedHexTotalRow,
+      }),
+    [normalizedHexBand, normalizedHexSubBand, normalizedHexTotalRow],
   );
   const sectionBandContrastInk = useMemo(
     () => pickHighestContrastTextColor(normalizedHexBand),
     [normalizedHexBand],
   );
   const sectionBandContrastRatio = useMemo(
-    () => contrastRatio(normalizedHexBand, sectionBandContrastInk).toFixed(2),
+    () => contrastRatio(normalizedHexBand, sectionBandContrastInk),
     [normalizedHexBand, sectionBandContrastInk],
   );
-  const hexColorValid = /^#[0-9A-Fa-f]{6}$/.test(sectionBandColor.trim());
+  const subBandContrastRatio = useMemo(
+    () => contrastRatio(normalizedHexSubBand, derivedPalette.subBandText),
+    [normalizedHexSubBand, derivedPalette.subBandText],
+  );
+  const totalRowContrastRatio = useMemo(
+    () => contrastRatio(normalizedHexTotalRow, derivedPalette.totalRowText),
+    [normalizedHexTotalRow, derivedPalette.totalRowText],
+  );
+  const hexColorValid =
+    /^#[0-9A-Fa-f]{6}$/.test(sectionBandColor.trim()) &&
+    /^#[0-9A-Fa-f]{6}$/.test(subSectionBandColor.trim()) &&
+    /^#[0-9A-Fa-f]{6}$/.test(totalRowColor.trim());
 
   const saveDocumentBrandingMutation = useMutation({
     mutationFn: () => {
@@ -296,8 +343,11 @@ export function CompanySettingsPage() {
         expectedVersion: brandingQuery.data?.expectedVersion,
         allowedParentPricingModes: allowedModes,
         defaultParentPricingMode: defaultMode,
+        defaultMarkupBasis,
         defaultPdfTemplate,
         sectionBandColor: sectionBandColor.trim().toUpperCase(),
+        subSectionBandColor: subSectionBandColor.trim().toUpperCase(),
+        totalRowColor: totalRowColor.trim().toUpperCase(),
         headerMode,
         showFooterBanner,
         showSummaryCover,
@@ -725,49 +775,132 @@ export function CompanySettingsPage() {
               </div>
             </div>
 
-            <div className="space-y-2">
-              <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Section Band Color (WCAG Contrast)
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="color"
-                  aria-label="Section Band Color Picker"
-                  value={normalizedHexBand}
-                  onChange={(e) => setSectionBandColor(e.target.value.toUpperCase())}
-                  className="h-9 w-10 cursor-pointer rounded border border-border bg-background p-0.5"
-                />
-                <Input
-                  aria-label="Section Band Hex Color"
-                  value={sectionBandColor}
-                  onChange={(e) => setSectionBandColor(e.target.value.toUpperCase())}
-                  placeholder="#E67E22"
-                  className="h-9 w-28 font-mono text-xs uppercase"
-                />
-                <div className="flex items-center gap-1">
-                  {["#8B1E1E", "#E67E22", "#1E3A8A", "#0F766E", "#374151", "#4338CA"].map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      aria-label={`Select color ${hex}`}
-                      onClick={() => setSectionBandColor(hex)}
-                      style={{ backgroundColor: hex }}
-                      className={`size-5 rounded-sm border ${
-                        normalizedHexBand === hex ? "border-foreground ring-1 ring-foreground" : "border-border"
-                      }`}
-                    />
-                  ))}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Section Band Color (WCAG Contrast) &amp; Row Colors
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => setShowColorPreview((p) => !p)}
+                  >
+                    <Eye className="mr-1 size-3.5" />
+                    {showColorPreview ? "Hide PDF Preview" : "Live PDF Preview"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => {
+                      setSectionBandColor(DEFAULT_SECTION_BAND_COLOR);
+                      setSubSectionBandColor(DEFAULT_SUB_SECTION_BAND_COLOR);
+                      setTotalRowColor(DEFAULT_TOTAL_ROW_COLOR);
+                    }}
+                  >
+                    <RotateCcw className="mr-1 size-3.5" />
+                    Reset Defaults
+                  </Button>
                 </div>
               </div>
-              <div
-                className="flex items-center justify-between rounded border border-border px-3 py-1.5 text-xs font-semibold"
-                style={{ backgroundColor: normalizedHexBand, color: sectionBandContrastInk }}
-              >
-                <span>A · HYDRANT SYSTEM</span>
-                <span className="font-mono text-xs opacity-90">
-                  {sectionBandContrastInk} ({sectionBandContrastRatio}:1)
-                </span>
+
+              <div className="space-y-2.5">
+                {(
+                  [
+                    {
+                      label: "Section Band Color",
+                      pickerAria: "Section Band Color Picker",
+                      hexAria: "Section Band Hex Color",
+                      value: sectionBandColor,
+                      normalized: normalizedHexBand,
+                      onChange: setSectionBandColor,
+                      ink: sectionBandContrastInk,
+                      ratio: sectionBandContrastRatio,
+                      sampleText: "A · HYDRANT SYSTEM",
+                      swatches: ["#8B1E1E", "#E67E22", "#1E3A8A", "#0F766E", "#374151"],
+                    },
+                    {
+                      label: "Sub-Section Band Color",
+                      pickerAria: "Sub-Section Band Color Picker",
+                      hexAria: "Sub-Section Band Hex Color",
+                      value: subSectionBandColor,
+                      normalized: normalizedHexSubBand,
+                      onChange: setSubSectionBandColor,
+                      ink: derivedPalette.subBandText,
+                      ratio: subBandContrastRatio,
+                      sampleText: "GI B-Class Pipe (Variant Group)",
+                      swatches: ["#F1E4E4", "#FEF3C7", "#DBEAFE", "#CCFBF1", "#F3F4F6"],
+                    },
+                    {
+                      label: "Total Row Color",
+                      pickerAria: "Total Row Color Picker",
+                      hexAria: "Total Row Hex Color",
+                      value: totalRowColor,
+                      normalized: normalizedHexTotalRow,
+                      onChange: setTotalRowColor,
+                      ink: derivedPalette.totalRowText,
+                      ratio: totalRowContrastRatio,
+                      sampleText: "TOTAL AMOUNT (A) / GRAND TOTAL",
+                      swatches: ["#F6EDED", "#FFFBEB", "#EFF6FF", "#F0FDFA", "#F9FAFB"],
+                    },
+                  ] as const
+                ).map((row) => (
+                  <div key={row.label} className="space-y-1.5 rounded-md border border-border/80 p-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium">{row.label}</span>
+                      <div className="flex items-center gap-1">
+                        {row.swatches.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            aria-label={`Select ${row.label} ${hex}`}
+                            onClick={() => row.onChange(hex)}
+                            style={{ backgroundColor: hex }}
+                            className={`size-4 rounded-sm border ${
+                              row.normalized === hex ? "border-foreground ring-1 ring-foreground" : "border-border"
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="color"
+                        aria-label={row.pickerAria}
+                        value={row.normalized}
+                        onChange={(e) => row.onChange(e.target.value.toUpperCase())}
+                        className="h-8 w-9 cursor-pointer rounded border border-border bg-background p-0.5"
+                      />
+                      <Input
+                        aria-label={row.hexAria}
+                        value={row.value}
+                        onChange={(e) => row.onChange(e.target.value.toUpperCase())}
+                        placeholder={DEFAULT_SECTION_BAND_COLOR}
+                        className="h-8 w-26 font-mono text-xs uppercase"
+                      />
+                      <div
+                        className="flex flex-1 min-w-[180px] items-center justify-between rounded border border-border px-2.5 py-1 text-xs font-semibold"
+                        style={{ backgroundColor: row.normalized, color: row.ink }}
+                      >
+                        <span className="truncate">{row.sampleText}</span>
+                        <span className="ml-2 shrink-0 font-mono text-[11px] opacity-90">
+                          {row.ink} ({row.ratio.toFixed(2)}:1)
+                        </span>
+                      </div>
+                    </div>
+                    {row.ratio < 4.5 && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                        Low WCAG contrast ({row.ratio.toFixed(2)}:1 &lt; 4.5:1 AA). Adjust shade for clearer print readability.
+                      </p>
+                    )}
+                  </div>
+                ))}
               </div>
+
               <div
                 data-testid="derived-tints-strip"
                 className="grid grid-cols-3 gap-1.5 pt-1 text-xs"
@@ -795,10 +928,113 @@ export function CompanySettingsPage() {
                 </div>
               </div>
               {!hexColorValid && (
-                <p className="text-xs text-destructive">Enter a valid 6-digit hex color (e.g. #8B1E1E).</p>
+                <p className="text-xs text-destructive">Enter valid 6-digit hex colors (e.g. #8B1E1E).</p>
               )}
             </div>
           </div>
+
+          {showColorPreview && (
+            <div className="rounded-lg border border-border bg-muted/30 p-3">
+              <LiveDocumentPreview
+                template={defaultPdfTemplate}
+                headerMode={headerMode}
+                sectionBandColor={normalizedHexBand}
+                subSectionBandColor={normalizedHexSubBand}
+                totalRowColor={normalizedHexTotalRow}
+                data={
+                  {
+                    quotationNumber: "QUO-PREVIEW-001",
+                    revisionNumber: 1,
+                    customerName: "Sample Industrial Client",
+                    title: "Hydrant & Sprinkler Protection System",
+                    currency: "INR",
+                    validityDays: 7,
+                    exclusions: "1. GST extra as applicable.",
+                    deliveryTerms: "Ex-works within 2 weeks.",
+                    paymentTerms: "50% advance, 50% against delivery.",
+                    subtotal: "45000.00",
+                    lineDiscountTotal: "0",
+                    additionalDiscount: "0",
+                    taxLabel: "GST @ 18%",
+                    taxAmount: "8100.00",
+                    roundingAdjustment: "0",
+                    grandTotal: "53100.00",
+                    preview: true,
+                    pdfColumns,
+                    titles,
+                    labels,
+                    showFooterBanner,
+                    showSummaryCover,
+                    showBrochurePage,
+                    brochurePlacement,
+                    repeatLetterheadMode,
+                    repeatMetaBoxMode,
+                    termsPlacement,
+                    details: {
+                      senderName: tradeName || legalName || "Fire Safety",
+                      senderTagline: tagline || undefined,
+                      senderAddress: addressLine || undefined,
+                      senderGstin: gstin || undefined,
+                      senderContact: [contactPhone, contactEmail].filter(Boolean).join(" | ") || undefined,
+                      documentDate: "2026-12-23",
+                    },
+                    lines: [
+                      {
+                        section: "Hydrant System",
+                        lineNumber: 1,
+                        itemCode: "PIPE-100",
+                        itemName: "GI B-Class Pipe 100 mm",
+                        specification: "IS 1239 Heavy/Medium duty GI pipe.\nNominal Diameter: 100 mm",
+                        familyId: "fam-preview-pipe",
+                        familyCode: "GI_PIPE",
+                        familyName: "GI B-Class Pipe",
+                        familyScopeDescription: "Supply and installation of GI B-Class pipeline.",
+                        groupVariantsInDocuments: true,
+                        variantLabel: "100 mm",
+                        brandName: "Jindal",
+                        quantity: "20",
+                        unitSymbol: "MTR",
+                        unitRate: "1500.00",
+                        supplyRate: "1000.00",
+                        labourRate: "500.00",
+                        miscellaneousRate: "0",
+                        markupPercent: "0",
+                        markupAmount: "0",
+                        quotedUnitRate: "1500.00",
+                        discountAmount: "0",
+                        lineTotal: "30000.00",
+                      },
+                      {
+                        section: "Hydrant System",
+                        lineNumber: 2,
+                        itemCode: "PIPE-80",
+                        itemName: "GI B-Class Pipe 80 mm",
+                        specification: "IS 1239 Heavy/Medium duty GI pipe.\nNominal Diameter: 80 mm",
+                        familyId: "fam-preview-pipe",
+                        familyCode: "GI_PIPE",
+                        familyName: "GI B-Class Pipe",
+                        familyScopeDescription: "Supply and installation of GI B-Class pipeline.",
+                        groupVariantsInDocuments: true,
+                        variantLabel: "80 mm",
+                        brandName: "Jindal",
+                        quantity: "15",
+                        unitSymbol: "MTR",
+                        unitRate: "1000.00",
+                        supplyRate: "700.00",
+                        labourRate: "300.00",
+                        miscellaneousRate: "0",
+                        markupPercent: "0",
+                        markupAmount: "0",
+                        quotedUnitRate: "1000.00",
+                        discountAmount: "0",
+                        lineTotal: "15000.00",
+                      },
+                    ],
+                  } satisfies SharedDocumentData
+                }
+              />
+            </div>
+          )}
 
           <div className="grid gap-6 lg:grid-cols-2">
             <div className="space-y-3 border-b border-border pb-4 lg:border-b-0 lg:border-r lg:pb-0 lg:pr-6">
@@ -849,6 +1085,24 @@ export function CompanySettingsPage() {
                     )}
                   </SelectContent>
                 </Select>
+              </div>
+              <div className="space-y-1.5 pt-1">
+                <Label className="text-xs font-semibold">Default Markup Basis for New Quotations</Label>
+                <Select
+                  value={defaultMarkupBasis}
+                  onValueChange={(val) => setDefaultMarkupBasis(val as MarkupBasis)}
+                >
+                  <SelectTrigger className="h-9 text-xs" aria-label="Default Markup Basis">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="supply_and_labour">Supply + Labour</SelectItem>
+                    <SelectItem value="supply_only">Supply Rate Only</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  Snapshotted onto each quotation revision at creation so later setting changes never alter existing quotes.
+                </p>
               </div>
             </div>
 

@@ -1133,10 +1133,18 @@ export class AdminOpsService {
       logoStorageName: settings.logoStorageName ?? null,
       signatureStorageName: settings.signatureStorageName ?? null,
       stampStorageName: settings.stampStorageName ?? null,
-      quotationSettings: resolveCompanyQuotationSettings(settings.quotationSettingsJsonb, {
-        hasFullLetterhead: Boolean(settings.fullLetterheadStorageName),
-        hasBrochure: Boolean(settings.brochureStorageName),
-      }),
+      quotationSettings: resolveCompanyQuotationSettings(
+        {
+          ...(settings.quotationSettingsJsonb && typeof settings.quotationSettingsJsonb === 'object'
+            ? settings.quotationSettingsJsonb
+            : {}),
+          defaultMarkupBasis: settings.defaultMarkupBasis,
+        },
+        {
+          hasFullLetterhead: Boolean(settings.fullLetterheadStorageName),
+          hasBrochure: Boolean(settings.brochureStorageName),
+        },
+      ),
     };
   }
 
@@ -1178,12 +1186,18 @@ export class AdminOpsService {
     requestId: string,
   ) {
     const current = await this.getCompanyCommercialSettings(principal.companyId);
+    const nextMarkupBasis =
+      input.defaultMarkupBasis ??
+      (current.defaultMarkupBasis === 'supply_only' ? 'supply_only' : 'supply_and_labour');
     const normalized = resolveCompanyQuotationSettings(
       {
         allowedParentPricingModes: input.allowedParentPricingModes,
         defaultParentPricingMode: input.defaultParentPricingMode,
+        defaultMarkupBasis: nextMarkupBasis,
         defaultPdfTemplate: input.defaultPdfTemplate,
         sectionBandColor: input.sectionBandColor,
+        subSectionBandColor: input.subSectionBandColor,
+        totalRowColor: input.totalRowColor,
         headerMode: input.headerMode,
         showFooterBanner: input.showFooterBanner,
         showSummaryCover: input.showSummaryCover,
@@ -1215,6 +1229,7 @@ export class AdminOpsService {
         .update(companyCommercialSettings)
         .set({
           quotationSettingsJsonb: normalized,
+          defaultMarkupBasis: nextMarkupBasis,
           rowVersion: sql`${companyCommercialSettings.rowVersion} + 1`,
           updatedAt: new Date(),
         })
@@ -1235,8 +1250,11 @@ export class AdminOpsService {
         metadata: {
           allowedParentPricingModes: normalized.allowedParentPricingModes,
           defaultParentPricingMode: normalized.defaultParentPricingMode,
+          defaultMarkupBasis: nextMarkupBasis,
           defaultPdfTemplate: normalized.defaultPdfTemplate,
           sectionBandColor: normalized.sectionBandColor,
+          subSectionBandColor: normalized.subSectionBandColor,
+          totalRowColor: normalized.totalRowColor,
           headerMode: normalized.headerMode,
           showFooterBanner: normalized.showFooterBanner,
           showSummaryCover: normalized.showSummaryCover,

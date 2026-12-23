@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { useState } from 'react';
+import { isAxiosError } from 'axios';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -40,6 +41,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Card,
   CardContent,
@@ -256,6 +258,25 @@ export function HandoverTab({ projectId }: { projectId: string }) {
   const [isNocOpen, setIsNocOpen] = useState(false);
   const [isCompDocOpen, setIsCompDocOpen] = useState(false);
   const [isCertifyOpen, setIsCertifyOpen] = useState(false);
+  const [confirmLeftoverSiteStock, setConfirmLeftoverSiteStock] = useState(false);
+  const [certifyMaterialError, setCertifyMaterialError] = useState<{
+    code: string;
+    message: string;
+    details?: {
+      unverifiedDcsCount?: number;
+      dispatchedDcsCount?: number;
+      discrepancyPendingCount?: number;
+      pendingSiteReturnsCount?: number;
+      dcNumbers?: string[];
+      leftoverSiteQty?: string;
+      leftoverSiteItems?: Array<{
+        itemCode: string;
+        itemName: string;
+        unitSymbol: string;
+        quantityOnHand: string;
+      }>;
+    };
+  } | null>(null);
   const [isCommercialOpen, setIsCommercialOpen] = useState(false);
   const [isCreateAmcOpen, setIsCreateAmcOpen] = useState(false);
   const [waiveDocTarget, setWaiveDocTarget] = useState<'clearance' | 'noc' | 'completion' | null>(null);
@@ -374,14 +395,22 @@ export function HandoverTab({ projectId }: { projectId: string }) {
   });
 
   const certifyMutation = useMutation({
-    mutationFn: (payload: { completionNotes?: string | null }) =>
-      certifyOperationalCompletion(projectId, payload),
+    mutationFn: (payload: {
+      completionNotes?: string | null;
+      confirmLeftoverSiteStock?: boolean;
+    }) => certifyOperationalCompletion(projectId, payload),
     onSuccess: () => {
       toast.success('Operational completion certified successfully!');
       setIsCertifyOpen(false);
+      setCertifyMaterialError(null);
+      setConfirmLeftoverSiteStock(false);
       queryClient.invalidateQueries({ queryKey: ['projects', projectId] });
       queryClient.invalidateQueries({
         queryKey: ['projects', projectId, 'handover'],
+      });
+      queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      queryClient.invalidateQueries({
+        queryKey: ['projects', 'boq-status', projectId],
       });
     },
     onError: (err) => {
@@ -389,6 +418,20 @@ export function HandoverTab({ projectId }: { projectId: string }) {
         setIsCertifyOpen(false);
         setConflictOpen(true);
         return;
+      }
+      if (isAxiosError(err)) {
+        const apiErr = (err.response?.data as { error?: { code?: string; message?: string; details?: Record<string, unknown> } } | undefined)?.error;
+        if (
+          apiErr?.code === 'PROJECT_CLOSURE_BLOCKED' ||
+          apiErr?.code === 'LEFTOVER_SITE_STOCK_CONFIRMATION_REQUIRED'
+        ) {
+          setCertifyMaterialError({
+            code: apiErr.code,
+            message: apiErr.message ?? 'Operational completion is blocked by open site material items.',
+            details: apiErr.details as never,
+          });
+          return;
+        }
       }
       toast.error(
         getApiErrorMessage(err, 'Failed to certify operational completion'),
@@ -1734,29 +1777,93 @@ export function HandoverTab({ projectId }: { projectId: string }) {
       </Sheet>
 
       {/* Certify Operational Completion Dialog */}
-      <Dialog open={isCertifyOpen} onOpenChange={setIsCertifyOpen}>
-        <DialogContent className="sm:max-w-md">
+      <Dialog
+        open={isCertifyOpen}
+        onOpenChange={(open) => {
+          setIsCertifyOpen(open);
+          if (!open) {
+            setCertifyMaterialError(null);
+            setConfirmLeftoverSiteStock(false);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="text-base font-semibold">
               Certify Operational Completion
             </DialogTitle>
             <DialogDescription className="text-xs">
-              This will transition the project status to completed and lock
-              statutory requirements.
+              This will transition the project status to completed, lock
+              statutory requirements, release unused MAIN stock reservations, and
+              short-close pending MIRs.
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
-            <Alert className="border-emerald-500/30 bg-emerald-500/5">
-              <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
-              <AlertTitle className="text-xs font-semibold">
-                All Verification Gates Passed
-              </AlertTitle>
-              <AlertDescription className="text-xs">
-                Fire Clearance, NOC, and Practical Completion certificates are
-                accepted, and 0 critical or major snags remain.
-              </AlertDescription>
-            </Alert>
+            {certifyMaterialError?.code === 'PROJECT_CLOSURE_BLOCKED' && (
+              <Alert variant="destructive">
+                <AlertTriangle className="size-4" />
+                <AlertTitle className="text-xs font-semibold">
+                  Open Site Material Transfers Must Be Closed First
+                </AlertTitle>
+                <AlertDescription className="space-y-1 text-xs">
+                  <p>{certifyMaterialError.message}</p>
+                  <p className="font-mono text-[11px]">
+                    In-Transit DCs: {certifyMaterialError.details?.dispatchedDcsCount ?? 0} ·
+                    Discrepancies Pending: {certifyMaterialError.details?.discrepancyPendingCount ?? 0} ·
+                    Submitted Returns: {certifyMaterialError.details?.pendingSiteReturnsCount ?? 0}
+                  </p>
+                  {Boolean(certifyMaterialError.details?.dcNumbers?.length) && (
+                    <p className="font-mono text-[11px]">
+                      Challans: {certifyMaterialError.details!.dcNumbers!.join(', ')}
+                    </p>
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {certifyMaterialError?.code === 'LEFTOVER_SITE_STOCK_CONFIRMATION_REQUIRED' && (
+              <Alert className="border-amber-500/40 bg-amber-500/10">
+                <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400" />
+                <AlertTitle className="text-xs font-semibold">
+                  Unreturned Site Stock ({certifyMaterialError.details?.leftoverSiteQty ?? '0'})
+                </AlertTitle>
+                <AlertDescription className="space-y-2 text-xs">
+                  <p>{certifyMaterialError.message}</p>
+                  {Boolean(certifyMaterialError.details?.leftoverSiteItems?.length) && (
+                    <ul className="space-y-0.5 font-mono text-[11px]">
+                      {certifyMaterialError.details!.leftoverSiteItems!.map((item) => (
+                        <li key={`${item.itemCode}-${item.itemName}`}>
+                          {item.itemCode} · {item.itemName}: {Number(item.quantityOnHand).toFixed(2)} {item.unitSymbol}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <label className="flex cursor-pointer items-center gap-2 pt-1 font-sans text-xs font-medium text-foreground">
+                    <Checkbox
+                      checked={confirmLeftoverSiteStock}
+                      onCheckedChange={(checked) =>
+                        setConfirmLeftoverSiteStock(checked === true)
+                      }
+                    />
+                    Confirm post-handover demobilization (site returns stay enabled after completion)
+                  </label>
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {!certifyMaterialError && (
+              <Alert className="border-emerald-500/30 bg-emerald-500/5">
+                <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+                <AlertTitle className="text-xs font-semibold">
+                  All Verification Gates Passed
+                </AlertTitle>
+                <AlertDescription className="text-xs">
+                  Fire Clearance, NOC, and Practical Completion certificates are
+                  accepted, and 0 critical or major snags remain.
+                </AlertDescription>
+              </Alert>
+            )}
 
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">
@@ -1784,10 +1891,16 @@ export function HandoverTab({ projectId }: { projectId: string }) {
             <Button
               size="sm"
               className="h-9 text-xs"
-              disabled={certifyMutation.isPending}
+              disabled={
+                certifyMutation.isPending ||
+                (certifyMaterialError?.code ===
+                  'LEFTOVER_SITE_STOCK_CONFIRMATION_REQUIRED' &&
+                  !confirmLeftoverSiteStock)
+              }
               onClick={() => {
                 certifyMutation.mutate({
                   completionNotes: completionNotes.trim() || null,
+                  confirmLeftoverSiteStock,
                 });
               }}
             >
@@ -1796,7 +1909,9 @@ export function HandoverTab({ projectId }: { projectId: string }) {
               )}
               {certifyMutation.isPending
                 ? 'Certifying...'
-                : 'Certify & Complete Project'}
+                : confirmLeftoverSiteStock
+                  ? 'Confirm Demobilization & Complete'
+                  : 'Certify & Complete Project'}
             </Button>
           </DialogFooter>
         </DialogContent>

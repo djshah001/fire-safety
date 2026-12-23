@@ -1,14 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { purchaseExecutivePermissionCodes } from '../../core/security/permissions.js';
+import { AppError, ConflictError, ForbiddenError } from '../../core/errors/appError.js';
+import {
+  purchaseExecutivePermissionCodes,
+  siteEngineerPermissionCodes,
+} from '../../core/security/permissions.js';
 import {
   deliveryChallanLines,
   itemBrandOfferings,
   items,
   materialIssueRequestLines,
+  procurementRequisitionLines,
   projectCommercialBaselines,
+  projectMembers,
   purchaseOrderLines,
   quotationLines,
   quotationRevisions,
+  siteReturnLines,
   stockBalances,
   stockLocations,
   units,
@@ -220,5 +227,219 @@ describe('ProcurementService.getFulfillmentPlan', () => {
     expect(line.incomingStoreOpenPoQty).toBe('15.0000');
     expect(line.suggestedStoreReplenishmentQty).toBe('45.0000');
     expect(line.suggestedTotalPoQty).toBe('60.0000');
+  });
+
+  it('prevents duplicate MIRs when awaiting_stock exists, tracks open requisitions & site returns, and enforces project access', async () => {
+    const baseEntries = (): Array<[object, TableEntry]> => [
+      [
+        quotationRevisions,
+        [
+          {
+            revision: {
+              id: QUOTATION_REV_ID,
+              companyId: COMPANY_ID,
+              quotationId: QUOTATION_ID,
+              revisionNumber: 1,
+              status: 'accepted',
+            },
+            quotation: {
+              id: QUOTATION_ID,
+              quotationNumber: 'QTN-2026-00011',
+            },
+          },
+        ],
+      ],
+      [
+        projectCommercialBaselines,
+        [
+          {
+            projectId: PROJECT_ID,
+            projectNumber: 'PRJ-2026-00006',
+            projectTitle: 'Plant Hydrant Expansion',
+          },
+        ],
+      ],
+      [warehouses, [{ id: WAREHOUSE_ID, name: 'Central Store', code: 'WH-CENTRAL' }]],
+      [stockLocations, [{ id: MAIN_LOC_ID }]],
+      [
+        quotationLines,
+        [
+          {
+            quotationLine: {
+              id: 'ql-1',
+              quantity: '20.0000',
+              offeringId: BRAND_A,
+              itemCodeSnapshot: 'PIPE-65',
+              itemNameSnapshot: 'GI Pipe 65mm',
+              unitSymbolSnapshot: 'm',
+            },
+            boqLine: { id: 'boq-line-1', itemId: ITEM_ID, unitId: UNIT_ID },
+            brandName: 'Asian',
+          },
+        ],
+      ],
+      // Free available stock in warehouse = 8
+      [stockBalances, [{ onHand: '8.0000', reserved: '0.0000' }]],
+      [warehouseItemThresholds, []],
+      // Unconverted open requisition already allocates 5 for project shortage
+      [
+        procurementRequisitionLines,
+        [
+          {
+            reqLineId: 'req-line-1',
+            quotationLineId: 'ql-1',
+            projectAllocationQty: '5.0000',
+            linkedPoId: null,
+            linkedPoStatus: null,
+          },
+        ],
+      ],
+      // Active awaiting_stock MIR already requests 12 (0 reserved/dispatched), 8 delivered & 2 returned (net 6)
+      [
+        materialIssueRequestLines,
+        [
+          {
+            requestedQty: '12.0000',
+            reservedQty: '0.0000',
+            dispatchedQty: '0.0000',
+            directFulfilledQty: '0.0000',
+            mirStatus: 'awaiting_stock',
+          },
+        ],
+      ],
+      [
+        deliveryChallanLines,
+        [
+          {
+            dcStatus: 'verified',
+            dispatchedQty: '8.0000',
+            qty: '8.0000',
+            damagedOrShortQty: '0.0000',
+          },
+        ],
+      ],
+      [siteReturnLines, [{ itemId: ITEM_ID, brandOfferingId: BRAND_A, quantity: '2.0000' }]],
+      [purchaseOrderLines, { queue: [[], []] }],
+    ];
+
+    // 1. Unassigned site engineer gets ForbiddenError on unassigned project
+    const siteEngPrincipal: AuthenticatedPrincipal = {
+      sessionId: 'sess-se',
+      userId: 'site-eng-1',
+      companyId: COMPANY_ID,
+      name: 'Site Eng',
+      email: 'se@example.com',
+      mustChangePassword: false,
+      grants: siteEngineerPermissionCodes.map((permissionCode) => ({
+        permissionCode,
+        scopeKind: 'company',
+        scopeId: null,
+        source: 'role',
+      })),
+    };
+    const forbiddenDb = createPlanMockDb(new Map([...baseEntries(), [projectMembers, []]]));
+    await expect(
+      new ProcurementService(forbiddenDb as never).getFulfillmentPlan(
+        siteEngPrincipal,
+        QUOTATION_REV_ID,
+        WAREHOUSE_ID,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+
+    // 2. Assigned site engineer / purchase buyer sees reconciled caps:
+    // Quoted=20, GrossDelv=8, Returned=2 -> NetDelv=6, OpenReq=5 -> remainingNeed = 20 - 6 - 5 = 9
+    // MIR hold = NetDelv(6) + awaitingStock(12) = 18 -> mirRequestableQty = 20 - 18 = 2
+    // suggestedStoreIssueQty = min(min(9, 2), free=8) = 2; projectShortageQty = 9 - 2 = 7
+    const okDb = createPlanMockDb(new Map([...baseEntries(), [projectMembers, [{ userId: 'site-eng-1' }]]]));
+    const plan = await new ProcurementService(okDb as never).getFulfillmentPlan(
+      makePurchasePrincipal(),
+      QUOTATION_REV_ID,
+      WAREHOUSE_ID,
+    );
+    const line = plan.lines[0]!;
+    expect(line.alreadyVerifiedAtSiteQty).toBe('6.0000');
+    expect(line.returnedToStoreQty).toBe('2.0000');
+    expect(line.alreadyInRequisitionsQty).toBe('5.0000');
+    expect(line.awaitingStockMirQty).toBe('12.0000');
+    expect(line.mirRequestableQty).toBe('2.0000');
+    expect(line.remainingProjectNeed).toBe('9.0000');
+    expect(line.suggestedStoreIssueQty).toBe('2.0000');
+    expect(line.projectShortageQty).toBe('7.0000');
+  });
+
+  it('rejects direct_to_site replenishment and over-requisitioning beyond remaining BOQ shortage', async () => {
+    const db = createPlanMockDb(
+      new Map<object, TableEntry>([
+        [quotationRevisions, [{ id: QUOTATION_REV_ID, status: 'accepted', companyId: COMPANY_ID }]],
+        [projectCommercialBaselines, [{ projectId: PROJECT_ID, projectStatus: 'started' }]],
+        [
+          quotationLines,
+          [
+            {
+              itemId: ITEM_ID,
+              line: {
+                id: '55555555-5555-4555-8555-555555555501',
+                quantity: '10.0000',
+                offeringId: BRAND_A,
+                itemCodeSnapshot: 'PIPE-65',
+                itemNameSnapshot: 'GI Pipe 65mm',
+                unitSymbolSnapshot: 'm',
+              },
+              boqLine: { id: 'boq-1', itemId: ITEM_ID, unitId: UNIT_ID },
+              brandName: 'Asian',
+              offeringModel: null,
+              offeringSku: null,
+            },
+          ],
+        ],
+        [siteReturnLines, []],
+        [procurementRequisitionLines, []],
+        [materialIssueRequestLines, []],
+        [deliveryChallanLines, []],
+        [purchaseOrderLines, [{ qty: '6.0000', allocatedReceived: '0.0000', shortClosed: '0.0000', destinationType: 'warehouse', poStatus: 'issued' }]],
+      ]),
+    );
+    const service = new ProcurementService(db as never);
+    const buyer = makePurchasePrincipal();
+    const qLineId = '55555555-5555-4555-8555-555555555501';
+
+    await expect(
+      service.createRequisitionFromFulfillmentPlan(
+        buyer,
+        {
+          quotationRevisionId: QUOTATION_REV_ID,
+          projectId: PROJECT_ID,
+          lines: [
+            {
+              quotationLineId: qLineId,
+              projectAllocationQty: '2.0000',
+              storeReplenishmentQty: '5.0000',
+              destinationType: 'direct_to_site',
+            },
+          ],
+        },
+        'req-invalid-replen',
+      ),
+    ).rejects.toBeInstanceOf(AppError);
+
+    // Remaining shortage is 10 - 6 = 4, so requesting 5 fails with ConflictError
+    await expect(
+      service.createRequisitionFromFulfillmentPlan(
+        buyer,
+        {
+          quotationRevisionId: QUOTATION_REV_ID,
+          projectId: PROJECT_ID,
+          lines: [
+            {
+              quotationLineId: qLineId,
+              projectAllocationQty: '5.0000',
+              storeReplenishmentQty: '0.0000',
+              destinationType: 'warehouse',
+            },
+          ],
+        },
+        'req-over-shortage',
+      ),
+    ).rejects.toBeInstanceOf(ConflictError);
   });
 });

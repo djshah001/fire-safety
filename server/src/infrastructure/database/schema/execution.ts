@@ -17,7 +17,7 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { boqRevisions, designPackageRevisions } from './engineering.js';
-import { itemBrandOfferings, items } from './masters.js';
+import { itemBrandOfferings, items, units } from './masters.js';
 import { users } from './identity.js';
 import { stockLedgerEntries } from './inventory.js';
 import { companies } from './organizations.js';
@@ -389,6 +389,27 @@ export const projectVariations = pgTable('project_variations', {
   check('project_variations_status_valid', sql`${table.status} in ('draft', 'under_review', 'approved_internal', 'submitted_to_customer', 'customer_approved', 'rejected', 'superseded', 'withdrawn', 'revoked', 'cancelled')`),
   check('project_variations_reason_valid', sql`${table.reasonCategory} in ('customer_request', 'site_condition', 'regulatory_compliance', 'design_optimization', 'error_omission', 'other')`),
   check('project_variations_row_version_positive', sql`${table.rowVersion} > 0`),
+]);
+
+export const projectVariationLines = pgTable('project_variation_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
+  variationId: uuid('variation_id').notNull().references(() => projectVariations.id, { onDelete: 'cascade' }),
+  lineNumber: integer('line_number').notNull(),
+  itemId: uuid('item_id').notNull().references(() => items.id, { onDelete: 'restrict' }),
+  brandOfferingId: uuid('brand_offering_id').references(() => itemBrandOfferings.id, { onDelete: 'restrict' }),
+  unitId: uuid('unit_id').references(() => units.id, { onDelete: 'restrict' }),
+  quantity: numeric('quantity', { precision: 18, scale: 4 }).notNull(),
+  unitRate: numeric('unit_rate', { precision: 14, scale: 2 }),
+  lineTotal: numeric('line_total', { precision: 14, scale: 2 }),
+  notes: varchar('notes', { length: 500 }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('project_variation_lines_var_line_uidx').on(table.variationId, table.lineNumber),
+  index('project_variation_lines_var_idx').on(table.companyId, table.variationId),
+  index('project_variation_lines_item_idx').on(table.companyId, table.itemId),
+  check('project_variation_lines_number_positive', sql`${table.lineNumber} > 0`),
+  check('project_variation_lines_quantity_nonzero', sql`${table.quantity} <> 0`),
 ]);
 
 export const projectExpenses = pgTable('project_expenses', {

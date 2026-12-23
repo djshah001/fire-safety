@@ -10,6 +10,16 @@ import { apiClient, type ApiEnvelope } from '@/api/client';
 export type DesignStatus = 'awaiting_designer' | 'authorized' | 'draft' | 'under_review' | 'returned' | 'internally_approved' | 'sent_to_customer' | 'customer_approved' | 'changes_requested' | 'paused' | 'cancelled' | 'abandoned';
 export type RevisionStatus = 'draft' | 'submitted' | 'returned' | 'internally_approved' | 'sent_to_customer' | 'customer_approved' | 'changes_requested';
 
+export type BoqQueueStatusBucket = 'no_boq' | 'draft' | 'submitted' | 'returned' | 'approved';
+export type BoqQueueSummary = {
+  noBoq: number;
+  readyNoBoq: number;
+  draft: number;
+  submitted: number;
+  returned: number;
+  approved: number;
+};
+
 export type DesignJob = {
   id: string; leadId: string; opportunityId: string; leadNumber: string; title: string; status: DesignStatus;
   previousStatus?: string | null; closedReason?: string | null; closedAt?: string | null;
@@ -21,13 +31,22 @@ export type DesignJob = {
   serviceCategoryId?: string; serviceCategoryName?: string;
   surveyRequested: boolean; authorizationNotes: string; authorizedAt: string; rowVersion: number; updatedAt: string;
   designerAssignedAt: string | null; designDueAt: string | null; bufferExtensionsUsed: number; designerCompletedAt: string | null;
+  latestBoqRevisionId?: string | null;
+  latestBoqRevisionNumber?: number | null;
+  latestBoqTitle?: string | null;
+  latestBoqStatus?: string | null;
+  boqStatusBucket?: BoqQueueStatusBucket;
+  boqCustomerLineCount?: number;
+  boqLineCount?: number;
+  boqRevisionCount?: number;
+  boqUpdatedAt?: string | null;
 };
 export type DesignJobFilterOptions = {
   users: Array<{ id: string; name: string; email: string; isOnLeave: boolean }>;
   sectors: Array<{ id: string; name: string }>;
   serviceCategories: Array<{ id: string; name: string }>;
 };
-export type DesignJobSortField = 'title' | 'status' | 'updatedAt' | 'authorizedAt' | 'designDueAt' | 'customerName';
+export type DesignJobSortField = 'title' | 'status' | 'updatedAt' | 'authorizedAt' | 'designDueAt' | 'customerName' | 'boqStatus' | 'boqUpdatedAt';
 export type DesignDeadlineExtension = { id: string; sequenceNumber: number; previousDueAt: string; newDueAt: string; reason: string; requestedByUserId: string; createdAt: string };
 export type DesignFile = {
   id: string; kind: 'cad' | 'pdf'; originalName: string; mimeType: string; sizeBytes: number; checksumSha256: string; createdAt: string;
@@ -48,11 +67,12 @@ export type SurveyRevision = {
   status: 'draft' | 'finalized'; createdByUserId: string; finalizedByUserId: string | null;
   finalizedAt: string | null; rowVersion: number; createdAt: string; updatedAt: string; files: SurveyFile[];
 };
-type Page<T> = { items: T[]; total: number; page: number; pageSize: number };
+type Page<T> = { items: T[]; total: number; page: number; pageSize: number; boqSummary?: BoqQueueSummary };
 
 export const designJobsQuery = (filters: {
   search?: string;
   status?: DesignStatus;
+  boqStatus?: BoqQueueStatusBucket;
   designerUserId?: string;
   designHeadUserId?: string;
   surveyRequested?: 'yes' | 'no';
@@ -259,6 +279,8 @@ export type BoqTemplateStatus = 'draft' | 'active' | 'inactive';
 export type DocumentBrandingPreviewConfig = {
   defaultPdfTemplate: PdfTemplateStyle;
   sectionBandColor: string;
+  subSectionBandColor?: string;
+  totalRowColor?: string;
   headerMode: CompanyQuotationSettings['headerMode'];
   showFooterBanner?: boolean;
   showSummaryCover?: boolean;
@@ -285,12 +307,41 @@ export type DocumentBrandingPreviewConfig = {
 };
 
 export type BoqTemplateSummary = { id: string; sectorId: string; sectorName: string; name: string; itemCount: number };
+export type ConfigurableFamilySpecification = {
+  familyId?: string;
+  key: string;
+  label: string;
+  valueType: 'text' | 'number' | 'boolean' | string;
+  unitLabel: string | null;
+  unitOptionsJsonb?: Array<{ unit: string; toBaseFactor: number }> | null;
+  isRequired: boolean;
+  sortOrder: number;
+};
+
+export type ConfigurableFamilyInfo = {
+  id: string;
+  code: string;
+  name: string;
+  categoryId: string;
+  categoryName?: string;
+  defaultUnitId?: string | null;
+  unitSymbol?: string | null;
+  allowFractional?: boolean;
+  groupVariantsInPdf?: boolean;
+  allowInlineVariantConfig?: boolean;
+  variantCodePrefix?: string | null;
+  variantNameTemplate?: string | null;
+  variantLabelTemplate?: string | null;
+  specifications?: ConfigurableFamilySpecification[];
+};
+
 export type BoqWorkspace = {
   job: DesignJob;
   eligibleDesignRevisions: Array<{ id: string; revisionNumber: number; title: string; status: 'customer_approved' }>;
   documentBranding?: DocumentBrandingPreviewConfig;
   availableTemplates: BoqTemplateSummary[];
   categories?: Array<{ id: string; code: string; name: string; displayOrder: number }>;
+  families?: ConfigurableFamilyInfo[];
   canCreateBoq?: boolean;
   boqs: BoqRevision[];
 };
@@ -367,7 +418,7 @@ export type BoqTemplateOptions = {
   sectors: Array<{ id: string; name: string; code: string; status: 'active' | 'inactive'; rowVersion: number }>;
   purposes: Array<{ id: string; code: string; name: string; status: 'active' | 'inactive' }>;
   categories: Array<{ id: string; code: string; name: string; displayOrder?: number }>;
-  families: Array<{ id: string; code: string; name: string; categoryId: string; groupVariantsInPdf?: boolean }>;
+  families: ConfigurableFamilyInfo[];
   items: BoqCatalogItem[];
 };
 
@@ -554,6 +605,17 @@ export async function bulkDeleteBoqLines(jobId: string, boqId: string, input: { 
 }
 export async function bulkUpdateBoqLines(jobId: string, boqId: string, input: { expectedVersion: number; lineIds: string[]; patch: { sectionName?: string; quantity?: string } }) {
   return (await apiClient.patch<ApiEnvelope<{ rowVersion: number; technicalLines: BoqLine[] }>>(`/engineering/design-jobs/${jobId}/boqs/${boqId}/lines/bulk-update`, input)).data.data;
+}
+export async function duplicateBoqLines(jobId: string, boqId: string, input: { expectedVersion: number; lineIds: string[] }) {
+  return (await apiClient.post<ApiEnvelope<{ rowVersion: number; technicalLines: BoqLine[] }>>(`/engineering/design-jobs/${jobId}/boqs/${boqId}/lines/duplicate`, input)).data.data;
+}
+export function boqTechnicalExcelUrl(jobId: string, boqId: string) {
+  const baseUrl = import.meta.env.VITE_API_BASE_URL || '/api/v1';
+  return `${baseUrl}/engineering/design-jobs/${jobId}/boqs/${boqId}/export/technical-excel`;
+}
+export function boqTemplateExcelUrl(templateId: string) {
+  const baseUrl = import.meta.env.VITE_API_BASE_URL || '/api/v1';
+  return `${baseUrl}/engineering/boq-templates/${templateId}/export/excel`;
 }
 export async function submitBoq(jobId: string, boqId: string, expectedVersion: number) { await apiClient.post(`/engineering/design-jobs/${jobId}/boqs/${boqId}/submit`, { expectedVersion }); }
 export async function reviewBoq(jobId: string, boqId: string, input: { decision: 'approved' | 'returned'; reason?: string; expectedVersion: number }) { await apiClient.post(`/engineering/design-jobs/${jobId}/boqs/${boqId}/design-head-review`, input); }

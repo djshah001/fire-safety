@@ -69,6 +69,11 @@ import { vendorLookupsQuery, type Vendor } from "@/api/masters";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { COLLAPSIBLE_PANEL } from "@/lib/motion";
+import {
+  buildRfqInquiryMessage,
+  buildWhatsAppInquiryUrl,
+  copyTextWithFallback,
+} from "@/lib/rfqInquiryMessage";
 import { cn } from "@/lib/utils";
 
 interface Props {
@@ -236,30 +241,54 @@ export function PriceComparisonSheet({
   }
 
   async function copyLink(url: string, token: string) {
-    try {
-      await navigator.clipboard.writeText(url);
+    const ok = await copyTextWithFallback(url);
+    if (ok) {
       setCopiedToken(token);
       toast.success("Link copied to clipboard!");
       setTimeout(() => setCopiedToken(null), 2500);
-    } catch {
+    } else {
       toast.error("Failed to copy link.");
     }
   }
 
+  async function copyInquiryMessage(submissionUrl?: string | null, token?: string) {
+    if (!data?.inquiry) return;
+    const msg = buildRfqInquiryMessage({
+      companyName: data.inquiry.companyName,
+      inquiryCode: data.inquiry.inquiryCode,
+      requiredByDate: data.inquiry.requiredByDate ?? data.inquiry.responseDueDate,
+      deliveryCity: data.inquiry.deliveryCity,
+      items: (data.inquiry.items as InquiryItem[]) ?? [],
+      submissionUrl,
+    });
+    const ok = await copyTextWithFallback(msg);
+    if (ok) {
+      if (token) {
+        setCopiedToken(`msg:${token}`);
+        setTimeout(() => setCopiedToken(null), 2500);
+      }
+      toast.success("Inquiry message copied to clipboard!");
+    } else {
+      toast.error("Failed to copy inquiry message.");
+    }
+  }
+
   function openWhatsApp(
-    vendorName: string,
+    _vendorName: string,
     phone: string | null | undefined,
-    token: string,
+    token?: string | null,
   ) {
-    const url = `${window.location.origin}/vendor-price/${token}`;
-    const text = encodeURIComponent(
-      `Hello ${vendorName}, please provide your best prices for our inquiry: ${url}`,
-    );
-    const cleanPhone = phone ? phone.replace(/\D/g, "") : "";
-    const href = cleanPhone
-      ? `https://wa.me/${cleanPhone}?text=${text}`
-      : `https://wa.me/?text=${text}`;
-    window.open(href, "_blank", "noopener,noreferrer");
+    if (!data?.inquiry) return;
+    const url = token ? `${window.location.origin}/vendor-price/${token}` : null;
+    const message = buildRfqInquiryMessage({
+      companyName: data.inquiry.companyName,
+      inquiryCode: data.inquiry.inquiryCode,
+      requiredByDate: data.inquiry.requiredByDate ?? data.inquiry.responseDueDate,
+      deliveryCity: data.inquiry.deliveryCity,
+      items: (data.inquiry.items as InquiryItem[]) ?? [],
+      submissionUrl: url,
+    });
+    window.open(buildWhatsAppInquiryUrl(phone, message), "_blank", "noopener,noreferrer");
   }
 
   if (!inquiryId) return null;
@@ -272,19 +301,44 @@ export function PriceComparisonSheet({
       >
         <TooltipProvider delayDuration={150}>
         <SheetHeader className="px-6 py-4 border-b bg-card shrink-0 pr-14">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <SheetTitle className="text-lg font-semibold tracking-tight">
               Vendor Price Comparison
               {data?.inquiry ? ` — ${data.inquiry.inquiryCode}` : ""}
             </SheetTitle>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowInviteCard((prev) => !prev)}
-            >
-              <UserPlus className="h-4 w-4 mr-1.5" />
-              Invite Vendor
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {data?.inquiry && (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void copyInquiryMessage(null)}
+                  >
+                    <Copy className="h-3.5 w-3.5 mr-1.5" />
+                    Copy Inquiry Message
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="text-emerald-700 border-emerald-500/40 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950"
+                    onClick={() => openWhatsApp("Vendor", null, null)}
+                  >
+                    <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
+                    Open in WhatsApp
+                  </Button>
+                </>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowInviteCard((prev) => !prev)}
+              >
+                <UserPlus className="h-4 w-4 mr-1.5" />
+                Invite Vendor
+              </Button>
+            </div>
           </div>
           {data?.inquiry && (
             <SheetDescription className="text-xs text-muted-foreground mt-1">
@@ -497,9 +551,34 @@ export function PriceComparisonSheet({
                         </div>
                         <div className="flex items-center justify-between text-muted-foreground">
                           <span className="font-mono text-xs tabular-nums">
-                            {invitation.whatsappNumber || "No phone"}
+                            {invitation.whatsappNumber || vendor.primaryPhone || "No phone"}
                           </span>
                           <div className="flex items-center gap-1">
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-7"
+                                  aria-label="Copy Inquiry Message"
+                                  onClick={() =>
+                                    void copyInquiryMessage(
+                                      submissionUrl,
+                                      invitation.token,
+                                    )
+                                  }
+                                >
+                                  {copiedToken === `msg:${invitation.token}` ? (
+                                    <CheckCircle2 className="size-3.5 text-emerald-600" />
+                                  ) : (
+                                    <MessageSquare className="size-3.5 text-primary" />
+                                  )}
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent>Copy Inquiry Message</TooltipContent>
+                            </Tooltip>
+
                             <Tooltip>
                               <TooltipTrigger asChild>
                                 <Button
@@ -529,11 +608,11 @@ export function PriceComparisonSheet({
                                   variant="ghost"
                                   size="icon"
                                   className="size-7 text-emerald-600 hover:text-emerald-700"
-                                  aria-label="Open WhatsApp chat with link"
+                                  aria-label="Open in WhatsApp"
                                   onClick={() =>
                                     openWhatsApp(
                                       vendor.displayName,
-                                      invitation.whatsappNumber,
+                                      invitation.whatsappNumber ?? vendor.primaryPhone,
                                       invitation.token,
                                     )
                                   }
@@ -541,7 +620,7 @@ export function PriceComparisonSheet({
                                   <MessageSquare className="size-3.5" />
                                 </Button>
                               </TooltipTrigger>
-                              <TooltipContent>Open WhatsApp Web</TooltipContent>
+                              <TooltipContent>Open in WhatsApp</TooltipContent>
                             </Tooltip>
 
                             <Tooltip>

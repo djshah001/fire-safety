@@ -345,7 +345,18 @@ export function createPrivateUpload(options: {
         callback(new AppError('VALIDATION_ERROR', 'Invalid null byte in file name.', 400));
         return;
       }
-      if (!allowedMimeTypes.has(file.mimetype)) {
+      const ext = path.extname(file.originalname).toLowerCase();
+      const mimeLower = file.mimetype.toLowerCase();
+      const allowedSet =
+        allowedExtensions && allowedExtensions.length > 0
+          ? new Set(allowedExtensions.map((e) => e.toLowerCase()))
+          : undefined;
+      const isCadFallback =
+        ['.dwg', '.dxf', '.dwf'].includes(ext) &&
+        (!allowedSet || allowedSet.has(ext)) &&
+        (mimeLower === '' || mimeLower === 'application/octet-stream' || allowedMimeTypes.has(file.mimetype));
+
+      if (!isCadFallback && !allowedMimeTypes.has(file.mimetype)) {
         callback(
           new AppError(
             'UPLOAD_TYPE_NOT_ALLOWED',
@@ -355,9 +366,8 @@ export function createPrivateUpload(options: {
         );
         return;
       }
-      const ext = path.extname(file.originalname).toLowerCase();
       if (
-        file.mimetype.toLowerCase() === 'application/octet-stream' &&
+        mimeLower === 'application/octet-stream' &&
         ['.pdf', '.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)
       ) {
         callback(
@@ -369,9 +379,8 @@ export function createPrivateUpload(options: {
         );
         return;
       }
-      if (allowedExtensions && allowedExtensions.length > 0) {
+      if (allowedSet) {
         const canonical = canonicalExtension(file.mimetype, file.originalname);
-        const allowedSet = new Set(allowedExtensions.map((e) => e.toLowerCase()));
         if (!allowedSet.has(ext) && (!canonical || !allowedSet.has(canonical))) {
           callback(
             new AppError(

@@ -45,6 +45,32 @@ function addDaysIso(dateStr: string, days: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+function serializeVariationForPrincipal<
+  T extends {
+    costImpactAmount?: string | null;
+    variationLines?: Array<{
+      unitRate?: string | null;
+      lineTotal?: string | null;
+      [k: string]: unknown;
+    }>;
+  },
+>(
+  row: T,
+  principal: AuthenticatedPrincipal,
+): Omit<T, 'costImpactAmount'> & { costImpactAmount?: string } {
+  if (isAdministrator(principal)) {
+    return row as Omit<T, 'costImpactAmount'> & { costImpactAmount?: string };
+  }
+  const { costImpactAmount: _stripped, variationLines, ...rest } = row;
+  if (Array.isArray(variationLines)) {
+    return {
+      ...rest,
+      variationLines: variationLines.map(({ unitRate: _r, lineTotal: _t, ...lineRest }) => lineRest),
+    } as unknown as Omit<T, 'costImpactAmount'> & { costImpactAmount?: string };
+  }
+  return rest as Omit<T, 'costImpactAmount'> & { costImpactAmount?: string };
+}
+
 export class ExecutionService {
   constructor(private readonly repo: ExecutionRepository) {}
 
@@ -1318,7 +1344,8 @@ export class ExecutionService {
   async listVariations(principal: AuthenticatedPrincipal, projectId: string) {
     this.assertPermission(principal, 'project.execution.read');
     await this.assertProjectAccess(principal, projectId);
-    return this.repo.listVariations(principal.companyId, projectId);
+    const rows = await this.repo.listVariations(principal.companyId, projectId);
+    return rows.map((row) => serializeVariationForPrincipal(row, principal));
   }
 
   async createVariation(principal: AuthenticatedPrincipal, projectId: string, payload: unknown) {
@@ -1326,6 +1353,14 @@ export class ExecutionService {
     await this.assertProjectAccess(principal, projectId);
     await this.assertProjectWritableForAction(principal, projectId, 'variation_submit');
     const parsed = createVariationSchema.parse(payload);
+    const allowCommercial = isAdministrator(principal);
+    const sanitizedCostImpact = allowCommercial
+      ? new Decimal(parsed.costImpactAmount ?? 0).toFixed(2)
+      : '0.00';
+    const sanitizedExtraMaterials = parsed.extraMaterialItems.map((line) => ({
+      ...line,
+      unitRate: allowCommercial ? (line.unitRate ?? null) : null,
+    }));
 
     const payloadHash = hashIdempotencyPayload({
       projectId,
@@ -1334,8 +1369,8 @@ export class ExecutionService {
       reasonCategory: parsed.reasonCategory,
       scopeDeltaSummary: parsed.scopeDeltaSummary,
       scheduleImpactDays: parsed.scheduleImpactDays,
-      costImpactAmount: parsed.costImpactAmount,
-      extraMaterialItems: parsed.extraMaterialItems,
+      costImpactAmount: Number(sanitizedCostImpact),
+      extraMaterialItems: sanitizedExtraMaterials,
     });
 
     const runCreate = async (tx?: unknown) => {
@@ -1356,19 +1391,20 @@ export class ExecutionService {
           reasonCategory: parsed.reasonCategory,
           scopeDeltaSummary: parsed.scopeDeltaSummary,
           scheduleImpactDays: parsed.scheduleImpactDays,
-          costImpactAmount: new Decimal(parsed.costImpactAmount).toFixed(2),
+          costImpactAmount: sanitizedCostImpact,
           initiatorUserId: principal.userId,
-          extraMaterialItems: parsed.extraMaterialItems,
+          extraMaterialItems: sanitizedExtraMaterials,
         },
         tx as never,
       );
     };
 
     if (typeof this.repo.withTransaction !== 'function') {
-      return runCreate();
+      const created = await runCreate();
+      return serializeVariationForPrincipal(created, principal);
     }
 
-    return this.repo.withTransaction(async (tx) => {
+    const variation = await this.repo.withTransaction(async (tx) => {
       if (tx && typeof tx === 'object' && 'insert' in tx) {
         const result = await executeWithIdempotency({
           tx: tx as never,
@@ -1384,6 +1420,7 @@ export class ExecutionService {
       }
       return runCreate(tx);
     });
+    return serializeVariationForPrincipal(variation, principal);
   }
 
   async reviewVariationInternal(
@@ -1450,7 +1487,7 @@ export class ExecutionService {
         },
       });
     }
-    return reviewed;
+    return reviewed ? serializeVariationForPrincipal(reviewed, principal) : reviewed;
   }
 
   async submitVariationToCustomer(
@@ -1501,7 +1538,7 @@ export class ExecutionService {
     if (!updated) {
       throw new AppError('STALE_VERSION', 'Variation was modified concurrently. Refresh and retry.', 409);
     }
-    return updated;
+    return serializeVariationForPrincipal(updated, principal);
   }
 
   async withdrawVariation(
@@ -1546,7 +1583,7 @@ export class ExecutionService {
     if (!updated) {
       throw new AppError('STALE_VERSION', 'Variation was modified concurrently. Refresh and retry.', 409);
     }
-    return updated;
+    return serializeVariationForPrincipal(updated, principal);
   }
 
   async recordVariationCustomerApproval(
@@ -1609,16 +1646,17 @@ export class ExecutionService {
     }
 
     if (typeof this.repo.withTransaction !== 'function') {
-      return this.repo.recordVariationCustomerApproval(principal.companyId, variationId, {
+      const updated = await this.repo.recordVariationCustomerApproval(principal.companyId, variationId, {
         customerEvidenceSnapshot: parsed.customerEvidenceSnapshot,
         customerEvidenceFileId: parsed.customerEvidenceFileId ?? null,
         customerApprovedAt: parsed.customerApprovedAt ? new Date(parsed.customerApprovedAt) : new Date(),
         actorUserId: principal.userId,
       });
+      return updated ? serializeVariationForPrincipal(updated, principal) : updated;
     }
 
-    return this.repo.withTransaction(async (tx) => {
-      const updated = await this.repo.recordVariationCustomerApproval(
+    const updated = await this.repo.withTransaction(async (tx) => {
+      const row = await this.repo.recordVariationCustomerApproval(
         principal.companyId,
         variationId,
         {
@@ -1626,11 +1664,13 @@ export class ExecutionService {
           customerEvidenceFileId: parsed.customerEvidenceFileId ?? null,
           customerApprovedAt: parsed.customerApprovedAt ? new Date(parsed.customerApprovedAt) : new Date(),
           actorUserId: principal.userId,
+          projectId: existing.projectId,
+          variationNumber: existing.variationNumber,
         },
         tx,
         parsed.expectedVersion,
       );
-      if (!updated) {
+      if (!row) {
         throw new AppError('STALE_VERSION', 'Variation was modified concurrently. Refresh and retry.', 409);
       }
       if (delegation && typeof this.repo.appendAuditEvent === 'function') {
@@ -1651,8 +1691,9 @@ export class ExecutionService {
           tx,
         );
       }
-      return updated;
+      return row;
     });
+    return serializeVariationForPrincipal(updated, principal);
   }
 
   async revokeVariation(
@@ -1666,7 +1707,7 @@ export class ExecutionService {
     await this.assertProjectWritableForAction(principal, projectId, 'variation_revoke');
     const parsed = revokeVariationSchema.parse(payload);
 
-    return this.repo.withTransaction(async (tx) =>
+    const revoked = await this.repo.withTransaction(async (tx) =>
       this.repo.revokeVariation(
         principal.companyId,
         projectId,
@@ -1677,6 +1718,7 @@ export class ExecutionService {
         parsed.expectedVersion,
       ),
     );
+    return revoked ? serializeVariationForPrincipal(revoked, principal) : revoked;
   }
 
   async triggerVariationMaterialPlan(
@@ -2077,7 +2119,7 @@ export class ExecutionService {
       parsed.expectedVersion,
     );
     if (!cancelled) throw new AppError('STALE_VERSION', 'Variation modified concurrently.', 409);
-    return cancelled;
+    return serializeVariationForPrincipal(cancelled, principal);
   }
 
   async cancelExpense(principal: AuthenticatedPrincipal, projectId: string, expenseId: string, payload: unknown) {

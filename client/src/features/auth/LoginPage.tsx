@@ -12,6 +12,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCompanyProfile } from "@/hooks/useCompanyProfile";
@@ -100,7 +101,7 @@ export function LoginPage() {
                     <Label htmlFor="login-password">Password</Label>
                     <Button asChild className="h-auto p-0" variant="link"><Link to="/forgot-password">Forgot password?</Link></Button>
                   </div>
-                  <Input aria-invalid={Boolean(form.formState.errors.password)} autoComplete="current-password" className="min-h-11" id="login-password" type="password" {...form.register("password")} />
+                  <PasswordInput aria-invalid={Boolean(form.formState.errors.password)} autoComplete="current-password" className="min-h-11" id="login-password" {...form.register("password")} />
                   {form.formState.errors.password && <p className="text-sm text-destructive">{form.formState.errors.password.message}</p>}
                 </div>
                 {mutation.isError && <Alert variant="destructive"><AlertDescription>{getApiErrorMessage(mutation.error, "Sign in failed. Check the server and try again.")}</AlertDescription></Alert>}

@@ -2,9 +2,11 @@ import React, { memo, useMemo } from 'react';
 import { deriveBrandPalette, type DerivedBrandPalette } from './colorPalette.js';
 import {
   describeQuotationLine,
+  formatAmountInWords,
   formatComponentRate,
   formatMoneyIndian,
   formatQuantityDisplay,
+  isEffectiveZero,
   isSafeImageDataUrl,
   quotationTerms,
   splitTextChunks,
@@ -33,8 +35,9 @@ import type {
 export type ResolvedTableLayout = {
   columns: QuotationPdfColumnsConfig;
   labels: PdfDocumentLabelsConfig;
+  showDiscountColumn: boolean;
   widths: number[];
-  rateHeaders: Array<{ key: keyof QuotationPdfColumnsConfig; label: string; width: number }>;
+  rateHeaders: Array<{ key: keyof QuotationPdfColumnsConfig | 'showDiscount'; label: string; width: number }>;
   totalCols: number;
   trailingEmptyCells: number;
 };
@@ -43,6 +46,7 @@ export function resolveDocumentTableLayout(
   priced: boolean,
   rawColumns?: Partial<QuotationPdfColumnsConfig>,
   rawLabels?: Partial<PdfDocumentLabelsConfig>,
+  showDiscountColumn = false,
 ): ResolvedTableLayout {
   const resolved = resolveCompanyQuotationSettings({
     pdfColumns: rawColumns,
@@ -59,6 +63,7 @@ export function resolveDocumentTableLayout(
     return {
       columns,
       labels,
+      showDiscountColumn: false,
       widths,
       rateHeaders: [],
       totalCols: widths.length,
@@ -66,7 +71,7 @@ export function resolveDocumentTableLayout(
     };
   }
 
-  const rateHeaders: Array<{ key: keyof QuotationPdfColumnsConfig; label: string; width: number }> = [];
+  const rateHeaders: Array<{ key: keyof QuotationPdfColumnsConfig | 'showDiscount'; label: string; width: number }> = [];
   if (columns.showSupplyRate) {
     rateHeaders.push({ key: 'showSupplyRate', label: 'Supply Rate', width: 9 });
   }
@@ -75,6 +80,9 @@ export function resolveDocumentTableLayout(
   }
   if (columns.showUnitRate) {
     rateHeaders.push({ key: 'showUnitRate', label: labels.rateColumnLabel, width: 10 });
+  }
+  if (showDiscountColumn) {
+    rateHeaders.push({ key: 'showDiscount', label: 'Discount', width: 8 });
   }
   if (columns.showAmount) {
     rateHeaders.push({ key: 'showAmount', label: labels.amountColumnLabel, width: 11 });
@@ -96,6 +104,7 @@ export function resolveDocumentTableLayout(
   return {
     columns,
     labels,
+    showDiscountColumn,
     widths,
     rateHeaders,
     totalCols: widths.length,
@@ -323,6 +332,15 @@ function ItemRowNodes({
               {layout.columns.showUnitRate ? (
                 <td className="number component">
                   {index === 0 ? formatComponentRate(line.quotedUnitRate) : null}
+                </td>
+              ) : null}
+              {layout.showDiscountColumn ? (
+                <td className="number component">
+                  {index === 0 && !isEffectiveZero(line.discountAmount)
+                    ? formatMoneyIndian(line.discountAmount)
+                    : index === 0
+                      ? '—'
+                      : null}
                 </td>
               ) : null}
               {layout.columns.showAmount ? (
@@ -654,7 +672,7 @@ export const DocumentSectionBlock = memo(function DocumentSectionBlock({
                 <tr
                   key={`hdr-${chunkIdx}`}
                   className="family-scope"
-                  style={{ backgroundColor: palette.subBandBg }}
+                  style={{ backgroundColor: palette.subBandBg, color: palette.subBandText }}
                 >
                   <td className="serial">{chunkIdx === 0 ? row.srNo : null}</td>
                   <td className="description">
@@ -710,6 +728,7 @@ export const DocumentSectionBlock = memo(function DocumentSectionBlock({
               className="section-total"
               style={{
                 backgroundColor: palette.totalRowBg,
+                color: palette.totalRowText,
                 borderTop: `1.5px solid ${palette.totalRowBorder}`,
                 borderBottom: `1.5px solid ${palette.totalRowBorder}`,
               }}
@@ -724,6 +743,7 @@ export const DocumentSectionBlock = memo(function DocumentSectionBlock({
                 className="section-total"
                 style={{
                   backgroundColor: palette.totalRowBg,
+                  color: palette.totalRowText,
                   borderTop: `1.5px solid ${palette.totalRowBorder}`,
                   borderBottom: `1.5px solid ${palette.totalRowBorder}`,
                 }}
@@ -954,8 +974,12 @@ function SharedDocumentInner({
       : 'logo_and_text';
 
   const palette = useMemo(
-    () => deriveBrandPalette(doc.sectionBandColor),
-    [doc.sectionBandColor],
+    () =>
+      deriveBrandPalette(doc.sectionBandColor, {
+        subSectionBandColor: doc.subSectionBandColor,
+        totalRowColor: doc.totalRowColor,
+      }),
+    [doc.sectionBandColor, doc.subSectionBandColor, doc.totalRowColor],
   );
 
   const presentation = useMemo(
@@ -965,9 +989,18 @@ function SharedDocumentInner({
       }),
     [doc.lines, doc.sectionOrder],
   );
+  const hasAnyLineDiscount = useMemo(
+    () =>
+      doc.lines.some(
+        (line) =>
+          (line.lineVisibility ?? 'customer') !== 'internal_bundled' &&
+          !isEffectiveZero(line.discountAmount),
+      ),
+    [doc.lines],
+  );
   const layout = useMemo(
-    () => resolveDocumentTableLayout(priced, resolvedColumns, labels),
-    [priced, resolvedColumns, labels],
+    () => resolveDocumentTableLayout(priced, resolvedColumns, labels, hasAnyLineDiscount),
+    [priced, resolvedColumns, labels, hasAnyLineDiscount],
   );
 
   const hasSignatoryVisuals =
@@ -1029,6 +1062,7 @@ function SharedDocumentInner({
         <TermSectionBlocks title="Payment terms" text={doc.paymentTerms} />
       ) : null}
       <TermSectionBlocks title="Bank details" text={details.bankDetails ?? ''} />
+      <TermSectionBlocks title="Remarks" text={doc.remarks ?? ''} />
       {shouldRenderSignatory ? (
         <PdfSignatoryBlock
           companyName={details.senderName}
@@ -1041,42 +1075,59 @@ function SharedDocumentInner({
     </>
   ) : null;
 
+  const showLineDiscountsRow = !isEffectiveZero(doc.lineDiscountTotal);
+  const showAdditionalDiscountRow = !isEffectiveZero(doc.additionalDiscount);
+  const showRoundingRow = !isEffectiveZero(doc.roundingAdjustment);
+  const amountInWords = formatAmountInWords(doc.grandTotal, doc.currency);
+
   const commercialTotalsTable = priced ? (
-    <table className="totals">
-      <tbody>
-        <tr>
-          <th>Subtotal</th>
-          <td>{formatMoneyIndian(doc.subtotal)}</td>
-        </tr>
-        <tr>
-          <th>Line discounts</th>
-          <td>{formatMoneyIndian(doc.lineDiscountTotal)}</td>
-        </tr>
-        <tr>
-          <th>Additional discount</th>
-          <td>{formatMoneyIndian(doc.additionalDiscount)}</td>
-        </tr>
-        <tr>
-          <th>{doc.taxLabel ?? 'Tax'}</th>
-          <td>{formatMoneyIndian(doc.taxAmount)}</td>
-        </tr>
-        <tr>
-          <th>Rounding adjustment</th>
-          <td>{formatMoneyIndian(doc.roundingAdjustment)}</td>
-        </tr>
-        <tr
-          className="grand-total"
-          style={{
-            backgroundColor: palette.totalRowBg,
-            borderTop: `1.5px solid ${palette.totalRowBorder}`,
-            borderBottom: `1.5px solid ${palette.totalRowBorder}`,
-          }}
-        >
-          <th>GRAND TOTAL ({doc.currency})</th>
-          <td>{formatMoneyIndian(doc.grandTotal)}</td>
-        </tr>
-      </tbody>
-    </table>
+    <>
+      <table className="totals">
+        <tbody>
+          <tr>
+            <th>Subtotal</th>
+            <td>{formatMoneyIndian(doc.subtotal)}</td>
+          </tr>
+          {showLineDiscountsRow ? (
+            <tr>
+              <th>Line discounts</th>
+              <td>{formatMoneyIndian(doc.lineDiscountTotal)}</td>
+            </tr>
+          ) : null}
+          {showAdditionalDiscountRow ? (
+            <tr>
+              <th>Additional discount</th>
+              <td>{formatMoneyIndian(doc.additionalDiscount)}</td>
+            </tr>
+          ) : null}
+          <tr>
+            <th>{doc.taxLabel ?? 'Tax'}</th>
+            <td>{formatMoneyIndian(doc.taxAmount)}</td>
+          </tr>
+          {showRoundingRow ? (
+            <tr>
+              <th>Rounding adjustment</th>
+              <td>{formatMoneyIndian(doc.roundingAdjustment)}</td>
+            </tr>
+          ) : null}
+          <tr
+            className="grand-total"
+            style={{
+              backgroundColor: palette.totalRowBg,
+              color: palette.totalRowText,
+              borderTop: `1.5px solid ${palette.totalRowBorder}`,
+              borderBottom: `1.5px solid ${palette.totalRowBorder}`,
+            }}
+          >
+            <th>GRAND TOTAL ({doc.currency})</th>
+            <td>{formatMoneyIndian(doc.grandTotal)}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p className="rates-note" style={{ textAlign: 'right', fontWeight: 600 }}>
+        Amount in Words: {amountInWords}
+      </p>
+    </>
   ) : null;
 
   const statusBadgeNode = doc.preview ? (
@@ -1171,6 +1222,7 @@ function SharedDocumentInner({
                 className="summary-grand-row"
                 style={{
                   backgroundColor: palette.totalRowBg,
+                  color: palette.totalRowText,
                   borderTop: `1.5px solid ${palette.totalRowBorder}`,
                   borderBottom: `1.5px solid ${palette.totalRowBorder}`,
                 }}
@@ -1184,6 +1236,7 @@ function SharedDocumentInner({
                 className="summary-grand-row"
                 style={{
                   backgroundColor: palette.totalRowBg,
+                  color: palette.totalRowText,
                   borderTop: `1.5px solid ${palette.totalRowBorder}`,
                   borderBottom: `1.5px solid ${palette.totalRowBorder}`,
                 }}
@@ -1195,7 +1248,14 @@ function SharedDocumentInner({
             )}
           </tbody>
         </table>
-        {priced ? <p className="gst-note">{gstSummaryNote}</p> : null}
+        {priced ? (
+          <>
+            <p className="gst-note">{gstSummaryNote}</p>
+            <p className="gst-note" style={{ marginTop: 0 }}>
+              Amount in Words: {amountInWords}
+            </p>
+          </>
+        ) : null}
         {termsPlacement === 'after_summary' ? termsAndSignatoryBlock : null}
       </section>
       {continuousScroll ? (
