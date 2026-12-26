@@ -63,6 +63,7 @@ export interface CatalogItemComboboxProps {
   autoFocusTrigger?: boolean;
   placeholder?: string;
   triggerClassName?: string;
+  popoverAlign?: "start" | "center" | "end";
   onSelectItem: (item: BoqCatalogItem) => void;
   onSelectConfigurableFamily?: (family: ConfigurableFamilyInfo) => void;
 }
@@ -79,6 +80,7 @@ export function CatalogItemCombobox({
   autoFocusTrigger = false,
   placeholder = "Search or choose item…",
   triggerClassName,
+  popoverAlign = "start",
   onSelectItem,
   onSelectConfigurableFamily,
 }: CatalogItemComboboxProps) {
@@ -163,10 +165,6 @@ export function CatalogItemCombobox({
                 <p className="truncate text-xs font-medium text-foreground">
                   {valueItemName}
                 </p>
-                <p className="truncate font-mono text-[10px] text-muted-foreground">
-                  {valueItemCode}
-                  {valueUnitSymbol ? ` · ${valueUnitSymbol}` : ""}
-                </p>
               </>
             ) : (
               <span className="text-xs">{placeholder}</span>
@@ -177,7 +175,7 @@ export function CatalogItemCombobox({
       </PopoverTrigger>
       <PopoverContent
         className="w-[min(560px,calc(100vw-2rem))] sm:min-w-[460px] max-w-[600px] p-0"
-        align="start"
+        align={popoverAlign}
       >
         <Command shouldFilter={false}>
           <CommandInput

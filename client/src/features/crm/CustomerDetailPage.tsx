@@ -13,11 +13,14 @@ import {
   ShieldCheck,
   Copy,
   Check,
+  Layers,
   Loader2,
   Star,
 } from "lucide-react";
 
-import { addCustomerContact, addCustomerSite, customerQuery } from "@/api/crm";
+import { addCustomerContact, addCustomerSite, customerQuery, type CustomerSite } from "@/api/crm";
+import type { GenerateSiteLayoutInput, SiteType } from "@/api/siteLayout";
+import { SiteLayoutBuilder } from "@/components/site-layout/SiteLayoutBuilder";
 import type { CurrentUser } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
 import { customerDocumentsTreeQuery } from "@/api/platform";
@@ -44,6 +47,20 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
@@ -54,6 +71,10 @@ export function CustomerDetailPage() {
   const queryClient = useQueryClient();
 
   const [panel, setPanel] = useState<"contact" | "site">();
+  const [layoutSite, setLayoutSite] = useState<CustomerSite | null>(null);
+  const [newSiteType, setNewSiteType] = useState<SiteType>("commercial");
+  const [newSiteLayoutChoice, setNewSiteLayoutChoice] = useState<"configure" | "skip" | "not_applicable">("skip");
+  const [newSiteStagedLayout, setNewSiteStagedLayout] = useState<GenerateSiteLayoutInput | undefined>(undefined);
   const [showOpportunityDialog, setShowOpportunityDialog] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const canCreateOpportunity =
@@ -89,6 +110,9 @@ export function CustomerDetailPage() {
         name: String(form.get("name")).trim(),
         addressLine1: String(form.get("addressLine1")).trim(),
         city: String(form.get("city")).trim(),
+        siteType: newSiteType,
+        layoutStatus: newSiteLayoutChoice === "not_applicable" ? "not_applicable" : "pending",
+        initialLayout: newSiteLayoutChoice === "configure" ? newSiteStagedLayout : undefined,
       });
     },
     async onSuccess(_data, _variables) {
@@ -102,6 +126,8 @@ export function CustomerDetailPage() {
           : "Site added successfully.",
       );
       setPanel(undefined);
+      setNewSiteLayoutChoice("skip");
+      setNewSiteStagedLayout(undefined);
     },
     onError(error) {
       toast.error(getApiErrorMessage(error));
@@ -431,24 +457,69 @@ export function CustomerDetailPage() {
                 </div>
               ) : (
                 <div className="divide-y divide-border/60">
-                  {data.sites.map((site) => (
-                    <div
-                      key={site.id}
-                      className="flex items-start gap-3 p-3.5 hover:bg-muted/20 transition-colors"
-                    >
-                      <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                        <MapPin className="size-3.5" />
+                  {data.sites.map((site) => {
+                    const summary = site.layoutSummary;
+                    const status = summary?.layoutStatus ?? site.layoutStatus ?? "pending";
+                    return (
+                      <div
+                        key={site.id}
+                        className="flex flex-wrap items-start justify-between gap-3 p-3.5 hover:bg-muted/20 transition-colors"
+                      >
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                            <MapPin className="size-3.5" />
+                          </div>
+                          <div className="space-y-1 min-w-0 flex-1 text-xs">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-semibold text-foreground truncate">
+                                {site.name}
+                              </p>
+                              {summary && summary.activeStructureCount > 0 ? (
+                                <Badge variant="secondary" className="text-[10px] font-normal">
+                                  {summary.totalTowers > 0
+                                    ? `${summary.totalTowers} Tower${summary.totalTowers === 1 ? "" : "s"}`
+                                    : `${summary.activeStructureCount} Structure${summary.activeStructureCount === 1 ? "" : "s"}`}{" "}
+                                  · {summary.activeFloorCount} Level{summary.activeFloorCount === 1 ? "" : "s"}
+                                </Badge>
+                              ) : status === "not_applicable" ? (
+                                <Badge variant="outline" className="text-[10px] font-normal text-muted-foreground">
+                                  No Building Layout Needed
+                                </Badge>
+                              ) : (
+                                <Badge
+                                  variant="outline"
+                                  className="border-amber-500/40 bg-amber-500/10 text-[10px] font-normal text-amber-700 dark:text-amber-300"
+                                >
+                                  Layout Pending
+                                </Badge>
+                              )}
+                              {status === "verified" && (
+                                <Badge
+                                  variant="outline"
+                                  className="border-emerald-500/40 bg-emerald-500/10 text-[10px] font-normal text-emerald-700 dark:text-emerald-300"
+                                >
+                                  CAD Verified
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="text-muted-foreground leading-relaxed">
+                              {site.addressLine1}, {site.city}
+                            </p>
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() => setLayoutSite(site)}
+                        >
+                          <Layers className="mr-1 size-3.5" />
+                          Manage Layout
+                        </Button>
                       </div>
-                      <div className="space-y-0.5 min-w-0 flex-1 text-xs">
-                        <p className="font-semibold text-foreground truncate">
-                          {site.name}
-                        </p>
-                        <p className="text-muted-foreground leading-relaxed">
-                          {site.addressLine1}, {site.city}
-                        </p>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </CardContent>
@@ -471,7 +542,7 @@ export function CustomerDetailPage() {
             if (!open) setPanel(undefined);
           }}
         >
-          <DialogContent className="max-h-[85vh] sm:max-w-md flex flex-col p-0 gap-0 overflow-hidden">
+          <DialogContent className={panel === "site" ? "max-h-[90vh] sm:max-w-3xl flex flex-col p-0 gap-0 overflow-hidden" : "max-h-[85vh] sm:max-w-md flex flex-col p-0 gap-0 overflow-hidden"}>
             <DialogHeader className="p-5 pb-3 border-b shrink-0">
               <DialogTitle>
                 {panel === "contact"
@@ -574,6 +645,23 @@ export function CustomerDetailPage() {
                   ) : (
                     <>
                       <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold">Site Type</Label>
+                        <Select value={newSiteType} onValueChange={(v) => setNewSiteType(v as SiteType)}>
+                          <SelectTrigger className="h-9 text-sm">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="commercial">Commercial</SelectItem>
+                            <SelectItem value="residential">Residential</SelectItem>
+                            <SelectItem value="industrial">Industrial</SelectItem>
+                            <SelectItem value="warehouse">Warehouse</SelectItem>
+                            <SelectItem value="institutional">Institutional</SelectItem>
+                            <SelectItem value="mixed_use">Mixed-Use</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="space-y-1.5">
                         <Label
                           htmlFor="panel-address"
                           className="text-xs font-semibold"
@@ -604,6 +692,35 @@ export function CustomerDetailPage() {
                           className="h-9 text-sm"
                           required
                         />
+                      </div>
+
+                      <div className="space-y-2 pt-2 border-t">
+                        <Label className="text-xs font-semibold">Building Layout (Towers &amp; Floors)</Label>
+                        <div className="flex flex-wrap gap-2">
+                          {[
+                            { id: "configure" as const, label: "Configure Now" },
+                            { id: "skip" as const, label: "Skip for Now" },
+                            { id: "not_applicable" as const, label: "Not Applicable" },
+                          ].map((opt) => (
+                            <Button
+                              key={opt.id}
+                              type="button"
+                              size="sm"
+                              variant={newSiteLayoutChoice === opt.id ? "default" : "outline"}
+                              className="h-7 text-xs"
+                              onClick={() => setNewSiteLayoutChoice(opt.id)}
+                            >
+                              {opt.label}
+                            </Button>
+                          ))}
+                        </div>
+                        {newSiteLayoutChoice === "configure" && (
+                          <SiteLayoutBuilder
+                            mode="staged"
+                            siteType={newSiteType}
+                            onStagedChange={(_s, input) => setNewSiteStagedLayout(input)}
+                          />
+                        )}
                       </div>
                     </>
                   )}
@@ -648,6 +765,31 @@ export function CustomerDetailPage() {
           onOpenChange={setShowOpportunityDialog}
           canAuthorizeDesign={canAuthorizeDesign}
         />
+
+        <Sheet
+          open={Boolean(layoutSite)}
+          onOpenChange={(open) => {
+            if (!open) setLayoutSite(null);
+          }}
+        >
+          <SheetContent side="right" className="flex h-full w-full flex-col gap-0 p-0 sm:max-w-3xl lg:max-w-4xl">
+            <SheetHeader className="border-b px-6 py-4 pr-12 shrink-0">
+              <SheetTitle>Building Layout — {layoutSite?.name}</SheetTitle>
+              <SheetDescription className="text-xs">
+                Manage towers, blocks, sheds, and floor levels for this site.
+              </SheetDescription>
+            </SheetHeader>
+            <div className="flex-1 overflow-y-auto px-6 py-5">
+              {layoutSite && (
+                <SiteLayoutBuilder
+                  mode="live"
+                  siteId={layoutSite.id}
+                  siteType={layoutSite.siteType ?? "commercial"}
+                />
+              )}
+            </div>
+          </SheetContent>
+        </Sheet>
       </main>
     </TooltipProvider>
   );

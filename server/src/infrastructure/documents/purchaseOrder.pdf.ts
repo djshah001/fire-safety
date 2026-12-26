@@ -25,6 +25,7 @@ export async function renderPurchaseOrderPdf(
     enriched = {
       ...po,
       companyName: branding.companyName || po.companyName,
+      companyLegalName: po.companyLegalName ?? branding.legalName ?? branding.companyName ?? po.companyName,
       companyTagline: po.companyTagline ?? branding.tagline,
       companyGstin: po.companyGstin ?? branding.gstin,
       companyContact: po.companyContact ?? (contact || null),

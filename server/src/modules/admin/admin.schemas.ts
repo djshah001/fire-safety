@@ -76,6 +76,61 @@ export const adminPasswordResetSchema = z.object({
   reason: z.string().trim().min(3).max(500),
 });
 
+const nullableText = (max: number) =>
+  z.union([z.string().trim().max(max), z.null(), z.literal('')])
+    .optional()
+    .transform((value) => {
+      if (value === undefined || value === null || value === '') return undefined;
+      return value;
+    });
+
+export const adminEmployeeDetailsSchema = z.object({
+  expectedUserVersion: z.number().int().positive(),
+  expectedProfileVersion: z.number().int().positive().optional(),
+  name: z.string().trim().min(2).max(120).optional(),
+  employeeCode: z.string().trim().min(1).max(50).optional(),
+  email: z.string().trim().email().max(254).optional(),
+  status: z.enum(['active', 'disabled']).optional(),
+  disabledReason: nullableText(500),
+  roleIds: z.array(uuid).min(1).max(20).optional(),
+  newPassword: z.string().min(8).max(72).optional(),
+  mustChangePassword: z.boolean().optional(),
+  fullName: z.string().trim().min(2).max(160).optional(),
+  workEmail: z.string().trim().email().max(180).optional().or(z.literal('').transform(() => undefined)),
+  personalEmail: z.string().trim().email().max(180).optional().or(z.literal('').transform(() => undefined)),
+  phone: nullableText(20),
+  alternatePhone: nullableText(20),
+  dateOfBirth: nullableText(10),
+  gender: z.enum(['male', 'female', 'other', 'prefer_not_to_say']).optional().nullable(),
+  currentAddress: nullableText(2000),
+  permanentAddress: nullableText(2000),
+  emergencyContactName: nullableText(120),
+  emergencyContactPhone: nullableText(20),
+  emergencyContactRelation: nullableText(60),
+  departmentId: z.string().uuid().optional().nullable(),
+  designationId: z.string().uuid().optional().nullable(),
+  reportingManagerEmployeeId: z.string().uuid().optional().nullable(),
+  branchId: z.string().uuid().optional().nullable(),
+  defaultShiftId: z.string().uuid().optional().nullable(),
+  employmentType: z.enum(['permanent', 'contract', 'field_technician', 'intern', 'consultant']).optional(),
+  employmentStatus: z.enum(['active', 'probation', 'on_notice', 'exited', 'suspended']).optional(),
+  joiningDate: nullableText(10),
+  probationEndDate: nullableText(10),
+  confirmationDate: nullableText(10),
+  resignationDate: nullableText(10),
+  exitDate: nullableText(10),
+  pan: nullableText(10),
+  aadhaarLast4: nullableText(4),
+  pfUan: nullableText(20),
+  esicNumber: nullableText(30),
+  bankName: nullableText(120),
+  bankAccountHolderName: nullableText(160),
+  bankAccountNumber: nullableText(40),
+  bankIfscCode: nullableText(11),
+  bankBranch: nullableText(120),
+  upiId: nullableText(100),
+}).strict();
+
 export const leaveHandoverSchema = z.object({
   rowVersion: z.number().int().positive(),
   leaveStartDate: z.iso.date(),

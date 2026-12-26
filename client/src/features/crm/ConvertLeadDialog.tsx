@@ -27,6 +27,8 @@ import {
   type Lead,
 } from "@/api/crm";
 import { getApiErrorMessage } from "@/api/client";
+import type { GenerateSiteLayoutInput, SiteType } from "@/api/siteLayout";
+import { SiteLayoutBuilder } from "@/components/site-layout/SiteLayoutBuilder";
 import { FileDropzone } from "@/components/FileDropzone";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -172,6 +174,9 @@ export function ConvertLeadDialog({
 }) {
   const queryClient = useQueryClient();
   const [files, setFiles] = useState<File[]>([]);
+  const [siteType, setSiteType] = useState<SiteType>("commercial");
+  const [layoutChoice, setLayoutChoice] = useState<"configure" | "skip" | "not_applicable">("skip");
+  const [stagedLayoutInput, setStagedLayoutInput] = useState<GenerateSiteLayoutInput | undefined>(undefined);
   const [duplicateHints, setDuplicateHints] = useState<DuplicateHint[]>([]);
   const [checkingDuplicates, setCheckingDuplicates] = useState(false);
 
@@ -316,6 +321,9 @@ export function ConvertLeadDialog({
                 city: values.siteCity!,
                 state: values.siteState || undefined,
                 postalCode: values.sitePostalCode || undefined,
+                siteType,
+                layoutStatus: layoutChoice === "not_applicable" ? "not_applicable" : "pending",
+                initialLayout: layoutChoice === "configure" ? stagedLayoutInput : undefined,
               }
             : undefined,
         },
@@ -709,6 +717,54 @@ export function ConvertLeadDialog({
                                 {...form.register("sitePostalCode")}
                                 className="h-9 text-sm"
                               />
+                            </div>
+                            <div className="space-y-1.5">
+                              <Label className="text-xs font-semibold">Site Type</Label>
+                              <Select value={siteType} onValueChange={(v) => setSiteType(v as SiteType)}>
+                                <SelectTrigger className="h-9 text-sm">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="commercial">Commercial</SelectItem>
+                                  <SelectItem value="residential">Residential</SelectItem>
+                                  <SelectItem value="industrial">Industrial</SelectItem>
+                                  <SelectItem value="warehouse">Warehouse</SelectItem>
+                                  <SelectItem value="institutional">Institutional</SelectItem>
+                                  <SelectItem value="mixed_use">Mixed-Use</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-2 sm:col-span-2 pt-2 border-t">
+                              <Label className="text-xs font-semibold">
+                                Building Layout (Towers &amp; Floors)
+                              </Label>
+                              <div className="flex flex-wrap gap-2">
+                                {[
+                                  { id: "configure" as const, label: "Configure Towers & Floors Now" },
+                                  { id: "skip" as const, label: "Skip for Now" },
+                                  { id: "not_applicable" as const, label: "Not Applicable (Supply-Only)" },
+                                ].map((opt) => (
+                                  <Button
+                                    key={opt.id}
+                                    type="button"
+                                    size="sm"
+                                    variant={layoutChoice === opt.id ? "default" : "outline"}
+                                    className="h-7 text-xs"
+                                    onClick={() => setLayoutChoice(opt.id)}
+                                  >
+                                    {opt.label}
+                                  </Button>
+                                ))}
+                              </div>
+                              {layoutChoice === "configure" && (
+                                <SiteLayoutBuilder
+                                  mode="staged"
+                                  siteType={siteType}
+                                  initialEstimatedTowers={lead?.estimatedTowers}
+                                  initialEstimatedFloors={lead?.estimatedFloors}
+                                  onStagedChange={(_s, input) => setStagedLayoutInput(input)}
+                                />
+                              )}
                             </div>
                           </div>
                         )}

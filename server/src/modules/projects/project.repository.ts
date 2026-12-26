@@ -7,10 +7,12 @@ import {
   resolveCompanyDocumentPrefix,
 } from '../../infrastructure/documents/documentNumberPrefix.js';
 import {
+  boqLines,
   boqRevisions,
   companies,
   companyCommercialSettings,
   customers,
+  items,
   dailyProgressReports,
   dailyReportMaterialConsumption,
   dailyReportRevisions,
@@ -585,6 +587,26 @@ export function createProjectRepository(executor: DatabaseExecutor) {
         .innerJoin(boqRevisions, eq(boqRevisions.id, quotationRevisions.boqRevisionId)).innerJoin(designJobs, eq(designJobs.id, boqRevisions.designJobId))
         .where(and(eq(quotationRevisions.companyId, companyId), eq(designJobs.opportunityId, opportunityId))).orderBy(desc(quotationCustomerDecisions.recordedAt)).limit(1);
       return row;
+    },
+
+    async listUnresolvedDraftCustomItemsForBoq(companyId: string, boqRevisionId: string) {
+      return executor
+        .select({
+          boqLineId: boqLines.id,
+          lineNumber: boqLines.lineNumber,
+          itemId: items.id,
+          itemCode: items.code,
+          itemName: items.name,
+        })
+        .from(boqLines)
+        .innerJoin(items, eq(items.id, boqLines.itemId))
+        .where(
+          and(
+            eq(boqLines.companyId, companyId),
+            eq(boqLines.boqRevisionId, boqRevisionId),
+            eq(items.catalogScope, 'draft_custom'),
+          ),
+        );
     },
   };
 }

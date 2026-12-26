@@ -34,8 +34,13 @@ type ResponseRow = {
   leadTimeDays: string;
   notes: string;
   moq: string;
-  validUntil: string;
 };
+
+function addDaysIso(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString().split('T')[0]!;
+}
 
 export function PublicPriceSubmissionPage() {
   const { token } = useParams<{ token: string }>();
@@ -43,6 +48,7 @@ export function PublicPriceSubmissionPage() {
   const submitMutation = useSubmitPublicPriceResponse(token ?? '');
   const [submitted, setSubmitted] = useState(false);
   const [rows, setRows] = useState<ResponseRow[]>([]);
+  const [rateValidUntil, setRateValidUntil] = useState<string>('');
   const [validationError, setValidationError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -63,7 +69,6 @@ export function PublicPriceSubmissionPage() {
             leadTimeDays: "",
             notes: "",
             moq: "",
-            validUntil: "",
           };
         }),
       );
@@ -102,12 +107,15 @@ export function PublicPriceSubmissionPage() {
         leadTimeDays: r.leadTimeDays ? parseInt(r.leadTimeDays, 10) : undefined,
         notes: combinedNotes || undefined,
         moq: r.moq.trim() || undefined,
-        validUntil: r.validUntil || undefined,
       };
     });
 
     try {
-      await submitMutation.mutateAsync({ responses, saveToPriceList: true });
+      await submitMutation.mutateAsync({
+        rateValidUntil: rateValidUntil || undefined,
+        responses,
+        saveToPriceList: true,
+      });
       setSubmitted(true);
     } catch {
       setValidationError('Failed to submit prices. Please check your network and try again.');
@@ -264,6 +272,52 @@ export function PublicPriceSubmissionPage() {
             <AlertDescription>{validationError}</AlertDescription>
           </Alert>
         )}
+
+        {/* Quote Header: Single Common Offer / Rate Valid Until */}
+        <Card className="shadow-xs">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Quote Header</CardTitle>
+            <CardDescription className="text-xs">
+              Set the common validity date for your quotation.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div className="space-y-1.5 sm:max-w-xs flex-1">
+              <Label htmlFor="quote-valid-until" className="text-xs font-medium">
+                Offer / Rate Valid Until
+              </Label>
+              <Input
+                id="quote-valid-until"
+                type="date"
+                value={rateValidUntil}
+                onChange={(e) => setRateValidUntil(e.target.value)}
+                className="h-9 font-mono text-xs tabular-nums"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Applies to all quoted items in this offer.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 pb-1">
+              <span className="text-[11px] text-muted-foreground mr-1">Quick presets:</span>
+              {[7, 15, 30].map((days) => {
+                const presetDate = addDaysIso(days);
+                const active = rateValidUntil === presetDate;
+                return (
+                  <Button
+                    key={days}
+                    type="button"
+                    size="sm"
+                    variant={active ? 'default' : 'outline'}
+                    className="h-7 px-2.5 text-xs"
+                    onClick={() => setRateValidUntil(presetDate)}
+                  >
+                    +{days} days
+                  </Button>
+                );
+              })}
+            </div>
+          </CardContent>
+        </Card>
 
         {/* Price Entry List */}
         <div className="space-y-4">
@@ -460,16 +514,6 @@ export function PublicPriceSubmissionPage() {
                             value={row.moq}
                             onChange={(e) => updateRow(idx, 'moq', e.target.value)}
                             className="h-9 font-mono text-sm tabular-nums"
-                          />
-                        </div>
-
-                        <div className="space-y-1">
-                          <Label className="text-xs font-medium">Rate Valid Until</Label>
-                          <Input
-                            type="date"
-                            value={row.validUntil}
-                            onChange={(e) => updateRow(idx, 'validUntil', e.target.value)}
-                            className="h-9 font-mono text-xs tabular-nums"
                           />
                         </div>
 

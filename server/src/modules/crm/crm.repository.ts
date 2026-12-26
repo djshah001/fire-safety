@@ -393,6 +393,9 @@ export function createCrmRepository(executor: DatabaseExecutor) {
           state: sites.state,
           postalCode: sites.postalCode,
           country: sites.country,
+          siteType: sites.siteType,
+          layoutStatus: sites.layoutStatus,
+          layoutVerifiedAt: sites.layoutVerifiedAt,
           status: sites.status,
           rowVersion: sites.rowVersion,
         }).from(sites).where(and(

@@ -15,6 +15,7 @@ import { createAuthRepository } from '../auth/auth.repository.js';
 import { hasExplicitCompanyGrant, hasPermission } from '../auth/auth.middleware.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
 import { createNotificationRepository } from '../notifications/notification.repository.js';
+import { getSiteLayoutSummariesBySiteIds, siteLayoutService } from './siteLayout.service.js';
 import { createCrmRepository, type CrmAccess } from './crm.repository.js';
 import { readImportWorkbook, type CrmImportType } from './crm.imports.js';
 import { customerInputSchema, customerUpdateSchema, leadInputSchema, leadUpdateSchema } from './crm.schemas.js';
@@ -325,7 +326,33 @@ export class CrmService {
     const repository = createCrmRepository(this.database);
     const customer = await repository.findCustomer(crmAccess(principal), customerId);
     if (!customer) throw new NotFoundError('Customer not found.');
-    return { ...customer, ...await repository.listCustomerChildren(principal.companyId, customerId) };
+    const children = await repository.listCustomerChildren(principal.companyId, customerId);
+    const summaryMap = await getSiteLayoutSummariesBySiteIds(
+      this.database,
+      principal.companyId,
+      children.sites.map((s) => s.id),
+    );
+    return {
+      ...customer,
+      ...children,
+      sites: children.sites.map((s) => {
+        const counts = summaryMap.get(s.id) ?? {
+          totalStructures: 0,
+          totalTowers: 0,
+          totalFloors: 0,
+          activeStructureCount: 0,
+          activeFloorCount: 0,
+        };
+        return {
+          ...s,
+          layoutSummary: {
+            ...counts,
+            layoutStatus: s.layoutStatus,
+            layoutVerifiedAt: s.layoutVerifiedAt,
+          },
+        };
+      }),
+    };
   }
 
   async createCustomerInTx(
@@ -373,12 +400,29 @@ export class CrmService {
       customerId: customer!.id,
       createdByUserId: principal.userId,
     })));
-    await repository.createSites(input.sites.map((site: SiteInput) => ({
-      ...site,
-      companyId: principal.companyId,
-      customerId: customer!.id,
-      createdByUserId: principal.userId,
-    })));
+    const createdSites = await repository.createSites(input.sites.map((site: SiteInput) => {
+      const { initialLayout: _initialLayout, layoutStatus, ...siteFields } = site;
+      return {
+        ...siteFields,
+        layoutStatus: layoutStatus ?? 'pending',
+        companyId: principal.companyId,
+        customerId: customer!.id,
+        createdByUserId: principal.userId,
+      };
+    }));
+    for (let i = 0; i < input.sites.length; i++) {
+      const siteInput = input.sites[i]!;
+      const createdSite = createdSites[i];
+      if (createdSite && siteInput.initialLayout) {
+        await siteLayoutService.applyInitialLayoutInTx(
+          transaction,
+          principal,
+          createdSite.id,
+          siteInput.initialLayout,
+          requestId,
+        );
+      }
+    }
     await createAuthRepository(transaction).appendAuditEvent({
       companyId: principal.companyId,
       actorUserId: principal.userId,
@@ -572,12 +616,24 @@ export class CrmService {
       const repository = createCrmRepository(transaction);
       const customer = await repository.findCustomer(access, customerId);
       if (!customer || customer.status !== 'active') throw new NotFoundError('Active customer not found.');
+      const { initialLayout, layoutStatus, ...siteFields } = input;
       const [created] = await repository.createSites([{
-        ...input,
+        ...siteFields,
+        layoutStatus: layoutStatus ?? 'pending',
         companyId: principal.companyId,
         customerId,
         createdByUserId: principal.userId,
       }]);
+      if (created && initialLayout) {
+        await siteLayoutService.applyInitialLayoutInTx(
+          transaction,
+          principal,
+          created.id,
+          initialLayout,
+          requestId,
+        );
+        created.layoutStatus = 'draft';
+      }
       await createAuthRepository(transaction).appendAuditEvent({
         companyId: principal.companyId,
         actorUserId: principal.userId,
@@ -901,6 +957,8 @@ export class CrmService {
         inquiryName: input.inquiryName,
         companyName: input.companyName,
         contactName: input.contactName,
+        estimatedTowers: input.estimatedTowers ?? null,
+        estimatedFloors: input.estimatedFloors ?? null,
         phone: input.phone,
         phoneNormalized,
         email: input.email,
@@ -1033,6 +1091,8 @@ export class CrmService {
         inquiryName: input.inquiryName,
         companyName: input.companyName,
         contactName: input.contactName,
+        estimatedTowers: input.estimatedTowers ?? null,
+        estimatedFloors: input.estimatedFloors ?? null,
         phone: input.phone,
         phoneNormalized,
         email: input.email,
@@ -1493,12 +1553,23 @@ export class CrmService {
             createdByUserId: principal.userId,
           }]);
           if (input.newCustomer.site) {
+            const { initialLayout, layoutStatus, ...siteFields } = input.newCustomer.site;
             const [createdSite] = await transactionalRepository.createSites([{
-              ...input.newCustomer.site,
+              ...siteFields,
+              layoutStatus: layoutStatus ?? 'pending',
               companyId: principal.companyId,
               customerId: createdCustomer!.id,
               createdByUserId: principal.userId,
             }]);
+            if (createdSite && initialLayout) {
+              await siteLayoutService.applyInitialLayoutInTx(
+                transaction,
+                principal,
+                createdSite.id,
+                initialLayout,
+                requestId,
+              );
+            }
             resolvedSiteId = createdSite!.id;
           }
           resolvedCustomerId = createdCustomer!.id;

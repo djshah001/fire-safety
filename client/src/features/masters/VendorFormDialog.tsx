@@ -1,17 +1,29 @@
 import { useEffect, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, AlertTriangle, Building, CreditCard, FileText, Info, Phone, ShieldAlert, Truck, Upload, User } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertCircle, AlertTriangle, Building, Check, ChevronsUpDown, CreditCard, FileText, Info, Phone, ShieldAlert, Truck, Upload, User, X } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   checkVendorDuplicates,
   createVendor,
+  masterLookupsQuery,
   updateVendor,
   uploadVendorDocument,
+  type Brand,
+  type ItemCategory,
   type Vendor,
   type VendorType,
 } from '@/api/masters';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@/components/ui/command';
 import {
   Dialog,
   DialogContent,
@@ -22,8 +34,10 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { cn } from '@/lib/utils';
 
 const VENDOR_TYPES: Array<{ value: VendorType; label: string }> = [
   { value: 'material_supplier', label: 'Material supplier' },
@@ -80,7 +94,22 @@ export function VendorFormDialog({
   const [pan, setPan] = useState(vendor?.pan || '');
 
   // Section 5: Supply
+  const [categoryIds, setCategoryIds] = useState<string[]>(vendor?.categories?.map((c) => c.id) || []);
+  const [brandIds, setBrandIds] = useState<string[]>(vendor?.brands?.map((b) => b.id) || []);
+  const [categoriesPopoverOpen, setCategoriesPopoverOpen] = useState(false);
+  const [brandsPopoverOpen, setBrandsPopoverOpen] = useState(false);
   const [brandsSupplied, setBrandsSupplied] = useState(vendor?.brandsSupplied?.join(', ') || '');
+
+  const categoriesQuery = useQuery({
+    ...masterLookupsQuery('item-categories'),
+    enabled: open,
+  });
+  const brandsQuery = useQuery({
+    ...masterLookupsQuery('brands'),
+    enabled: open,
+  });
+  const allCategories = (categoriesQuery.data?.items as ItemCategory[] | undefined) ?? [];
+  const allBrands = (brandsQuery.data?.items as Brand[] | undefined) ?? [];
   const [deliveryLocations, setDeliveryLocations] = useState(vendor?.deliveryLocations || '');
   const [typicalLeadTimeDays, setTypicalLeadTimeDays] = useState(vendor?.typicalLeadTimeDays ? String(vendor.typicalLeadTimeDays) : '');
   const [minimumOrderValue, setMinimumOrderValue] = useState(vendor?.minimumOrderValue || '');
@@ -163,6 +192,8 @@ export function VendorFormDialog({
         setLegalName(vendor.legalName || '');
         setPan(vendor.pan || '');
 
+        setCategoryIds(vendor.categories?.map((c) => c.id) || []);
+        setBrandIds(vendor.brands?.map((b) => b.id) || []);
         setBrandsSupplied(vendor.brandsSupplied?.join(', ') || '');
         setDeliveryLocations(vendor.deliveryLocations || '');
         setTypicalLeadTimeDays(vendor.typicalLeadTimeDays ? String(vendor.typicalLeadTimeDays) : '');
@@ -209,6 +240,8 @@ export function VendorFormDialog({
         setLegalName('');
         setPan('');
 
+        setCategoryIds([]);
+        setBrandIds([]);
         setBrandsSupplied('');
         setDeliveryLocations('');
         setTypicalLeadTimeDays('');
@@ -282,7 +315,16 @@ export function VendorFormDialog({
         displayName: displayName.trim(),
         tradeName: tradeName.trim() || undefined,
         vendorType,
-        supplierCategories: categoriesArray.length > 0 ? categoriesArray : ['General'],
+        supplierCategories:
+          categoryIds.length > 0
+            ? allCategories
+                .filter((c) => categoryIds.includes(c.id))
+                .map((c) => c.name)
+            : categoriesArray.length > 0
+              ? categoriesArray
+              : ['General'],
+        categoryIds,
+        brandIds,
         website: website.trim() || undefined,
         companyDescription: companyDescription.trim() || undefined,
 
@@ -307,7 +349,10 @@ export function VendorFormDialog({
         legalName: gstStatus === 'registered' ? legalName.trim() : undefined,
         pan: pan.trim() || undefined,
 
-        brandsSupplied: brandsArray,
+        brandsSupplied:
+          brandIds.length > 0
+            ? allBrands.filter((b) => brandIds.includes(b.id)).map((b) => b.name)
+            : brandsArray,
         deliveryLocations: deliveryLocations.trim() || undefined,
         typicalLeadTimeDays: typicalLeadTimeDays ? Number(typicalLeadTimeDays) : undefined,
         minimumOrderValue: minimumOrderValue ? minimumOrderValue.trim() : undefined,
@@ -766,15 +811,150 @@ export function VendorFormDialog({
                 Supply Capabilities & Lead Times
               </h3>
               <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label htmlFor="brandsSupplied">Brands / Makes Supplied</Label>
-                  <Input
-                    id="brandsSupplied"
-                    placeholder="e.g. Tyco, Honeywell, Newage, Tata, Jindal"
-                    value={brandsSupplied}
-                    onChange={(e) => setBrandsSupplied(e.target.value)}
-                  />
-                  <p className="text-xs text-muted-foreground">Comma-separated manufacturer brands.</p>
+                {/* Categories Supplied Multi-Select */}
+                <div className="space-y-2 sm:col-span-2">
+                  <Label>Categories Supplied</Label>
+                  <Popover open={categoriesPopoverOpen} onOpenChange={setCategoriesPopoverOpen}>
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        role="combobox"
+                        aria-expanded={categoriesPopoverOpen}
+                        className="h-9 w-full justify-between font-normal text-xs"
+                      >
+                        <span className="truncate">
+                          {categoryIds.length > 0
+                            ? `${categoryIds.length} categor${categoryIds.length === 1 ? 'y' : 'ies'} selected`
+                            : 'Select categories supplied…'}
+                        </span>
+                        <ChevronsUpDown className="ml-2 size-3.5 shrink-0 opacity-50" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
+                      <Command>
+                        <CommandInput placeholder="Search categories…" className="h-9 text-xs" />
+                        <CommandList>
+                          <CommandEmpty>No categories found.</CommandEmpty>
+                          <CommandGroup>
+                            {allCategories.map((cat) => {
+                              const selected = categoryIds.includes(cat.id);
+                              return (
+                                <CommandItem
+                                  key={cat.id}
+                                  value={`${cat.name} ${cat.code}`}
+                                  onSelect={() => {
+                                    setCategoryIds((prev) =>
+                                      selected ? prev.filter((id) => id !== cat.id) : [...prev, cat.id],
+                                    );
+                                  }}
+                                  className="text-xs"
+                                >
+                                  <Check className={cn('mr-2 size-3.5', selected ? 'opacity-100 text-primary' : 'opacity-0')} />
+                                  <span className="font-medium">{cat.name}</span>
+                                  <span className="ml-auto font-mono text-[10px] text-muted-foreground">{cat.code}</span>
+                                </CommandItem>
+                              );
+                            })}
+                          </CommandGroup>
+                        </CommandList>
+                      </Command>
+                    </PopoverContent>
+                  </Popover>
+                  {categoryIds.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {categoryIds.map((cid) => {
+                        const cat = allCategories.find((c) => c.id === cid) ?? vendor?.categories?.find((c) => c.id === cid);
+                        if (!cat) return null;
+                        return (
+                          <Badge key={cid} variant="secondary" className="gap-1 pr-1 text-xs font-normal">
+                            <span>{cat.name}</span>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${cat.name}`}
+                              onClick={() => setCategoryIds((prev) => prev.filter((id) => id !== cid))}
+                              className="rounded-full p-0.5 hover:bg-muted-foreground/20"
+                            >
+                              <X className="size-3" />
+                            </button>
+                          </Badge>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Brands / Makes Supplied Multi-Select */}
+                <div className="space-y-2 sm:col-span-2">
+                  <Label>Brands / Makes Supplied</Label>
+                  <Popover open={brandsPopoverOpen} onOpenChange={setBrandsPopoverOpen}>
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        role="combobox"
+                        aria-expanded={brandsPopoverOpen}
+                        className="h-9 w-full justify-between font-normal text-xs"
+                      >
+                        <span className="truncate">
+                          {brandIds.length > 0
+                            ? `${brandIds.length} brand${brandIds.length === 1 ? '' : 's'} selected`
+                            : 'Select brands / makes supplied…'}
+                        </span>
+                        <ChevronsUpDown className="ml-2 size-3.5 shrink-0 opacity-50" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
+                      <Command>
+                        <CommandInput placeholder="Search brands…" className="h-9 text-xs" />
+                        <CommandList>
+                          <CommandEmpty>No brands found.</CommandEmpty>
+                          <CommandGroup>
+                            {allBrands.map((brand) => {
+                              const selected = brandIds.includes(brand.id);
+                              return (
+                                <CommandItem
+                                  key={brand.id}
+                                  value={`${brand.name} ${brand.code}`}
+                                  onSelect={() => {
+                                    setBrandIds((prev) =>
+                                      selected ? prev.filter((id) => id !== brand.id) : [...prev, brand.id],
+                                    );
+                                  }}
+                                  className="text-xs"
+                                >
+                                  <Check className={cn('mr-2 size-3.5', selected ? 'opacity-100 text-primary' : 'opacity-0')} />
+                                  <span className="font-medium">{brand.name}</span>
+                                  <span className="ml-auto font-mono text-[10px] text-muted-foreground">{brand.code}</span>
+                                </CommandItem>
+                              );
+                            })}
+                          </CommandGroup>
+                        </CommandList>
+                      </Command>
+                    </PopoverContent>
+                  </Popover>
+                  {brandIds.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {brandIds.map((bid) => {
+                        const brand = allBrands.find((b) => b.id === bid) ?? vendor?.brands?.find((b) => b.id === bid);
+                        if (!brand) return null;
+                        return (
+                          <Badge key={bid} variant="outline" className="gap-1 pr-1 text-xs font-normal">
+                            <span>{brand.name}</span>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${brand.name}`}
+                              onClick={() => setBrandIds((prev) => prev.filter((id) => id !== bid))}
+                              className="rounded-full p-0.5 hover:bg-muted-foreground/20"
+                            >
+                              <X className="size-3" />
+                            </button>
+                          </Badge>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1.5 sm:col-span-2">

@@ -167,10 +167,84 @@ export async function startProject(
       nonCashAmount?: string;
       cashAmount?: string;
     }>;
+    scopedSiteStructureIds?: string[];
+    scopedSiteFloorIds?: string[];
+    markSingleArea?: boolean;
     idempotencyKey: string;
   },
 ) {
   return (await apiClient.post<ApiEnvelope<ProjectDetail>>(`/projects/from-design/${jobId}`, input)).data.data;
+}
+
+export type ProjectLocationFloor = {
+  id: string;
+  companyId: string;
+  projectId: string;
+  projectStructureId: string;
+  siteFloorId: string;
+  nameSnapshot: string;
+  floorType: string;
+  levelIndex: number;
+  sortOrder: number;
+  isInScope: boolean;
+  metrics: {
+    dprCount: number;
+    mirCount: number;
+    openPunchCount: number;
+    inspectionCount: number;
+    verifiedTestCount: number;
+  };
+};
+
+export type ProjectLocationStructure = {
+  id: string;
+  companyId: string;
+  projectId: string;
+  siteStructureId: string;
+  nameSnapshot: string;
+  structureType: string;
+  sortOrder: number;
+  isInScope: boolean;
+  floors: ProjectLocationFloor[];
+};
+
+export type ProjectLocationsResponse = {
+  projectId: string;
+  siteId: string;
+  canManageScope: boolean;
+  summary: {
+    inScopeStructures: number;
+    inScopeTowers: number;
+    inScopeFloors: number;
+    siteStructuresCount: number;
+    siteFloorsCount: number;
+  };
+  structures: ProjectLocationStructure[];
+};
+
+export const projectLocationsQuery = (projectId?: string) =>
+  queryOptions({
+    queryKey: ['projects', projectId ?? '', 'locations'] as const,
+    enabled: Boolean(projectId),
+    queryFn: async ({ signal }) =>
+      (
+        await apiClient.get<ApiEnvelope<ProjectLocationsResponse>>(
+          `/projects/${projectId}/locations`,
+          { signal },
+        )
+      ).data.data,
+  });
+
+export async function syncProjectLocations(
+  projectId: string,
+  input: { inScopeStructureIds?: string[]; inScopeFloorIds?: string[] } = {},
+) {
+  return (
+    await apiClient.post<ApiEnvelope<ProjectLocationsResponse>>(
+      `/projects/${projectId}/locations/sync`,
+      input,
+    )
+  ).data.data;
 }
 
 export async function previewDesignJobPacks(

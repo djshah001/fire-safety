@@ -107,6 +107,8 @@ export const updateChecklistTemplateSchema = z.object({
 export const createInspectionSchema = z.object({
   projectId: z.string().uuid().optional(),
   templateId: z.string().uuid().optional().nullable(),
+  projectStructureId: z.string().uuid().optional().nullable(),
+  projectFloorId: z.string().uuid().optional().nullable(),
   title: z.string().trim().min(3).max(200),
   category: checklistCategoryEnum,
   inspectionDate: z
@@ -156,6 +158,8 @@ export const createTestReportSchema = z.object({
   testType: testReportTypeEnum,
   testDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD required"),
   testLocation: z.string().trim().min(2).max(200),
+  projectStructureId: z.string().uuid().optional().nullable(),
+  projectFloorId: z.string().uuid().optional().nullable(),
   linkedTaskId: z.string().uuid().optional().nullable(),
   systemPackCode: z.string().trim().max(40).optional().nullable(),
   parameters: z.record(z.string(), z.unknown()).default({}),
@@ -190,6 +194,8 @@ export const createPunchItemSchema = z.object({
   title: z.string().trim().min(3).max(200),
   description: z.string().trim().min(5).max(1000),
   location: z.string().trim().min(2).max(200),
+  projectStructureId: z.string().uuid().optional().nullable(),
+  projectFloorId: z.string().uuid().optional().nullable(),
   severity: punchItemSeverityEnum.default("major"),
   assignedToUserId: z.string().uuid().optional().nullable(),
   dueDate: z

@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { boolean, check, date, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 import { companies } from './organizations.js';
 import { projectTasks } from './execution.js';
-import { projectPrivateFiles, projects } from './projects.js';
+import { projectFloors, projectPrivateFiles, projectStructures, projects } from './projects.js';
 import { users } from './identity.js';
 
 export const qualityChecklistTemplates = pgTable('quality_checklist_templates', {
@@ -33,6 +33,8 @@ export const qualityInspections = pgTable('quality_inspections', {
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
   templateId: uuid('template_id').references(() => qualityChecklistTemplates.id, { onDelete: 'set null' }),
+  projectStructureId: uuid('project_structure_id').references(() => projectStructures.id, { onDelete: 'restrict' }),
+  projectFloorId: uuid('project_floor_id').references(() => projectFloors.id, { onDelete: 'restrict' }),
   inspectionNumber: varchar('inspection_number', { length: 50 }).notNull(),
   title: varchar('title', { length: 200 }).notNull(),
   category: varchar('category', { length: 50 }).notNull(),
@@ -57,6 +59,7 @@ export const qualityInspections = pgTable('quality_inspections', {
 }, (table) => [
   uniqueIndex('quality_inspections_number_uidx').on(table.companyId, table.inspectionNumber),
   index('quality_inspections_project_status_idx').on(table.companyId, table.projectId, table.status),
+  index('quality_inspections_location_idx').on(table.companyId, table.projectId, table.projectStructureId, table.projectFloorId),
   check('quality_inspections_category_valid', sql`${table.category} in ('hydrant_piping', 'fire_alarm', 'sprinkler_system', 'fire_pump', 'extinguishers', 'general')`),
   check('quality_inspections_status_valid', sql`${table.status} in ('scheduled', 'in_progress', 'passed', 'failed_with_punch_items', 'rejected')`),
   check('quality_inspections_executor_outcome_valid', sql`${table.executorOutcome} is null or ${table.executorOutcome} in ('passed', 'failed_with_punch_items', 'rejected')`),
@@ -70,6 +73,8 @@ export const qualityTestReports = pgTable('quality_test_reports', {
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
   inspectionId: uuid('inspection_id').references(() => qualityInspections.id, { onDelete: 'set null' }),
   linkedTaskId: uuid('linked_task_id').references(() => projectTasks.id, { onDelete: 'set null' }),
+  projectStructureId: uuid('project_structure_id').references(() => projectStructures.id, { onDelete: 'restrict' }),
+  projectFloorId: uuid('project_floor_id').references(() => projectFloors.id, { onDelete: 'restrict' }),
   systemPackCode: text('system_pack_code'),
   reportNumber: varchar('report_number', { length: 50 }).notNull(),
   testType: varchar('test_type', { length: 50 }).notNull(),
@@ -91,6 +96,7 @@ export const qualityTestReports = pgTable('quality_test_reports', {
 }, (table) => [
   uniqueIndex('quality_test_reports_number_uidx').on(table.companyId, table.reportNumber),
   index('quality_test_reports_project_status_idx').on(table.companyId, table.projectId, table.status),
+  index('quality_test_reports_location_idx').on(table.companyId, table.projectId, table.projectStructureId, table.projectFloorId),
   check('quality_test_reports_type_valid', sql`${table.testType} in ('hydrostatic_pressure', 'flushing', 'smoke_detector_response', 'sounder_db_level', 'insulation_resistance', 'pump_flow_head', 'other')`),
   check('quality_test_reports_status_valid', sql`${table.status} in ('draft', 'verified', 'rejected')`),
   check('quality_test_reports_computed_result_valid', sql`${table.computedResult} in ('pass', 'fail', 'pending')`),
@@ -110,6 +116,8 @@ export const projectPunchItems = pgTable('project_punch_items', {
   title: varchar('title', { length: 200 }).notNull(),
   description: varchar('description', { length: 1_000 }).notNull(),
   location: varchar('location', { length: 200 }).notNull(),
+  projectStructureId: uuid('project_structure_id').references(() => projectStructures.id, { onDelete: 'restrict' }),
+  projectFloorId: uuid('project_floor_id').references(() => projectFloors.id, { onDelete: 'restrict' }),
   severity: varchar('severity', { length: 30 }).notNull().default('major'),
   isDlpItem: boolean('is_dlp_item').notNull().default(false),
   status: varchar('status', { length: 30 }).notNull().default('open'),
@@ -134,6 +142,7 @@ export const projectPunchItems = pgTable('project_punch_items', {
 }, (table) => [
   uniqueIndex('project_punch_items_number_uidx').on(table.companyId, table.itemNumber),
   index('project_punch_items_project_status_idx').on(table.companyId, table.projectId, table.status),
+  index('project_punch_items_location_idx').on(table.companyId, table.projectId, table.projectStructureId, table.projectFloorId),
   index('project_punch_items_severity_idx').on(table.companyId, table.severity),
   check('project_punch_items_severity_valid', sql`${table.severity} in ('critical', 'major', 'minor')`),
   check('project_punch_items_status_valid', sql`${table.status} in ('open', 'assigned', 'rectified', 'verified_closed', 'cancelled')`),

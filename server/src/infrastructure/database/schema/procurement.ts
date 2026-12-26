@@ -3,7 +3,7 @@ import { check, date, index, integer, jsonb, numeric, pgEnum, pgTable, primaryKe
 import { boqLines, boqRevisions, quotationLines, quotationRevisions } from './engineering.js';
 import { itemBrandOfferings, items, units, vendorPriceInquiryResponses, vendors } from './masters.js';
 import { users } from './identity.js';
-import { storeReplenishmentRequests } from './inventory.js';
+import { storeReplenishmentRequests, warehouses } from './inventory.js';
 import { projectVariationLines } from './execution.js';
 import { companies } from './organizations.js';
 import { projects } from './projects.js';
@@ -88,6 +88,8 @@ export const procurementRequisitions = pgTable('procurement_requisitions', {
   purchaseManagerUserId: uuid('purchase_manager_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
   requiredBy: date('required_by').notNull(),
   deliveryLocation: varchar('delivery_location', { length: 500 }).notNull(),
+  deliveryDestinationType: text('delivery_destination_type').notNull().default('central_warehouse'),
+  deliveryWarehouseId: uuid('delivery_warehouse_id').references(() => warehouses.id, { onDelete: 'restrict' }),
   notes: varchar('notes', { length: 2_000 }),
   rowVersion: integer('row_version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -97,9 +99,11 @@ export const procurementRequisitions = pgTable('procurement_requisitions', {
   index('procurement_requisitions_buyer_status_idx').on(table.companyId, table.buyerUserId, table.status, table.updatedAt),
   index('procurement_requisitions_manager_status_idx').on(table.companyId, table.purchaseManagerUserId, table.status, table.updatedAt),
   index('procurement_requisitions_project_idx').on(table.companyId, table.projectId, table.createdAt),
+  index('procurement_requisitions_company_project_status_idx').on(table.companyId, table.projectId, table.status),
   index('procurement_requisitions_quotation_idx').on(table.companyId, table.quotationRevisionId),
   check('procurement_requisitions_title_required', sql`length(trim(${table.title})) > 0`),
   check('procurement_requisitions_location_required', sql`length(trim(${table.deliveryLocation})) > 0`),
+  check('procurement_requisitions_delivery_dest_valid', sql`${table.deliveryDestinationType} in ('central_warehouse', 'direct_to_site')`),
   check('procurement_requisitions_row_version_positive', sql`${table.rowVersion} > 0`),
   check('procurement_requisitions_category_valid', sql`${table.requestCategory} in ('boq_scope', 'site_consumable')`),
   check(
@@ -131,6 +135,7 @@ export const procurementRequisitionLines = pgTable('procurement_requisition_line
   projectAllocationQty: numeric('project_allocation_qty', { precision: 18, scale: 4 }).notNull().default('0.0000'),
   storeReplenishmentQty: numeric('store_replenishment_qty', { precision: 18, scale: 4 }).notNull().default('0.0000'),
   destinationType: poLineDestinationTypeEnum('destination_type').notNull().default('warehouse'),
+  deliveryDestinationType: text('delivery_destination_type'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   uniqueIndex('procurement_requisition_lines_number_uidx').on(table.requisitionId, table.lineNumber),
@@ -153,6 +158,10 @@ export const procurementRequisitionLines = pgTable('procurement_requisition_line
   check(
     'procurement_requisition_lines_category_valid',
     sql`${table.requestCategory} in ('boq_scope', 'site_consumable')`,
+  ),
+  check(
+    'procurement_requisition_lines_delivery_dest_valid',
+    sql`${table.deliveryDestinationType} is null or ${table.deliveryDestinationType} in ('central_warehouse', 'direct_to_site')`,
   ),
   check(
     'procurement_requisition_lines_scope_line_required',

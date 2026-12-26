@@ -1,5 +1,6 @@
 import { and, asc, count, desc, eq, ilike, inArray, max, or, sql } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../../infrastructure/database/db.js';
+import { isMasterCatalogItemCondition } from '../masters/catalogScope.js';
 import {
   isCustomSpecificationOverride,
   loadFamilySpecsMetaMap,
@@ -214,6 +215,7 @@ export function createBoqRepository(executor: DatabaseExecutor) {
         familyId: itemFamilies.id,
         familyName: itemFamilies.name,
         familyGroupVariantsInPdf: itemFamilies.groupVariantsInPdf,
+        createdVia: items.createdVia,
         unitId: units.id,
         unitSymbol: units.symbol,
         unitStatus: units.status,
@@ -377,6 +379,7 @@ export function createBoqRepository(executor: DatabaseExecutor) {
     async listActiveTemplatesSummary(companyId: string) {
       const templates = await executor.select({
         id: boqTemplates.id,
+        code: boqTemplates.code,
         sectorId: boqTemplates.sectorId,
         sectorName: marketSectors.name,
         name: boqTemplates.name,
@@ -452,6 +455,7 @@ export function createBoqRepository(executor: DatabaseExecutor) {
       });
       const where = and(
         eq(items.companyId, companyId),
+        isMasterCatalogItemCondition(),
         eq(items.status, 'active'),
         eq(units.status, 'active'),
         filters.categoryId ? eq(items.categoryId, filters.categoryId) : undefined,
@@ -484,7 +488,13 @@ export function createBoqRepository(executor: DatabaseExecutor) {
           .innerJoin(itemCategories, eq(itemCategories.id, items.categoryId))
           .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
           .where(where)
-          .orderBy(asc(items.name), asc(items.id))
+          .orderBy(
+            filters.search
+              ? sql`case when ${items.createdVia} = 'manual' then 0 when ${items.createdVia} = 'inline_variant' then 1 else 2 end asc`
+              : sql`1`,
+            asc(items.name),
+            asc(items.id),
+          )
           .limit(filters.limit)
           .offset(filters.offset),
         executor
@@ -596,6 +606,7 @@ export function createBoqRepository(executor: DatabaseExecutor) {
         familyGroupVariantsInDocuments: itemFamilies.groupVariantsInDocuments,
         familyScopeDescription: itemFamilies.scopeDescription,
         sharedBoqDescription: itemFamilies.sharedBoqDescription,
+        createdVia: items.createdVia,
         specificationValues: items.specificationValues,
         unitId: units.id,
         unitName: units.name,
@@ -606,9 +617,15 @@ export function createBoqRepository(executor: DatabaseExecutor) {
         .innerJoin(itemCategories, eq(itemCategories.id, items.categoryId))
         .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
         .where(and(
-          eq(items.companyId, companyId), eq(items.status, 'active'), eq(units.status, 'active'),
+          eq(items.companyId, companyId), isMasterCatalogItemCondition(), eq(items.status, 'active'), eq(units.status, 'active'),
           search ? or(ilike(items.code, `%${search}%`), ilike(items.name, `%${search}%`), ilike(items.specification, `%${search}%`), ilike(itemCategories.name, `%${search}%`), ilike(itemFamilies.name, `%${search}%`)) : undefined,
-        )).orderBy(asc(items.name), asc(items.id)).limit(search ? 500 : 2000);
+        )).orderBy(
+          search
+            ? sql`case when ${items.createdVia} = 'manual' then 0 when ${items.createdVia} = 'inline_variant' then 1 else 2 end asc`
+            : sql`1`,
+          asc(items.name),
+          asc(items.id),
+        ).limit(search ? 500 : 2000);
       const [accessories, familySpecsMap] = await Promise.all([
         this.listDefaultAccessoriesByParentIds(
           companyId,
@@ -681,7 +698,7 @@ export function createBoqRepository(executor: DatabaseExecutor) {
         .innerJoin(itemCategories, eq(itemCategories.id, items.categoryId))
         .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
         .where(and(
-          eq(items.companyId, companyId), eq(items.id, itemId), eq(items.status, 'active'), eq(units.status, 'active'),
+          eq(items.companyId, companyId), isMasterCatalogItemCondition(), eq(items.id, itemId), eq(items.status, 'active'), eq(units.status, 'active'),
         )).limit(1);
       return item;
     },
@@ -759,6 +776,7 @@ export function createBoqRepository(executor: DatabaseExecutor) {
         allowFractional: units.allowFractional,
         itemType: items.itemType,
         defaultBoqVisibility: items.defaultBoqVisibility,
+        catalogScope: items.catalogScope,
       }).from(boqLines)
         .innerJoin(items, eq(items.id, boqLines.itemId))
         .innerJoin(itemCategories, eq(itemCategories.id, items.categoryId))

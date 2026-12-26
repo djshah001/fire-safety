@@ -295,6 +295,12 @@ export function LeadsPage() {
         purposeId: String(form.get("purposeId")),
         sectorId: String(form.get("sectorId")),
         ownerUserId: String(form.get("ownerUserId")) || undefined,
+        estimatedTowers: form.get("estimatedTowers")
+          ? Number(form.get("estimatedTowers"))
+          : undefined,
+        estimatedFloors: form.get("estimatedFloors")
+          ? Number(form.get("estimatedFloors"))
+          : undefined,
       }),
     async onSuccess(result) {
       setDuplicates(result.duplicateHints);
@@ -325,6 +331,12 @@ export function LeadsPage() {
         purposeId: String(form.get("purposeId")),
         sectorId: String(form.get("sectorId")),
         ...(canAssign && ownerValue ? { ownerUserId: String(ownerValue) } : {}),
+        estimatedTowers: form.get("estimatedTowers")
+          ? Number(form.get("estimatedTowers"))
+          : null,
+        estimatedFloors: form.get("estimatedFloors")
+          ? Number(form.get("estimatedFloors"))
+          : null,
       });
     },
     async onSuccess(updated) {
@@ -2019,6 +2031,40 @@ export function LeadsPage() {
                     placeholder="Street, industrial estate, area, city, pincode…"
                   />
                 </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="lead-est-towers" className="text-xs font-semibold">
+                      Estimated Towers / Blocks (optional)
+                    </Label>
+                    <Input
+                      id="lead-est-towers"
+                      name="estimatedTowers"
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="e.g. 3"
+                      className="h-9 font-mono text-sm tabular-nums"
+                      onInput={(e) => {
+                        e.currentTarget.value = e.currentTarget.value.replace(/[^0-9]/g, "");
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="lead-est-floors" className="text-xs font-semibold">
+                      Estimated Floors (optional)
+                    </Label>
+                    <Input
+                      id="lead-est-floors"
+                      name="estimatedFloors"
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="e.g. 14"
+                      className="h-9 font-mono text-sm tabular-nums"
+                      onInput={(e) => {
+                        e.currentTarget.value = e.currentTarget.value.replace(/[^0-9]/g, "");
+                      }}
+                    />
+                  </div>
+                </div>
               </FormSection>
 
               {duplicates.length > 0 && <DuplicateNotice items={duplicates} />}
@@ -2183,6 +2229,42 @@ export function LeadsPage() {
                     defaultValue={editingLead.address ?? ""}
                     placeholder="Street, industrial estate, area, city, pincode…"
                   />
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="edit-lead-est-towers" className="text-xs font-semibold">
+                      Estimated Towers / Blocks (optional)
+                    </Label>
+                    <Input
+                      id="edit-lead-est-towers"
+                      name="estimatedTowers"
+                      type="text"
+                      inputMode="numeric"
+                      defaultValue={editingLead.estimatedTowers ? String(editingLead.estimatedTowers) : ""}
+                      placeholder="e.g. 3"
+                      className="h-9 font-mono text-sm tabular-nums"
+                      onInput={(e) => {
+                        e.currentTarget.value = e.currentTarget.value.replace(/[^0-9]/g, "");
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="edit-lead-est-floors" className="text-xs font-semibold">
+                      Estimated Floors (optional)
+                    </Label>
+                    <Input
+                      id="edit-lead-est-floors"
+                      name="estimatedFloors"
+                      type="text"
+                      inputMode="numeric"
+                      defaultValue={editingLead.estimatedFloors ? String(editingLead.estimatedFloors) : ""}
+                      placeholder="e.g. 14"
+                      className="h-9 font-mono text-sm tabular-nums"
+                      onInput={(e) => {
+                        e.currentTarget.value = e.currentTarget.value.replace(/[^0-9]/g, "");
+                      }}
+                    />
+                  </div>
                 </div>
               </FormSection>
 

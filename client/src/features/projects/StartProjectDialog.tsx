@@ -22,6 +22,8 @@ import {
   projectStartOptionsQuery,
   startProject,
 } from "@/api/projects";
+import { siteLayoutQuery } from "@/api/siteLayout";
+import { SiteLayoutBuilder } from "@/components/site-layout/SiteLayoutBuilder";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -130,9 +132,35 @@ export function StartProjectDialog({
   const [scheduleRows, setScheduleRows] = useState<DraftScheduleRow[]>(() =>
     defaultDraftScheduleRows(),
   );
+  const [selectedStructureIds, setSelectedStructureIds] = useState<string[]>([]);
+  const [selectedFloorIds, setSelectedFloorIds] = useState<string[]>([]);
+  const [scopeInitializedForSiteId, setScopeInitializedForSiteId] = useState<
+    string | null
+  >(null);
+  const [markSingleArea, setMarkSingleArea] = useState(false);
+  const [quickLayoutOpen, setQuickLayoutOpen] = useState(false);
 
   const options = useQuery(projectStartOptionsQuery(jobId, open));
   const packsQuery = useQuery(systemPacksQuery(open));
+  const siteId = options.data?.context.siteId;
+  const siteLayout = useQuery({
+    ...siteLayoutQuery(siteId ?? ""),
+    enabled: open && Boolean(siteId),
+  });
+
+  useEffect(() => {
+    if (!siteId || !siteLayout.data) return;
+    if (
+      scopeInitializedForSiteId !== siteId ||
+      (selectedStructureIds.length === 0 && siteLayout.data.structures.length > 0 && quickLayoutOpen)
+    ) {
+      setSelectedStructureIds(siteLayout.data.structures.map((s) => s.id));
+      setSelectedFloorIds(
+        siteLayout.data.structures.flatMap((s) => s.floors.map((f) => f.id)),
+      );
+      setScopeInitializedForSiteId(siteId);
+    }
+  }, [siteId, siteLayout.data, scopeInitializedForSiteId, selectedStructureIds.length, quickLayoutOpen]);
 
   const buildDefaultValues = (): StartProjectFormValues => ({
     title: jobTitle,
@@ -363,6 +391,14 @@ export function StartProjectDialog({
               })),
             }
           : {}),
+        ...(siteLayout.data && siteLayout.data.structures.length > 0
+          ? {
+              scopedSiteStructureIds: selectedStructureIds,
+              scopedSiteFloorIds: selectedFloorIds,
+            }
+          : {
+              markSingleArea,
+            }),
         idempotencyKey,
       });
     },
@@ -554,6 +590,152 @@ export function StartProjectDialog({
                     readOnly
                   />
                 </div>
+
+                {/* Project Building Scope Selector */}
+                {siteId && (
+                  <div className="space-y-2 rounded-lg border bg-card p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <Label className="text-xs font-semibold">
+                          Project Building Scope (Towers & Floors)
+                        </Label>
+                        <p className="text-[11px] text-muted-foreground">
+                          Snapshot in-scope structures and floors for DPRs, MIRs, and snags.
+                        </p>
+                      </div>
+                      {siteLayout.data && siteLayout.data.structures.length > 0 && (
+                        <Badge variant="secondary" className="text-[11px]">
+                          {selectedStructureIds.length}/{siteLayout.data.structures.length} Structures ·{" "}
+                          {selectedFloorIds.length} Floors
+                        </Badge>
+                      )}
+                    </div>
+
+                    {siteLayout.isLoading ? (
+                      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Loading site layout...
+                      </div>
+                    ) : !siteLayout.data || siteLayout.data.structures.length === 0 ? (
+                      <div className="space-y-2.5">
+                        <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-200">
+                          <AlertTriangle className="h-4 w-4 text-amber-400" />
+                          <AlertTitle className="text-xs font-semibold">
+                            Site layout is pending (0 structures)
+                          </AlertTitle>
+                          <AlertDescription className="text-xs text-amber-100/90">
+                            Generate towers & floors now or mark as a single-area site before starting.
+                          </AlertDescription>
+                        </Alert>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setQuickLayoutOpen((v) => !v)}
+                          >
+                            {quickLayoutOpen
+                              ? "Hide Quick Layout Builder"
+                              : "Quick Generate Building Layout"}
+                          </Button>
+                          <label className="flex cursor-pointer items-center gap-2 text-xs">
+                            <Checkbox
+                              checked={markSingleArea}
+                              onCheckedChange={(checked) =>
+                                setMarkSingleArea(checked === true)
+                              }
+                            />
+                            <span>Mark as Single-Area / No Floors</span>
+                          </label>
+                        </div>
+                        {quickLayoutOpen && (
+                          <div className="rounded-md border bg-background p-2.5">
+                            <SiteLayoutBuilder mode="live" siteId={siteId} />
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                        {siteLayout.data.structures.map((structure) => {
+                          const isStructChecked = selectedStructureIds.includes(
+                            structure.id,
+                          );
+                          const floorIds = structure.floors.map((f) => f.id);
+                          const checkedFloorCount = floorIds.filter((id) =>
+                            selectedFloorIds.includes(id),
+                          ).length;
+                          return (
+                            <div
+                              key={structure.id}
+                              className="rounded-md border bg-muted/20 p-2"
+                            >
+                              <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium">
+                                <span className="flex items-center gap-2">
+                                  <Checkbox
+                                    checked={isStructChecked}
+                                    onCheckedChange={(checked) => {
+                                      if (checked === true) {
+                                        setSelectedStructureIds((prev) =>
+                                          Array.from(new Set([...prev, structure.id])),
+                                        );
+                                        setSelectedFloorIds((prev) =>
+                                          Array.from(new Set([...prev, ...floorIds])),
+                                        );
+                                      } else {
+                                        setSelectedStructureIds((prev) =>
+                                          prev.filter((id) => id !== structure.id),
+                                        );
+                                        setSelectedFloorIds((prev) =>
+                                          prev.filter((id) => !floorIds.includes(id)),
+                                        );
+                                      }
+                                    }}
+                                  />
+                                  <span>{structure.name}</span>
+                                  <Badge variant="outline" className="text-[10px] capitalize">
+                                    {structure.structureType}
+                                  </Badge>
+                                </span>
+                                <span className="text-[11px] text-muted-foreground">
+                                  {checkedFloorCount}/{structure.floors.length} floors
+                                </span>
+                              </label>
+                              {isStructChecked && structure.floors.length > 0 && (
+                                <div className="mt-2 flex flex-wrap gap-1.5 pl-6">
+                                  {structure.floors.map((floor) => {
+                                    const floorChecked = selectedFloorIds.includes(
+                                      floor.id,
+                                    );
+                                    return (
+                                      <button
+                                        key={floor.id}
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedFloorIds((prev) =>
+                                            floorChecked
+                                              ? prev.filter((id) => id !== floor.id)
+                                              : [...prev, floor.id],
+                                          );
+                                        }}
+                                        className={`rounded border px-2 py-0.5 text-[11px] transition-colors ${
+                                          floorChecked
+                                            ? "border-primary/50 bg-primary/15 text-primary font-medium"
+                                            : "border-border bg-background text-muted-foreground"
+                                        }`}
+                                      >
+                                        {floor.name}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="space-y-1.5">
                   <Label className="text-xs font-semibold">

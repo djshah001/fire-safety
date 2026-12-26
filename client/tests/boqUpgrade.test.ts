@@ -9,8 +9,13 @@ import {
   designJobsQuery,
   duplicateBoqLines,
 } from "@/api/engineering";
+import type { BoqImportParsedRow, BoqImportUnitOption } from "@/api/boqImport";
 import { projectBoqStatusExcelUrl } from "@/api/projects";
 import { InlineBoqGrid, type InlineBoqLineValue } from "@/features/engineering/components/InlineBoqGrid";
+import {
+  computeReadinessSummary,
+  groupUnknownUnitBuckets,
+} from "@/features/engineering/boq-import/boqImportReview.utils";
 
 describe("Upgraded BOQ Tables, Status Queue & API Helpers", () => {
   const originalAdapter = apiClient.defaults.adapter;
@@ -156,5 +161,63 @@ describe("Upgraded BOQ Tables, Status Queue & API Helpers", () => {
     expect(html).toContain('aria-label="Select all rows in Pump House"');
     expect(html).toContain('aria-label="Select Electric Pump"');
     expect(html).toContain('aria-label="Duplicate Electric Pump"');
+  });
+
+  it("blocks an unresolved tender unit despite a matched item's fallback unit", () => {
+    const unit: BoqImportUnitOption = {
+      id: "unit-nos",
+      code: "NOS",
+      name: "Number",
+      symbol: "Nos",
+      allowFractional: false,
+    };
+    const row: BoqImportParsedRow = {
+      sourceRowIndex: 12,
+      rowKind: "line_item",
+      tenderSectionPath: "Piping",
+      tenderItemCode: "VALVE-50",
+      tenderDescription: "Butterfly valve",
+      rawUnit: "MT",
+      normalizedUnitToken: "mt",
+      rawQuantity: "2",
+      quantity: "2.0000",
+      isRateOnly: false,
+      notes: null,
+      resolvedUnitId: null,
+      resolvedUnitSymbol: null,
+      unitResolutionStatus: "ambiguous",
+      matchedVia: "exact_code",
+      matchTier: "exact_code",
+      matchedItemId: "item-1",
+      matchedItemCode: "VALVE-50",
+      matchedItemName: "Butterfly valve",
+      matchedSpecification: null,
+      fuzzyScore: 1,
+      candidates: [],
+    };
+    const catalogItem = {
+      id: "item-1",
+      code: "VALVE-50",
+      name: "Butterfly valve",
+      specification: "",
+      categoryId: "category-1",
+      categoryName: "Valves",
+      unitId: unit.id,
+      unitSymbol: unit.symbol,
+    };
+    const options = {
+      createDraftCustomForUnmatched: true,
+      unitsById: new Map([[unit.id, unit]]),
+      catalogById: new Map([[catalogItem.id, catalogItem]]),
+    };
+
+    const unresolved = computeReadinessSummary([row], {}, options);
+    expect(unresolved.summary.blockers).toBe(1);
+    expect(groupUnknownUnitBuckets([row], unresolved.evaluations)).toMatchObject([
+      { rawToken: "MT", rowIndices: [12], isForbiddenAlias: true },
+    ]);
+
+    const resolved = computeReadinessSummary([row], { 12: { unitId: unit.id } }, options);
+    expect(resolved.summary.blockers).toBe(0);
   });
 });

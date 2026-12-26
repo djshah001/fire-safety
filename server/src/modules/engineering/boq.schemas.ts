@@ -16,6 +16,8 @@ export const boqRevisionLineParamsSchema = z.object({ boqId: uuid, lineId: uuid 
 export const createBoqSchema = z.object({
   designRevisionId: uuid,
   sourceBoqRevisionId: uuid.optional(),
+  templateId: uuid.optional(),
+  startBlank: z.boolean().optional(),
   title: z.string().trim().min(2).max(200),
   changeSummary: z.string().trim().min(2).max(1_000),
 });

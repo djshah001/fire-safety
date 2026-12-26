@@ -45,6 +45,19 @@ import {
 } from './crm.schemas.js';
 import { crmService } from './crm.service.js';
 import { crmLifecycleService } from './crmLifecycle.service.js';
+import { siteLayoutService } from './siteLayout.service.js';
+import {
+  cloneStructureSchema,
+  createFloorSchema,
+  createStructureSchema,
+  generateSiteLayoutSchema,
+  siteFloorParamsSchema,
+  siteLayoutParamsSchema,
+  siteStructureParamsSchema,
+  updateFloorSchema,
+  updateStructureSchema,
+  verifySiteLayoutSchema,
+} from './siteLayout.schemas.js';
 import { buildImportTemplate } from './crm.imports.js';
 import { documentTreeService } from '../platform/documentTree.service.js';
 
@@ -81,6 +94,16 @@ function contactDto(contact: {
 function siteDto(site: {
   id: string; name: string; addressLine1: string; addressLine2: string | null; city: string;
   state: string | null; postalCode: string | null; country: string | null;
+  siteType?: string; layoutStatus?: string; layoutVerifiedAt?: Date | null;
+  layoutSummary?: {
+    totalStructures: number;
+    totalTowers: number;
+    totalFloors: number;
+    activeStructureCount: number;
+    activeFloorCount: number;
+    layoutStatus: string;
+    layoutVerifiedAt: Date | null;
+  };
   status: 'active' | 'inactive'; rowVersion: number;
 }) {
   return {
@@ -92,6 +115,10 @@ function siteDto(site: {
     state: site.state,
     postalCode: site.postalCode,
     country: site.country,
+    ...(site.siteType !== undefined ? { siteType: site.siteType } : {}),
+    ...(site.layoutStatus !== undefined ? { layoutStatus: site.layoutStatus } : {}),
+    ...(site.layoutVerifiedAt !== undefined ? { layoutVerifiedAt: site.layoutVerifiedAt } : {}),
+    ...(site.layoutSummary !== undefined ? { layoutSummary: site.layoutSummary } : {}),
     status: site.status,
     rowVersion: site.rowVersion,
   };
@@ -140,7 +167,8 @@ function leadDto(lead: {
   serviceCategories?: Array<{ id: string; code: string; name: string; isActive: boolean }>;
   address?: string | null; serviceCategoryId?: string; customerId?: string | null;
   primaryContactId?: string | null; siteId?: string | null; lostReason?: string | null;
-  qualificationNotes?: string | null; createdAt?: Date;
+  qualificationNotes?: string | null; estimatedTowers?: number | null; estimatedFloors?: number | null;
+  createdAt?: Date;
 }) {
   return {
     id: lead.id,
@@ -171,6 +199,8 @@ function leadDto(lead: {
     updatedAt: lead.updatedAt,
     ...(lead.serviceCategoryIds ? { serviceCategoryIds: lead.serviceCategoryIds } : {}),
     ...(lead.serviceCategories ? { serviceCategories: lead.serviceCategories } : {}),
+    ...('estimatedTowers' in lead ? { estimatedTowers: lead.estimatedTowers ?? null } : {}),
+    ...('estimatedFloors' in lead ? { estimatedFloors: lead.estimatedFloors ?? null } : {}),
     ...('serviceCategoryName' in lead ? { serviceCategoryName: lead.serviceCategoryName } : {}),
     ...('serviceCategoryId' in lead && lead.serviceCategoryId !== undefined ? { serviceCategoryId: lead.serviceCategoryId } : {}),
     ...('address' in lead ? {
@@ -695,6 +725,93 @@ export function createCrmRouter() {
       originalName: attachment.originalName,
       inline: isCad ? false : request.query.inline === '1',
     });
+  });
+
+  router.get('/sites/:siteId/layout', requirePermission('site.layout.read'), async (request, response) => {
+    const { siteId } = siteLayoutParamsSchema.parse(request.params);
+    sendData(request, response, await siteLayoutService.getSiteLayout(getPrincipal(request), siteId));
+  });
+  router.post('/sites/:siteId/layout/generate', requireCsrf, requirePermission('site.layout.write'), async (request, response) => {
+    const { siteId } = siteLayoutParamsSchema.parse(request.params);
+    const result = await siteLayoutService.generateSiteLayout(
+      getPrincipal(request),
+      siteId,
+      generateSiteLayoutSchema.parse(request.body),
+      getRequestId(request),
+    );
+    sendData(request, response, result, 201);
+  });
+  router.post('/sites/:siteId/layout/verify', requireCsrf, requirePermission('site.layout.verify'), async (request, response) => {
+    const { siteId } = siteLayoutParamsSchema.parse(request.params);
+    const site = await siteLayoutService.verifySiteLayout(
+      getPrincipal(request),
+      siteId,
+      verifySiteLayoutSchema.parse(request.body ?? {}),
+      getRequestId(request),
+    );
+    sendData(request, response, { site: siteDto(site) });
+  });
+  router.post('/sites/:siteId/structures', requireCsrf, requirePermission('site.layout.write'), async (request, response) => {
+    const { siteId } = siteLayoutParamsSchema.parse(request.params);
+    const structure = await siteLayoutService.createStructure(
+      getPrincipal(request),
+      siteId,
+      createStructureSchema.parse(request.body),
+      getRequestId(request),
+    );
+    sendData(request, response, { structure }, 201);
+  });
+  router.patch('/sites/:siteId/structures/:structureId', requireCsrf, requirePermission('site.layout.write'), async (request, response) => {
+    const { siteId, structureId } = siteStructureParamsSchema.parse(request.params);
+    const structure = await siteLayoutService.updateStructure(
+      getPrincipal(request),
+      siteId,
+      structureId,
+      updateStructureSchema.parse(request.body),
+      getRequestId(request),
+    );
+    sendData(request, response, { structure });
+  });
+  router.delete('/sites/:siteId/structures/:structureId', requireCsrf, requirePermission('site.layout.write'), async (request, response) => {
+    const { siteId, structureId } = siteStructureParamsSchema.parse(request.params);
+    sendData(request, response, await siteLayoutService.deleteStructure(getPrincipal(request), siteId, structureId, getRequestId(request)));
+  });
+  router.post('/sites/:siteId/structures/:structureId/clone', requireCsrf, requirePermission('site.layout.write'), async (request, response) => {
+    const { siteId, structureId } = siteStructureParamsSchema.parse(request.params);
+    const result = await siteLayoutService.cloneStructure(
+      getPrincipal(request),
+      siteId,
+      structureId,
+      cloneStructureSchema.parse(request.body),
+      getRequestId(request),
+    );
+    sendData(request, response, result, 201);
+  });
+  router.post('/sites/:siteId/structures/:structureId/floors', requireCsrf, requirePermission('site.layout.write'), async (request, response) => {
+    const { siteId, structureId } = siteStructureParamsSchema.parse(request.params);
+    const floor = await siteLayoutService.createFloor(
+      getPrincipal(request),
+      siteId,
+      structureId,
+      createFloorSchema.parse(request.body),
+      getRequestId(request),
+    );
+    sendData(request, response, { floor }, 201);
+  });
+  router.patch('/sites/:siteId/floors/:floorId', requireCsrf, requirePermission('site.layout.write'), async (request, response) => {
+    const { siteId, floorId } = siteFloorParamsSchema.parse(request.params);
+    const floor = await siteLayoutService.updateFloor(
+      getPrincipal(request),
+      siteId,
+      floorId,
+      updateFloorSchema.parse(request.body),
+      getRequestId(request),
+    );
+    sendData(request, response, { floor });
+  });
+  router.delete('/sites/:siteId/floors/:floorId', requireCsrf, requirePermission('site.layout.write'), async (request, response) => {
+    const { siteId, floorId } = siteFloorParamsSchema.parse(request.params);
+    sendData(request, response, await siteLayoutService.deleteFloor(getPrincipal(request), siteId, floorId, getRequestId(request)));
   });
 
   return router;

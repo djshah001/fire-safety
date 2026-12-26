@@ -21,6 +21,28 @@ describe('AdminService - Employee Leave & Task Handover', () => {
     ],
   };
 
+  it('blocks non-admin comprehensive employee account updates', async () => {
+    const service = new AdminService({
+      transaction: vi.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb({})),
+    } as never);
+    const nonAdmin: AuthenticatedPrincipal = {
+      ...adminPrincipal,
+      userId: 'a0000000-0000-4000-8000-000000000099',
+      grants: [
+        { permissionCode: 'identity.users.manage', scopeKind: 'company', scopeId: null, source: 'role' },
+      ],
+    };
+
+    await expect(
+      service.updateAdminEmployeeDetails(
+        nonAdmin,
+        leavingId,
+        { expectedUserVersion: 1, name: 'Updated Name' },
+        'req-admin-account-edit',
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+  });
+
   it('blocks non-admin self-approval conflict when covering employee is already Design Engineer on a handed-over Design Head job', async () => {
     const service = new AdminService({
       transaction: vi.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb({})),

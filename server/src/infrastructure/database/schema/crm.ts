@@ -8,6 +8,7 @@ import {
   pgEnum,
   pgTable,
   primaryKey,
+  text,
   timestamp,
   uniqueIndex,
   uuid,
@@ -200,6 +201,10 @@ export const sites = pgTable('sites', {
   state: varchar('state', { length: 100 }),
   postalCode: varchar('postal_code', { length: 20 }),
   country: varchar('country', { length: 100 }),
+  siteType: text('site_type').notNull().default('commercial'),
+  layoutStatus: text('layout_status').notNull().default('pending'),
+  layoutVerifiedByUserId: uuid('layout_verified_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  layoutVerifiedAt: timestamp('layout_verified_at', { withTimezone: true }),
   status: masterStatusEnum('status').notNull().default('active'),
   rowVersion: integer('row_version').notNull().default(1),
   createdByUserId: uuid('created_by_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
@@ -209,7 +214,60 @@ export const sites = pgTable('sites', {
   index('sites_customer_status_idx').on(table.customerId, table.status),
   index('sites_company_name_idx').on(table.companyId, table.name),
   index('sites_name_trgm_idx').using('gin', table.name.op('gin_trgm_ops')),
+  check('sites_site_type_valid', sql`${table.siteType} in ('residential', 'commercial', 'industrial', 'warehouse', 'institutional', 'mixed_use')`),
+  check('sites_layout_status_valid', sql`${table.layoutStatus} in ('pending', 'draft', 'verified', 'not_applicable')`),
   check('sites_row_version_positive', sql`${table.rowVersion} > 0`),
+]);
+
+export const siteStructures = pgTable('site_structures', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
+  siteId: uuid('site_id').notNull().references(() => sites.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  nameNormalized: text('name_normalized').notNull(),
+  structureType: text('structure_type').notNull().default('tower'),
+  sortOrder: integer('sort_order').notNull().default(1),
+  status: text('status').notNull().default('active'),
+  notes: text('notes'),
+  rowVersion: integer('row_version').notNull().default(1),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('site_structures_company_site_name_active_uidx')
+    .on(table.companyId, table.siteId, table.nameNormalized)
+    .where(sql`${table.status} = 'active'`),
+  index('site_structures_company_site_order_idx').on(table.companyId, table.siteId, table.sortOrder),
+  check('site_structures_name_required', sql`length(trim(${table.name})) > 0`),
+  check('site_structures_type_valid', sql`${table.structureType} in ('tower', 'wing', 'block', 'shed', 'podium', 'utility', 'yard')`),
+  check('site_structures_status_valid', sql`${table.status} in ('active', 'archived')`),
+  check('site_structures_row_version_positive', sql`${table.rowVersion} > 0`),
+]);
+
+export const siteFloors = pgTable('site_floors', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
+  siteId: uuid('site_id').notNull().references(() => sites.id, { onDelete: 'cascade' }),
+  structureId: uuid('structure_id').notNull().references(() => siteStructures.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  nameNormalized: text('name_normalized').notNull(),
+  floorType: text('floor_type').notNull().default('typical'),
+  levelIndex: integer('level_index').notNull(),
+  sortOrder: integer('sort_order').notNull().default(1),
+  status: text('status').notNull().default('active'),
+  rowVersion: integer('row_version').notNull().default(1),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('site_floors_company_structure_name_active_uidx')
+    .on(table.companyId, table.structureId, table.nameNormalized)
+    .where(sql`${table.status} = 'active'`),
+  index('site_floors_company_structure_level_idx').on(table.companyId, table.structureId, table.levelIndex, table.sortOrder),
+  check('site_floors_name_required', sql`length(trim(${table.name})) > 0`),
+  check('site_floors_type_valid', sql`${table.floorType} in ('basement', 'stilt', 'lower_ground', 'ground', 'podium', 'mezzanine', 'typical', 'refuge', 'service', 'terrace', 'roof', 'open_yard')`),
+  check('site_floors_status_valid', sql`${table.status} in ('active', 'archived')`),
+  check('site_floors_row_version_positive', sql`${table.rowVersion} > 0`),
 ]);
 
 export const leads = pgTable('leads', {
@@ -236,6 +294,8 @@ export const leads = pgTable('leads', {
   previousStage: leadStageEnum('previous_stage'),
   lostReason: varchar('lost_reason', { length: 500 }),
   qualificationNotes: varchar('qualification_notes', { length: 1000 }),
+  estimatedTowers: integer('estimated_towers'),
+  estimatedFloors: integer('estimated_floors'),
   rowVersion: integer('row_version').notNull().default(1),
   createdByUserId: uuid('created_by_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
   updatedByUserId: uuid('updated_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
@@ -251,6 +311,8 @@ export const leads = pgTable('leads', {
   index('leads_company_email_idx').on(table.companyId, table.emailNormalized),
   check('leads_contact_method_required', sql`${table.phoneNormalized} is not null or ${table.emailNormalized} is not null`),
   check('leads_lost_reason_consistent', sql`(${table.stage} = 'lost' and ${table.lostReason} is not null) or (${table.stage} <> 'lost' and ${table.lostReason} is null)`),
+  check('leads_estimated_towers_positive', sql`${table.estimatedTowers} is null or ${table.estimatedTowers} > 0`),
+  check('leads_estimated_floors_positive', sql`${table.estimatedFloors} is null or ${table.estimatedFloors} > 0`),
   check('leads_row_version_positive', sql`${table.rowVersion} > 0`),
 ]);
 
@@ -449,6 +511,9 @@ export const opportunityMembers = pgTable('opportunity_members', {
 ]);
 
 export type Customer = typeof customers.$inferSelect;
+export type Site = typeof sites.$inferSelect;
+export type SiteStructure = typeof siteStructures.$inferSelect;
+export type SiteFloor = typeof siteFloors.$inferSelect;
 export type Lead = typeof leads.$inferSelect;
 export type LeadServiceCategory = typeof leadServiceCategories.$inferSelect;
 export type Opportunity = typeof opportunities.$inferSelect;

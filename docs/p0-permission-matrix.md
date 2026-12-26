@@ -4,27 +4,27 @@
 
 Policy: deny by default. Every API endpoint and job enforces action permission, record scope, workflow state, field redaction, and non-admin self-approval checks.
 
-- **Total defined permissions:** 165
+- **Total defined permissions:** 170
 - **System role templates:** 15
 
 ## 1. System role templates
 
 | Role Code | Role Name | Granted Count | Default Scope & Notes |
 | --- | --- | ---: | --- |
-| `system_admin` | System Administrator | 165 | COMPANY (audited admin override; >= threshold / identity actions require dual-approval countersign) |
-| `management` | Management / Director | 65 | COMPANY / PORTFOLIO + dual-approval countersignature & override reports |
-| `sales_executive` | Sales Executive | 20 | ASSIGNED leads, opportunities, customer decisions & quotation issue |
-| `sales_manager` | Sales Manager | 32 | PORTFOLIO / ASSIGNED / QUEUE (quote approval, payment plans, project start) |
-| `design_engineer` | Design Engineer | 9 | ASSIGNED design jobs & projects |
-| `design_head` | Design Head | 21 | ASSIGNED design jobs, substitution & quality reviews |
-| `purchase_executive` | Purchase Executive | 30 | ASSIGNED projects & purchasing queue (masters, RFQs, offers, PO drafts) |
-| `purchase_manager` | Purchase Manager | 43 | COMPANY / QUEUE (rates, BOQ purchase review, selection, PO approve/issue/amend) |
+| `system_admin` | System Administrator | 170 | COMPANY (audited admin override; >= threshold / identity actions require dual-approval countersign) |
+| `management` | Management / Director | 69 | COMPANY / PORTFOLIO + dual-approval countersignature & override reports |
+| `sales_executive` | Sales Executive | 22 | ASSIGNED leads, opportunities, customer decisions & quotation issue |
+| `sales_manager` | Sales Manager | 34 | PORTFOLIO / ASSIGNED / QUEUE (quote approval, payment plans, project start) |
+| `design_engineer` | Design Engineer | 12 | ASSIGNED design jobs & projects |
+| `design_head` | Design Head | 25 | ASSIGNED design jobs, substitution & quality reviews |
+| `purchase_executive` | Purchase Executive | 31 | ASSIGNED projects & purchasing queue (masters, RFQs, offers, PO drafts) |
+| `purchase_manager` | Purchase Manager | 44 | COMPANY / QUEUE (rates, BOQ purchase review, selection, PO approve/issue/amend) |
 | `boq_admin_approver` | BOQ Admin Approver | 2 | ASSIGNED BOQ final review (legacy/optional) |
-| `receiver` | Receiver | 19 | WAREHOUSE + linked delivery scope |
-| `storekeeper` | Storekeeper | 28 | WAREHOUSE (stock, opening stock, reservations, dispatches, SRR) |
-| `site_engineer` | Site Engineer | 27 | ASSIGNED projects, POD verify, AMC field visits/tickets |
-| `project_manager` | Project Manager | 56 | ASSIGNED projects, execution, quality, handover & AMC |
-| `accountant` | Accountant | 41 | COMPANY / PORTFOLIO finance scope (invoices, receipts, vendor bills, Tally export) |
+| `receiver` | Receiver | 20 | WAREHOUSE + linked delivery scope |
+| `storekeeper` | Storekeeper | 29 | WAREHOUSE (stock, opening stock, reservations, dispatches, SRR) |
+| `site_engineer` | Site Engineer | 28 | ASSIGNED projects, POD verify, AMC field visits/tickets |
+| `project_manager` | Project Manager | 59 | ASSIGNED projects, execution, quality, handover & AMC |
+| `accountant` | Accountant | 42 | COMPANY / PORTFOLIO finance scope (invoices, receipts, vendor bills, Tally export) |
 | `hr_manager` | HR Manager | 32 | COMPANY HR profiles, masters, KYC documents & HR data exchange (excludes bank verification) |
 
 ## 2. Complete permission catalog
@@ -43,6 +43,9 @@ Policy: deny by default. Every API endpoint and job enforces action permission, 
 | `crm.service_category.manage` | Create and deactivate CRM service categories. | `system_admin`, `sales_manager` |
 | `crm.customer.read` | View customers, contacts, addresses, and sites in an assigned context. | `system_admin`, `sales_executive`, `sales_manager`, `accountant` |
 | `crm.customer_master.manage` | Create and update customer, contact, address, and site records in scope. | `system_admin`, `sales_executive`, `sales_manager` |
+| `site.layout.read` | View customer site building structures (towers/blocks) and floors/levels. | `system_admin`, `management`, `sales_executive`, `sales_manager`, `design_engineer`, `design_head`, `purchase_executive`, `purchase_manager`, `receiver`, `storekeeper`, `site_engineer`, `project_manager`, `accountant` |
+| `site.layout.write` | Create, generate, edit, and archive customer site building structures and floors. | `system_admin`, `management`, `sales_executive`, `sales_manager`, `design_engineer`, `design_head`, `project_manager` |
+| `site.layout.verify` | Mark a customer site building layout as CAD-verified or not applicable. | `system_admin`, `management`, `design_head` |
 | `crm.customer.merge` | Merge duplicate customer records cleanly into a surviving customer. | `system_admin`, `management`, `sales_manager` |
 | `crm.customer.export` | Export scoped customer master records to Excel. | `system_admin`, `sales_executive`, `sales_manager`, `accountant` |
 | `crm.customer.import` | Import and update customer master records from Excel. | `system_admin`, `sales_executive`, `sales_manager` |
@@ -59,6 +62,7 @@ Policy: deny by default. Every API endpoint and job enforces action permission, 
 | `engineering.estimate.read` | View internal cost estimates for assigned engineering work. | `system_admin`, `purchase_executive`, `purchase_manager`, `boq_admin_approver` |
 | `engineering.estimate.write` | Prepare internal cost estimates for assigned engineering work. | `system_admin`, `purchase_executive` |
 | `engineering.boq.template.manage` | Configure sector-based BOQ item and approval templates. | `system_admin`, `purchase_manager` |
+| `engineering.boq.import` | Import external tender BOQs from Excel into draft BOQ revisions and resolve draft custom items. | `system_admin`, `design_engineer`, `design_head` |
 | `engineering.boq.purchase_review` | Review a costed BOQ as its explicitly assigned purchase head. | `system_admin`, `purchase_manager` |
 | `engineering.boq.final_review` | Perform the final BOQ review as its explicitly assigned administrative approver. | `system_admin`, `boq_admin_approver` |
 | `engineering.quotation.read` | View quotation revisions for assigned opportunities. | `system_admin`, `sales_executive`, `sales_manager`, `design_head`, `purchase_executive`, `purchase_manager` |
@@ -70,6 +74,7 @@ Policy: deny by default. Every API endpoint and job enforces action permission, 
 | `engineering.payment_plan.write` | Configure cash and non-cash payment plans for assigned opportunities. | `system_admin`, `sales_manager` |
 | `project.read` | View projects where the employee is an explicit project member. | `system_admin`, `management`, `sales_executive`, `sales_manager`, `design_engineer`, `design_head`, `purchase_executive`, `purchase_manager`, `receiver`, `storekeeper`, `site_engineer`, `project_manager`, `accountant` |
 | `project.start` | Start one project from an exact customer-approved design in assigned scope. | `system_admin`, `management`, `sales_manager` |
+| `project.scope.manage` | Select and sync in-scope building structures and floors for a project. | `system_admin`, `management`, `project_manager` |
 | `project.member.manage` | Add, update, or remove assigned team members on a project. | `system_admin`, `management`, `project_manager` |
 | `project.status.manage` | Manage project operational lifecycle status transitions (hold, resume, cancel). | `system_admin`, `management` |
 | `project.reopen` | Reopen commercially closed projects for Defect Liability Period (DLP) warranty work and close DLP cycles. | `system_admin`, `management` |

@@ -79,6 +79,7 @@ export function buildPdfDocumentHeaderHtml(options: {
   fullLetterheadDataUrl?: string | null;
   logoDataUrl?: string | null;
   rightMetaHtml: string;
+  fullBannerStripHtml?: string | null;
 }): string {
   const accent = normalizeSectionBandColor(options.accentColor, '#0f172a');
   const safeBanner = isSafeImageDataUrl(options.fullLetterheadDataUrl)
@@ -88,28 +89,32 @@ export function buildPdfDocumentHeaderHtml(options: {
   const useFullBanner = options.headerMode === 'full_letterhead' && safeBanner;
 
   if (useFullBanner) {
-    return `<div class="pdf-doc-header" style="margin-bottom:14px;">
+    return `<div class="pdf-doc-header" style="margin-bottom:12px;">
       <div class="full-letterhead-banner" style="width:100%;border-bottom:2px solid ${accent};padding-bottom:6px;margin-bottom:8px;text-align:center;">
         <img src="${safeBanner}" alt="Full letterhead" style="width:100%;max-height:130px;object-fit:contain;display:block;margin:0 auto;" />
       </div>
-      <div style="display:flex;justify-content:flex-end;align-items:flex-start;text-align:right;border-bottom:1px solid #cbd5e1;padding-bottom:8px;">
-        ${options.rightMetaHtml}
-      </div>
+      ${
+        options.fullBannerStripHtml
+          ? `<div style="border-bottom:1px solid #e2e8f0;padding-bottom:8px;">${options.fullBannerStripHtml}</div>`
+          : `<div style="display:flex;justify-content:flex-end;align-items:flex-start;text-align:right;border-bottom:1px solid #cbd5e1;padding-bottom:8px;">
+              <div>${options.rightMetaHtml}</div>
+            </div>`
+      }
     </div>`;
   }
 
-  return `<div class="header pdf-doc-header" style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;border-bottom:2px solid ${accent};padding-bottom:12px;margin-bottom:16px;">
-    <div style="display:flex;align-items:flex-start;gap:10px;">
+  return `<div class="header pdf-doc-header" style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;border-bottom:2px solid ${accent};padding-bottom:10px;margin-bottom:12px;">
+    <div style="display:flex;align-items:flex-start;gap:10px;min-width:0;flex:1;">
       ${safeLogo ? `<img src="${safeLogo}" alt="Logo" style="max-height:48px;max-width:130px;object-fit:contain;flex-shrink:0;" />` : ''}
-      <div>
+      <div style="min-width:0;">
         <div style="font-size:17px;font-weight:800;color:#0f172a;line-height:1.15;">${escapeBrandingHtml(options.companyName)}</div>
-        ${options.subtitle ? `<div style="font-size:9.5pt;color:#475569;margin-top:2px;">${escapeBrandingHtml(options.subtitle)}</div>` : ''}
+        ${options.subtitle ? `<div style="font-size:9pt;color:#475569;margin-top:2px;">${escapeBrandingHtml(options.subtitle)}</div>` : ''}
         ${options.gstin ? `<div style="font-size:8pt;color:#475569;font-family:monospace;margin-top:2px;">GSTIN: ${escapeBrandingHtml(options.gstin)}</div>` : ''}
         ${options.addressLine ? `<div style="font-size:8pt;color:#64748b;margin-top:1px;">${escapeBrandingHtml(options.addressLine)}</div>` : ''}
         ${options.contact ? `<div style="font-size:8pt;color:#64748b;margin-top:1px;">${escapeBrandingHtml(options.contact)}</div>` : ''}
       </div>
     </div>
-    <div style="text-align:right;">${options.rightMetaHtml}</div>
+    <div style="text-align:right;flex-shrink:0;">${options.rightMetaHtml}</div>
   </div>`;
 }
 

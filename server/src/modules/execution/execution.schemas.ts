@@ -31,6 +31,8 @@ export const reviewMilestoneCompletionSchema = z.object({
 export const createTaskSchema = z.object({
   milestoneId: z.string().uuid().optional().nullable(),
   dependsOnTaskId: z.string().uuid().optional().nullable(),
+  projectStructureId: z.string().uuid().optional().nullable(),
+  projectFloorId: z.string().uuid().optional().nullable(),
   title: z.string().trim().min(2).max(200),
   description: z.string().trim().max(1000).optional(),
   assignedUserId: z.string().uuid().optional().nullable(),
@@ -44,6 +46,8 @@ export const createTaskSchema = z.object({
 export const updateTaskSchema = z.object({
   milestoneId: z.string().uuid().optional().nullable(),
   dependsOnTaskId: z.string().uuid().optional().nullable(),
+  projectStructureId: z.string().uuid().optional().nullable(),
+  projectFloorId: z.string().uuid().optional().nullable(),
   title: z.string().trim().min(2).max(200).optional(),
   description: z.string().trim().max(1000).optional().nullable(),
   assignedUserId: z.string().uuid().optional().nullable(),
@@ -64,6 +68,8 @@ export const updateTaskSchema = z.object({
 export const createDailyReportSchema = z.object({
   reportDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format'),
   workAreaOrShift: z.string().trim().min(1).max(80).default('general'),
+  projectStructureId: z.string().uuid().optional().nullable(),
+  projectFloorId: z.string().uuid().optional().nullable(),
   idempotencyKey: z.string().trim().min(1).max(100),
   weatherCondition: z.enum(['clear', 'sunny', 'cloudy', 'rainy', 'dust_storm', 'extreme_heat']).default('clear'),
   workSummary: z.string().trim().min(5).max(2000),

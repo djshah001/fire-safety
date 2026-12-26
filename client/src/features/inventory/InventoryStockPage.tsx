@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { ProjectLocationPicker } from "@/components/site-layout/ProjectLocationPicker";
 import { useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -21,6 +22,7 @@ import {
   ClipboardList,
   Copy,
   Download,
+  Eye,
   FileText,
   History,
   Image as ImageIcon,
@@ -72,6 +74,7 @@ import {
   thresholdsQuery,
   upsertThreshold,
   warehousesQuery,
+  type DeliveryChallan,
   type MaterialIssueRequest,
   type StockTransfer,
   type Warehouse,
@@ -352,12 +355,17 @@ function MirStatusBadge({ status }: { status: string }) {
     cancelled:
       "bg-rose-500/10 text-rose-600 border-rose-500/20 dark:text-rose-400",
   };
+  const labelMap: Record<string, string> = {
+    partially_dispatched_awaiting_stock: "Partial · Wait Stock",
+  };
+  const label = labelMap[status] ?? status.replace(/_/g, " ");
   return (
     <Badge
       variant="outline"
-      className={cn(STATUS_BADGE_BASE, map[status] ?? "")}
+      title={status.replace(/_/g, " ")}
+      className={cn(STATUS_BADGE_BASE, "whitespace-nowrap", map[status] ?? "")}
     >
-      {status.replace(/_/g, " ")}
+      {label}
     </Badge>
   );
 }
@@ -375,12 +383,17 @@ function DcStatusBadge({ status }: { status: string }) {
     cancelled:
       "bg-zinc-500/10 text-zinc-600 border-zinc-500/20 dark:text-zinc-400",
   };
+  const labelMap: Record<string, string> = {
+    partially_dispatched_awaiting_stock: "Partial · Wait Stock",
+  };
+  const label = labelMap[status] ?? status.replace(/_/g, " ");
   return (
     <Badge
       variant="outline"
-      className={cn(STATUS_BADGE_BASE, map[status] ?? "")}
+      title={status.replace(/_/g, " ")}
+      className={cn(STATUS_BADGE_BASE, "whitespace-nowrap", map[status] ?? "")}
     >
-      {status.replace(/_/g, " ")}
+      {label}
     </Badge>
   );
 }
@@ -395,12 +408,17 @@ function TransferStatusBadge({ status }: { status: string }) {
     cancelled:
       "bg-rose-500/10 text-rose-600 border-rose-500/20 dark:text-rose-400",
   };
+  const labelMap: Record<string, string> = {
+    partially_dispatched_awaiting_stock: "Partial · Wait Stock",
+  };
+  const label = labelMap[status] ?? status.replace(/_/g, " ");
   return (
     <Badge
       variant="outline"
-      className={cn(STATUS_BADGE_BASE, map[status] ?? "")}
+      title={status.replace(/_/g, " ")}
+      className={cn(STATUS_BADGE_BASE, "whitespace-nowrap", map[status] ?? "")}
     >
-      {status.replace(/_/g, " ")}
+      {label}
     </Badge>
   );
 }
@@ -414,12 +432,17 @@ function ReturnStatusBadge({ status }: { status: string }) {
     rejected:
       "bg-rose-500/10 text-rose-600 border-rose-500/20 dark:text-rose-400",
   };
+  const labelMap: Record<string, string> = {
+    partially_dispatched_awaiting_stock: "Partial · Wait Stock",
+  };
+  const label = labelMap[status] ?? status.replace(/_/g, " ");
   return (
     <Badge
       variant="outline"
-      className={cn(STATUS_BADGE_BASE, map[status] ?? "")}
+      title={status.replace(/_/g, " ")}
+      className={cn(STATUS_BADGE_BASE, "whitespace-nowrap", map[status] ?? "")}
     >
-      {status.replace(/_/g, " ")}
+      {label}
     </Badge>
   );
 }
@@ -1232,6 +1255,9 @@ export function InventoryStockPage() {
   const [replenishNotes, setReplenishNotes] = useState("");
   const [resolveDiscrepancyTarget, setResolveDiscrepancyTarget] =
     useState<ResolveDiscrepancyTarget | null>(null);
+  const [viewDcTarget, setViewDcTarget] = useState<DeliveryChallan | null>(
+    null,
+  );
   const [releaseReservationId, setReleaseReservationId] = useState<
     string | null
   >(null);
@@ -2777,12 +2803,12 @@ export function InventoryStockPage() {
             >
               <Truck className="size-3.5" />
               Delivery Challans
-              {pendingDiscrepanciesCount > 0 && (
+              {deliveryChallans.length > 0 && (
                 <Badge
-                  variant="destructive"
+                  variant="secondary"
                   className="h-4 px-1.5 text-[10px] rounded-full"
                 >
-                  {pendingDiscrepanciesCount}
+                  {deliveryChallans.length}
                 </Badge>
               )}
             </TabsTrigger>
@@ -3596,14 +3622,14 @@ export function InventoryStockPage() {
               <Table>
                 <TableHeader className="bg-muted/40">
                   <TableRow>
-                    <TableHead className="w-8" />
-                    <TableHead className="text-xs">MIR #</TableHead>
-                    <TableHead className="text-xs">Project</TableHead>
-                    <TableHead className="text-xs">Warehouse</TableHead>
-                    <TableHead className="text-xs">Progress</TableHead>
-                    <TableHead className="text-xs">Status</TableHead>
-                    <TableHead className="text-xs">Requested By</TableHead>
-                    <TableHead className="text-right text-xs">Action</TableHead>
+                    <TableHead className="w-7 px-2" />
+                    <TableHead className="px-2.5 text-xs whitespace-nowrap">MIR #</TableHead>
+                    <TableHead className="px-2.5 text-xs">Project</TableHead>
+                    <TableHead className="px-2.5 text-xs">Warehouse</TableHead>
+                    <TableHead className="px-2.5 text-xs whitespace-nowrap">Progress</TableHead>
+                    <TableHead className="px-2.5 text-xs whitespace-nowrap">Status</TableHead>
+                    <TableHead className="px-2.5 text-xs whitespace-nowrap">Requested By</TableHead>
+                    <TableHead className="px-2.5 text-right text-xs whitespace-nowrap">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -3637,12 +3663,14 @@ export function InventoryStockPage() {
                         0,
                       );
                       const pct =
-                        totalReq > 0
-                          ? Math.min(
-                              100,
-                              Math.round((totalSent / totalReq) * 100),
-                            )
-                          : 0;
+                        mir.status === "fulfilled_direct"
+                          ? 100
+                          : totalReq > 0
+                            ? Math.min(
+                                100,
+                                Math.round((totalSent / totalReq) * 100),
+                              )
+                            : 0;
                       const isExpanded = expandedMirId === mir.id;
 
                       return (
@@ -3653,7 +3681,7 @@ export function InventoryStockPage() {
                               setExpandedMirId(isExpanded ? null : mir.id)
                             }
                           >
-                            <TableCell className="py-2.5 pl-3 pr-0">
+                            <TableCell className="py-2.5 pl-2.5 pr-0">
                               <ChevronRight
                                 className={cn(
                                   "size-3.5 text-muted-foreground transition-transform",
@@ -3661,7 +3689,7 @@ export function InventoryStockPage() {
                                 )}
                               />
                             </TableCell>
-                            <TableCell className="py-2.5">
+                            <TableCell className="px-2.5 py-2.5 whitespace-nowrap">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="font-mono text-xs font-semibold">
                                   {mir.mirNumber}
@@ -3681,19 +3709,22 @@ export function InventoryStockPage() {
                                 )}
                               </span>
                             </TableCell>
-                            <TableCell className="py-2.5 text-xs font-medium max-w-[200px] truncate">
+                            <TableCell className="px-2.5 py-2.5 text-xs font-medium max-w-[170px] truncate" title={mir.projectTitle}>
                               {mir.projectTitle}
                             </TableCell>
-                            <TableCell className="py-2.5 text-xs">
+                            <TableCell className="px-2.5 py-2.5 text-xs max-w-[160px] truncate" title={mir.warehouseName}>
                               {mir.warehouseName}
                             </TableCell>
-                            <TableCell className="py-2.5 min-w-[120px]">
+                            <TableCell className="px-2.5 py-2.5 min-w-[110px]">
                               <div className="space-y-1">
                                 <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
-                                  <span>{mir.lines.length} items</span>
+                                  <span>
+                                    {mir.lines.length}{" "}
+                                    {mir.lines.length === 1 ? "item" : "items"}
+                                  </span>
                                   <span>{pct}%</span>
                                 </div>
-                                <div className="h-1.5 w-24 rounded-full bg-muted overflow-hidden">
+                                <div className="h-1.5 w-20 rounded-full bg-muted overflow-hidden">
                                   <div
                                     className={cn(
                                       "h-full rounded-full",
@@ -3708,14 +3739,14 @@ export function InventoryStockPage() {
                                 </div>
                               </div>
                             </TableCell>
-                            <TableCell className="py-2.5">
+                            <TableCell className="px-2.5 py-2.5 whitespace-nowrap">
                               <MirStatusBadge status={mir.status} />
                             </TableCell>
-                            <TableCell className="py-2.5 text-xs text-muted-foreground">
+                            <TableCell className="px-2.5 py-2.5 text-xs text-muted-foreground whitespace-nowrap">
                               {mir.requestedByUserName}
                             </TableCell>
                             <TableCell
-                              className="py-2.5 text-right"
+                              className="px-2.5 py-2.5 text-right whitespace-nowrap"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <div className="inline-flex items-center justify-end gap-1.5">
@@ -3821,11 +3852,11 @@ export function InventoryStockPage() {
                                         className="rounded-md border bg-card px-3 py-2 text-xs flex items-center justify-between gap-2"
                                       >
                                         <div className="min-w-0">
-                                          <p className="font-mono font-semibold text-[11px]">
-                                            {line.itemCode}
-                                          </p>
-                                          <p className="truncate text-muted-foreground text-[11px]">
+                                          <p className="truncate font-semibold text-foreground text-xs">
                                             {line.itemName}
+                                          </p>
+                                          <p className="font-mono text-muted-foreground text-[11px]">
+                                            {line.itemCode}
                                           </p>
                                         </div>
                                         <div className="text-right font-mono text-[11px] shrink-0">
@@ -3889,21 +3920,38 @@ export function InventoryStockPage() {
                 </SelectContent>
               </Select>
             </div>
-            {pendingDiscrepanciesCount > 0 &&
-              dcStatusFilter !== "discrepancy_pending" && (
+            <div className="flex flex-wrap items-center gap-2">
+              {pendingDiscrepanciesCount > 0 &&
+                dcStatusFilter !== "discrepancy_pending" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs border-rose-500/30 text-rose-600 dark:text-rose-400"
+                    onClick={() =>
+                      updateParams({ dcStatus: "discrepancy_pending" })
+                    }
+                  >
+                    <ShieldAlert className="size-3.5 mr-1.5" />
+                    {pendingDiscrepanciesCount} Pending Discrepanc
+                    {pendingDiscrepanciesCount === 1 ? "y" : "ies"}
+                  </Button>
+                )}
+              {canDispatch && (
                 <Button
+                  type="button"
                   size="sm"
                   variant="outline"
-                  className="h-8 text-xs border-rose-500/30 text-rose-600 dark:text-rose-400"
-                  onClick={() =>
-                    updateParams({ dcStatus: "discrepancy_pending" })
-                  }
+                  className="h-8 text-xs gap-1.5"
+                  onClick={() => {
+                    setMirStatusFilter("ready_for_dispatch");
+                    updateParams({ tab: "mir" });
+                  }}
                 >
-                  <ShieldAlert className="size-3.5 mr-1.5" />
-                  {pendingDiscrepanciesCount} Pending Discrepanc
-                  {pendingDiscrepanciesCount === 1 ? "y" : "ies"}
+                  <Plus className="size-3.5" />
+                  Create DC (via MIR Queue)
                 </Button>
               )}
+            </div>
           </div>
 
           <Card className="shadow-xs overflow-hidden">
@@ -3998,23 +4046,31 @@ export function InventoryStockPage() {
                         </TableCell>
                         <TableCell className="py-2.5 text-right">
                           <div className="flex items-center justify-end gap-1.5">
-                            {dc.hasPdf && (
-                              <Button
-                                asChild
-                                size="sm"
-                                variant="outline"
-                                className="h-7 text-xs px-2"
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs px-2"
+                              onClick={() => setViewDcTarget(dc)}
+                            >
+                              <Eye className="size-3 mr-1" />
+                              View
+                            </Button>
+                            <Button
+                              asChild
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs px-2"
+                            >
+                              <a
+                                href={deliveryChallanPdfUrl(dc.id)}
+                                target="_blank"
+                                rel="noreferrer"
                               >
-                                <a
-                                  href={deliveryChallanPdfUrl(dc.id)}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  <FileText className="size-3 mr-1" />
-                                  PDF
-                                </a>
-                              </Button>
-                            )}
+                                <FileText className="size-3 mr-1" />
+                                PDF
+                              </a>
+                            </Button>
                             {dc.hasPodPhoto && (
                               <Button
                                 asChild
@@ -6552,6 +6608,129 @@ export function InventoryStockPage() {
           if (!open) setResolveDiscrepancyTarget(null);
         }}
       />
+
+      {/* Delivery Challan Quick View Sheet */}
+      <Sheet
+        open={Boolean(viewDcTarget)}
+        onOpenChange={(open) => {
+          if (!open) setViewDcTarget(null);
+        }}
+      >
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col p-0 sm:max-w-2xl"
+        >
+          {viewDcTarget && (
+            <>
+              <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <SheetTitle className="font-mono text-base">
+                    {viewDcTarget.dcNumber}
+                  </SheetTitle>
+                  <DcStatusBadge status={viewDcTarget.status} />
+                </div>
+                <SheetDescription className="text-xs">
+                  {viewDcTarget.projectTitle} ·{" "}
+                  {viewDcTarget.warehouseName ?? "Direct to Site"}
+                </SheetDescription>
+              </SheetHeader>
+              <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5 text-xs">
+                <div className="grid grid-cols-2 gap-3 rounded-lg border bg-muted/20 p-3">
+                  <div>
+                    <p className="text-[10px] uppercase text-muted-foreground">
+                      Reference
+                    </p>
+                    <p className="font-mono font-medium">
+                      {viewDcTarget.mirNumber ??
+                        viewDcTarget.poNumber ??
+                        "Direct PO"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase text-muted-foreground">
+                      Dispatched At
+                    </p>
+                    <p className="font-mono">
+                      {new Date(viewDcTarget.dispatchedAt).toLocaleString(
+                        "en-IN",
+                        { timeZone: "Asia/Kolkata" },
+                      )}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase text-muted-foreground">
+                      Vehicle / Transporter
+                    </p>
+                    <p>
+                      {viewDcTarget.vehicleNumber
+                        ? viewDcTarget.vehicleNumber.toUpperCase()
+                        : "—"}{" "}
+                      {viewDcTarget.transporterName
+                        ? `· ${viewDcTarget.transporterName}`
+                        : ""}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase text-muted-foreground">
+                      Receiver
+                    </p>
+                    <p>{viewDcTarget.receiverName ?? "Assigned Site Engineer"}</p>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Dispatched Line Items ({viewDcTarget.lines.length})
+                  </p>
+                  <div className="divide-y rounded-lg border">
+                    {viewDcTarget.lines.map((line) => (
+                      <div
+                        key={line.id}
+                        className="flex items-center justify-between gap-3 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-foreground">
+                            {line.itemName}
+                          </p>
+                          <p className="font-mono text-[11px] text-muted-foreground">
+                            {line.itemCode}
+                          </p>
+                        </div>
+                        <div className="shrink-0 font-mono text-xs font-semibold">
+                          {Number(line.dispatchedQty).toFixed(2)}{" "}
+                          <span className="text-muted-foreground">
+                            {line.unitSymbol}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t border-border bg-card px-6 py-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setViewDcTarget(null)}
+                >
+                  Close
+                </Button>
+                <Button asChild size="sm">
+                  <a
+                    href={deliveryChallanPdfUrl(viewDcTarget.id)}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <FileText className="size-3.5 mr-1.5" />
+                    Open A5 PDF
+                  </a>
+                </Button>
+              </SheetFooter>
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
     </main>
   );
 }
@@ -6567,6 +6746,8 @@ function CreateConsumableMirSheet({
 }) {
   const queryClient = useQueryClient();
   const [projectId, setProjectId] = useState("");
+  const [projectStructureId, setProjectStructureId] = useState<string | null>(null);
+  const [projectFloorId, setProjectFloorId] = useState<string | null>(null);
   const [warehouseId, setWarehouseId] = useState("");
   const [reason, setReason] = useState("");
   const [nonConsumableExceptionReason, setNonConsumableExceptionReason] = useState("");
@@ -6604,6 +6785,8 @@ function CreateConsumableMirSheet({
 
   const reset = () => {
     setProjectId("");
+    setProjectStructureId(null);
+    setProjectFloorId(null);
     setWarehouseId("");
     setReason("");
     setNonConsumableExceptionReason("");
@@ -6617,6 +6800,8 @@ function CreateConsumableMirSheet({
         requestCategory: "site_consumable",
         projectId,
         warehouseId: activeWhId,
+        projectStructureId,
+        projectFloorId,
         reason: reason.trim(),
         nonConsumableExceptionReason: hasNonConsumable
           ? nonConsumableExceptionReason.trim() || undefined
@@ -6660,7 +6845,11 @@ function CreateConsumableMirSheet({
               <Label className="text-xs font-semibold">Started Project *</Label>
               <SearchableSelect
                 value={projectId}
-                onValueChange={setProjectId}
+                onValueChange={(next) => {
+                  setProjectId(next);
+                  setProjectStructureId(null);
+                  setProjectFloorId(null);
+                }}
                 options={(projectsList.data?.items ?? []).map((proj) => ({
                   value: proj.id,
                   label: `${proj.projectNumber} · ${proj.title}`,
@@ -6690,6 +6879,18 @@ function CreateConsumableMirSheet({
               />
             </div>
           </div>
+
+          {projectId && (
+            <ProjectLocationPicker
+              projectId={projectId}
+              structureId={projectStructureId}
+              floorId={projectFloorId}
+              onChange={(next) => {
+                setProjectStructureId(next.projectStructureId);
+                setProjectFloorId(next.projectFloorId);
+              }}
+            />
+          )}
 
           <div className="space-y-1.5">
             <Label className="text-xs font-semibold">Reason *</Label>

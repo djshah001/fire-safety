@@ -165,7 +165,7 @@ export function formatQuantityDisplay(value: string): string {
 }
 
 /** Splits long unbroken specifications so single table rows fit comfortably on A4 print pages. */
-export function splitTextChunks(text: string, maximum = 1_000): string[] {
+export function splitTextChunks(text: string, maximum = 750): string[] {
   const output: string[] = [];
   let current = '';
   for (const paragraph of text.trim().split('\n')) {

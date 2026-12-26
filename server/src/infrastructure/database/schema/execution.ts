@@ -21,7 +21,7 @@ import { itemBrandOfferings, items, units } from './masters.js';
 import { users } from './identity.js';
 import { stockLedgerEntries } from './inventory.js';
 import { companies } from './organizations.js';
-import { projectPrivateFiles, projects } from './projects.js';
+import { projectFloors, projectPrivateFiles, projectStructures, projects } from './projects.js';
 
 export const projectPackTaskTypeEnum = pgEnum('project_pack_task_type', [
   'execution',
@@ -137,6 +137,8 @@ export const projectTasks = pgTable('project_tasks', {
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
   milestoneId: uuid('milestone_id').references(() => projectMilestones.id, { onDelete: 'set null' }),
+  projectStructureId: uuid('project_structure_id').references(() => projectStructures.id, { onDelete: 'restrict' }),
+  projectFloorId: uuid('project_floor_id').references(() => projectFloors.id, { onDelete: 'restrict' }),
   dependsOnTaskId: uuid('depends_on_task_id').references((): AnyPgColumn => projectTasks.id, { onDelete: 'set null' }),
   sourcePackId: uuid('source_pack_id').references(() => projectSystemPacks.id, { onDelete: 'set null' }),
   sourcePackTaskId: uuid('source_pack_task_id').references(() => projectSystemPackTasks.id, { onDelete: 'set null' }),
@@ -172,6 +174,7 @@ export const projectTasks = pgTable('project_tasks', {
   uniqueIndex('project_tasks_number_uidx').on(table.companyId, table.projectId, table.taskNumber),
   index('project_tasks_assigned_status_idx').on(table.companyId, table.assignedUserId, table.status),
   index('project_tasks_milestone_idx').on(table.companyId, table.milestoneId),
+  index('project_tasks_location_idx').on(table.companyId, table.projectId, table.projectStructureId, table.projectFloorId),
   check('project_tasks_status_valid', sql`${table.status} in ('not_started', 'in_progress', 'completed', 'blocked', 'cancelled')`),
   check('project_tasks_task_type_valid', sql`${table.taskType} in ('execution', 'procurement', 'quality_gate', 'statutory', 'closeout')`),
   check('project_tasks_progress_pct_valid', sql`${table.progressPercentage} >= 0 and ${table.progressPercentage} <= 100`),
@@ -187,6 +190,8 @@ export const dailyProgressReports = pgTable('daily_progress_reports', {
   reportNumber: varchar('report_number', { length: 50 }).notNull(),
   reportDate: date('report_date').notNull(),
   workAreaOrShift: varchar('work_area_or_shift', { length: 80 }).notNull().default('general'),
+  projectStructureId: uuid('project_structure_id').references(() => projectStructures.id, { onDelete: 'restrict' }),
+  projectFloorId: uuid('project_floor_id').references(() => projectFloors.id, { onDelete: 'restrict' }),
   siteEngineerUserId: uuid('site_engineer_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
   status: varchar('status', { length: 30 }).notNull().default('draft'),
   currentRevisionNumber: integer('current_revision_number').notNull().default(1),
@@ -209,6 +214,7 @@ export const dailyProgressReports = pgTable('daily_progress_reports', {
     table.workAreaOrShift,
   ),
   index('daily_progress_reports_project_status_idx').on(table.companyId, table.projectId, table.status),
+  index('daily_progress_reports_location_idx').on(table.companyId, table.projectId, table.projectStructureId, table.projectFloorId),
   check('daily_progress_reports_status_valid', sql`${table.status} in ('draft', 'submitted', 'approved', 'returned')`),
   check('daily_progress_reports_work_area_non_empty', sql`length(trim(${table.workAreaOrShift})) > 0`),
   check('daily_progress_reports_revision_positive', sql`${table.currentRevisionNumber} > 0`),

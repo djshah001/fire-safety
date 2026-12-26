@@ -145,14 +145,8 @@ export function HrEmployeesPage() {
 
   const columns: Array<ServerColumn<HrEmployeeListItem, SortField>> = [
     {
-      key: 'employeeCode',
-      label: 'Code',
-      sort: 'employeeCode',
-      cell: (row) => <span className="font-mono text-xs font-semibold">{row.employeeCode}</span>,
-    },
-    {
       key: 'fullName',
-      label: 'Employee',
+      label: 'Employee Name',
       sort: 'fullName',
       cell: (row) => (
         <div className="space-y-0.5">
@@ -165,6 +159,7 @@ export function HrEmployeesPage() {
               </Badge>
             )}
           </div>
+          <span className="font-mono text-xs text-muted-foreground">{row.employeeCode}</span>
           {row.designationName && (
             <p className="text-xs text-muted-foreground">{row.designationName}</p>
           )}
@@ -228,14 +223,31 @@ export function HrEmployeesPage() {
     {
       key: 'erpAccount',
       label: 'ERP Account',
-      cell: (row) =>
-        row.hasLinkedUser ? (
-          <Badge variant={row.linkedUserActive ? 'secondary' : 'outline'} className="text-[10px]">
-            {row.linkedUserActive ? 'Linked · Active' : 'Linked · Disabled'}
-          </Badge>
-        ) : (
-          <span className="text-xs text-muted-foreground">No login</span>
-        ),
+      cell: (row) => (
+        <div className="flex items-center gap-2">
+          {row.hasLinkedUser ? (
+            <Badge variant={row.linkedUserActive ? 'secondary' : 'outline'} className="text-[10px]">
+              {row.linkedUserActive ? 'Linked · Active' : 'Linked · Disabled'}
+            </Badge>
+          ) : (
+            <span className="text-xs text-muted-foreground">No login</span>
+          )}
+          {canManage && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 px-2 text-[11px]"
+              onClick={(event) => {
+                event.stopPropagation();
+                setDetailEmployeeId(row.id);
+              }}
+            >
+              Edit Details
+            </Button>
+          )}
+        </div>
+      ),
     },
   ];
 

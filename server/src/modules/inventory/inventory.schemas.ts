@@ -165,6 +165,8 @@ export const createMirSchema = z.object({
   isWarrantyCost: z.boolean().optional().default(false),
   quotationRevisionId: z.string().uuid().optional().nullable(),
   warehouseId: z.string().uuid(),
+  projectStructureId: z.string().uuid().optional().nullable(),
+  projectFloorId: z.string().uuid().optional().nullable(),
   reason: z.string().trim().max(1000).optional().nullable(),
   nonConsumableExceptionReason: z.string().trim().max(1000).optional().nullable(),
   lines: z.array(z.object({

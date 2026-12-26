@@ -6,6 +6,7 @@ import {
   goodsReceiptLines,
   goodsReceipts,
   procurementRequisitions,
+  procurementRfqs,
   projectMembers,
   projects,
   purchaseOrderDispatches,
@@ -212,8 +213,13 @@ export function createPurchaseOrderRepository(executor: DatabaseExecutor) {
           vendorId: purchaseOrders.vendorId,
           vendorName: vendors.displayName,
           vendorCode: vendors.code,
+          vendorGstin: vendors.gstin,
+          vendorAddress: sql<string | null>`nullif(concat_ws(', ', ${vendors.addressLine1}, ${vendors.addressLine2}, ${vendors.city}, ${vendors.state}), '')`,
           requisitionId: purchaseOrders.requisitionId,
           requisitionNumber: procurementRequisitions.requisitionNumber,
+          quotationRevisionId: procurementRequisitions.quotationRevisionId,
+          rfqId: procurementRfqs.id,
+          rfqNumber: procurementRfqs.rfqNumber,
           poNumber: purchaseOrders.poNumber,
           title: purchaseOrders.title,
           status: purchaseOrders.status,
@@ -243,6 +249,7 @@ export function createPurchaseOrderRepository(executor: DatabaseExecutor) {
         .innerJoin(vendors, eq(vendors.id, purchaseOrders.vendorId))
         .innerJoin(users, eq(users.id, purchaseOrders.createdByUserId))
         .leftJoin(procurementRequisitions, eq(procurementRequisitions.id, purchaseOrders.requisitionId))
+        .leftJoin(procurementRfqs, eq(procurementRfqs.requisitionId, procurementRequisitions.id))
         .where(and(eq(purchaseOrders.id, poId), purchaseOrderAccess(companyId, userId)));
 
       return po ?? null;
@@ -262,6 +269,7 @@ export function createPurchaseOrderRepository(executor: DatabaseExecutor) {
           preparedByName: users.name,
           submittedAt: purchaseOrderRevisions.submittedAt,
           approvedByUserId: purchaseOrderRevisions.approvedByUserId,
+          approvedByName: sql<string | null>`(select ${users.name} from ${users} where ${users.id} = ${purchaseOrderRevisions.approvedByUserId})`,
           approvedAt: purchaseOrderRevisions.approvedAt,
           approvalNotes: purchaseOrderRevisions.approvalNotes,
           issuedAt: purchaseOrderRevisions.issuedAt,

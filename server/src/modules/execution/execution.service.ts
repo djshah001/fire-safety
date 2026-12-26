@@ -7,6 +7,7 @@ import { executeWithIdempotency, hashIdempotencyPayload } from '../platform/idem
 import { isCompanyManagementOrAdmin } from '../platform/auditWriter.js';
 import { getBusinessDayString } from '../platform/platform.businessDays.js';
 import { rejectExternalUrl, validateProjectFileId } from '../projects/projectFiles.service.js';
+import { validateProjectLocationInTx } from '../projects/projectLocations.service.js';
 import { assertProjectWritable, type ProjectWriteAction } from '../projects/projectWriteLock.js';
 import { resolveActiveDelegationInTx } from '../projects/reviewDelegation.js';
 import {
@@ -377,11 +378,28 @@ export class ExecutionService {
       'TSK',
     );
 
+    const dbExecTask =
+      typeof this.repo.getDb === 'function' ? (this.repo.getDb() as never) : undefined;
+    const resolvedTaskLoc =
+      parsed.projectStructureId || parsed.projectFloorId
+        ? await validateProjectLocationInTx(
+            dbExecTask as never,
+            principal.companyId,
+            projectId,
+            {
+              projectStructureId: parsed.projectStructureId,
+              projectFloorId: parsed.projectFloorId,
+            },
+          )
+        : { projectStructureId: null, projectFloorId: null };
+
     return this.repo.createTask({
       companyId: principal.companyId,
       projectId,
       milestoneId: parsed.milestoneId ?? null,
       dependsOnTaskId: parsed.dependsOnTaskId ?? null,
+      projectStructureId: resolvedTaskLoc.projectStructureId,
+      projectFloorId: resolvedTaskLoc.projectFloorId,
       taskNumber,
       title: parsed.title,
       description: parsed.description ?? null,
@@ -642,6 +660,25 @@ export class ExecutionService {
     });
 
     const runCreate = async (tx?: unknown) => {
+      const locExec =
+        tx && typeof tx === 'object' && 'select' in tx
+          ? tx
+          : typeof this.repo.getDb === 'function'
+            ? this.repo.getDb()
+            : undefined;
+      const resolvedDprLoc =
+        parsed.projectStructureId || parsed.projectFloorId
+          ? await validateProjectLocationInTx(
+              locExec as never,
+              principal.companyId,
+              projectId,
+              {
+                projectStructureId: parsed.projectStructureId,
+                projectFloorId: parsed.projectFloorId,
+              },
+            )
+          : { projectStructureId: null, projectFloorId: null };
+
       if (tx && typeof tx === 'object' && 'select' in tx) {
         for (const photo of parsed.sitePhotos) {
           if (photo.fileId) {
@@ -679,6 +716,8 @@ export class ExecutionService {
           reportNumber,
           reportDate: parsed.reportDate,
           workAreaOrShift: parsed.workAreaOrShift,
+          projectStructureId: resolvedDprLoc.projectStructureId,
+          projectFloorId: resolvedDprLoc.projectFloorId,
           siteEngineerUserId: principal.userId,
           status: 'submitted',
           submittedAt: new Date(),

@@ -2,10 +2,10 @@
 
 > **Auto-generated** from `server/src/infrastructure/database/schema/` by `server/src/scripts/generateDocs.ts`. Do not edit manually; run `npm run docs:generate`.
 
-- **Total PostgreSQL tables:** 186
-- **Total columns:** 2998
-- **Total foreign keys:** 803
-- **Total check constraints:** 532
+- **Total PostgreSQL tables:** 194
+- **Total columns:** 3113
+- **Total foreign keys:** 845
+- **Total check constraints:** 550
 
 ## Core Identity, Organizations, RBAC & Platform
 
@@ -382,6 +382,7 @@ erDiagram
   BRANDS ||--o{ ITEMS : "costing_brand_id"
   BRANDS ||--o{ ITEM_BRANDS : "brand_id"
   BRANDS ||--o{ ITEM_BRAND_OFFERINGS : "brand_id"
+  BRANDS ||--o{ VENDOR_BRANDS : "brand_id"
   COMPANIES ||--o{ BRANDS : "company_id"
   COMPANIES ||--o{ CRM_ACTIVITIES : "company_id"
   COMPANIES ||--o{ CRM_IMPORT_BATCHES : "company_id"
@@ -416,8 +417,10 @@ erDiagram
   COMPANIES ||--o{ VENDOR_BANK_ACCOUNTS : "company_id"
   COMPANIES ||--o{ VENDOR_BILLS : "company_id"
   COMPANIES ||--o{ VENDOR_BILL_LINES : "company_id"
+  COMPANIES ||--o{ VENDOR_BRANDS : "company_id"
   COMPANIES ||--o{ VENDOR_CONTACTS : "company_id"
   COMPANIES ||--o{ VENDOR_DOCUMENTS : "company_id"
+  COMPANIES ||--o{ VENDOR_ITEM_CATEGORIES : "company_id"
   COMPANIES ||--o{ VENDOR_OFFERS : "company_id"
   COMPANIES ||--o{ VENDOR_OFFER_LINES : "company_id"
   COMPANIES ||--o{ VENDOR_ONBOARDING_INVITATIONS : "company_id"
@@ -446,6 +449,7 @@ erDiagram
   ITEM_BRAND_OFFERINGS ||--o{ ITEM_RATE_VERSIONS : "offering_id"
   ITEM_CATEGORIES ||--o{ ITEMS : "category_id"
   ITEM_CATEGORIES ||--o{ ITEM_FAMILIES : "category_id"
+  ITEM_CATEGORIES ||--o{ VENDOR_ITEM_CATEGORIES : "category_id"
   ITEM_FAMILIES ||--o{ ITEMS : "family_id"
   ITEM_FAMILIES ||--o{ ITEM_FAMILY_SPECIFICATIONS : "family_id"
   LEADS ||--o{ CRM_ACTIVITIES : "lead_id"
@@ -515,8 +519,10 @@ erDiagram
   VENDORS ||--o{ VENDOR_ADDRESSES : "vendor_id"
   VENDORS ||--o{ VENDOR_BANK_ACCOUNTS : "vendor_id"
   VENDORS ||--o{ VENDOR_BILLS : "vendor_id"
+  VENDORS ||--o{ VENDOR_BRANDS : "vendor_id"
   VENDORS ||--o{ VENDOR_CONTACTS : "vendor_id"
   VENDORS ||--o{ VENDOR_DOCUMENTS : "vendor_id"
+  VENDORS ||--o{ VENDOR_ITEM_CATEGORIES : "vendor_id"
   VENDORS ||--o{ VENDOR_OFFERS : "vendor_id"
   VENDORS ||--o{ VENDOR_ONBOARDING_INVITATIONS : "vendor_id"
   VENDORS ||--o{ VENDOR_PAYMENTS : "vendor_id"
@@ -802,6 +808,7 @@ erDiagram
 | `specification_values` | `jsonb` | NOT NULL | — |
 | `variant_spec_key` | `text` | NULL | — |
 | `created_via` | `text` | NOT NULL | — |
+| `catalog_scope` | `varchar(20)` | NOT NULL | — |
 | `category_id` | `uuid` | NOT NULL | FK -> `item_categories.id` |
 | `unit_id` | `uuid` | NOT NULL | FK -> `units.id` |
 | `item_type` | `varchar(20)` | NOT NULL | — |
@@ -890,6 +897,8 @@ erDiagram
 | `previous_stage` | `lead_stage` | NULL | — |
 | `lost_reason` | `varchar(500)` | NULL | — |
 | `qualification_notes` | `varchar(1000)` | NULL | — |
+| `estimated_towers` | `integer` | NULL | — |
+| `estimated_floors` | `integer` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `updated_by_user_id` | `uuid` | NULL | FK -> `users.id` |
@@ -1119,6 +1128,17 @@ erDiagram
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
 
+### `vendor_brands`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `vendor_id` | `uuid` | NOT NULL | FK -> `vendors.id` |
+| `brand_id` | `uuid` | NOT NULL | FK -> `brands.id` |
+| `is_authorized_dealer` | `boolean` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+
 ### `vendor_contacts`
 
 | Column | SQL Type | Nullable | Key / Reference |
@@ -1154,6 +1174,16 @@ erDiagram
 | `storage_name` | `varchar(255)` | NOT NULL | — |
 | `checksum_sha256` | `varchar(64)` | NOT NULL | — |
 | `uploaded_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `vendor_item_categories`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `vendor_id` | `uuid` | NOT NULL | FK -> `vendors.id` |
+| `category_id` | `uuid` | NOT NULL | FK -> `item_categories.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
 
 ### `vendor_offer_lines`
 
@@ -1359,6 +1389,7 @@ erDiagram
 erDiagram
   BOQ_LINES o|--o{ BOQ_LINES : "parent_line_id"
   BOQ_LINES ||--o{ QUOTATION_LINES : "boq_line_id"
+  BOQ_REVISIONS ||--o{ BOQ_EXCEL_IMPORTS : "boq_revision_id"
   BOQ_REVISIONS ||--o{ BOQ_LINES : "boq_revision_id"
   BOQ_REVISIONS ||--o{ BOQ_REVIEW_ACTIONS : "boq_revision_id"
   BOQ_REVISIONS ||--o{ BOQ_REVISION_CONTRIBUTORS : "boq_revision_id"
@@ -1368,6 +1399,7 @@ erDiagram
   BOQ_TEMPLATES ||--o{ BOQ_TEMPLATE_ITEMS : "template_id"
   BOQ_TEMPLATE_ITEMS o|--o{ BOQ_TEMPLATE_ITEMS : "parent_line_id"
   BRANDS ||--o{ QUOTATION_LINES : "brand_id"
+  COMPANIES ||--o{ BOQ_EXCEL_IMPORTS : "company_id"
   COMPANIES ||--o{ BOQ_LINES : "company_id"
   COMPANIES ||--o{ BOQ_REVIEW_ACTIONS : "company_id"
   COMPANIES ||--o{ BOQ_REVISIONS : "company_id"
@@ -1395,6 +1427,7 @@ erDiagram
   COMPANIES ||--o{ SURVEY_REVISION_FILES : "company_id"
   CUSTOMERS ||--o{ PROJECTS : "customer_id"
   DESIGN_CUSTOMER_DECISIONS ||--o{ PROJECT_DESIGN_BASELINES : "design_customer_decision_id"
+  DESIGN_JOBS ||--o{ BOQ_EXCEL_IMPORTS : "design_job_id"
   DESIGN_JOBS ||--o{ BOQ_REVISIONS : "design_job_id"
   DESIGN_JOBS ||--o{ DESIGN_DEADLINE_EXTENSIONS : "design_job_id"
   DESIGN_JOBS ||--o{ DESIGN_PACKAGE_REVISIONS : "design_job_id"
@@ -1432,6 +1465,8 @@ erDiagram
   SITES ||--o{ PROJECTS : "site_id"
   SURVEY_REVISIONS ||--o{ SURVEY_REVISION_FILES : "survey_revision_id"
   UNITS ||--o{ BOQ_LINES : "unit_id"
+  USERS ||--o{ BOQ_EXCEL_IMPORTS : "committed_by_user_id"
+  USERS ||--o{ BOQ_EXCEL_IMPORTS : "created_by_user_id"
   USERS ||--o{ BOQ_REVIEW_ACTIONS : "actor_user_id"
   USERS ||--o{ BOQ_REVISIONS : "admin_approver_user_id"
   USERS ||--o{ BOQ_REVISIONS : "costing_user_id"
@@ -1472,6 +1507,30 @@ erDiagram
   USERS ||--o{ SURVEY_REVISION_FILES : "created_by_user_id"
 ```
 
+### `boq_excel_imports`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `design_job_id` | `uuid` | NOT NULL | FK -> `design_jobs.id` |
+| `boq_revision_id` | `uuid` | NOT NULL | FK -> `boq_revisions.id` |
+| `storage_key` | `varchar(255)` | NOT NULL | — |
+| `original_filename` | `varchar(255)` | NOT NULL | — |
+| `file_sha256` | `varchar(64)` | NOT NULL | — |
+| `byte_size` | `integer` | NOT NULL | — |
+| `sheet_name` | `varchar(120)` | NULL | — |
+| `header_row_index` | `integer` | NULL | — |
+| `column_mapping_json` | `jsonb` | NULL | — |
+| `parse_summary_json` | `jsonb` | NULL | — |
+| `parsed_rows_json` | `jsonb` | NULL | — |
+| `status` | `varchar(20)` | NOT NULL | — |
+| `created_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
+| `committed_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `committed_at` | `timestamp with time zone` | NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
 ### `boq_lines`
 
 | Column | SQL Type | Nullable | Key / Reference |
@@ -1495,6 +1554,12 @@ erDiagram
 | `quantity` | `numeric(18, 4)` | NOT NULL | — |
 | `drawing_reference` | `varchar(200)` | NULL | — |
 | `notes` | `varchar(1000)` | NULL | — |
+| `source_row_index` | `integer` | NULL | — |
+| `tender_section_path` | `text` | NULL | — |
+| `tender_item_code` | `varchar(64)` | NULL | — |
+| `tender_description` | `text` | NULL | — |
+| `is_rate_only` | `boolean` | NOT NULL | — |
+| `matched_via` | `varchar(30)` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
@@ -1834,6 +1899,7 @@ erDiagram
 | `discount_amount` | `numeric(20, 2)` | NOT NULL | — |
 | `line_subtotal` | `numeric(20, 2)` | NOT NULL | — |
 | `line_total` | `numeric(20, 2)` | NOT NULL | — |
+| `is_rate_only` | `boolean` | NOT NULL | — |
 | `notes` | `varchar(1000)` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
@@ -2045,7 +2111,9 @@ erDiagram
   PROJECTS ||--o{ STOCK_TRANSFERS : "project_id"
   PROJECTS ||--o{ SUPPLIER_RETURNS : "project_id"
   PROJECTS ||--o{ WAREHOUSES : "project_id"
+  PROJECT_FLOORS ||--o{ MATERIAL_ISSUE_REQUESTS : "project_floor_id"
   PROJECT_PRIVATE_FILES ||--o{ DELIVERY_CHALLANS : "pod_photo_file_id"
+  PROJECT_STRUCTURES ||--o{ MATERIAL_ISSUE_REQUESTS : "project_structure_id"
   PROJECT_VARIATION_LINES ||--o{ MATERIAL_ISSUE_REQUEST_LINES : "variation_line_id"
   PROJECT_VARIATION_LINES ||--o{ PROCUREMENT_REQUISITION_LINES : "variation_line_id"
   PROJECT_VARIATION_LINES ||--o{ PURCHASE_ORDER_LINES : "variation_line_id"
@@ -2125,6 +2193,7 @@ erDiagram
   WAREHOUSES ||--o{ DELIVERY_CHALLANS : "warehouse_id"
   WAREHOUSES ||--o{ DISCREPANCY_REPORTS : "warehouse_id"
   WAREHOUSES ||--o{ MATERIAL_ISSUE_REQUESTS : "warehouse_id"
+  WAREHOUSES ||--o{ PROCUREMENT_REQUISITIONS : "delivery_warehouse_id"
   WAREHOUSES ||--o{ STOCK_BALANCES : "warehouse_id"
   WAREHOUSES ||--o{ STOCK_DOCUMENTS : "destination_warehouse_id"
   WAREHOUSES ||--o{ STOCK_DOCUMENTS : "source_warehouse_id"
@@ -2303,6 +2372,8 @@ erDiagram
 | `approved_at` | `timestamp with time zone` | NULL | — |
 | `is_warranty_cost` | `boolean` | NOT NULL | — |
 | `status` | `material_issue_request_status` | NOT NULL | — |
+| `project_structure_id` | `uuid` | NULL | FK -> `project_structures.id` |
+| `project_floor_id` | `uuid` | NULL | FK -> `project_floors.id` |
 | `requested_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `notes` | `varchar(2000)` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
@@ -2335,6 +2406,7 @@ erDiagram
 | `project_allocation_qty` | `numeric(18, 4)` | NOT NULL | — |
 | `store_replenishment_qty` | `numeric(18, 4)` | NOT NULL | — |
 | `destination_type` | `po_line_destination_type` | NOT NULL | — |
+| `delivery_destination_type` | `text` | NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 
 ### `procurement_requisitions`
@@ -2359,6 +2431,8 @@ erDiagram
 | `purchase_manager_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `required_by` | `date` | NOT NULL | — |
 | `delivery_location` | `varchar(500)` | NOT NULL | — |
+| `delivery_destination_type` | `text` | NOT NULL | — |
+| `delivery_warehouse_id` | `uuid` | NULL | FK -> `warehouses.id` |
 | `notes` | `varchar(2000)` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
@@ -2831,6 +2905,7 @@ erDiagram
   COMPANIES ||--o{ PROJECT_APPLIED_PACKS : "company_id"
   COMPANIES ||--o{ PROJECT_DELAYS : "company_id"
   COMPANIES ||--o{ PROJECT_EXPENSES : "company_id"
+  COMPANIES ||--o{ PROJECT_FLOORS : "company_id"
   COMPANIES ||--o{ PROJECT_HANDOVER_DOCUMENTS : "company_id"
   COMPANIES ||--o{ PROJECT_HANDOVER_RECORDS : "company_id"
   COMPANIES ||--o{ PROJECT_MILESTONES : "company_id"
@@ -2838,6 +2913,7 @@ erDiagram
   COMPANIES ||--o{ PROJECT_PRIVATE_FILES : "company_id"
   COMPANIES ||--o{ PROJECT_PUNCH_ITEMS : "company_id"
   COMPANIES ||--o{ PROJECT_REVIEW_DELEGATES : "company_id"
+  COMPANIES ||--o{ PROJECT_STRUCTURES : "company_id"
   COMPANIES ||--o{ PROJECT_SYSTEM_PACKS : "company_id"
   COMPANIES ||--o{ PROJECT_TASKS : "company_id"
   COMPANIES ||--o{ PROJECT_VARIATIONS : "company_id"
@@ -2860,6 +2936,7 @@ erDiagram
   PROJECTS ||--o{ PROJECT_APPLIED_PACKS : "project_id"
   PROJECTS ||--o{ PROJECT_DELAYS : "project_id"
   PROJECTS ||--o{ PROJECT_EXPENSES : "project_id"
+  PROJECTS ||--o{ PROJECT_FLOORS : "project_id"
   PROJECTS ||--o{ PROJECT_HANDOVER_DOCUMENTS : "project_id"
   PROJECTS ||--o{ PROJECT_HANDOVER_RECORDS : "project_id"
   PROJECTS ||--o{ PROJECT_MILESTONES : "project_id"
@@ -2867,11 +2944,17 @@ erDiagram
   PROJECTS ||--o{ PROJECT_PRIVATE_FILES : "project_id"
   PROJECTS ||--o{ PROJECT_PUNCH_ITEMS : "project_id"
   PROJECTS ||--o{ PROJECT_REVIEW_DELEGATES : "project_id"
+  PROJECTS ||--o{ PROJECT_STRUCTURES : "project_id"
   PROJECTS ||--o{ PROJECT_TASKS : "project_id"
   PROJECTS ||--o{ PROJECT_VARIATIONS : "project_id"
   PROJECTS ||--o{ QUALITY_INSPECTIONS : "project_id"
   PROJECTS ||--o{ QUALITY_TEST_REPORTS : "project_id"
   PROJECT_DELAYS ||--o{ PROJECT_TASKS : "linked_delay_id"
+  PROJECT_FLOORS ||--o{ DAILY_PROGRESS_REPORTS : "project_floor_id"
+  PROJECT_FLOORS ||--o{ PROJECT_PUNCH_ITEMS : "project_floor_id"
+  PROJECT_FLOORS ||--o{ PROJECT_TASKS : "project_floor_id"
+  PROJECT_FLOORS ||--o{ QUALITY_INSPECTIONS : "project_floor_id"
+  PROJECT_FLOORS ||--o{ QUALITY_TEST_REPORTS : "project_floor_id"
   PROJECT_HANDOVER_RECORDS ||--o{ PROJECT_HANDOVER_DOCUMENTS : "handover_record_id"
   PROJECT_MILESTONES ||--o{ PROJECT_DELAYS : "affected_milestone_id"
   PROJECT_MILESTONES ||--o{ PROJECT_PAYMENT_MILESTONES : "linked_milestone_id"
@@ -2886,6 +2969,12 @@ erDiagram
   PROJECT_PRIVATE_FILES ||--o{ PROJECT_PUNCH_ITEMS : "rectification_photo_file_id"
   PROJECT_PRIVATE_FILES ||--o{ PROJECT_VARIATIONS : "customer_evidence_file_id"
   PROJECT_PRIVATE_FILES ||--o{ QUALITY_TEST_REPORTS : "certificate_file_id"
+  PROJECT_STRUCTURES ||--o{ DAILY_PROGRESS_REPORTS : "project_structure_id"
+  PROJECT_STRUCTURES ||--o{ PROJECT_FLOORS : "project_structure_id"
+  PROJECT_STRUCTURES ||--o{ PROJECT_PUNCH_ITEMS : "project_structure_id"
+  PROJECT_STRUCTURES ||--o{ PROJECT_TASKS : "project_structure_id"
+  PROJECT_STRUCTURES ||--o{ QUALITY_INSPECTIONS : "project_structure_id"
+  PROJECT_STRUCTURES ||--o{ QUALITY_TEST_REPORTS : "project_structure_id"
   PROJECT_SYSTEM_PACKS o|--o{ PROJECT_SYSTEM_PACKS : "cloned_from_pack_id"
   PROJECT_SYSTEM_PACKS ||--o{ PROJECT_APPLIED_PACKS : "pack_id"
   PROJECT_SYSTEM_PACKS ||--o{ PROJECT_MILESTONES : "source_pack_id"
@@ -2905,6 +2994,8 @@ erDiagram
   QUALITY_INSPECTIONS ||--o{ QUALITY_TEST_REPORTS : "inspection_id"
   QUALITY_TEST_REPORTS ||--o{ PROJECT_PUNCH_ITEMS : "retest_test_report_id"
   QUALITY_TEST_REPORTS ||--o{ PROJECT_PUNCH_ITEMS : "source_test_report_id"
+  SITE_FLOORS ||--o{ PROJECT_FLOORS : "site_floor_id"
+  SITE_STRUCTURES ||--o{ PROJECT_STRUCTURES : "site_structure_id"
   STOCK_LEDGER_ENTRIES ||--o{ DAILY_REPORT_MATERIAL_CONSUMPTION : "stock_ledger_entry_id"
   UNITS ||--o{ PROJECT_VARIATION_LINES : "unit_id"
   USERS ||--o{ DAILY_PROGRESS_REPORTS : "cancelled_by"
@@ -2961,6 +3052,8 @@ erDiagram
 | `report_number` | `varchar(50)` | NOT NULL | — |
 | `report_date` | `date` | NOT NULL | — |
 | `work_area_or_shift` | `varchar(80)` | NOT NULL | — |
+| `project_structure_id` | `uuid` | NULL | FK -> `project_structures.id` |
+| `project_floor_id` | `uuid` | NULL | FK -> `project_floors.id` |
 | `site_engineer_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `status` | `varchar(30)` | NOT NULL | — |
 | `current_revision_number` | `integer` | NOT NULL | — |
@@ -3101,6 +3194,23 @@ erDiagram
 | `cancelled_by` | `uuid` | NULL | FK -> `users.id` |
 | `cancellation_reason` | `text` | NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `project_floors`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
+| `project_structure_id` | `uuid` | NOT NULL | FK -> `project_structures.id` |
+| `site_floor_id` | `uuid` | NOT NULL | FK -> `site_floors.id` |
+| `name_snapshot` | `text` | NOT NULL | — |
+| `floor_type` | `text` | NOT NULL | — |
+| `level_index` | `integer` | NOT NULL | — |
+| `sort_order` | `integer` | NOT NULL | — |
+| `is_in_scope` | `boolean` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
 
@@ -3274,6 +3384,8 @@ erDiagram
 | `title` | `varchar(200)` | NOT NULL | — |
 | `description` | `varchar(1000)` | NOT NULL | — |
 | `location` | `varchar(200)` | NOT NULL | — |
+| `project_structure_id` | `uuid` | NULL | FK -> `project_structures.id` |
+| `project_floor_id` | `uuid` | NULL | FK -> `project_floors.id` |
 | `severity` | `varchar(30)` | NOT NULL | — |
 | `is_dlp_item` | `boolean` | NOT NULL | — |
 | `status` | `varchar(30)` | NOT NULL | — |
@@ -3313,6 +3425,21 @@ erDiagram
 | `created_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |
 | `revoked_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `revoked_at` | `timestamp with time zone` | NULL | — |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `project_structures`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
+| `site_structure_id` | `uuid` | NOT NULL | FK -> `site_structures.id` |
+| `name_snapshot` | `text` | NOT NULL | — |
+| `structure_type` | `text` | NOT NULL | — |
+| `sort_order` | `integer` | NOT NULL | — |
+| `is_in_scope` | `boolean` | NOT NULL | — |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
 
@@ -3364,6 +3491,8 @@ erDiagram
 | `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
 | `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
 | `milestone_id` | `uuid` | NULL | FK -> `project_milestones.id` |
+| `project_structure_id` | `uuid` | NULL | FK -> `project_structures.id` |
+| `project_floor_id` | `uuid` | NULL | FK -> `project_floors.id` |
 | `depends_on_task_id` | `uuid` | NULL | FK -> `project_tasks.id` |
 | `source_pack_id` | `uuid` | NULL | FK -> `project_system_packs.id` |
 | `source_pack_task_id` | `uuid` | NULL | FK -> `project_system_pack_tasks.id` |
@@ -3475,6 +3604,8 @@ erDiagram
 | `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
 | `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
 | `template_id` | `uuid` | NULL | FK -> `quality_checklist_templates.id` |
+| `project_structure_id` | `uuid` | NULL | FK -> `project_structures.id` |
+| `project_floor_id` | `uuid` | NULL | FK -> `project_floors.id` |
 | `inspection_number` | `varchar(50)` | NOT NULL | — |
 | `title` | `varchar(200)` | NOT NULL | — |
 | `category` | `varchar(50)` | NOT NULL | — |
@@ -3503,6 +3634,8 @@ erDiagram
 | `project_id` | `uuid` | NOT NULL | FK -> `projects.id` |
 | `inspection_id` | `uuid` | NULL | FK -> `quality_inspections.id` |
 | `linked_task_id` | `uuid` | NULL | FK -> `project_tasks.id` |
+| `project_structure_id` | `uuid` | NULL | FK -> `project_structures.id` |
+| `project_floor_id` | `uuid` | NULL | FK -> `project_floors.id` |
 | `system_pack_code` | `text` | NULL | — |
 | `report_number` | `varchar(50)` | NOT NULL | — |
 | `test_type` | `varchar(50)` | NOT NULL | — |
@@ -4584,14 +4717,17 @@ erDiagram
   BOQ_REVISIONS ||--o{ ESTIMATE_COST_LINES : "boq_revision_id"
   BRANDS ||--o{ ESTIMATE_COST_LINES : "brand_id_snapshot"
   COMPANIES ||--o{ COMPANY_HOLIDAYS : "company_id"
+  COMPANIES ||--o{ COMPANY_UNIT_ALIASES : "company_id"
   COMPANIES ||--o{ DPR_STOCK_RESERVATIONS : "company_id"
   COMPANIES ||--o{ ESTIMATE_COST_LINES : "company_id"
   COMPANIES ||--o{ MARKET_SECTORS : "company_id"
   COMPANIES ||--o{ PURCHASE_COMPARISONS : "company_id"
   COMPANIES ||--o{ SERVICE_CATEGORIES : "company_id"
   COMPANIES ||--o{ SITES : "company_id"
+  COMPANIES ||--o{ SITE_FLOORS : "company_id"
   COMPANIES ||--o{ SITE_RETURNS : "company_id"
   COMPANIES ||--o{ SITE_RETURN_LINES : "company_id"
+  COMPANIES ||--o{ SITE_STRUCTURES : "company_id"
   CUSTOMERS ||--o{ SITES : "customer_id"
   DAILY_PROGRESS_REPORTS ||--o{ DPR_STOCK_RESERVATIONS : "daily_report_id"
   DAILY_REPORT_REVISIONS ||--o{ DPR_STOCK_RESERVATIONS : "daily_report_revision_id"
@@ -4604,16 +4740,24 @@ erDiagram
   PROCUREMENT_RFQS ||--o{ PURCHASE_COMPARISONS : "rfq_id"
   PROJECTS ||--o{ DPR_STOCK_RESERVATIONS : "project_id"
   PROJECTS ||--o{ SITE_RETURNS : "project_id"
+  SITES ||--o{ SITE_FLOORS : "site_id"
+  SITES ||--o{ SITE_STRUCTURES : "site_id"
   SITE_RETURNS ||--o{ SITE_RETURN_LINES : "site_return_id"
+  SITE_STRUCTURES ||--o{ SITE_FLOORS : "structure_id"
   STOCK_LOCATIONS ||--o{ SITE_RETURNS : "site_location_id"
+  UNITS ||--o{ COMPANY_UNIT_ALIASES : "unit_id"
   USERS ||--o{ COMPANY_HOLIDAYS : "created_by_user_id"
   USERS ||--o{ COMPANY_HOLIDAYS : "updated_by_user_id"
+  USERS ||--o{ COMPANY_UNIT_ALIASES : "created_by_user_id"
   USERS ||--o{ MARKET_SECTORS : "created_by_user_id"
   USERS ||--o{ SERVICE_CATEGORIES : "created_by_user_id"
   USERS ||--o{ SITES : "created_by_user_id"
+  USERS ||--o{ SITES : "layout_verified_by_user_id"
+  USERS ||--o{ SITE_FLOORS : "created_by_user_id"
   USERS ||--o{ SITE_RETURNS : "accepted_by_user_id"
   USERS ||--o{ SITE_RETURNS : "rejected_by_user_id"
   USERS ||--o{ SITE_RETURNS : "submitted_by_user_id"
+  USERS ||--o{ SITE_STRUCTURES : "created_by_user_id"
   WAREHOUSES ||--o{ SITE_RETURNS : "warehouse_id"
 ```
 
@@ -4631,6 +4775,18 @@ erDiagram
 | `row_version` | `integer` | NOT NULL | — |
 | `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `updated_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
+### `company_unit_aliases`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `alias_normalized` | `varchar(60)` | NOT NULL | — |
+| `unit_id` | `uuid` | NOT NULL | FK -> `units.id` |
+| `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
 
@@ -4726,6 +4882,25 @@ erDiagram
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
 
+### `site_floors`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `site_id` | `uuid` | NOT NULL | FK -> `sites.id` |
+| `structure_id` | `uuid` | NOT NULL | FK -> `site_structures.id` |
+| `name` | `text` | NOT NULL | — |
+| `name_normalized` | `text` | NOT NULL | — |
+| `floor_type` | `text` | NOT NULL | — |
+| `level_index` | `integer` | NOT NULL | — |
+| `sort_order` | `integer` | NOT NULL | — |
+| `status` | `text` | NOT NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
 ### `site_return_lines`
 
 | Column | SQL Type | Nullable | Key / Reference |
@@ -4766,6 +4941,24 @@ erDiagram
 | `created_at` | `timestamp with time zone` | NOT NULL | — |
 | `updated_at` | `timestamp with time zone` | NOT NULL | — |
 
+### `site_structures`
+
+| Column | SQL Type | Nullable | Key / Reference |
+| --- | --- | --- | --- |
+| `id` | `uuid` | NOT NULL | PK |
+| `company_id` | `uuid` | NOT NULL | FK -> `companies.id` |
+| `site_id` | `uuid` | NOT NULL | FK -> `sites.id` |
+| `name` | `text` | NOT NULL | — |
+| `name_normalized` | `text` | NOT NULL | — |
+| `structure_type` | `text` | NOT NULL | — |
+| `sort_order` | `integer` | NOT NULL | — |
+| `status` | `text` | NOT NULL | — |
+| `notes` | `text` | NULL | — |
+| `row_version` | `integer` | NOT NULL | — |
+| `created_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `created_at` | `timestamp with time zone` | NOT NULL | — |
+| `updated_at` | `timestamp with time zone` | NOT NULL | — |
+
 ### `sites`
 
 | Column | SQL Type | Nullable | Key / Reference |
@@ -4780,6 +4973,10 @@ erDiagram
 | `state` | `varchar(100)` | NULL | — |
 | `postal_code` | `varchar(20)` | NULL | — |
 | `country` | `varchar(100)` | NULL | — |
+| `site_type` | `text` | NOT NULL | — |
+| `layout_status` | `text` | NOT NULL | — |
+| `layout_verified_by_user_id` | `uuid` | NULL | FK -> `users.id` |
+| `layout_verified_at` | `timestamp with time zone` | NULL | — |
 | `status` | `master_status` | NOT NULL | — |
 | `row_version` | `integer` | NOT NULL | — |
 | `created_by_user_id` | `uuid` | NOT NULL | FK -> `users.id` |

@@ -1,6 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -13,10 +12,11 @@ import {
   Plus,
   Search,
   Sparkles,
+  Truck,
   Warehouse,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -35,6 +35,13 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SearchableSelect } from "@/components/ui/searchable-select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Sheet,
   SheetContent,
@@ -59,7 +66,6 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { COLLAPSIBLE_PANEL } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
 const headerSchema = z.object({
@@ -71,16 +77,31 @@ const headerSchema = z.object({
 });
 
 type HeaderFormValues = z.infer<typeof headerSchema>;
+type DeliveryMode = "direct_to_site" | "central_warehouse";
+type LineFilterMode = "all" | "shortage" | "in_store" | "services";
 
 type SelectedLineState = {
   quantity: string;
   includeMaxReplenishment: boolean;
+  deliveryOverride?: DeliveryMode | null;
 };
 
-function fmtQty(value: string | number) {
+function fmtQty(value: string | number, allowFractional = true) {
   const num = Number(value);
   if (Number.isNaN(num)) return String(value);
+  if (!allowFractional) {
+    return Math.round(num).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+  }
   return num.toLocaleString("en-IN", { maximumFractionDigits: 4 });
+}
+
+function formatInputQty(value: string | number, allowFractional = true): string {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return "";
+  if (!allowFractional) {
+    return String(Math.round(num));
+  }
+  return String(Number(num.toFixed(4)));
 }
 
 interface Props {
@@ -95,6 +116,10 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
 
   const [projectId, setProjectId] = useState("");
   const [requestCategory, setRequestCategory] = useState<"boq_scope" | "site_consumable">("boq_scope");
+  const [deliveryDestinationType, setDeliveryDestinationType] = useState<DeliveryMode>("direct_to_site");
+  const [deliveryWarehouseId, setDeliveryWarehouseId] = useState("");
+  const [showNotesInput, setShowNotesInput] = useState(false);
+
   const [reason, setReason] = useState("");
   const [nonConsumableExceptionReason, setNonConsumableExceptionReason] = useState("");
   const [consumableItemToAdd, setConsumableItemToAdd] = useState("");
@@ -110,8 +135,9 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
       quantity: string;
     }>
   >([]);
-  const [warehouseId, setWarehouseId] = useState("");
+  const [stockSourceWarehouseId, setStockSourceWarehouseId] = useState("");
   const [lineSearch, setLineSearch] = useState("");
+  const [lineFilter, setLineFilter] = useState<LineFilterMode>("all");
   const [selectedLines, setSelectedLines] = useState<
     Record<string, SelectedLineState>
   >({});
@@ -132,27 +158,51 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
   const options = useQuery(
     procurementCreateOptionsQuery({
       projectId: projectId || undefined,
-      warehouseId: warehouseId || undefined,
+      warehouseId: stockSourceWarehouseId || undefined,
       enabled: open,
     }),
   );
 
   const projects = options.data?.projects ?? [];
-  const warehouses = options.data?.warehouses ?? [];
-  const activeWarehouseId = warehouseId || options.data?.selectedWarehouseId || "";
+  const allWarehouses = options.data?.warehouses ?? [];
+  const centralWarehouses = useMemo(
+    () => allWarehouses.filter((w) => w.warehouseType !== "project_site_store"),
+    [allWarehouses],
+  );
+  const storeWarehouses =
+    centralWarehouses.length > 0 ? centralWarehouses : allWarehouses;
+
+  const activeStockWarehouseId =
+    stockSourceWarehouseId ||
+    options.data?.selectedWarehouseId ||
+    storeWarehouses[0]?.id ||
+    "";
+  const activeDeliveryWarehouseId =
+    deliveryWarehouseId || storeWarehouses[0]?.id || "";
+
   const selectedProject = projects.find((item) => item.id === projectId);
   const acceptedQuotation =
     options.data?.acceptedQuotation ?? selectedProject?.acceptedQuotation ?? null;
   const optionLines = options.data?.lines ?? [];
 
-  // Default warehouse selection on first load
+  // Default Central Store warehouse on load
   useEffect(() => {
-    if (open && !warehouseId && options.data?.selectedWarehouseId) {
-      setWarehouseId(options.data.selectedWarehouseId);
+    if (!open) return;
+    if (!stockSourceWarehouseId && options.data?.selectedWarehouseId) {
+      setStockSourceWarehouseId(options.data.selectedWarehouseId);
     }
-  }, [open, warehouseId, options.data?.selectedWarehouseId]);
+    if (!deliveryWarehouseId && storeWarehouses[0]?.id) {
+      setDeliveryWarehouseId(storeWarehouses[0].id);
+    }
+  }, [
+    open,
+    stockSourceWarehouseId,
+    deliveryWarehouseId,
+    options.data?.selectedWarehouseId,
+    storeWarehouses,
+  ]);
 
-  // Pre-fill default project lines whenever project or warehouse options load
+  // Auto-select ONLY non-service material lines with shortage > 0
   useEffect(() => {
     if (!open || !projectId || !options.data?.acceptedQuotation) return;
     if (options.data.selectedProjectId !== projectId) return;
@@ -162,14 +212,17 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
       const remaining = Number(line.remainingNeedQty);
       const shortage = Number(line.suggestedShortageQty);
       const replenishment = Number(line.suggestedReplenishmentQty);
-      // Auto-select only lines with actual purchase shortage; skip fully Store-covered or completed lines
-      if (remaining > 0 && shortage > 0) {
+      const isService = line.itemType === "service";
+      if (!isService && remaining > 0 && shortage > 0) {
+        const allowFrac = line.allowFractional !== false;
+        const targetQty = includeAllMaxReplenishment
+          ? line.suggestedOrderQty
+          : line.suggestedShortageQty;
         next[line.quotationLineId] = {
-          quantity: includeAllMaxReplenishment
-            ? line.suggestedOrderQty
-            : line.suggestedShortageQty,
+          quantity: formatInputQty(targetQty, allowFrac),
           includeMaxReplenishment:
             includeAllMaxReplenishment && replenishment > 0,
+          deliveryOverride: null,
         };
       }
     }
@@ -187,12 +240,16 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
   const resetAll = () => {
     setProjectId("");
     setRequestCategory("boq_scope");
+    setDeliveryDestinationType("direct_to_site");
+    setDeliveryWarehouseId("");
+    setShowNotesInput(false);
     setReason("");
     setNonConsumableExceptionReason("");
     setConsumableItemToAdd("");
     setConsumableLines([]);
-    setWarehouseId("");
+    setStockSourceWarehouseId("");
     setLineSearch("");
+    setLineFilter("all");
     setSelectedLines({});
     setIncludeAllMaxReplenishment(false);
     form.reset({
@@ -214,6 +271,7 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
   const handleProjectChange = (nextProjectId: string) => {
     setProjectId(nextProjectId);
     setLineSearch("");
+    setLineFilter("all");
     setSelectedLines({});
     const proj = projects.find((p) => p.id === nextProjectId);
     form.setValue("purchaseManagerUserId", "");
@@ -221,50 +279,109 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
       if (!form.getValues("title")) {
         form.setValue("title", `${proj.projectNumber} · Material Requisition`);
       }
-      if (proj.defaultDeliveryLocation) {
+      if (deliveryDestinationType === "direct_to_site" && proj.defaultDeliveryLocation) {
         form.setValue("deliveryLocation", proj.defaultDeliveryLocation);
       }
     }
   };
 
+  const handleDeliveryModeChange = (nextMode: DeliveryMode) => {
+    setDeliveryDestinationType(nextMode);
+    if (nextMode === "direct_to_site") {
+      if (selectedProject?.defaultDeliveryLocation) {
+        form.setValue("deliveryLocation", selectedProject.defaultDeliveryLocation, {
+          shouldValidate: true,
+        });
+      }
+    } else {
+      const wh = storeWarehouses.find((w) => w.id === activeDeliveryWarehouseId);
+      if (wh) {
+        form.setValue("deliveryLocation", wh.name, { shouldValidate: true });
+      }
+    }
+  };
+
+  const lineCounts = useMemo(() => {
+    let shortage = 0;
+    let inStore = 0;
+    let services = 0;
+    for (const line of optionLines) {
+      const remaining = Number(line.remainingNeedQty);
+      const free = Number(
+        line.centralStoreStock?.freeQty ?? line.storeFreeAvailableQty,
+      );
+      if (line.itemType === "service") services += 1;
+      if (line.itemType !== "service" && remaining > 0 && Number(line.suggestedShortageQty) > 0) {
+        shortage += 1;
+      }
+      if (remaining > 0 && free > 0) {
+        inStore += 1;
+      }
+    }
+    return {
+      all: optionLines.length,
+      shortage,
+      inStore,
+      services,
+    };
+  }, [optionLines]);
+
   const filteredLines = useMemo(() => {
     const q = lineSearch.trim().toLowerCase();
-    if (!q) return optionLines;
-    return optionLines.filter((line) =>
-      `${line.itemCode} ${line.itemName} ${line.brandName ?? ""} ${line.modelSku ?? ""} ${line.specification}`
+    return optionLines.filter((line) => {
+      const remaining = Number(line.remainingNeedQty);
+      const free = Number(
+        line.centralStoreStock?.freeQty ?? line.storeFreeAvailableQty,
+      );
+      if (lineFilter === "shortage") {
+        if (line.itemType === "service" || remaining <= 0 || Number(line.suggestedShortageQty) <= 0) {
+          return false;
+        }
+      } else if (lineFilter === "in_store") {
+        if (remaining <= 0 || free <= 0) return false;
+      } else if (lineFilter === "services") {
+        if (line.itemType !== "service") return false;
+      }
+      if (!q) return true;
+      return `${line.itemName} ${line.sectionName ?? ""} ${line.brandName ?? ""} ${line.itemCode} ${line.specification}`
         .toLowerCase()
-        .includes(q),
-    );
-  }, [optionLines, lineSearch]);
+        .includes(q);
+    });
+  }, [optionLines, lineSearch, lineFilter]);
 
-  const invalidLineIds = useMemo(() => {
-    const invalid = new Set<string>();
+  const lineErrors = useMemo(() => {
+    const errs = new Map<string, string>();
     for (const line of optionLines) {
       const sel = selectedLines[line.quotationLineId];
       if (!sel) continue;
       const raw = sel.quantity.trim();
       const num = Number(raw);
       if (!raw || !Number.isFinite(num) || num <= 0) {
-        invalid.add(line.quotationLineId);
+        errs.set(line.quotationLineId, "Enter > 0");
+        continue;
+      }
+      if (line.allowFractional === false && !Number.isInteger(num)) {
+        errs.set(line.quotationLineId, `Whole ${line.unitSymbol} only`);
+        continue;
+      }
+      const maxAllowed = sel.includeMaxReplenishment
+        ? Math.max(Number(line.suggestedOrderQty), Number(line.quotedQty))
+        : Number(line.quotedQty);
+      if (num > maxAllowed && Number(line.quotedQty) > 0) {
+        errs.set(line.quotationLineId, "Exceeds quoted qty");
       }
     }
-    return invalid;
+    return errs;
   }, [optionLines, selectedLines]);
 
-  const totalMaxReplenishmentBoost = useMemo(() => {
-    return optionLines.reduce(
-      (sum, line) => sum + Number(line.suggestedReplenishmentQty),
-      0,
-    );
-  }, [optionLines]);
-
-  const storeAvailableCount = useMemo(() => {
-    return optionLines.filter(
-      (line) =>
-        Number(line.remainingNeedQty) > 0 &&
-        Number(line.storeFreeAvailableQty) > 0,
-    ).length;
-  }, [optionLines]);
+  const totalMaxReplenishmentBoost = useMemo(
+    () =>
+      optionLines.reduce(
+        (sum, line) => sum + Number(line.suggestedReplenishmentQty),
+        0,
+      ),
+    [optionLines],
+  );
 
   const allVisibleSelected =
     filteredLines.length > 0 &&
@@ -275,18 +392,54 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
     for (const line of optionLines) {
       const remaining = Number(line.remainingNeedQty);
       const shortage = Number(line.suggestedShortageQty);
-      if (remaining > 0 && shortage > 0) {
+      if (line.itemType !== "service" && remaining > 0 && shortage > 0) {
+        const allowFrac = line.allowFractional !== false;
+        const targetQty = includeAllMaxReplenishment
+          ? line.suggestedOrderQty
+          : line.suggestedShortageQty;
         next[line.quotationLineId] = {
-          quantity: includeAllMaxReplenishment
-            ? line.suggestedOrderQty
-            : line.suggestedShortageQty,
+          quantity: formatInputQty(targetQty, allowFrac),
           includeMaxReplenishment:
             includeAllMaxReplenishment &&
             Number(line.suggestedReplenishmentQty) > 0,
+          deliveryOverride: selectedLines[line.quotationLineId]?.deliveryOverride ?? null,
         };
       }
     }
     setSelectedLines(next);
+  };
+
+  const selectAllMaterials = () => {
+    const next: Record<string, SelectedLineState> = {};
+    for (const line of optionLines) {
+      if (line.itemType === "service") continue;
+      const remaining = Number(line.remainingNeedQty);
+      if (remaining <= 0) continue;
+      const allowFrac = line.allowFractional !== false;
+      const defaultQty =
+        Number(line.suggestedShortageQty) > 0
+          ? line.suggestedShortageQty
+          : line.remainingNeedQty;
+      next[line.quotationLineId] = {
+        quantity: formatInputQty(defaultQty, allowFrac),
+        includeMaxReplenishment: false,
+        deliveryOverride: selectedLines[line.quotationLineId]?.deliveryOverride ?? null,
+      };
+    }
+    setSelectedLines(next);
+  };
+
+  const applyDeliveryModeToSelected = (mode: DeliveryMode) => {
+    setSelectedLines((prev) => {
+      const next = { ...prev };
+      for (const key of Object.keys(next)) {
+        next[key] = {
+          ...next[key]!,
+          deliveryOverride: mode === deliveryDestinationType ? null : mode,
+        };
+      }
+      return next;
+    });
   };
 
   const toggleGlobalMaxReplenishment = () => {
@@ -295,25 +448,29 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
     setSelectedLines((prev) => {
       const next = { ...prev };
       for (const line of optionLines) {
+        if (line.itemType === "service") continue;
+        const allowFrac = line.allowFractional !== false;
         const rep = Number(line.suggestedReplenishmentQty);
         const shortage = Number(line.suggestedShortageQty);
         if (nextFlag) {
           if (line.quotationLineId in next && rep > 0) {
             next[line.quotationLineId] = {
-              quantity: line.suggestedOrderQty,
+              ...next[line.quotationLineId]!,
+              quantity: formatInputQty(line.suggestedOrderQty, allowFrac),
               includeMaxReplenishment: true,
             };
           } else if (!(line.quotationLineId in next) && rep > 0 && Number(line.remainingNeedQty) > 0) {
-            // Keep existing selection or allow quick-adding replenishment lines with positive need
             next[line.quotationLineId] = {
-              quantity: line.suggestedOrderQty,
+              quantity: formatInputQty(line.suggestedOrderQty, allowFrac),
               includeMaxReplenishment: true,
+              deliveryOverride: null,
             };
           }
         } else if (line.quotationLineId in next) {
           if (shortage > 0) {
             next[line.quotationLineId] = {
-              quantity: line.suggestedShortageQty,
+              ...next[line.quotationLineId]!,
+              quantity: formatInputQty(line.suggestedShortageQty, allowFrac),
               includeMaxReplenishment: false,
             };
           } else {
@@ -326,14 +483,16 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
   };
 
   const toggleLineMaxReplenishment = (line: RequisitionOptionLine) => {
+    const allowFrac = line.allowFractional !== false;
     setSelectedLines((prev) => {
       const current = prev[line.quotationLineId];
       if (!current) {
         return {
           ...prev,
           [line.quotationLineId]: {
-            quantity: line.suggestedOrderQty,
+            quantity: formatInputQty(line.suggestedOrderQty, allowFrac),
             includeMaxReplenishment: true,
+            deliveryOverride: null,
           },
         };
       }
@@ -346,7 +505,8 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
       return {
         ...prev,
         [line.quotationLineId]: {
-          quantity: nextQty,
+          ...current,
+          quantity: formatInputQty(nextQty, allowFrac),
           includeMaxReplenishment: nextFlag,
         },
       };
@@ -362,6 +522,9 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
       if (!projectId) {
         throw new Error("Choose a started project.");
       }
+      if (deliveryDestinationType === "central_warehouse" && !activeDeliveryWarehouseId) {
+        throw new Error("Choose a Central Warehouse.");
+      }
       if (isConsumableMode) {
         if (consumableLines.length === 0) {
           throw new Error("Add at least one site consumable item.");
@@ -369,7 +532,12 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
         return createProcurementRequisition({
           projectId,
           requestCategory: "site_consumable",
-          warehouseId: activeWarehouseId || undefined,
+          deliveryDestinationType,
+          deliveryWarehouseId:
+            deliveryDestinationType === "central_warehouse"
+              ? activeDeliveryWarehouseId
+              : null,
+          warehouseId: activeStockWarehouseId || undefined,
           title: values.title,
           purchaseManagerUserId: values.purchaseManagerUserId,
           requiredBy: values.requiredBy,
@@ -383,6 +551,11 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
             itemId: line.itemId,
             unitId: line.unitId,
             quantity: Number(line.quantity).toFixed(4),
+            deliveryDestinationType,
+            destinationType:
+              deliveryDestinationType === "direct_to_site"
+                ? "direct_to_site"
+                : "warehouse",
           })),
         });
       }
@@ -411,17 +584,23 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
           } else {
             projQty = Math.min(total, quotedMax);
             storeQty = Math.max(0, total - projQty);
-            // If user intentionally ordered above remaining need (e.g. buffer stock), excess goes to store replenishment
             if (projQty > remainingNum && remainingNum > 0) {
               projQty = Math.min(projQty, quotedMax);
             }
           }
+
+          const lineMode = state.deliveryOverride ?? deliveryDestinationType;
 
           return {
             quotationLineId,
             quantity: total.toFixed(4),
             projectAllocationQty: projQty.toFixed(4),
             storeReplenishmentQty: storeQty.toFixed(4),
+            deliveryDestinationType: state.deliveryOverride ?? null,
+            destinationType:
+              lineMode === "direct_to_site"
+                ? ("direct_to_site" as const)
+                : ("warehouse" as const),
           };
         },
       );
@@ -430,7 +609,12 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
         projectId,
         requestCategory: "boq_scope",
         quotationRevisionId: acceptedQuotation.quotationRevisionId,
-        warehouseId: activeWarehouseId || undefined,
+        deliveryDestinationType,
+        deliveryWarehouseId:
+          deliveryDestinationType === "central_warehouse"
+            ? activeDeliveryWarehouseId
+            : null,
+        warehouseId: activeStockWarehouseId || undefined,
         title: values.title,
         purchaseManagerUserId: values.purchaseManagerUserId,
         requiredBy: values.requiredBy,
@@ -447,7 +631,9 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
       toast.success(
         isConsumableMode
           ? "Site consumable requisition submitted for approval."
-          : "Procurement requisition created from Accepted Quotation.",
+          : deliveryDestinationType === "direct_to_site"
+            ? "Direct-to-Site procurement requisition created."
+            : "Central Warehouse procurement requisition created.",
       );
       navigate(`/procurement/requisitions/${requisition.id}`);
     },
@@ -456,53 +642,83 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
     },
   });
 
-  const onSubmit = form.handleSubmit((values) => {
-    if (isConsumableMode) {
-      if (
-        !projectId ||
-        reason.trim().length < 5 ||
-        consumableLines.length === 0 ||
-        consumableLines.some((l) => !(Number(l.quantity) > 0))
-      ) {
-        return;
-      }
-      createMutation.mutate(values);
-      return;
-    }
-    if (
-      !acceptedQuotation ||
-      Object.keys(selectedLines).length === 0 ||
-      invalidLineIds.size > 0
-    ) {
-      return;
-    }
-    createMutation.mutate(values);
-  });
-
   const selectedCount = isConsumableMode
     ? consumableLines.length
     : Object.keys(selectedLines).length;
+
+  const purchaseManagerId = form.watch("purchaseManagerUserId");
+  const deliveryLocVal = form.watch("deliveryLocation");
+  const titleVal = form.watch("title");
+
+  const disableReason = useMemo(() => {
+    if (!projectId) return "Choose a started project";
+    if (!isConsumableMode && !acceptedQuotation) return "No accepted quotation on project";
+    if (!titleVal?.trim() || titleVal.trim().length < 2) return "Enter a requisition title";
+    if (!purchaseManagerId) return "Choose a Purchase Manager";
+    if (deliveryDestinationType === "central_warehouse" && !activeDeliveryWarehouseId) {
+      return "Choose a Central Warehouse";
+    }
+    if (!deliveryLocVal?.trim() || deliveryLocVal.trim().length < 3) {
+      return "Enter a delivery location";
+    }
+    if (selectedCount === 0) return "Select at least 1 line";
+    if (isConsumableMode) {
+      if (reason.trim().length < 5) return "Enter consumable reason (min 5 chars)";
+      if (consumableLines.some((l) => !(Number(l.quantity) > 0))) return "Fix consumable quantity";
+      if (hasNonConsumableSelected && nonConsumableExceptionReason.trim().length < 5) {
+        return "Add non-consumable exception reason";
+      }
+    } else if (lineErrors.size > 0) {
+      return `Fix ${lineErrors.size} invalid ${lineErrors.size === 1 ? "quantity" : "quantities"}`;
+    }
+    return null;
+  }, [
+    projectId,
+    isConsumableMode,
+    acceptedQuotation,
+    titleVal,
+    purchaseManagerId,
+    deliveryDestinationType,
+    activeDeliveryWarehouseId,
+    deliveryLocVal,
+    selectedCount,
+    reason,
+    consumableLines,
+    hasNonConsumableSelected,
+    nonConsumableExceptionReason,
+    lineErrors.size,
+  ]);
+
+  const onSubmit = form.handleSubmit((values) => {
+    if (disableReason) return;
+    createMutation.mutate(values);
+  });
+
   const mirUrl = acceptedQuotation
-    ? `/procurement/fulfillment?quotationRevisionId=${acceptedQuotation.quotationRevisionId}${activeWarehouseId ? `&warehouseId=${activeWarehouseId}` : ""}`
+    ? `/procurement/fulfillment?quotationRevisionId=${acceptedQuotation.quotationRevisionId}${activeStockWarehouseId ? `&warehouseId=${activeStockWarehouseId}` : ""}`
     : "/procurement/fulfillment";
+
+  const activeCentralWhName =
+    storeWarehouses.find((w) => w.id === activeStockWarehouseId)?.name ??
+    "Central Warehouse";
 
   return (
     <Sheet open={open} onOpenChange={handleClose}>
       <SheetContent
         side="right"
-        className="flex h-full w-full flex-col gap-0 p-0 sm:max-w-5xl"
+        className="flex h-[100dvh] w-[96vw] max-w-[1380px] sm:max-w-[1380px] flex-col gap-0 overflow-hidden p-0"
       >
         <TooltipProvider delayDuration={150}>
-          <SheetHeader className="shrink-0 border-b bg-card px-6 py-4 pr-14">
+          {/* ZONE 1 — Compact Sticky Header */}
+          <SheetHeader className="shrink-0 border-b bg-card px-6 py-3.5 pr-14">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <SheetTitle className="text-lg font-semibold tracking-tight">
                   New Project Requisition
                 </SheetTitle>
                 <SheetDescription className="mt-0.5 text-xs">
-                  Lines inherit customer-approved makes &amp; quantities from
-                  the project&apos;s Accepted Quotation with live brand-exact
-                  Store stock.
+                  BOQ quantities &amp; customer-approved makes checked live against{" "}
+                  <strong>{activeCentralWhName}</strong>.
                 </SheetDescription>
               </div>
               {acceptedQuotation && (
@@ -523,58 +739,51 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
             onSubmit={onSubmit}
             className="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
-            <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+            {/* ZONE 2 — Compact Pinned Controls Strip */}
+            <div className="shrink-0 border-b bg-muted/15 px-6 py-3 space-y-2.5">
               {options.isError && (
-                <Alert variant="destructive">
+                <Alert variant="destructive" className="py-2">
                   <AlertCircle className="size-4" />
-                  <AlertTitle className="text-xs font-semibold">
-                    Unable to load requisition options
-                  </AlertTitle>
                   <AlertDescription className="text-xs">
-                    {getApiErrorMessage(
-                      options.error,
-                      "Creation options are unavailable.",
-                    )}
+                    {getApiErrorMessage(options.error, "Creation options are unavailable.")}
                   </AlertDescription>
                 </Alert>
               )}
 
-              {/* Request Category Lane Toggle */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 p-3">
-                <div>
-                  <p className="text-xs font-semibold">Requisition Lane</p>
-                  <p className="text-[11px] text-muted-foreground">
-                    Choose BOQ Scope for quotation-bound items or Site Consumable for ad-hoc field consumables.
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={!isConsumableMode ? "default" : "outline"}
-                    className="h-8 text-xs"
-                    onClick={() => setRequestCategory("boq_scope")}
-                  >
-                    BOQ Scope
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={isConsumableMode ? "default" : "outline"}
-                    className="h-8 text-xs"
-                    onClick={() => setRequestCategory("site_consumable")}
-                  >
-                    Site Consumable
-                  </Button>
-                </div>
-              </div>
-
-              {/* Project + Warehouse Controls */}
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">
-                    Project <span className="text-destructive">*</span>
-                  </Label>
+              {/* Row A — Single Horizontal Compact Form Grid */}
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-12 items-end">
+                <div className="space-y-1 lg:col-span-3">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-[11px] font-semibold">
+                      Project <span className="text-destructive">*</span>
+                    </Label>
+                    <div className="inline-flex rounded border bg-background p-0.5 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setRequestCategory("boq_scope")}
+                        className={cn(
+                          "rounded px-1.5 py-0.5 font-medium transition-colors",
+                          !isConsumableMode
+                            ? "bg-primary text-primary-foreground"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        BOQ Scope
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRequestCategory("site_consumable")}
+                        className={cn(
+                          "rounded px-1.5 py-0.5 font-medium transition-colors",
+                          isConsumableMode
+                            ? "bg-primary text-primary-foreground"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Consumable
+                      </button>
+                    </div>
+                  </div>
                   <SearchableSelect
                     value={projectId}
                     onValueChange={handleProjectChange}
@@ -583,86 +792,109 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                       label: `${item.projectNumber} · ${item.title}`,
                     }))}
                     placeholder="Select started project…"
-                    searchPlaceholder="Search project number or title…"
-                    triggerClassName="h-9 text-xs"
+                    searchPlaceholder="Search project…"
+                    triggerClassName="h-8 text-xs"
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label className="flex items-center gap-1.5 text-xs font-semibold">
-                    <Warehouse className="size-3.5 text-muted-foreground" />
-                    Store Warehouse (Live Stock Check)
-                  </Label>
-                  <SearchableSelect
-                    value={activeWarehouseId}
-                    onValueChange={(value) => setWarehouseId(value)}
-                    disabled={warehouses.length === 0}
-                    options={warehouses.map((wh) => ({
-                      value: wh.id,
-                      label: `${wh.name} (${wh.code})`,
-                    }))}
-                    placeholder="Select warehouse…"
-                    searchPlaceholder="Search warehouses…"
-                    triggerClassName="h-9 text-xs"
-                  />
-                </div>
-              </div>
-
-              {/* No Accepted Quotation Alert (BOQ Scope only) */}
-              {!isConsumableMode &&
-                projectId &&
-                selectedProject &&
-                !selectedProject.acceptedQuotation && (
-                  <Alert variant="destructive">
-                    <AlertCircle className="size-4" />
-                    <AlertTitle className="text-xs font-semibold">
-                      No Accepted Quotation Found
-                    </AlertTitle>
-                    <AlertDescription className="text-xs">
-                      {selectedProject.projectNumber} has no formally Accepted
-                      Quotation revision. Switch to Site Consumable or record
-                      customer quotation acceptance first.
-                    </AlertDescription>
-                  </Alert>
-                )}
-
-              {/* Header Details */}
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label
-                    htmlFor="req-title"
-                    className="text-xs font-semibold"
-                  >
-                    Requisition Title{" "}
-                    <span className="text-destructive">*</span>
-                  </Label>
-                  <Input
-                    id="req-title"
-                    className="h-9 text-sm"
-                    placeholder="e.g. Sprinkler Heads & Valve Supply"
-                    {...form.register("title")}
-                  />
-                  {form.formState.errors.title && (
-                    <p className="text-[11px] text-destructive">
-                      {form.formState.errors.title.message}
-                    </p>
-                  )}
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">Buyer</Label>
-                  <div className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-xs font-medium text-foreground">
-                    <span className="truncate">{user.name}</span>
+                {/* Delivery Destination Segmented Toggle */}
+                <div className="space-y-1 lg:col-span-4">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-[11px] font-semibold">
+                      Delivery Destination <span className="text-destructive">*</span>
+                    </Label>
+                    <span className="text-[10px] text-muted-foreground">
+                      {deliveryDestinationType === "direct_to_site"
+                        ? "Enables Site DC on PO"
+                        : "Receives into Central Store"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <div className="inline-flex shrink-0 rounded-md border bg-background p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => handleDeliveryModeChange("direct_to_site")}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors",
+                          deliveryDestinationType === "direct_to_site"
+                            ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        <Truck className="size-3" />
+                        Direct to Site
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeliveryModeChange("central_warehouse")}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors",
+                          deliveryDestinationType === "central_warehouse"
+                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        <Warehouse className="size-3" />
+                        Central Warehouse
+                      </button>
+                    </div>
+                    {deliveryDestinationType === "central_warehouse" ? (
+                      <Select
+                        value={activeDeliveryWarehouseId}
+                        onValueChange={(v) => {
+                          setDeliveryWarehouseId(v);
+                          const wh = storeWarehouses.find((w) => w.id === v);
+                          if (wh) {
+                            form.setValue("deliveryLocation", wh.name, {
+                              shouldValidate: true,
+                            });
+                          }
+                        }}
+                      >
+                        <SelectTrigger className="h-8 flex-1 text-xs">
+                          <SelectValue placeholder="Choose warehouse…" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {storeWarehouses.map((wh) => (
+                            <SelectItem key={wh.id} value={wh.id} className="text-xs">
+                              {wh.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Input
+                        id="req-delivery-location"
+                        className="h-8 flex-1 text-xs"
+                        placeholder={
+                          selectedProject?.siteName
+                            ? `${selectedProject.siteName} address`
+                            : "Project Site Address *"
+                        }
+                        {...form.register("deliveryLocation")}
+                      />
+                    )}
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">
-                    Purchase Manager{" "}
-                    <span className="text-destructive">*</span>
+                <div className="space-y-1 lg:col-span-2">
+                  <Label htmlFor="req-title" className="text-[11px] font-semibold">
+                    Title <span className="text-destructive">*</span>
+                  </Label>
+                  <Input
+                    id="req-title"
+                    className="h-8 text-xs"
+                    placeholder="Material Requisition"
+                    {...form.register("title")}
+                  />
+                </div>
+
+                <div className="space-y-1 lg:col-span-2">
+                  <Label className="text-[11px] font-semibold">
+                    Purchase Manager <span className="text-destructive">*</span>
                   </Label>
                   <SearchableSelect
-                    value={form.watch("purchaseManagerUserId")}
+                    value={purchaseManagerId}
                     onValueChange={(value) =>
                       form.setValue("purchaseManagerUserId", value, {
                         shouldValidate: true,
@@ -674,75 +906,225 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                       label: item.name,
                       meta: item.email,
                     }))}
-                    placeholder="Select manager…"
+                    placeholder="Select PM…"
                     searchPlaceholder="Search manager…"
-                    triggerClassName="h-9 text-xs"
+                    triggerClassName="h-8 text-xs"
                   />
-                  {form.formState.errors.purchaseManagerUserId && (
-                    <p className="text-[11px] text-destructive">
-                      {form.formState.errors.purchaseManagerUserId.message}
-                    </p>
-                  )}
                 </div>
-              </div>
 
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div className="space-y-1.5">
-                  <Label
-                    htmlFor="req-required-by"
-                    className="text-xs font-semibold"
-                  >
-                    Required By <span className="text-destructive">*</span>
+                <div className="space-y-1 lg:col-span-1">
+                  <Label htmlFor="req-required-by" className="text-[11px] font-semibold">
+                    Req. By <span className="text-destructive">*</span>
                   </Label>
                   <Input
                     id="req-required-by"
                     type="date"
-                    className="h-9 font-mono text-xs tabular-nums"
+                    className="h-8 px-1.5 font-mono text-[11px] tabular-nums"
                     {...form.register("requiredBy")}
                   />
-                  {form.formState.errors.requiredBy && (
-                    <p className="text-[11px] text-destructive">
-                      {form.formState.errors.requiredBy.message}
-                    </p>
-                  )}
-                </div>
-
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label
-                    htmlFor="req-delivery-location"
-                    className="text-xs font-semibold"
-                  >
-                    Delivery Location{" "}
-                    <span className="text-destructive">*</span>
-                  </Label>
-                  <Input
-                    id="req-delivery-location"
-                    className="h-9 text-sm"
-                    placeholder="Site address or Central Warehouse"
-                    {...form.register("deliveryLocation")}
-                  />
-                  {form.formState.errors.deliveryLocation && (
-                    <p className="text-[11px] text-destructive">
-                      {form.formState.errors.deliveryLocation.message}
-                    </p>
-                  )}
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="req-notes" className="text-xs font-semibold">
-                  Internal Notes (optional)
-                </Label>
-                <Textarea
+              {/* Compact Notes + Source Warehouse indicator */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowNotesInput((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                  >
+                    <Plus className="size-3" />
+                    {showNotesInput ? "Hide Internal Notes" : "Add Internal Notes"}
+                  </button>
+                  {selectedProject?.siteName && deliveryDestinationType === "direct_to_site" && (
+                    <span className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-300">
+                      Site: {selectedProject.siteName}
+                    </span>
+                  )}
+                </div>
+
+                {storeWarehouses.length > 1 && (
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <Warehouse className="size-3" />
+                    <span>Stock check source:</span>
+                    <Select
+                      value={activeStockWarehouseId}
+                      onValueChange={setStockSourceWarehouseId}
+                    >
+                      <SelectTrigger className="h-6 w-48 text-[11px]">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {storeWarehouses.map((wh) => (
+                          <SelectItem key={wh.id} value={wh.id} className="text-xs">
+                            {wh.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </div>
+
+              {showNotesInput && (
+                <Input
                   id="req-notes"
-                  rows={2}
-                  className="text-xs"
-                  placeholder="Special instructions, delivery schedule constraints, or inspection notes…"
+                  className="h-8 text-xs"
+                  placeholder="Internal notes, delivery instructions, or inspection remarks…"
                   {...form.register("notes")}
                 />
-              </div>
+              )}
 
-              {isConsumableMode && (
+              {/* Row B — Line Filter & Bulk Action Toolbar */}
+              {!isConsumableMode && projectId && acceptedQuotation && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border/60">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="relative w-60">
+                      <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+                      <Input
+                        value={lineSearch}
+                        onChange={(e) => setLineSearch(e.target.value)}
+                        placeholder="Filter by item name, section, or make…"
+                        className="h-7 pl-8 pr-7 text-xs"
+                      />
+                      {lineSearch && (
+                        <button
+                          type="button"
+                          aria-label="Clear filter"
+                          onClick={() => setLineSearch("")}
+                          className="absolute right-2 top-1.5 text-muted-foreground hover:text-foreground"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {(
+                      [
+                        ["all", `All (${lineCounts.all})`],
+                        ["shortage", `Shortage (${lineCounts.shortage})`],
+                        ["in_store", `In Store / MIR (${lineCounts.inStore})`],
+                        ["services", `Services (${lineCounts.services})`],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <Button
+                        key={id}
+                        type="button"
+                        size="sm"
+                        variant={lineFilter === id ? "secondary" : "ghost"}
+                        className="h-7 px-2 text-[11px]"
+                        onClick={() => setLineFilter(id)}
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-[11px]"
+                      onClick={selectShortageOnly}
+                    >
+                      Select Shortages
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-[11px]"
+                      onClick={selectAllMaterials}
+                    >
+                      Select All Materials
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-[11px]"
+                      onClick={() => setSelectedLines({})}
+                    >
+                      Clear
+                    </Button>
+                    {selectedCount > 0 && (
+                      <Select
+                        onValueChange={(v) =>
+                          applyDeliveryModeToSelected(v as DeliveryMode)
+                        }
+                      >
+                        <SelectTrigger className="h-7 w-44 text-[11px]">
+                          <SelectValue placeholder="Apply Delivery to Selected ▾" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="direct_to_site" className="text-xs">
+                            Direct to Site
+                          </SelectItem>
+                          <SelectItem value="central_warehouse" className="text-xs">
+                            Central Warehouse
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    )}
+                    {totalMaxReplenishmentBoost > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={includeAllMaxReplenishment ? "default" : "outline"}
+                        className="h-7 px-2 text-[11px]"
+                        onClick={toggleGlobalMaxReplenishment}
+                      >
+                        <Sparkles className="mr-1 size-3" />
+                        Max Replenish (+{fmtQty(totalMaxReplenishmentBoost)})
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* ZONE 3 — Single Scrollable Workspace (No Nested Scrollbar) */}
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4 space-y-4">
+              {createMutation.isError && (
+                <Alert variant="destructive">
+                  <AlertCircle className="size-4" />
+                  <AlertDescription className="text-xs">
+                    {getApiErrorMessage(createMutation.error)}
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {!projectId && (
+                <div className="rounded-lg border border-dashed p-10 text-center text-xs text-muted-foreground">
+                  Select a started project above to load its Accepted Quotation lines and live Central Store stock.
+                </div>
+              )}
+
+              {projectId && selectedProject?.managers.length === 0 && (
+                <Alert variant="destructive">
+                  <AlertCircle className="size-4" />
+                  <AlertDescription className="text-xs">
+                    No eligible purchase manager is assigned as a member of this project.
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {!isConsumableMode &&
+                projectId &&
+                selectedProject &&
+                !selectedProject.acceptedQuotation && (
+                  <Alert variant="destructive">
+                    <AlertCircle className="size-4" />
+                    <AlertTitle className="text-xs font-semibold">
+                      No Accepted Quotation Found
+                    </AlertTitle>
+                    <AlertDescription className="text-xs">
+                      {selectedProject.projectNumber} has no formally Accepted Quotation revision.
+                    </AlertDescription>
+                  </Alert>
+                )}
+
+              {isConsumableMode && projectId && (
                 <div className="space-y-4 rounded-lg border bg-card p-4">
                   <div className="space-y-1.5">
                     <Label htmlFor="req-consumable-reason" className="text-xs font-semibold">
@@ -765,7 +1147,7 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                       options={[...activeCatalogItems]
                         .sort((a, b) =>
                           a.itemType === b.itemType
-                            ? a.code.localeCompare(b.code)
+                            ? a.name.localeCompare(b.name)
                             : a.itemType === "consumable"
                               ? -1
                               : 1,
@@ -773,14 +1155,11 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                         .filter((item) => !consumableLines.some((l) => l.itemId === item.id))
                         .map((item) => ({
                           value: item.id,
-                          label: `${item.code} · ${item.name} (${item.unitSymbol})`,
-                          meta:
-                            item.itemType === "consumable"
-                              ? "Consumable"
-                              : "Standard",
+                          label: `${item.name} (${item.unitSymbol})`,
+                          meta: `${item.code} · ${item.itemType === "consumable" ? "Consumable" : "Standard"}`,
                         }))}
                       placeholder="Choose item (consumables prioritized)…"
-                      searchPlaceholder="Search item code or name…"
+                      searchPlaceholder="Search item name or code…"
                       triggerClassName="h-9 flex-1 min-w-[240px] text-xs"
                     />
                     <Button
@@ -822,7 +1201,7 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
-                              <span className="font-mono font-semibold">{line.code}</span>
+                              <span className="font-semibold text-foreground">{line.name}</span>
                               <Badge
                                 variant={line.itemType === "consumable" ? "secondary" : "destructive"}
                                 className="h-4 px-1 text-[9px]"
@@ -830,10 +1209,11 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                                 {line.itemType === "consumable" ? "Consumable" : "Standard"}
                               </Badge>
                             </div>
-                            <p className="truncate text-muted-foreground">{line.name}</p>
+                            <p className="font-mono text-[11px] text-muted-foreground">{line.code}</p>
                           </div>
                           <div className="flex items-center gap-2">
                             <Input
+                              type="text"
                               inputMode="decimal"
                               className="h-8 w-24 text-right font-mono text-xs"
                               value={line.quantity}
@@ -869,8 +1249,7 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                       </AlertTitle>
                       <AlertDescription className="mt-1 space-y-2 text-xs">
                         <p>
-                          One or more selected items are classified as Standard/Equipment rather than Site Consumables.
-                          Only Project Managers or Management may authorize this exception with a written reason.
+                          One or more selected items are Standard items. PM or Management justification is required.
                         </p>
                         <Textarea
                           rows={2}
@@ -885,471 +1264,424 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                 </div>
               )}
 
-              {/* Quotation Lines + Live Store Stock Table */}
-              <AnimatePresence initial={false}>
-                {!isConsumableMode && projectId && acceptedQuotation && (
-                  <motion.div
-                    key={acceptedQuotation.quotationRevisionId}
-                    {...COLLAPSIBLE_PANEL}
-                    className="overflow-hidden"
-                  >
-                    <div className="space-y-3 pt-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Label className="text-xs font-semibold">
-                              Accepted Quotation Lines &amp; Store Availability
-                            </Label>
-                            <Badge
-                              variant="secondary"
-                              className="h-5 px-1.5 font-mono text-[10px] tabular-nums"
-                            >
-                              {selectedCount} / {optionLines.length} selected
-                            </Badge>
-                            {invalidLineIds.size > 0 && (
-                              <Badge
-                                variant="outline"
-                                className="h-5 border-rose-500/30 bg-rose-500/10 px-1.5 text-[10px] text-rose-600 dark:text-rose-400"
-                              >
-                                {invalidLineIds.size} invalid qty
-                              </Badge>
-                            )}
-                          </div>
-                          <p className="text-xs text-muted-foreground">
-                            Stock matches exact Quotation Item + Make/Brand in{" "}
-                            <span className="font-medium text-foreground">
-                              {warehouses.find((w) => w.id === activeWarehouseId)
-                                ?.name ?? "selected warehouse"}
-                            </span>
-                            . Lines fully covered in Store are auto-unchecked.
-                          </p>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="h-8 text-xs"
-                            onClick={selectShortageOnly}
-                            disabled={optionLines.length === 0}
-                          >
-                            Select Shortage Lines Only
-                          </Button>
-                          {totalMaxReplenishmentBoost > 0 && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant={
-                                includeAllMaxReplenishment
-                                  ? "default"
-                                  : "outline"
+              {!isConsumableMode && projectId && acceptedQuotation && (
+                options.isFetching && optionLines.length === 0 ? (
+                  <div className="space-y-2 rounded-lg border p-4">
+                    <Skeleton className="h-8 w-full" />
+                    <Skeleton className="h-12 w-full" />
+                    <Skeleton className="h-12 w-full" />
+                  </div>
+                ) : (
+                  <div className="rounded-lg border">
+                    <Table>
+                      <TableHeader className="sticky top-0 z-10 border-b bg-card/95 backdrop-blur-xs">
+                        <TableRow className="hover:bg-transparent">
+                          <TableHead className="w-10 px-3 py-2.5">
+                            <Checkbox
+                              checked={allVisibleSelected}
+                              aria-label="Select all visible lines"
+                              onCheckedChange={(value) =>
+                                setSelectedLines((current) => {
+                                  const next = { ...current };
+                                  for (const line of filteredLines) {
+                                    if (value === true) {
+                                      if (!(line.quotationLineId in next)) {
+                                        const allowFrac = line.allowFractional !== false;
+                                        const defaultQty =
+                                          Number(line.suggestedShortageQty) > 0
+                                            ? line.suggestedShortageQty
+                                            : Number(line.remainingNeedQty) > 0
+                                              ? line.remainingNeedQty
+                                              : line.quotedQty;
+                                        next[line.quotationLineId] = {
+                                          quantity: formatInputQty(defaultQty, allowFrac),
+                                          includeMaxReplenishment: false,
+                                          deliveryOverride: null,
+                                        };
+                                      }
+                                    } else {
+                                      delete next[line.quotationLineId];
+                                    }
+                                  }
+                                  return next;
+                                })
                               }
-                              className="h-8 text-xs"
-                              onClick={toggleGlobalMaxReplenishment}
+                            />
+                          </TableHead>
+                          <TableHead className="min-w-[300px] px-3 py-2.5 text-xs font-semibold">
+                            Item &amp; Approved Make
+                          </TableHead>
+                          <TableHead className="w-28 whitespace-nowrap px-3 py-2.5 text-right text-xs font-semibold">
+                            BOQ / Rem
+                          </TableHead>
+                          <TableHead className="w-40 whitespace-nowrap px-3 py-2.5 text-right text-xs font-semibold">
+                            Central Store Stock
+                          </TableHead>
+                          <TableHead className="w-36 px-3 py-2.5 text-xs font-semibold">
+                            Delivery
+                          </TableHead>
+                          <TableHead className="w-32 px-3 py-2.5 text-right text-xs font-semibold">
+                            Req Qty
+                          </TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {filteredLines.length === 0 ? (
+                          <TableRow>
+                            <TableCell
+                              colSpan={6}
+                              className="py-10 text-center text-xs text-muted-foreground"
                             >
-                              <Sparkles className="mr-1.5 size-3.5" />
-                              {includeAllMaxReplenishment
-                                ? "Including Store Max Replenishment"
-                                : `Include Store Max Replenishment (+${fmtQty(totalMaxReplenishmentBoost)})`}
-                            </Button>
-                          )}
-                          {optionLines.length > 5 && (
-                            <div className="relative w-full sm:w-56">
-                              <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
-                              <Input
-                                value={lineSearch}
-                                onChange={(e) => setLineSearch(e.target.value)}
-                                placeholder="Filter quotation lines…"
-                                className="h-8 pl-8 pr-7 text-xs"
-                              />
-                              {lineSearch && (
-                                <button
-                                  type="button"
-                                  aria-label="Clear quotation line filter"
-                                  onClick={() => setLineSearch("")}
-                                  className="absolute right-2 top-2 text-muted-foreground hover:text-foreground"
-                                >
-                                  <X className="size-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </div>
+                              {lineSearch || lineFilter !== "all"
+                                ? "No quotation lines match the active filter."
+                                : "No line items found on the accepted quotation."}
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          filteredLines.map((line, index) => {
+                            const sel = selectedLines[line.quotationLineId];
+                            const checked = Boolean(sel);
+                            const errMsg = lineErrors.get(line.quotationLineId);
+                            const allowFrac = line.allowFractional !== false;
+                            const isService = line.itemType === "service";
+                            const remaining = Number(line.remainingNeedQty);
+                            const free = Number(
+                              line.centralStoreStock?.freeQty ??
+                                line.storeFreeAvailableQty,
+                            );
+                            const onHand = Number(
+                              line.centralStoreStock?.onHand ?? line.storeOnHandQty,
+                            );
+                            const reserved = Number(
+                              line.centralStoreStock?.reserved ??
+                                line.storeReservedQty,
+                            );
+                            const replenishment = Number(
+                              line.suggestedReplenishmentQty,
+                            );
+                            const incoming = Number(line.incomingOpenPoQty);
+                            const effectiveLineMode: DeliveryMode =
+                              sel?.deliveryOverride ?? deliveryDestinationType;
+                            const prevSection =
+                              index > 0 ? filteredLines[index - 1]?.sectionName : null;
+                            const showSectionRow =
+                              Boolean(line.sectionName) &&
+                              line.sectionName !== prevSection;
 
-                      {options.isFetching && optionLines.length === 0 ? (
-                        <div className="space-y-2 rounded-lg border p-4">
-                          <Skeleton className="h-8 w-full" />
-                          <Skeleton className="h-12 w-full" />
-                          <Skeleton className="h-12 w-full" />
-                        </div>
-                      ) : (
-                        <div className="max-h-96 overflow-auto rounded-lg border">
-                          <Table>
-                            <TableHeader className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur-xs">
-                              <TableRow className="hover:bg-transparent">
-                                <TableHead className="w-10 px-3 py-2">
-                                  <Checkbox
-                                    checked={allVisibleSelected}
-                                    aria-label="Select all visible quotation lines"
-                                    onCheckedChange={(value) =>
-                                      setSelectedLines((current) => {
-                                        const next = { ...current };
-                                        for (const line of filteredLines) {
+                            const stockBadgeTone =
+                              remaining <= 0
+                                ? "border-zinc-500/20 bg-zinc-500/10 text-zinc-600 dark:text-zinc-400"
+                                : free >= remaining
+                                  ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                                  : free > 0
+                                    ? "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                                    : "border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-400";
+
+                            return (
+                              <Fragment key={line.quotationLineId}>
+                                {showSectionRow && (
+                                  <TableRow className="bg-muted/40 hover:bg-muted/40">
+                                    <TableCell
+                                      colSpan={6}
+                                      className="px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
+                                    >
+                                      {line.sectionName}
+                                    </TableCell>
+                                  </TableRow>
+                                )}
+                                <TableRow
+                                  className={cn(
+                                    "align-top transition-colors duration-150",
+                                    checked
+                                      ? "bg-primary/[0.04] hover:bg-primary/[0.06]"
+                                      : "hover:bg-muted/40",
+                                  )}
+                                >
+                                  <TableCell className="px-3 py-2.5 align-top">
+                                    <Checkbox
+                                      checked={checked}
+                                      aria-label={`Select ${line.itemName}`}
+                                      onCheckedChange={(value) =>
+                                        setSelectedLines((current) => {
+                                          const next = { ...current };
                                           if (value === true) {
-                                            if (!(line.quotationLineId in next)) {
-                                              const defaultQty =
-                                                Number(
-                                                  line.suggestedShortageQty,
-                                                ) > 0
-                                                  ? line.suggestedShortageQty
-                                                  : Number(
-                                                        line.remainingNeedQty,
-                                                      ) > 0
-                                                    ? line.remainingNeedQty
-                                                    : line.quotedQty;
-                                              next[line.quotationLineId] = {
-                                                quantity: defaultQty,
-                                                includeMaxReplenishment: false,
-                                              };
-                                            }
+                                            const defaultQty =
+                                              Number(line.suggestedShortageQty) > 0
+                                                ? line.suggestedShortageQty
+                                                : remaining > 0
+                                                  ? line.remainingNeedQty
+                                                  : line.quotedQty;
+                                            next[line.quotationLineId] = {
+                                              quantity: formatInputQty(
+                                                defaultQty,
+                                                allowFrac,
+                                              ),
+                                              includeMaxReplenishment: false,
+                                              deliveryOverride: null,
+                                            };
                                           } else {
                                             delete next[line.quotationLineId];
                                           }
+                                          return next;
+                                        })
+                                      }
+                                    />
+                                  </TableCell>
+
+                                  <TableCell className="max-w-[380px] px-3 py-2.5 align-top whitespace-normal">
+                                    <div className="text-xs font-medium text-foreground">
+                                      {line.itemName}
+                                    </div>
+                                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                      <Badge
+                                        variant="outline"
+                                        className="h-5 gap-1 border-primary/25 bg-primary/5 px-1.5 text-[10px] font-medium text-primary"
+                                      >
+                                        <Lock className="size-2.5" />
+                                        {line.brandName
+                                          ? `Make: ${line.brandName}`
+                                          : "Unbranded"}
+                                      </Badge>
+                                      <span className="font-mono text-[11px] text-muted-foreground">
+                                        {line.itemCode}
+                                      </span>
+                                      {isService && (
+                                        <Badge
+                                          variant="outline"
+                                          className="h-5 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] text-amber-300"
+                                        >
+                                          Service · Excluded by default
+                                        </Badge>
+                                      )}
+                                    </div>
+                                    {line.specification && (
+                                      <ExpandableSpec text={line.specification} />
+                                    )}
+                                  </TableCell>
+
+                                  <TableCell className="whitespace-nowrap px-3 py-2.5 text-right align-top font-mono text-xs tabular-nums">
+                                    <div className="font-medium text-foreground">
+                                      {fmtQty(line.quotedQty, allowFrac)}{" "}
+                                      <span className="text-[10px] text-muted-foreground">
+                                        {line.unitSymbol}
+                                      </span>
+                                    </div>
+                                    <div className="mt-0.5 text-[11px] text-muted-foreground">
+                                      Rem:{" "}
+                                      <span
+                                        className={cn(
+                                          "font-semibold",
+                                          remaining > 0
+                                            ? "text-foreground"
+                                            : "text-emerald-600 dark:text-emerald-400",
+                                        )}
+                                      >
+                                        {fmtQty(line.remainingNeedQty, allowFrac)}
+                                      </span>
+                                    </div>
+                                  </TableCell>
+
+                                  <TableCell className="whitespace-nowrap px-3 py-2.5 text-right align-top">
+                                    {isService ? (
+                                      <span className="text-[11px] text-muted-foreground">
+                                        Non-stock service
+                                      </span>
+                                    ) : (
+                                      <Tooltip>
+                                        <TooltipTrigger asChild>
+                                          <div className="inline-flex cursor-help flex-col items-end gap-0.5">
+                                            <Badge
+                                              variant="outline"
+                                              className={cn(
+                                                "font-mono text-[11px] tabular-nums",
+                                                stockBadgeTone,
+                                              )}
+                                            >
+                                              Free: {fmtQty(free, allowFrac)}{" "}
+                                              {line.unitSymbol}
+                                            </Badge>
+                                            <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                                              On-hand: {fmtQty(onHand, allowFrac)} · Res:{" "}
+                                              {fmtQty(reserved, allowFrac)}
+                                            </span>
+                                            {incoming > 0 && (
+                                              <span className="font-mono text-[10px] tabular-nums text-sky-600 dark:text-sky-400">
+                                                In-PO: {fmtQty(incoming, allowFrac)}
+                                              </span>
+                                            )}
+                                          </div>
+                                        </TooltipTrigger>
+                                        <TooltipContent
+                                          side="left"
+                                          className="space-y-1 font-mono text-[11px] tabular-nums"
+                                        >
+                                          <div>
+                                            Central On-Hand: {fmtQty(onHand, allowFrac)}{" "}
+                                            {line.unitSymbol}
+                                          </div>
+                                          <div>
+                                            Central Reserved: {fmtQty(reserved, allowFrac)}{" "}
+                                            {line.unitSymbol}
+                                          </div>
+                                          <div>
+                                            Central Free: {fmtQty(free, allowFrac)}{" "}
+                                            {line.unitSymbol}
+                                          </div>
+                                          {Number(line.siteStockOnHandQty ?? 0) > 0 && (
+                                            <div>
+                                              Site Store On-Hand:{" "}
+                                              {fmtQty(line.siteStockOnHandQty!, allowFrac)}{" "}
+                                              {line.unitSymbol}
+                                            </div>
+                                          )}
+                                          <div>
+                                            Incoming Open PO: {fmtQty(incoming, allowFrac)}{" "}
+                                            {line.unitSymbol}
+                                          </div>
+                                        </TooltipContent>
+                                      </Tooltip>
+                                    )}
+                                  </TableCell>
+
+                                  <TableCell className="px-3 py-2.5 align-top">
+                                    <button
+                                      type="button"
+                                      disabled={!checked}
+                                      onClick={() =>
+                                        setSelectedLines((prev) => {
+                                          const cur = prev[line.quotationLineId];
+                                          if (!cur) return prev;
+                                          const nextMode: DeliveryMode =
+                                            effectiveLineMode === "direct_to_site"
+                                              ? "central_warehouse"
+                                              : "direct_to_site";
+                                          return {
+                                            ...prev,
+                                            [line.quotationLineId]: {
+                                              ...cur,
+                                              deliveryOverride:
+                                                nextMode === deliveryDestinationType
+                                                  ? null
+                                                  : nextMode,
+                                            },
+                                          };
+                                        })
+                                      }
+                                      className={cn(
+                                        "inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap",
+                                        !checked && "opacity-45 cursor-not-allowed",
+                                        effectiveLineMode === "direct_to_site"
+                                          ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                                          : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
+                                      )}
+                                      title="Click to toggle per-line delivery override"
+                                    >
+                                      {effectiveLineMode === "direct_to_site" ? (
+                                        <>
+                                          <Truck className="size-3" />
+                                          Direct to Site
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Warehouse className="size-3" />
+                                          Central Store
+                                        </>
+                                      )}
+                                    </button>
+                                  </TableCell>
+
+                                  <TableCell className="px-3 py-2 align-top">
+                                    <div className="space-y-1">
+                                      <Input
+                                        aria-label={`Order quantity for ${line.itemName}`}
+                                        disabled={!checked}
+                                        type="text"
+                                        inputMode="decimal"
+                                        placeholder="0"
+                                        className={cn(
+                                          "h-8 text-right font-mono text-xs tabular-nums",
+                                          errMsg &&
+                                            "border-destructive focus-visible:ring-destructive",
+                                        )}
+                                        value={sel?.quantity ?? ""}
+                                        onChange={(event) =>
+                                          setSelectedLines((current) => {
+                                            const prev = current[line.quotationLineId];
+                                            if (!prev) return current;
+                                            return {
+                                              ...current,
+                                              [line.quotationLineId]: {
+                                                ...prev,
+                                                quantity: event.target.value,
+                                              },
+                                            };
+                                          })
                                         }
-                                        return next;
-                                      })
-                                    }
-                                  />
-                                </TableHead>
-                                <TableHead className="min-w-64 px-3 py-2 text-xs font-semibold">
-                                  Item &amp; Approved Make / Brand
-                                </TableHead>
-                                <TableHead className="whitespace-nowrap px-3 py-2 text-right text-xs font-semibold">
-                                  Quoted / Remaining
-                                </TableHead>
-                                <TableHead className="min-w-44 whitespace-nowrap px-3 py-2 text-right text-xs font-semibold">
-                                  Store Stock (Live)
-                                </TableHead>
-                                <TableHead className="w-40 px-3 py-2 text-right text-xs font-semibold">
-                                  Order Qty
-                                </TableHead>
-                              </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                              {filteredLines.length === 0 ? (
-                                <TableRow>
-                                  <TableCell
-                                    colSpan={5}
-                                    className="py-8 text-center text-xs text-muted-foreground"
-                                  >
-                                    {lineSearch
-                                      ? `No quotation lines match "${lineSearch}".`
-                                      : "No line items found on the accepted quotation."}
+                                      />
+                                      {replenishment > 0 && (
+                                        <div className="flex items-center justify-end">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              toggleLineMaxReplenishment(line)
+                                            }
+                                            className={cn(
+                                              "inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums transition-colors",
+                                              sel?.includeMaxReplenishment
+                                                ? "bg-primary/15 font-semibold text-primary"
+                                                : "bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground",
+                                            )}
+                                          >
+                                            <Plus className="size-2.5" />
+                                            Max ({fmtQty(replenishment, allowFrac)})
+                                          </button>
+                                        </div>
+                                      )}
+                                      {errMsg && (
+                                        <p className="text-right text-[10px] text-destructive">
+                                          {errMsg}
+                                        </p>
+                                      )}
+                                    </div>
                                   </TableCell>
                                 </TableRow>
-                              ) : (
-                                filteredLines.map((line) => {
-                                  const sel = selectedLines[line.quotationLineId];
-                                  const checked = Boolean(sel);
-                                  const isInvalid = invalidLineIds.has(
-                                    line.quotationLineId,
-                                  );
-                                  const remaining = Number(line.remainingNeedQty);
-                                  const free = Number(line.storeFreeAvailableQty);
-                                  const replenishment = Number(
-                                    line.suggestedReplenishmentQty,
-                                  );
-                                  const incoming = Number(line.incomingOpenPoQty);
-                                  const mirRequested = Number(
-                                    line.alreadyMirRequestedQty,
-                                  );
-                                  const alreadyOrdered = Number(
-                                    line.alreadyRequisitionedOrOrderedQty,
-                                  );
-
-                                  const stockBadgeTone =
-                                    remaining <= 0
-                                      ? "border-zinc-500/20 bg-zinc-500/10 text-zinc-600 dark:text-zinc-400"
-                                      : free >= remaining
-                                        ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                                        : free > 0
-                                          ? "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                                          : "border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-400";
-
-                                  return (
-                                    <TableRow
-                                      key={line.quotationLineId}
-                                      className={cn(
-                                        "align-top transition-colors duration-150",
-                                        checked
-                                          ? "bg-primary/[0.04] hover:bg-primary/[0.06]"
-                                          : "hover:bg-muted/40",
-                                      )}
-                                    >
-                                      <TableCell className="px-3 py-2.5 align-top">
-                                        <Checkbox
-                                          checked={checked}
-                                          aria-label={`Select ${line.itemName}`}
-                                          onCheckedChange={(value) =>
-                                            setSelectedLines((current) => {
-                                              const next = { ...current };
-                                              if (value === true) {
-                                                const defaultQty =
-                                                  Number(
-                                                    line.suggestedShortageQty,
-                                                  ) > 0
-                                                    ? line.suggestedShortageQty
-                                                    : remaining > 0
-                                                      ? line.remainingNeedQty
-                                                      : line.quotedQty;
-                                                next[line.quotationLineId] = {
-                                                  quantity: defaultQty,
-                                                  includeMaxReplenishment: false,
-                                                };
-                                              } else {
-                                                delete next[line.quotationLineId];
-                                              }
-                                              return next;
-                                            })
-                                          }
-                                        />
-                                      </TableCell>
-
-                                      <TableCell className="max-w-[340px] px-3 py-2.5 align-top whitespace-normal">
-                                        <div className="flex flex-wrap items-center gap-1.5">
-                                          <span className="font-mono text-[11px] font-semibold text-foreground/80">
-                                            {line.itemCode}
-                                          </span>
-                                          <span className="text-xs font-medium text-foreground">
-                                            {line.itemName}
-                                          </span>
-                                        </div>
-                                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                                          <Badge
-                                            variant="outline"
-                                            className="h-5 gap-1 border-primary/25 bg-primary/5 px-1.5 text-[10px] font-medium text-primary"
-                                          >
-                                            <Lock className="size-2.5" />
-                                            {line.brandName || "Unbranded"}
-                                            {line.modelSku
-                                              ? ` · ${line.modelSku}`
-                                              : ""}
-                                          </Badge>
-                                        </div>
-                                        {line.specification && (
-                                          <ExpandableSpec
-                                            text={line.specification}
-                                          />
-                                        )}
-                                      </TableCell>
-
-                                      <TableCell className="whitespace-nowrap px-3 py-2.5 text-right align-top font-mono text-xs tabular-nums">
-                                        <div className="font-medium text-foreground">
-                                          {fmtQty(line.quotedQty)}{" "}
-                                          <span className="text-[10px] text-muted-foreground">
-                                            {line.unitSymbol}
-                                          </span>
-                                        </div>
-                                        <div className="mt-0.5 text-[11px] text-muted-foreground">
-                                          Rem:{" "}
-                                          <span
-                                            className={cn(
-                                              "font-semibold",
-                                              remaining > 0
-                                                ? "text-foreground"
-                                                : "text-emerald-600 dark:text-emerald-400",
-                                            )}
-                                          >
-                                            {fmtQty(line.remainingNeedQty)}
-                                          </span>
-                                        </div>
-                                        {(mirRequested > 0 ||
-                                          alreadyOrdered > 0) && (
-                                          <div className="mt-0.5 text-[10px] text-muted-foreground">
-                                            {mirRequested > 0 &&
-                                              `MIR: ${fmtQty(mirRequested)} `}
-                                            {alreadyOrdered > 0 &&
-                                              `Ord: ${fmtQty(alreadyOrdered)}`}
-                                          </div>
-                                        )}
-                                      </TableCell>
-
-                                      <TableCell className="whitespace-nowrap px-3 py-2.5 text-right align-top">
-                                        <Tooltip>
-                                          <TooltipTrigger asChild>
-                                            <div className="inline-flex cursor-help flex-col items-end gap-0.5">
-                                              <Badge
-                                                variant="outline"
-                                                className={cn(
-                                                  "font-mono text-[11px] tabular-nums",
-                                                  stockBadgeTone,
-                                                )}
-                                              >
-                                                Free:{" "}
-                                                {fmtQty(
-                                                  line.storeFreeAvailableQty,
-                                                )}{" "}
-                                                {line.unitSymbol}
-                                              </Badge>
-                                              <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
-                                                On-hand:{" "}
-                                                {fmtQty(line.storeOnHandQty)} ·
-                                                Res:{" "}
-                                                {fmtQty(line.storeReservedQty)}
-                                              </span>
-                                              {incoming > 0 && (
-                                                <span className="font-mono text-[10px] tabular-nums text-sky-600 dark:text-sky-400">
-                                                  In-PO: {fmtQty(incoming)}
-                                                </span>
-                                              )}
-                                            </div>
-                                          </TooltipTrigger>
-                                          <TooltipContent
-                                            side="left"
-                                            className="space-y-1 font-mono text-[11px] tabular-nums"
-                                          >
-                                            <div>
-                                              On-Hand:{" "}
-                                              {fmtQty(line.storeOnHandQty)}{" "}
-                                              {line.unitSymbol}
-                                            </div>
-                                            <div>
-                                              Reserved:{" "}
-                                              {fmtQty(line.storeReservedQty)}{" "}
-                                              {line.unitSymbol}
-                                            </div>
-                                            <div>
-                                              Free Available:{" "}
-                                              {fmtQty(
-                                                line.storeFreeAvailableQty,
-                                              )}{" "}
-                                              {line.unitSymbol}
-                                            </div>
-                                            <div>
-                                              Incoming Open PO:{" "}
-                                              {fmtQty(line.incomingOpenPoQty)}{" "}
-                                              {line.unitSymbol}
-                                            </div>
-                                            <div>
-                                              Min / Max: {fmtQty(line.minStock)}{" "}
-                                              / {fmtQty(line.maxStock)}
-                                            </div>
-                                          </TooltipContent>
-                                        </Tooltip>
-                                      </TableCell>
-
-                                      <TableCell className="px-3 py-2 align-top">
-                                        <div className="space-y-1">
-                                          <Input
-                                            aria-label={`Order quantity for ${line.itemName}`}
-                                            disabled={!checked}
-                                            inputMode="decimal"
-                                            placeholder="0"
-                                            className={cn(
-                                              "h-8 text-right font-mono text-xs tabular-nums",
-                                              isInvalid &&
-                                                "border-destructive focus-visible:ring-destructive",
-                                            )}
-                                            value={sel?.quantity ?? ""}
-                                            onChange={(event) =>
-                                              setSelectedLines((current) => {
-                                                const prev =
-                                                  current[line.quotationLineId];
-                                                if (!prev) return current;
-                                                return {
-                                                  ...current,
-                                                  [line.quotationLineId]: {
-                                                    ...prev,
-                                                    quantity:
-                                                      event.target.value,
-                                                  },
-                                                };
-                                              })
-                                            }
-                                          />
-                                          <div className="flex items-center justify-end gap-1">
-                                            {replenishment > 0 && (
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  toggleLineMaxReplenishment(
-                                                    line,
-                                                  )
-                                                }
-                                                className={cn(
-                                                  "inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums transition-colors",
-                                                  sel?.includeMaxReplenishment
-                                                    ? "bg-primary/15 font-semibold text-primary"
-                                                    : "bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground",
-                                                )}
-                                              >
-                                                <Plus className="size-2.5" />
-                                                Max ({fmtQty(replenishment)})
-                                              </button>
-                                            )}
-                                          </div>
-                                          {isInvalid && (
-                                            <p className="text-right text-[10px] text-destructive">
-                                              Enter &gt; 0
-                                            </p>
-                                          )}
-                                        </div>
-                                      </TableCell>
-                                    </TableRow>
-                                  );
-                                })
-                              )}
-                            </TableBody>
-                          </Table>
-                        </div>
-                      )}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
-              {projectId && selectedProject?.managers.length === 0 && (
-                <Alert variant="destructive">
-                  <AlertCircle className="size-4" />
-                  <AlertDescription className="text-xs">
-                    No eligible purchase manager is assigned as a member of this
-                    project. Add an eligible purchase manager to the project
-                    first.
-                  </AlertDescription>
-                </Alert>
-              )}
-
-              {createMutation.isError && (
-                <Alert variant="destructive">
-                  <AlertCircle className="size-4" />
-                  <AlertDescription className="text-xs">
-                    {getApiErrorMessage(createMutation.error)}
-                  </AlertDescription>
-                </Alert>
+                              </Fragment>
+                            );
+                          })
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                )
               )}
             </div>
 
-            <SheetFooter className="flex shrink-0 flex-col gap-3 border-t bg-card px-6 py-3 sm:flex-row sm:items-center sm:justify-between">
+            {/* ZONE 4 — Sticky Footer */}
+            <SheetFooter className="flex shrink-0 flex-col gap-3 border-t bg-card px-6 py-3.5 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 <span>
                   <strong className="font-mono tabular-nums text-foreground">
                     {selectedCount}
                   </strong>{" "}
-                  {selectedCount === 1 ? "line" : "lines"} selected
+                  {isConsumableMode ? "consumable" : "material"}{" "}
+                  {selectedCount === 1 ? "line" : "lines"} selected ·{" "}
+                  <strong className="text-foreground">
+                    {deliveryDestinationType === "direct_to_site"
+                      ? "Direct to Site"
+                      : "Central Warehouse"}
+                  </strong>
                 </span>
-                {acceptedQuotation && storeAvailableCount > 0 && (
+                {acceptedQuotation && lineCounts.inStore > 0 && (
                   <>
                     <span className="text-border">•</span>
                     <span className="inline-flex items-center gap-1.5">
                       <Boxes className="size-3.5 text-emerald-600 dark:text-emerald-400" />
                       <span>
                         <strong className="font-mono tabular-nums text-foreground">
-                          {storeAvailableCount}
+                          {lineCounts.inStore}
                         </strong>{" "}
-                        {storeAvailableCount === 1 ? "item" : "items"} available
-                        in Store (can be requested via MIR)
+                        {lineCounts.inStore === 1 ? "item" : "items"} available in
+                        Central Store
                       </span>
                       <Link
                         to={mirUrl}
@@ -1364,7 +1696,12 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                 )}
               </div>
 
-              <div className="flex items-center justify-end gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2.5">
+                {disableReason && !createMutation.isPending && (
+                  <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300">
+                    {disableReason}
+                  </span>
+                )}
                 <Button
                   type="button"
                   variant="outline"
@@ -1378,17 +1715,7 @@ export function CreateRequisitionSheet({ open, onOpenChange, user }: Props) {
                   type="submit"
                   size="sm"
                   className="h-9 text-xs"
-                  disabled={
-                    createMutation.isPending ||
-                    !projectId ||
-                    !form.watch("purchaseManagerUserId") ||
-                    selectedCount === 0 ||
-                    (isConsumableMode
-                      ? reason.trim().length < 5 ||
-                        consumableLines.some((l) => !(Number(l.quantity) > 0)) ||
-                        (hasNonConsumableSelected && nonConsumableExceptionReason.trim().length < 5)
-                      : !acceptedQuotation || invalidLineIds.size > 0)
-                  }
+                  disabled={createMutation.isPending || Boolean(disableReason)}
                 >
                   {createMutation.isPending && (
                     <Loader2 className="mr-1.5 size-3.5 animate-spin" />

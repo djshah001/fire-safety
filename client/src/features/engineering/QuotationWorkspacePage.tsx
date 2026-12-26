@@ -57,7 +57,12 @@ import {
   useFullscreenEscapeExit,
   useIsDesktopXl,
 } from "@/components/shared/LiveDocumentPreview";
+import { boqCatalogQuery, boqWorkspaceQuery } from "@/api/engineering";
 import { getApiErrorMessage } from "@/api/client";
+import {
+  ResolveDraftCustomSheet,
+  type DraftLineResolveTarget,
+} from "./boq-import/ResolveDraftCustomSheet";
 import {
   applyPreferredQuotationOfferings,
   bulkMarkupQuotation,
@@ -388,6 +393,18 @@ export function QuotationWorkspacePage() {
   const [modal, setModal] = useState<Modal>();
   const [revision, setRevision] = useState<QuotationRevision>();
   const [boqRevisionId, setBoqRevisionId] = useState("");
+  const [resolveDraftState, setResolveDraftState] = useState<{
+    boqId: string;
+    target: DraftLineResolveTarget;
+  } | null>(null);
+  const boqCatalog = useQuery({
+    ...boqCatalogQuery(jobId),
+    enabled: Boolean(jobId && resolveDraftState),
+  });
+  const boqWorkspace = useQuery({
+    ...boqWorkspaceQuery(jobId),
+    enabled: Boolean(jobId && resolveDraftState),
+  });
   const [sourceRevisionId, setSourceRevisionId] = useState("none");
 
   // Track which older revisions are manually expanded; latest is expanded by default
@@ -1070,6 +1087,9 @@ export function QuotationWorkspacePage() {
           quotedUnitRate: quotedUnitRateStr,
           discountAmount: item.discountAmount,
           lineTotal: lineTotalNum.toFixed(2),
+          isRateOnly: Boolean(item.isRateOnly),
+          tenderSectionPath: item.tenderSectionPath ?? null,
+          tenderItemCode: item.tenderItemCode ?? null,
         };
       });
 
@@ -1934,6 +1954,12 @@ export function QuotationWorkspacePage() {
                               <Button
                                 size="sm"
                                 className="h-8 text-xs"
+                                disabled={(current.unresolvedDraftItemsCount ?? 0) > 0}
+                                title={
+                                  (current.unresolvedDraftItemsCount ?? 0) > 0
+                                    ? "Resolve all Draft Custom BOQ items before recording Customer Acceptance"
+                                    : undefined
+                                }
                                 onClick={() => openModal("accepted", current)}
                               >
                                 <CheckCircle2 className="mr-1 size-3.5" />
@@ -2012,6 +2038,20 @@ export function QuotationWorkspacePage() {
                         className="overflow-hidden"
                       >
                         <CardContent className="space-y-6 p-4 sm:p-5">
+                          {(current.unresolvedDraftItemsCount ?? 0) > 0 && (
+                            <Alert className="border-amber-500/40 bg-amber-500/10">
+                              <BadgeAlert className="size-4 text-amber-600" />
+                              <AlertTitle className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                                {current.unresolvedDraftItemsCount} Draft Custom item(s) must be resolved before acceptance
+                              </AlertTitle>
+                              <AlertDescription className="mt-0.5 text-xs text-muted-foreground">
+                                Click <strong>Resolve</strong> on any Draft Custom row below to promote it to
+                                Master Catalog or map it to an existing Master item. Customer Acceptance is blocked
+                                until all Draft Custom items are resolved.
+                              </AlertDescription>
+                            </Alert>
+                          )}
+
                           {/* Contributor Self-Approval Warning */}
                           {current.status === "submitted" &&
                             current.isContributor &&
@@ -2098,6 +2138,14 @@ export function QuotationWorkspacePage() {
                                     >
                                       {current.overriddenLineCount} rate
                                       override(s)
+                                    </Badge>
+                                  )}
+                                  {(current.unresolvedDraftItemsCount ?? 0) > 0 && (
+                                    <Badge
+                                      variant="destructive"
+                                      className="text-[10px]"
+                                    >
+                                      {current.unresolvedDraftItemsCount} Draft Custom
                                     </Badge>
                                   )}
                                 </div>
@@ -3145,10 +3193,49 @@ export function QuotationWorkspacePage() {
                                                 );
                                               })()}
                                             </div>
-                                            <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
                                               <span>{item.section}</span>
                                               <span>•</span>
                                               <span>{item.itemCode}</span>
+                                              {item.isRateOnly && (
+                                                <Badge
+                                                  variant="outline"
+                                                  className="h-4 border-sky-500/40 bg-sky-500/10 px-1.5 py-0 text-[9px] font-sans font-medium text-sky-800 dark:text-sky-300"
+                                                >
+                                                  Rate Only
+                                                </Badge>
+                                              )}
+                                              {item.catalogScope === "draft_custom" && (
+                                                <>
+                                                  <Badge
+                                                    variant="outline"
+                                                    className="h-4 border-amber-500/40 bg-amber-500/10 px-1.5 py-0 text-[9px] font-sans font-medium text-amber-800 dark:text-amber-300"
+                                                  >
+                                                    Draft Custom
+                                                  </Badge>
+                                                  <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="outline"
+                                                    className="h-4 px-1.5 py-0 font-sans text-[10px]"
+                                                    onClick={() =>
+                                                      setResolveDraftState({
+                                                        boqId: current.boqRevisionId,
+                                                        target: {
+                                                          lineId: item.boqLineId,
+                                                          itemCode: item.itemCode,
+                                                          itemName: item.itemName,
+                                                          specification: item.specification,
+                                                          unitSymbol: item.unitSymbol,
+                                                          tenderDescription: item.tenderDescription ?? null,
+                                                        },
+                                                      })
+                                                    }
+                                                  >
+                                                    Resolve
+                                                  </Button>
+                                                </>
+                                              )}
                                             </div>
                                             <div className="mt-1">
                                               <ExpandableText
@@ -3255,7 +3342,16 @@ export function QuotationWorkspacePage() {
 
                                           {visiblePricingCols.qty && (
                                             <TableCell className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono text-xs tabular-nums">
-                                              {item.quantity} {item.unitSymbol}
+                                              {item.isRateOnly ? (
+                                                <Badge
+                                                  variant="outline"
+                                                  className="border-sky-500/40 bg-sky-500/10 font-sans text-[10px] text-sky-800 dark:text-sky-300"
+                                                >
+                                                  Rate Only
+                                                </Badge>
+                                              ) : (
+                                                `${item.quantity} ${item.unitSymbol}`
+                                              )}
                                             </TableCell>
                                           )}
 
@@ -3482,12 +3578,18 @@ export function QuotationWorkspacePage() {
 
                                           {/* Calculated Line Amount */}
                                           <TableCell className="px-3 py-2.5 text-right font-mono text-xs font-semibold text-foreground tabular-nums">
-                                            {preview.valid
-                                              ? money(
-                                                  current.currency,
-                                                  preview.lineTotal,
-                                                )
-                                              : "—"}
+                                            {item.isRateOnly ? (
+                                              <span className="font-sans text-[11px] font-medium text-sky-700 dark:text-sky-300">
+                                                Rate Only
+                                              </span>
+                                            ) : preview.valid ? (
+                                              money(
+                                                current.currency,
+                                                preview.lineTotal,
+                                              )
+                                            ) : (
+                                              "—"
+                                            )}
                                           </TableCell>
 
                                           {/* Inline Actions (Notes Popover, Save Row, Revert Row) */}
@@ -3953,6 +4055,23 @@ export function QuotationWorkspacePage() {
         </AnimatePresence>
 
         {/* Modal Controller */}
+        {jobId && resolveDraftState && (
+          <ResolveDraftCustomSheet
+            open={Boolean(resolveDraftState)}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setResolveDraftState(null);
+            }}
+            jobId={jobId}
+            boqId={resolveDraftState.boqId}
+            target={resolveDraftState.target}
+            catalogItems={boqCatalog.data ?? []}
+            categories={boqWorkspace.data?.categories ?? []}
+            onResolved={async () => {
+              await invalidate();
+            }}
+          />
+        )}
+
         <QuotationDialog
           modal={modal}
           revision={revision}

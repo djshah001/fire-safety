@@ -259,6 +259,7 @@ export const items = pgTable(
       .default(sql`'{}'::jsonb`),
     variantSpecKey: text("variant_spec_key"),
     createdVia: text("created_via").notNull().default("manual"),
+    catalogScope: varchar("catalog_scope", { length: 20 }).notNull().default("master"),
     categoryId: uuid("category_id")
       .notNull()
       .references(() => itemCategories.id, { onDelete: "restrict" }),
@@ -294,6 +295,11 @@ export const items = pgTable(
     ),
     index("items_company_unit_idx").on(table.companyId, table.unitId),
     index("items_company_status_idx").on(table.companyId, table.status),
+    index("items_company_scope_status_idx").on(
+      table.companyId,
+      table.catalogScope,
+      table.status,
+    ),
     uniqueIndex("items_company_family_variant_spec_uidx")
       .on(table.companyId, table.familyId, table.variantSpecKey)
       .where(sql`${table.familyId} is not null and ${table.variantSpecKey} is not null`),
@@ -305,7 +311,11 @@ export const items = pgTable(
     ),
     check(
       "items_created_via_valid",
-      sql`${table.createdVia} in ('manual', 'inline_variant')`,
+      sql`${table.createdVia} in ('manual', 'inline_variant', 'boq_import')`,
+    ),
+    check(
+      "items_catalog_scope_valid",
+      sql`${table.catalogScope} in ('master', 'draft_custom')`,
     ),
   ],
 );
@@ -952,6 +962,67 @@ export const masterImportRows = pgTable(
   ],
 );
 
+export const vendorItemCategories = pgTable(
+  "vendor_item_categories",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "restrict" }),
+    vendorId: uuid("vendor_id")
+      .notNull()
+      .references(() => vendors.id, { onDelete: "cascade" }),
+    categoryId: uuid("category_id")
+      .notNull()
+      .references(() => itemCategories.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("vendor_item_categories_company_vendor_category_uidx").on(
+      table.companyId,
+      table.vendorId,
+      table.categoryId,
+    ),
+    index("vendor_item_categories_company_category_idx").on(
+      table.companyId,
+      table.categoryId,
+    ),
+  ],
+);
+
+export const vendorBrands = pgTable(
+  "vendor_brands",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "restrict" }),
+    vendorId: uuid("vendor_id")
+      .notNull()
+      .references(() => vendors.id, { onDelete: "cascade" }),
+    brandId: uuid("brand_id")
+      .notNull()
+      .references(() => brands.id, { onDelete: "cascade" }),
+    isAuthorizedDealer: boolean("is_authorized_dealer").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("vendor_brands_company_vendor_brand_uidx").on(
+      table.companyId,
+      table.vendorId,
+      table.brandId,
+    ),
+    index("vendor_brands_company_brand_idx").on(
+      table.companyId,
+      table.brandId,
+    ),
+  ],
+);
+
 export type Unit = typeof units.$inferSelect;
 export type ItemCategory = typeof itemCategories.$inferSelect;
 export type Brand = typeof brands.$inferSelect;
@@ -960,6 +1031,8 @@ export type Item = typeof items.$inferSelect;
 export type ItemBrandOffering = typeof itemBrandOfferings.$inferSelect;
 export type ItemRateVersion = typeof itemRateVersions.$inferSelect;
 export type Vendor = typeof vendors.$inferSelect;
+export type VendorItemCategory = typeof vendorItemCategories.$inferSelect;
+export type VendorBrand = typeof vendorBrands.$inferSelect;
 export type VendorContact = typeof vendorContacts.$inferSelect;
 export type VendorAddress = typeof vendorAddresses.$inferSelect;
 export type VendorBankAccount = typeof vendorBankAccounts.$inferSelect;

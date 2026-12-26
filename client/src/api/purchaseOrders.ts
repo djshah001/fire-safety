@@ -68,6 +68,7 @@ export type PurchaseOrderRevision = {
   preparedByName: string;
   submittedAt: string | null;
   approvedByUserId: string | null;
+  approvedByName?: string | null;
   approvedAt: string | null;
   approvalNotes: string | null;
   issuedAt: string | null;
@@ -165,6 +166,10 @@ export type PurchaseOrder = {
   vendorCode: string;
   requisitionId: string | null;
   requisitionNumber: string | null;
+  quotationRevisionId?: string | null;
+  rfqId?: string | null;
+  rfqNumber?: string | null;
+  deliveryMode?: 'direct_to_site' | 'warehouse' | 'mixed';
   poNumber: string;
   title: string;
   status: PurchaseOrderStatus;

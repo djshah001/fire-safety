@@ -131,6 +131,7 @@ const jobFields = {
   updatedAt: designJobs.updatedAt,
   leadNumber: leads.leadNumber,
   customerName: customers.displayName,
+  siteId: opportunities.siteId,
   sectorId: leads.sectorId,
   sectorName: marketSectors.name,
   serviceCategoryId: leads.serviceCategoryId,

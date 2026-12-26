@@ -526,6 +526,48 @@
       "when": 1798100000000,
       "tag": "0074_configurable_pump_variants",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1798200000000,
+      "tag": "0075_external_boq_excel_import",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1798300000000,
+      "tag": "0076_repair_nos_unit_aliases",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1798400000000,
+      "tag": "0077_vendor_categories_brands_matrix",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1798500000000,
+      "tag": "0078_site_building_layout",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1798600000000,
+      "tag": "0079_project_scope_and_execution_locations",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1798700000000,
+      "tag": "0080_requisition_delivery_destination",
+      "breakpoints": true
     }
   ]
 }

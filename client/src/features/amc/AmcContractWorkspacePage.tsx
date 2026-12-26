@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowLeft,
+  Building2,
   CalendarCheck2,
   CheckCircle2,
   Edit3,
@@ -122,6 +123,8 @@ import {
   SectionedChecklistRunner,
   STANDARD_FALLBACK_CHECKLIST,
 } from './SectionedChecklistRunner';
+import { siteLayoutQuery } from '@/api/siteLayout';
+import { SiteLayoutBuilder } from '@/components/site-layout/SiteLayoutBuilder';
 
 export function AmcContractWorkspacePage() {
   const { contractId = '' } = useParams();
@@ -156,6 +159,11 @@ export function AmcContractWorkspacePage() {
   const contractQuery = useQuery(amcContractDetailQuery(contractId));
   const lookupsQuery = useQuery(amcLookupsQuery());
   const contract = contractQuery.data;
+  const siteLayout = useQuery({
+    ...siteLayoutQuery(contract?.siteId ?? ''),
+    enabled: Boolean(contract?.siteId),
+  });
+  const [layoutSheetOpen, setLayoutSheetOpen] = useState(false);
 
   // Edit Draft Contract Sheet
   const [editContractOpen, setEditContractOpen] = useState(false);
@@ -851,16 +859,42 @@ export function AmcContractWorkspacePage() {
                 <p className="text-sm font-medium">
                   {contract.customerDisplayName} — {contract.siteName}
                 </p>
-                <p className="text-xs text-muted-foreground">
-                  {contract.siteAddress} · Term{' '}
-                  <span className="font-mono">
-                    {contract.startDate} → {contract.endDate}
-                  </span>{' '}
-                  · Value{' '}
-                  <span className="font-mono font-semibold text-foreground">
-                    {formatAmcInr(contract.contractValue)}
-                  </span>
-                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-xs text-muted-foreground">
+                    {contract.siteAddress} · Term{' '}
+                    <span className="font-mono">
+                      {contract.startDate} → {contract.endDate}
+                    </span>{' '}
+                    · Value{' '}
+                    <span className="font-mono font-semibold text-foreground">
+                      {formatAmcInr(contract.contractValue)}
+                    </span>
+                  </p>
+                  {siteLayout.data && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={
+                        siteLayout.data.summary.layoutStatus === 'pending' ||
+                        siteLayout.data.summary.activeStructureCount === 0
+                          ? 'outline'
+                          : 'ghost'
+                      }
+                      className={cn(
+                        'h-6 gap-1 px-2 text-[11px]',
+                        (siteLayout.data.summary.layoutStatus === 'pending' ||
+                          siteLayout.data.summary.activeStructureCount === 0) &&
+                          'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20',
+                      )}
+                      onClick={() => setLayoutSheetOpen(true)}
+                    >
+                      <Building2 className="size-3" />
+                      {siteLayout.data.summary.activeStructureCount > 0
+                        ? `${siteLayout.data.summary.activeStructureCount} Structures · ${siteLayout.data.summary.activeFloorCount} Floors`
+                        : 'Setup Building Towers & Floors'}
+                    </Button>
+                  )}
+                </div>
               </div>
 
               {canManageContract && (
@@ -2360,6 +2394,25 @@ export function AmcContractWorkspacePage() {
                   value={assetLocation}
                   onChange={(e) => setAssetLocation(e.target.value)}
                 />
+                {siteLayout.data && siteLayout.data.structures.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-1 max-h-20 overflow-y-auto">
+                    {siteLayout.data.structures.flatMap((s) =>
+                      s.floors.slice(0, 6).map((f) => {
+                        const label = `${s.name} · ${f.name}`;
+                        return (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setAssetLocation(label)}
+                            className="rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] text-muted-foreground hover:border-primary/50 hover:text-foreground"
+                          >
+                            {label}
+                          </button>
+                        );
+                      }),
+                    )}
+                  </div>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">
@@ -2711,6 +2764,45 @@ export function AmcContractWorkspacePage() {
                 triggerClassName="h-9 text-xs"
               />
             </div>
+
+            {siteLayout.data && siteLayout.data.structures.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
+                <div className="text-xs">
+                  <span className="font-semibold">Site Floor Matrix:</span>{' '}
+                  <span className="text-muted-foreground">
+                    {siteLayout.data.summary.activeStructureCount} Structures ·{' '}
+                    {siteLayout.data.summary.activeFloorCount} Floors
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-[11px]"
+                  onClick={() => {
+                    const existingKeys = new Set(visitChecklist.map((r) => r.itemKey));
+                    const floorRows: AmcVisitChecklistResult[] =
+                      siteLayout.data!.structures.flatMap((s) =>
+                        s.floors.map((f) => ({
+                          itemKey: `floor_${s.id.slice(0, 8)}_${f.id.slice(0, 8)}`,
+                          title: `[${s.name} · ${f.name}] Fire safety & equipment inspection`,
+                          status: 'pass' as const,
+                          sectionTitle: s.name,
+                          isMandatory: false,
+                        })),
+                      ).filter((r) => !existingKeys.has(r.itemKey));
+                    if (floorRows.length === 0) {
+                      toast.info('All site floors are already included in this checklist.');
+                      return;
+                    }
+                    setVisitChecklist((prev) => [...prev, ...floorRows]);
+                    toast.success(`Added ${floorRows.length} floor inspection items.`);
+                  }}
+                >
+                  + Add Site Floors to Checklist
+                </Button>
+              </div>
+            )}
 
             <SectionedChecklistRunner
               results={visitChecklist}
@@ -3238,6 +3330,36 @@ export function AmcContractWorkspacePage() {
                 <Loader2 className="mr-1.5 size-3.5 animate-spin" />
               )}
               Create Draft Invoice
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      {/* Site Building Layout Drawer */}
+      <Sheet open={layoutSheetOpen} onOpenChange={setLayoutSheetOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col p-0 sm:max-w-3xl lg:max-w-4xl"
+        >
+          <SheetHeader className="shrink-0 border-b border-border bg-card px-6 py-4">
+            <SheetTitle className="text-base">
+              Site Building Layout — {contract.siteName}
+            </SheetTitle>
+            <SheetDescription className="text-xs">
+              Configure structures, towers, and floors for floor-matrix PM inspections and asset tagging.
+            </SheetDescription>
+          </SheetHeader>
+          <div className="flex-1 overflow-y-auto px-6 py-5">
+            <SiteLayoutBuilder mode="live" siteId={contract.siteId} />
+          </div>
+          <SheetFooter className="shrink-0 border-t border-border bg-card px-6 py-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setLayoutSheetOpen(false)}
+            >
+              Close
             </Button>
           </SheetFooter>
         </SheetContent>

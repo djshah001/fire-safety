@@ -608,6 +608,8 @@ export async function createMir(input: {
   reason?: string | null;
   nonConsumableExceptionReason?: string | null;
   notes?: string;
+  projectStructureId?: string | null;
+  projectFloorId?: string | null;
   lines: Array<{
     quotationLineId?: string | null;
     variationLineId?: string | null;
@@ -753,6 +755,8 @@ export async function createPoDirectDc(input: {
   vehicleNumber?: string;
   receiverName?: string;
   notes?: string;
+  projectStructureId?: string | null;
+  projectFloorId?: string | null;
   lines: Array<{ purchaseOrderLineId: string; dispatchedQty: string }>;
 }) {
   return (
@@ -1044,6 +1048,8 @@ export async function createRequisitionFromFulfillmentPlan(input: {
   requiredBy?: string;
   deliveryLocation?: string;
   notes?: string;
+  projectStructureId?: string | null;
+  projectFloorId?: string | null;
   lines: Array<{
     quotationLineId?: string | null;
     variationLineId?: string | null;

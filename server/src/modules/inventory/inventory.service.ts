@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { access, writeFile } from "node:fs/promises";
 import { Decimal } from "decimal.js";
 import {
   AppError,
@@ -9,6 +9,8 @@ import {
 } from "../../core/errors/appError.js";
 import type { AuthenticatedPrincipal } from "../auth/auth.types.js";
 import { hasPermission } from "../auth/auth.middleware.js";
+import { isMasterCatalogItemCondition } from "../masters/catalogScope.js";
+import { validateProjectLocationInTx } from "../projects/projectLocations.service.js";
 import { getBusinessDayString } from "../platform/platform.businessDays.js";
 import {
   onPodVerifiedInTx,
@@ -2926,7 +2928,7 @@ export class InventoryService {
         })
         .from(items)
         .innerJoin(units, eq(units.id, items.unitId))
-        .where(and(eq(items.companyId, principal.companyId), eq(items.status, "active")))
+        .where(and(eq(items.companyId, principal.companyId), isMasterCatalogItemCondition(), eq(items.status, "active")))
         .orderBy(items.name),
     );
     return { catalogItems };
@@ -3558,12 +3560,27 @@ export class InventoryService {
         "MIR",
         tx,
       );
+      const resolvedMirLoc =
+        parsed.projectStructureId || parsed.projectFloorId
+          ? await validateProjectLocationInTx(
+              tx as never,
+              principal.companyId,
+              parsed.projectId,
+              {
+                projectStructureId: parsed.projectStructureId,
+                projectFloorId: parsed.projectFloorId,
+              },
+            )
+          : { projectStructureId: null, projectFloorId: null };
+
       const [mir] = await tx
         .insert(materialIssueRequests)
         .values({
           companyId: principal.companyId,
           mirNumber: number,
           projectId: parsed.projectId,
+          projectStructureId: resolvedMirLoc.projectStructureId,
+          projectFloorId: resolvedMirLoc.projectFloorId,
           quotationRevisionId: isSiteConsumable ? null : (parsed.quotationRevisionId ?? null),
           warehouseId: parsed.warehouseId,
           status: initialMirStatus,
@@ -5113,6 +5130,7 @@ export class InventoryService {
       await removePrivateFile(storageName);
       throw error;
     }
+    return storageName;
   }
 
   private async releaseDirectInTransitForDcLineInTx(
@@ -9293,6 +9311,16 @@ export class InventoryService {
         .select({
           id: deliveryChallans.id,
           dcNumber: deliveryChallans.dcNumber,
+          sourceType: deliveryChallans.sourceType,
+          mirId: deliveryChallans.mirId,
+          purchaseOrderId: deliveryChallans.purchaseOrderId,
+          projectId: deliveryChallans.projectId,
+          warehouseId: deliveryChallans.warehouseId,
+          dispatchedByUserId: deliveryChallans.dispatchedByUserId,
+          dispatchedAt: deliveryChallans.dispatchedAt,
+          transporterName: deliveryChallans.transporterName,
+          vehicleNumber: deliveryChallans.vehicleNumber,
+          receiverName: deliveryChallans.receiverName,
           pdfStorageName: deliveryChallans.pdfStorageName,
         })
         .from(deliveryChallans)
@@ -9310,11 +9338,175 @@ export class InventoryService {
         )
         .limit(1),
     );
-    if (!dc || !dc.pdfStorageName) {
-      throw new NotFoundError("Delivery Challan PDF not found.");
+    if (!dc) {
+      throw new NotFoundError("Delivery Challan not found.");
     }
+
+    if (dc.pdfStorageName) {
+      const existingPath = resolvePrivateFile(dc.pdfStorageName);
+      const exists = await access(existingPath).then(
+        () => true,
+        () => false,
+      );
+      if (exists) {
+        return {
+          filePath: existingPath,
+          filename: `${dc.dcNumber}.pdf`,
+          mimeType: "application/pdf",
+        };
+      }
+    }
+
+    const pdfData = await this.repo.withTransaction(async (tx) => {
+      const [companyRow] = await tx
+        .select({ name: companies.name })
+        .from(companies)
+        .where(eq(companies.id, principal.companyId))
+        .limit(1);
+
+      const [projectRow] = await tx
+        .select({
+          projectNumber: projects.projectNumber,
+          title: projects.title,
+          siteName: sites.name,
+          addressLine1: sites.addressLine1,
+          city: sites.city,
+          state: sites.state,
+        })
+        .from(projects)
+        .innerJoin(sites, eq(sites.id, projects.siteId))
+        .where(eq(projects.id, dc.projectId))
+        .limit(1);
+
+      const whRow = dc.warehouseId
+        ? (
+            await tx
+              .select({
+                code: warehouses.code,
+                name: warehouses.name,
+                addressLine1: warehouses.addressLine1,
+                city: warehouses.city,
+                state: warehouses.state,
+              })
+              .from(warehouses)
+              .where(eq(warehouses.id, dc.warehouseId))
+              .limit(1)
+          )[0] ?? null
+        : null;
+
+      const mirRow = dc.mirId
+        ? (
+            await tx
+              .select({
+                mirNumber: materialIssueRequests.mirNumber,
+                notes: materialIssueRequests.notes,
+              })
+              .from(materialIssueRequests)
+              .where(eq(materialIssueRequests.id, dc.mirId))
+              .limit(1)
+          )[0] ?? null
+        : null;
+
+      const poRow = dc.purchaseOrderId
+        ? (
+            await tx
+              .select({ poNumber: purchaseOrders.poNumber })
+              .from(purchaseOrders)
+              .where(eq(purchaseOrders.id, dc.purchaseOrderId))
+              .limit(1)
+          )[0] ?? null
+        : null;
+
+      const [dispatcherRow] = await tx
+        .select({ name: users.name })
+        .from(users)
+        .where(eq(users.id, dc.dispatchedByUserId))
+        .limit(1);
+
+      const lineRows = await tx
+        .select({
+          lineNumber: deliveryChallanLines.lineNumber,
+          itemCode: items.code,
+          itemName: items.name,
+          brandName: brands.name,
+          manufacturerModel: itemBrandOfferings.manufacturerModel,
+          unitSymbol: units.symbol,
+          dispatchedQty: deliveryChallanLines.dispatchedQty,
+        })
+        .from(deliveryChallanLines)
+        .innerJoin(items, eq(items.id, deliveryChallanLines.itemId))
+        .innerJoin(units, eq(units.id, items.unitId))
+        .leftJoin(
+          itemBrandOfferings,
+          eq(itemBrandOfferings.id, deliveryChallanLines.brandOfferingId),
+        )
+        .leftJoin(brands, eq(brands.id, itemBrandOfferings.brandId))
+        .where(
+          and(
+            eq(deliveryChallanLines.companyId, principal.companyId),
+            eq(deliveryChallanLines.dcId, dc.id),
+          ),
+        )
+        .orderBy(asc(deliveryChallanLines.lineNumber));
+
+      return {
+        dcNumber: dc.dcNumber,
+        sourceType:
+          dc.sourceType === "po_direct" ||
+          dc.sourceType === "discrepancy_replacement"
+            ? dc.sourceType
+            : ("store_mir" as const),
+        mirNumber: mirRow?.mirNumber ?? null,
+        poNumber: poRow?.poNumber ?? null,
+        dispatchedAt: dc.dispatchedAt.toISOString(),
+        companyName:
+          companyRow?.name ??
+          activeCompanyProfile.defaults.defaultOperationsName,
+        project: {
+          number: projectRow?.projectNumber ?? "",
+          title: projectRow?.title ?? "",
+          siteName: projectRow?.siteName ?? "",
+          siteAddress: [
+            projectRow?.addressLine1,
+            projectRow?.city,
+            projectRow?.state,
+          ]
+            .filter(Boolean)
+            .join(", "),
+        },
+        warehouse: whRow
+          ? {
+              code: whRow.code,
+              name: whRow.name,
+              address: [whRow.addressLine1, whRow.city, whRow.state]
+                .filter(Boolean)
+                .join(", "),
+            }
+          : null,
+        dispatchedByName: dispatcherRow?.name ?? principal.name,
+        transporterName: dc.transporterName,
+        vehicleNumber: dc.vehicleNumber,
+        receiverName: dc.receiverName,
+        notes: mirRow?.notes ?? null,
+        lines: lineRows.map((l) => ({
+          lineNumber: l.lineNumber,
+          itemCode: l.itemCode,
+          itemName: l.itemName,
+          brandName: l.brandName ?? null,
+          manufacturerModel: l.manufacturerModel ?? null,
+          unitSymbol: l.unitSymbol,
+          dispatchedQty: l.dispatchedQty,
+        })),
+      };
+    });
+
+    const storageName = await this.renderAndStoreDcPdf(
+      principal.companyId,
+      dc.id,
+      pdfData,
+    );
     return {
-      filePath: resolvePrivateFile(dc.pdfStorageName),
+      filePath: resolvePrivateFile(storageName),
       filename: `${dc.dcNumber}.pdf`,
       mimeType: "application/pdf",
     };

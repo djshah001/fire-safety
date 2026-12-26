@@ -2,6 +2,7 @@ import { Decimal } from "decimal.js";
 import { and, asc, desc, eq, gt, ilike, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { DatabaseExecutor } from "../../infrastructure/database/db.js";
 import { getBusinessDayString } from "../platform/platform.businessDays.js";
+import { isMasterCatalogItemCondition } from "../masters/catalogScope.js";
 import {
   amcContracts,
   branches,
@@ -134,6 +135,7 @@ export function createDataExchangeRepository(executor: DatabaseExecutor) {
     ) {
       const where = and(
         eq(items.companyId, companyId),
+        isMasterCatalogItemCondition(),
         input.status ? eq(items.status, input.status) : undefined,
         input.search
           ? or(
@@ -695,7 +697,7 @@ export function createDataExchangeRepository(executor: DatabaseExecutor) {
             .select({ id: items.id, code: items.code, name: items.name })
             .from(items)
             .where(
-              and(eq(items.companyId, companyId), eq(items.status, "active")),
+              and(eq(items.companyId, companyId), isMasterCatalogItemCondition(), eq(items.status, "active")),
             )
             .orderBy(asc(items.code)),
           executor

@@ -620,6 +620,12 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
           groupVariantsInPdf: itemFamilies.groupVariantsInPdf,
           sharedBoqDescription: itemFamilies.sharedBoqDescription,
           variantLabel: items.variantLabel,
+          itemId: items.id,
+          catalogScope: items.catalogScope,
+          tenderSectionPath: boqLines.tenderSectionPath,
+          tenderItemCode: boqLines.tenderItemCode,
+          tenderDescription: boqLines.tenderDescription,
+          matchedVia: boqLines.matchedVia,
         })
         .from(quotationLines)
         .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
@@ -662,6 +668,30 @@ export function createQuotationRepository(executor: DatabaseExecutor) {
         .from(itemCategories)
         .where(eq(itemCategories.companyId, companyId))
         .orderBy(asc(itemCategories.displayOrder), asc(itemCategories.name));
+    },
+
+    async listUnresolvedDraftCustomLines(companyId: string, revisionId: string) {
+      return executor
+        .select({
+          quotationLineId: quotationLines.id,
+          boqLineId: quotationLines.boqLineId,
+          lineNumber: quotationLines.lineNumber,
+          section: quotationLines.sectionSnapshot,
+          itemId: items.id,
+          itemCode: items.code,
+          itemName: items.name,
+        })
+        .from(quotationLines)
+        .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
+        .innerJoin(items, eq(items.id, boqLines.itemId))
+        .where(
+          and(
+            eq(quotationLines.companyId, companyId),
+            eq(quotationLines.quotationRevisionId, revisionId),
+            eq(items.catalogScope, 'draft_custom'),
+          ),
+        )
+        .orderBy(asc(quotationLines.sortOrder), asc(quotationLines.id));
     },
 
     async transition(companyId: string, revisionId: string, expectedVersion: number, from: typeof quotationRevisions.$inferSelect.status, values: Partial<typeof quotationRevisions.$inferInsert>) {

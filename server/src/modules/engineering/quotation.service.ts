@@ -173,8 +173,17 @@ export function computeQuotationReadiness(params: {
   hasApprovedCad: boolean;
   hasActiveSite: boolean;
   projectStarted: boolean;
+  unresolvedDraftItemsCount?: number;
 }): QuotationNextStepReadiness {
-  const { revision, lines, hasEligibleReviewer, hasApprovedCad, hasActiveSite, projectStarted } = params;
+  const {
+    revision,
+    lines,
+    hasEligibleReviewer,
+    hasApprovedCad,
+    hasActiveSite,
+    projectStarted,
+    unresolvedDraftItemsCount = 0,
+  } = params;
   const items: QuotationReadinessItem[] = [];
   const overriddenCount = lines.filter((l) => l.isRateOverridden).length;
 
@@ -203,7 +212,9 @@ export function computeQuotationReadiness(params: {
       }
       return new Decimal(l.quotedUnitRate).lte(0);
     }).length;
-    const validTotal = new Decimal(revision.grandTotal).gt(0);
+    const validTotal =
+      new Decimal(revision.grandTotal).gt(0) ||
+      (lines.length > 0 && lines.every((l) => l.isRateOnly));
     items.push({
       key: 'rates_configured',
       label: 'Line rates & markup configured',
@@ -217,6 +228,16 @@ export function computeQuotationReadiness(params: {
             : 'All line rates and markups are valid.',
       actionTarget: 'lines',
     });
+
+    if (unresolvedDraftItemsCount > 0) {
+      items.push({
+        key: 'draft_custom_items',
+        label: 'Resolve Draft Custom BOQ items before acceptance',
+        status: 'missing',
+        detail: `${unresolvedDraftItemsCount} line(s) still reference Draft Custom items. Promote or remap them in BOQ before customer acceptance.`,
+        actionTarget: 'lines',
+      });
+    }
 
     const d = revision.documentDetails ?? {};
     const missingDocFields: string[] = [];
@@ -293,6 +314,15 @@ export function computeQuotationReadiness(params: {
   }
 
   if (revision.status === 'approved') {
+    if (unresolvedDraftItemsCount > 0) {
+      items.push({
+        key: 'draft_custom_items',
+        label: 'Resolve Draft Custom BOQ items before acceptance',
+        status: 'missing',
+        detail: `${unresolvedDraftItemsCount} line(s) still reference Draft Custom items. Resolve them before recording customer acceptance.`,
+        actionTarget: 'lines',
+      });
+    }
     items.push({
       key: 'ready_to_issue',
       label: 'Generate customer PDF & issue quotation',
@@ -305,12 +335,21 @@ export function computeQuotationReadiness(params: {
       nextStageLabel: 'Issue Customer PDF',
       isReady: true,
       completedCount: 1,
-      totalCount: 1,
+      totalCount: items.length,
       items,
     };
   }
 
   if (revision.status === 'issued') {
+    if (unresolvedDraftItemsCount > 0) {
+      items.push({
+        key: 'draft_custom_items',
+        label: 'Resolve Draft Custom BOQ items before acceptance',
+        status: 'missing',
+        detail: `${unresolvedDraftItemsCount} line(s) still reference Draft Custom items. Resolve or remap all Draft Custom items in BOQ before marking Accepted.`,
+        actionTarget: 'lines',
+      });
+    }
     items.push({
       key: 'awaiting_customer_decision',
       label: 'Record Customer Decision (Accepted / Declined)',
@@ -323,7 +362,7 @@ export function computeQuotationReadiness(params: {
       nextStageLabel: 'Record Customer Decision',
       isReady: false,
       completedCount: 0,
-      totalCount: 1,
+      totalCount: items.length,
       items,
     };
   }
@@ -418,6 +457,12 @@ type LinePresentationMeta = {
   specificationValues?: Record<string, string> | null;
   familySpecsMeta?: FamilySpecMetaItem[];
   hasCustomSpecificationOverride?: boolean;
+  itemId?: string;
+  catalogScope?: string;
+  tenderSectionPath?: string | null;
+  tenderItemCode?: string | null;
+  tenderDescription?: string | null;
+  matchedVia?: string | null;
 };
 
 function resolveEffectiveLineGrouping(
@@ -547,6 +592,13 @@ function revisionDto(revision: RevisionRow, options: {
         }).updatedSupplyRate,
       } : {}),
       isRateOverridden: line.isRateOverridden ?? false,
+      isRateOnly: line.isRateOnly ?? false,
+      itemId: metaMap.get(line.id)?.itemId ?? null,
+      catalogScope: (metaMap.get(line.id)?.catalogScope as 'master' | 'draft_custom' | undefined) ?? 'master',
+      tenderSectionPath: metaMap.get(line.id)?.tenderSectionPath ?? null,
+      tenderItemCode: metaMap.get(line.id)?.tenderItemCode ?? null,
+      tenderDescription: metaMap.get(line.id)?.tenderDescription ?? null,
+      matchedVia: metaMap.get(line.id)?.matchedVia ?? null,
       unitSymbol: line.unitSymbolSnapshot, quantity: line.quantity, unitRate: line.unitRate,
       quotedUnitRate: line.quotedUnitRate,
       discountAmount: line.discountAmount, lineSubtotal: line.lineSubtotal, lineTotal: line.lineTotal,
@@ -554,6 +606,9 @@ function revisionDto(revision: RevisionRow, options: {
     };
     }),
     overriddenLineCount: options.lines.filter((l) => l.isRateOverridden).length,
+    unresolvedDraftItemsCount: options.lineMeta
+      ? options.lineMeta.filter((m) => m.catalogScope === 'draft_custom').length
+      : 0,
     nextStepReadiness: options.nextStepReadiness,
     review: options.review ? { decision: options.review.decision, reason: options.review.reason, actorUserId: options.review.actorUserId, actedAt: options.review.actedAt } : null,
     issueDocument: options.document ? { id: options.document.id, originalName: options.document.originalName, mimeType: options.document.mimeType, sizeBytes: options.document.sizeBytes, templateVersion: options.document.templateVersion, isDemo: options.document.isDemo, createdAt: options.document.createdAt } : null,
@@ -874,6 +929,9 @@ export class QuotationService {
           repository.hasContributor(principal.companyId, revision.id, principal.userId),
           this.hasEligibleReviewerForRevision(repository, principal.companyId, revision.id),
         ]);
+        const unresolvedDraftItemsCount = lineMeta.filter(
+          (m) => (m as LinePresentationMeta).catalogScope === 'draft_custom',
+        ).length;
         const nextStepReadiness = computeQuotationReadiness({
           revision,
           lines,
@@ -881,6 +939,7 @@ export class QuotationService {
           hasApprovedCad,
           hasActiveSite,
           projectStarted,
+          unresolvedDraftItemsCount,
         });
         return revisionDto(revision, {
           lines,
@@ -1180,6 +1239,7 @@ export class QuotationService {
           discountAmount: '0',
           lineSubtotal: calc.lineAmount,
           lineTotal: calc.lineAmount,
+          isRateOnly: Boolean((line as { isRateOnly?: boolean }).isRateOnly),
           notes: copied?.notes ?? null,
         };
       };
@@ -2108,9 +2168,14 @@ export class QuotationService {
 
   async submit(principal: AuthenticatedPrincipal, jobId: string, revisionId: string, expectedVersion: number, requestId: string) {
     const found = await this.draft(principal, jobId, revisionId);
-    if (new Decimal(found.revision.grandTotal).lte(0)) throw validationError('Quotation grand total must be greater than zero before submission.');
     const repository = createQuotationRepository(this.database);
     const lines = await repository.listLines(principal.companyId, revisionId);
+    const allRateOnlyWithPositiveRates =
+      lines.length > 0 &&
+      lines.every((line) => line.isRateOnly && new Decimal(line.quotedUnitRate).gt(0));
+    if (new Decimal(found.revision.grandTotal).lte(0) && !allRateOnlyWithPositiveRates) {
+      throw validationError('Quotation grand total must be greater than zero before submission.');
+    }
     const allowedOptions = await this.buildOfferingOptionsForLines(
       repository,
       principal.companyId,
@@ -2229,6 +2294,9 @@ export class QuotationService {
             quotedUnitRate: line.quotedUnitRate,
             discountAmount: line.discountAmount,
             lineTotal: line.lineTotal,
+            isRateOnly: line.isRateOnly ?? false,
+            tenderSectionPath: meta?.tenderSectionPath ?? null,
+            tenderItemCode: meta?.tenderItemCode ?? null,
           };
         })
       : lines
@@ -2298,6 +2366,9 @@ export class QuotationService {
               quotedUnitRate: displayedQuotedUnitRate.toFixed(4),
               discountAmount: displayedDiscount.toFixed(2),
               lineTotal: displayedLineTotal.toFixed(2),
+              isRateOnly: line.isRateOnly ?? false,
+              tenderSectionPath: meta?.tenderSectionPath ?? null,
+              tenderItemCode: meta?.tenderItemCode ?? null,
             };
           });
 
@@ -2550,8 +2621,30 @@ export class QuotationService {
     ]);
     if (!found || !context) throw new NotFoundError('Quotation revision not found.');
     if (found.revision.status !== 'issued') throw new ConflictError('Record a customer decision only against an issued quotation revision.');
+    if (input.decision === 'accepted' && typeof repository.listUnresolvedDraftCustomLines === 'function') {
+      const unresolved = await repository.listUnresolvedDraftCustomLines(principal.companyId, revisionId);
+      if (unresolved.length > 0) {
+        throw new AppError(
+          'UNRESOLVED_DRAFT_CUSTOM_ITEMS',
+          `Cannot accept quotation while ${unresolved.length} line(s) still reference unresolved Draft Custom items. Promote or remap them in the BOQ first.`,
+          409,
+          { unresolvedCount: unresolved.length, lines: unresolved },
+        );
+      }
+    }
     return this.database.transaction(async (transaction) => {
       const tx = createQuotationRepository(transaction);
+      if (input.decision === 'accepted' && typeof tx.listUnresolvedDraftCustomLines === 'function') {
+        const unresolvedInTx = await tx.listUnresolvedDraftCustomLines(principal.companyId, revisionId);
+        if (unresolvedInTx.length > 0) {
+          throw new AppError(
+            'UNRESOLVED_DRAFT_CUSTOM_ITEMS',
+            `Cannot accept quotation while ${unresolvedInTx.length} line(s) still reference unresolved Draft Custom items.`,
+            409,
+            { unresolvedCount: unresolvedInTx.length, lines: unresolvedInTx },
+          );
+        }
+      }
       const now = new Date();
       const updated = await tx.transition(principal.companyId, revisionId, input.expectedVersion, 'issued', { status: input.decision });
       if (!updated) throw new ConflictError('The quotation changed or already has a customer decision.');

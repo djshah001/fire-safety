@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import {
   Building2,
   GitMerge,
+  Layers,
   Loader2,
   Plus,
   ShieldCheck,
@@ -52,6 +53,8 @@ import {
 } from "@/components/ui/select";
 import { DataExchangeToolbar } from "@/components/data-exchange/DataExchangeToolbar";
 import { CustomerMergeDialog } from "@/features/crm/CustomerMergeDialog";
+import { SiteLayoutBuilder } from "@/components/site-layout/SiteLayoutBuilder";
+import type { GenerateSiteLayoutInput, SiteType } from "@/api/siteLayout";
 
 const schema = z
   .object({
@@ -122,6 +125,10 @@ export function CustomersPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [showMerge, setShowMerge] = useState(false);
   const [duplicates, setDuplicates] = useState<DuplicateHint[]>([]);
+  const [siteType, setSiteType] = useState<SiteType>("commercial");
+  const [sameAsBilling, setSameAsBilling] = useState(false);
+  const [layoutChoice, setLayoutChoice] = useState<"configure" | "skip" | "not_applicable">("skip");
+  const [stagedLayoutInput, setStagedLayoutInput] = useState<GenerateSiteLayoutInput | undefined>(undefined);
 
   const search = searchParams.get("search") ?? "";
   const status = (
@@ -216,6 +223,9 @@ export function CustomersPage() {
                 name: values.siteName,
                 addressLine1: values.siteAddress,
                 city: values.siteCity,
+                siteType,
+                layoutStatus: layoutChoice === "not_applicable" ? "not_applicable" : "pending",
+                initialLayout: layoutChoice === "configure" ? stagedLayoutInput : undefined,
               },
             ]
           : [],
@@ -225,6 +235,9 @@ export function CustomersPage() {
       await queryClient.invalidateQueries({ queryKey: ["crm", "customers"] });
       toast.success("Customer created successfully.");
       form.reset();
+      setLayoutChoice("skip");
+      setSameAsBilling(false);
+      setStagedLayoutInput(undefined);
       if (result.duplicateHints.length === 0) setShowCreate(false);
     },
     onError(error) {
@@ -424,7 +437,7 @@ export function CustomersPage() {
 
       {/* New Customer Dialog */}
       <Dialog onOpenChange={setShowCreate} open={showCreate}>
-        <DialogContent className="max-h-[90vh] sm:max-w-2xl flex flex-col p-0 gap-0 overflow-hidden">
+        <DialogContent className="max-h-[90vh] sm:max-w-3xl flex flex-col p-0 gap-0 overflow-hidden">
           <DialogHeader className="p-5 pb-3 border-b shrink-0">
             <DialogTitle>New Customer Master Entry</DialogTitle>
             <DialogDescription className="text-xs">
@@ -749,14 +762,37 @@ export function CustomersPage() {
 
               {/* Fieldset: First Project Site */}
               <div className="space-y-3.5">
-                <div className="flex items-center gap-1.5 border-b pb-1.5">
-                  <MapPin className="size-4 text-primary" />
-                  <span className="text-xs font-semibold text-foreground uppercase tracking-wider">
-                    First Project Site (optional)
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <MapPin className="size-4 text-primary" />
+                    <span className="text-xs font-semibold text-foreground uppercase tracking-wider">
+                      2. First Project Site (optional)
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={sameAsBilling ? "default" : "outline"}
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => {
+                      const next = !sameAsBilling;
+                      setSameAsBilling(next);
+                      if (next) {
+                        const billAddr = form.getValues("billingAddress");
+                        const billCity = form.getValues("billingCity");
+                        if (billAddr) form.setValue("siteAddress", billAddr);
+                        if (billCity) form.setValue("siteCity", billCity);
+                        if (!form.getValues("siteName")) {
+                          form.setValue("siteName", `${form.getValues("displayName") || "Main"} Site`);
+                        }
+                      }
+                    }}
+                  >
+                    Same as Billing Address
+                  </Button>
                 </div>
 
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-3 sm:grid-cols-3">
                   <div className="space-y-1.5">
                     <Label
                       htmlFor="cust-siteName"
@@ -770,6 +806,23 @@ export function CustomersPage() {
                       placeholder="e.g. Petrochem Plant Unit-4"
                       {...form.register("siteName")}
                     />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-semibold">Site Type</Label>
+                    <Select value={siteType} onValueChange={(v) => setSiteType(v as SiteType)}>
+                      <SelectTrigger className="h-9 text-sm">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="commercial">Commercial</SelectItem>
+                        <SelectItem value="residential">Residential</SelectItem>
+                        <SelectItem value="industrial">Industrial</SelectItem>
+                        <SelectItem value="warehouse">Warehouse</SelectItem>
+                        <SelectItem value="institutional">Institutional</SelectItem>
+                        <SelectItem value="mixed_use">Mixed-Use</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
 
                   <div className="space-y-1.5">
@@ -787,7 +840,7 @@ export function CustomersPage() {
                     />
                   </div>
 
-                  <div className="space-y-1.5 sm:col-span-2">
+                  <div className="space-y-1.5 sm:col-span-3">
                     <Label
                       htmlFor="cust-siteAddr"
                       className="text-xs font-semibold"
@@ -808,6 +861,43 @@ export function CustomersPage() {
                   </div>
                 </div>
               </div>
+
+              {/* Fieldset: Building Layout (Towers & Floors) */}
+              {form.watch("siteName")?.trim() && (
+                <div className="space-y-3.5">
+                  <div className="flex items-center gap-1.5 border-b pb-1.5">
+                    <Layers className="size-4 text-primary" />
+                    <span className="text-xs font-semibold text-foreground uppercase tracking-wider">
+                      3. Building Layout (Towers &amp; Floors)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { id: "configure" as const, label: "Configure Towers & Floors Now" },
+                      { id: "skip" as const, label: "Skip for Now (Design team fills from drawings)" },
+                      { id: "not_applicable" as const, label: "Not Applicable (Supply-Only / Yard)" },
+                    ].map((opt) => (
+                      <Button
+                        key={opt.id}
+                        type="button"
+                        size="sm"
+                        variant={layoutChoice === opt.id ? "default" : "outline"}
+                        className="h-8 text-xs"
+                        onClick={() => setLayoutChoice(opt.id)}
+                      >
+                        {opt.label}
+                      </Button>
+                    ))}
+                  </div>
+                  {layoutChoice === "configure" && (
+                    <SiteLayoutBuilder
+                      mode="staged"
+                      siteType={siteType}
+                      onStagedChange={(_structs, input) => setStagedLayoutInput(input)}
+                    />
+                  )}
+                </div>
+              )}
 
               {/* Duplicate Warnings */}
               {duplicates.length > 0 && (

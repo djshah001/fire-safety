@@ -33,6 +33,7 @@ import {
 } from './project.schemas.js';
 import { projectFilesService } from './projectFiles.service.js';
 import { projectService } from './project.service.js';
+import { projectLocationsService } from './projectLocations.service.js';
 import { reviewDelegationService } from './reviewDelegation.js';
 import { documentTreeService } from '../platform/documentTree.service.js';
 import { boqStatusService } from '../inventory/boqStatus.service.js';
@@ -92,6 +93,27 @@ export function createProjectRouter() {
   router.post('/from-design/:jobId/packs/preview', requireCsrf, requirePermission('project.start'), async (request, response) => { const { jobId } = projectStartOptionsParamsSchema.parse(request.params); sendData(request, response, { preview: await projectService.previewPacksForDesignJob(getPrincipal(request), jobId, request.body) }); });
   router.post('/from-design/:jobId', requireCsrf, requirePermission('project.start'), async (request, response) => { const { jobId } = projectStartOptionsParamsSchema.parse(request.params); sendData(request, response, await projectService.start(getPrincipal(request), jobId, startProjectSchema.parse(request.body), getRequestId(request)), 201); });
   router.get('/:projectId', requirePermission('project.read'), async (request, response) => { const { projectId } = projectParamsSchema.parse(request.params); sendData(request, response, await projectService.get(getPrincipal(request), projectId)); });
+  router.get('/:projectId/locations', requirePermission('project.read'), async (request, response) => {
+    const { projectId } = projectParamsSchema.parse(request.params);
+    sendData(request, response, await projectLocationsService.getProjectLocations(getPrincipal(request), projectId));
+  });
+  router.post('/:projectId/locations/sync', requireCsrf, requirePermission('project.scope.manage'), async (request, response) => {
+    const { projectId } = projectParamsSchema.parse(request.params);
+    const body = (request.body ?? {}) as { inScopeStructureIds?: string[]; inScopeFloorIds?: string[] };
+    sendData(
+      request,
+      response,
+      await projectLocationsService.syncProjectLocations(
+        getPrincipal(request),
+        projectId,
+        {
+          inScopeStructureIds: Array.isArray(body.inScopeStructureIds) ? body.inScopeStructureIds : undefined,
+          inScopeFloorIds: Array.isArray(body.inScopeFloorIds) ? body.inScopeFloorIds : undefined,
+        },
+        getRequestId(request),
+      ),
+    );
+  });
   router.post('/:projectId/status', requireCsrf, requirePermission('project.status.manage'), async (request, response) => {
     const { projectId } = projectParamsSchema.parse(request.params);
     sendData(request, response, await projectService.updateProjectStatus(getPrincipal(request), projectId, updateProjectStatusSchema.parse(request.body), getRequestId(request)));

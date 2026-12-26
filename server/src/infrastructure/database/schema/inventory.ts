@@ -26,7 +26,12 @@ import {
   purchaseOrderLines,
   purchaseOrders,
 } from './procurement.js';
-import { projectPrivateFiles, projects } from './projects.js';
+import {
+  projectFloors,
+  projectPrivateFiles,
+  projects,
+  projectStructures,
+} from './projects.js';
 
 export const warehouseTypeEnum = pgEnum('warehouse_type', [
   'central_warehouse',
@@ -444,6 +449,8 @@ export const materialIssueRequests = pgTable('material_issue_requests', {
   approvedAt: timestamp('approved_at', { withTimezone: true }),
   isWarrantyCost: boolean('is_warranty_cost').notNull().default(false),
   status: materialIssueRequestStatusEnum('status').notNull().default('open'),
+  projectStructureId: uuid('project_structure_id').references(() => projectStructures.id, { onDelete: 'restrict' }),
+  projectFloorId: uuid('project_floor_id').references(() => projectFloors.id, { onDelete: 'restrict' }),
   requestedByUserId: uuid('requested_by_user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
   notes: varchar('notes', { length: 2_000 }),
   rowVersion: integer('row_version').notNull().default(1),
@@ -453,6 +460,7 @@ export const materialIssueRequests = pgTable('material_issue_requests', {
   uniqueIndex('material_issue_requests_company_number_uidx').on(table.companyId, table.mirNumber),
   index('material_issue_requests_project_status_idx').on(table.companyId, table.projectId, table.status),
   index('material_issue_requests_warehouse_status_idx').on(table.companyId, table.warehouseId, table.status),
+  index('material_issue_requests_location_idx').on(table.companyId, table.projectId, table.projectStructureId, table.projectFloorId),
   check('material_issue_requests_row_version_positive', sql`${table.rowVersion} > 0`),
   check('material_issue_requests_category_valid', sql`${table.requestCategory} in ('boq_scope', 'site_consumable')`),
   check(

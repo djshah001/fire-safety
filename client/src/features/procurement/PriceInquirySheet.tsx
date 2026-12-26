@@ -68,6 +68,9 @@ import {
   copyTextWithFallback,
 } from "@/lib/rfqInquiryMessage";
 import { cn } from "@/lib/utils";
+import { computeVendorMatch } from "@/lib/vendorMatch";
+import { getApiErrorMessage } from "@/api/client";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   masterLookupsQuery,
   vendorLookupsQuery,
@@ -101,6 +104,8 @@ const inquiryItemSchema = z.object({
         id: z.string(),
         name: z.string(),
         code: z.string().optional(),
+        model: z.string().nullish(),
+        isPreferred: z.boolean().optional(),
       }),
     )
     .optional(),
@@ -149,6 +154,8 @@ export function PriceInquirySheet({
 
   // Invite form state
   const [selectedVendorId, setSelectedVendorId] = useState("");
+  const [vendorCategoryFilter, setVendorCategoryFilter] = useState("__all__");
+  const [vendorBrandFilter, setVendorBrandFilter] = useState("__all__");
   const [whatsappNumber, setWhatsappNumber] = useState("");
   const [sendMsg91, setSendMsg91] = useState(false);
   const [invitations, setInvitations] = useState<
@@ -219,6 +226,7 @@ export function PriceInquirySheet({
                 unit: item.unit || "NOS",
                 quantity: item.quantity || "1",
                 specification: item.specification || "",
+                eligibleBrands: item.eligibleBrands,
               }))
             : [{ itemName: "", unit: "NOS", quantity: "1", specification: "" }],
       });
@@ -233,8 +241,51 @@ export function PriceInquirySheet({
   }, [open, defaultTitle, initialItems, form]);
 
   const catalogueItems = (itemsQuery.data?.items as Item[] | undefined) ?? [];
-  const vendorList = (vendorsQuery.data?.items as Vendor[] | undefined) ?? [];
-  const selectedVendor = vendorList.find((v) => v.id === selectedVendorId);
+  const allVendorList = (vendorsQuery.data?.items as Vendor[] | undefined) ?? [];
+  const invitedVendorIds = new Set(invitations.map((i) => i.invitation.vendorId));
+  const uninvitedVendors = allVendorList.filter((v) => !invitedVendorIds.has(v.id));
+
+  const availableCategories = Array.from(
+    new Map(uninvitedVendors.flatMap((v) => (v.categories ?? []).map((c) => [c.id, c]))).values(),
+  ).sort((a, b) => a.name.localeCompare(b.name));
+  const availableBrands = Array.from(
+    new Map(uninvitedVendors.flatMap((v) => (v.brands ?? []).map((b) => [b.id, b]))).values(),
+  ).sort((a, b) => a.name.localeCompare(b.name));
+
+  const inquiryItemsList = (createdInquiry?.items as InquiryItem[] | undefined) ?? [];
+  const targetBrandIds = new Set(
+    inquiryItemsList.flatMap((it) => it.eligibleBrands?.map((b) => b.id) ?? []),
+  );
+  const targetBrandNames = new Set(
+    inquiryItemsList
+      .flatMap((it) => [
+        it.brandOffered?.trim().toLowerCase(),
+        ...(it.eligibleBrands?.map((b) => b.name.trim().toLowerCase()) ?? []),
+      ])
+      .filter((n): n is string => Boolean(n)),
+  );
+  const emptyCategorySet = new Set<string>();
+
+  const vendorListWithMatch = uninvitedVendors
+    .filter((v) => {
+      if (vendorCategoryFilter !== "__all__" && !(v.categories ?? []).some((c) => c.id === vendorCategoryFilter)) {
+        return false;
+      }
+      if (vendorBrandFilter !== "__all__" && !(v.brands ?? []).some((b) => b.id === vendorBrandFilter)) {
+        return false;
+      }
+      return true;
+    })
+    .map((v) => ({
+      vendor: v,
+      match: computeVendorMatch(v, emptyCategorySet, targetBrandIds, targetBrandNames),
+    }))
+    .sort((a, b) => {
+      if (b.match.score !== a.match.score) return b.match.score - a.match.score;
+      return a.vendor.displayName.localeCompare(b.vendor.displayName);
+    });
+  const vendorList = vendorListWithMatch.map((x) => x.vendor);
+  const selectedVendor = allVendorList.find((v) => v.id === selectedVendorId);
 
   // Handle adding from catalogue
   function handleSelectCatalogueItem(item: Item) {
@@ -278,8 +329,8 @@ export function PriceInquirySheet({
       toast.success(
         `Price Inquiry ${result.inquiryCode} created successfully!`,
       );
-    } catch {
-      toast.error("Failed to create price inquiry. Please try again.");
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, "Failed to create price inquiry. Please try again."));
     }
   }
 
@@ -324,8 +375,8 @@ export function PriceInquirySheet({
       setSelectedVendorId("");
       setWhatsappNumber("");
       setSendMsg91(false);
-    } catch {
-      toast.error("Failed to invite vendor.");
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, "Failed to invite vendor."));
     }
   }
 
@@ -370,8 +421,8 @@ export function PriceInquirySheet({
       } else {
         toast.error(res.error || "Failed to deliver via MSG91.");
       }
-    } catch {
-      toast.error("Failed to retry MSG91 send.");
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, "Failed to retry MSG91 send."));
     }
   }
 
@@ -824,6 +875,35 @@ export function PriceInquirySheet({
                   </h4>
                 </div>
 
+                {(availableCategories.length > 0 || availableBrands.length > 0) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {availableCategories.length > 0 && (
+                      <SearchableSelect
+                        value={vendorCategoryFilter}
+                        onValueChange={setVendorCategoryFilter}
+                        placeholder="All Categories"
+                        searchPlaceholder="Filter category…"
+                        options={[
+                          { value: "__all__", label: "All Categories" },
+                          ...availableCategories.map((c) => ({ value: c.id, label: c.name })),
+                        ]}
+                      />
+                    )}
+                    {availableBrands.length > 0 && (
+                      <SearchableSelect
+                        value={vendorBrandFilter}
+                        onValueChange={setVendorBrandFilter}
+                        placeholder="All Brands"
+                        searchPlaceholder="Filter brand…"
+                        options={[
+                          { value: "__all__", label: "All Brands" },
+                          ...availableBrands.map((b) => ({ value: b.id, label: b.name })),
+                        ]}
+                      />
+                    )}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   {/* Searchable Vendor Combobox */}
                   <div className="space-y-1.5">
@@ -859,10 +939,10 @@ export function PriceInquirySheet({
                           <CommandList>
                             <CommandEmpty>No vendors found.</CommandEmpty>
                             <CommandGroup heading="Active Vendors">
-                              {vendorList.map((v) => (
+                              {vendorListWithMatch.map(({ vendor: v, match }) => (
                                 <CommandItem
                                   key={v.id}
-                                  value={`${v.displayName} ${v.code} ${v.tradeName ?? ""}`}
+                                  value={`${v.displayName} ${v.code} ${v.tradeName ?? ""} ${(v.categories ?? []).map((c) => c.name).join(" ")} ${(v.brands ?? []).map((b) => b.name).join(" ")}`}
                                   onSelect={() => {
                                     setSelectedVendorId(v.id);
                                     if (v.primaryContact?.phone) {
@@ -874,13 +954,13 @@ export function PriceInquirySheet({
                                 >
                                   <Check
                                     className={cn(
-                                      "mr-2 h-4 w-4",
+                                      "mr-2 h-4 w-4 shrink-0",
                                       selectedVendorId === v.id
                                         ? "opacity-100 text-primary"
                                         : "opacity-0",
                                     )}
                                   />
-                                  <div className="flex flex-col min-w-0">
+                                  <div className="flex flex-col min-w-0 flex-1 gap-0.5">
                                     <span className="font-medium text-sm truncate">
                                       {v.displayName}
                                     </span>
@@ -890,6 +970,14 @@ export function PriceInquirySheet({
                                         ? " • GST Registered"
                                         : ""}
                                     </span>
+                                    {match.label && (
+                                      <Badge
+                                        variant="outline"
+                                        className="w-fit h-auto border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-normal text-emerald-700 dark:text-emerald-400"
+                                      >
+                                        {match.label}
+                                      </Badge>
+                                    )}
                                   </div>
                                 </CommandItem>
                               ))}

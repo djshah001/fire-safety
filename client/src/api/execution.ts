@@ -445,6 +445,8 @@ export async function createProjectTask(
     weightage?: number;
     plannedQuantity?: number | null;
     unitSymbol?: string | null;
+    projectStructureId?: string | null;
+    projectFloorId?: string | null;
   },
 ) {
   return (
@@ -491,6 +493,8 @@ export async function createDailyReport(
   input: {
     reportDate: string;
     workAreaOrShift?: string;
+    projectStructureId?: string | null;
+    projectFloorId?: string | null;
     weatherCondition?: string;
     workSummary: string;
     obstaclesEncountered?: string;

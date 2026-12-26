@@ -256,6 +256,7 @@ export type UploadPolicyKey =
   | 'crmImport'
   | 'masterImport'
   | 'dataExchangeImport'
+  | 'boqExcelImport'
   | 'engineeringCad'
   | 'engineeringPdf'
   | 'engineeringSurvey'

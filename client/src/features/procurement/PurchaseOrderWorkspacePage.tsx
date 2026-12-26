@@ -21,10 +21,12 @@ import {
   MessageSquare,
   MoreHorizontal,
   PackageCheck,
+  Plus,
   RotateCcw,
   Send,
   ShieldCheck,
   Truck,
+  Warehouse,
   XCircle,
 } from "lucide-react";
 
@@ -93,6 +95,7 @@ import {
 } from "@/components/ui/select";
 import {
   Sheet,
+  SheetBody,
   SheetContent,
   SheetDescription,
   SheetFooter,
@@ -290,6 +293,9 @@ export function PurchaseOrderWorkspacePage() {
   );
   const [rtvCreditRef, setRtvCreditRef] = useState("");
   const [directDcSheetOpen, setDirectDcSheetOpen] = useState(false);
+  const [directDcDispatchDate, setDirectDcDispatchDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
   const [directDcVendorChallan, setDirectDcVendorChallan] = useState("");
   const [directDcTransporter, setDirectDcTransporter] = useState("");
   const [directDcVehicle, setDirectDcVehicle] = useState("");
@@ -626,7 +632,7 @@ export function PurchaseOrderWorkspacePage() {
         purchaseOrderId: poId,
         vendorChallanNumber: directDcVendorChallan.trim() || undefined,
         transporterName: directDcTransporter.trim() || undefined,
-        vehicleNumber: directDcVehicle.trim() || undefined,
+        vehicleNumber: directDcVehicle.trim().toUpperCase() || undefined,
         receiverName: directDcReceiver.trim() || undefined,
         notes: directDcNotes.trim() || undefined,
         lines: selectedLines,
@@ -634,17 +640,15 @@ export function PurchaseOrderWorkspacePage() {
     },
     onSuccess: (challan) => {
       toast.success(`Company Site DC ${challan.dcNumber} generated.`, {
-        action: challan.hasPdf
-          ? {
-              label: "Open PDF",
-              onClick: () =>
-                window.open(
-                  deliveryChallanPdfUrl(challan.id),
-                  "_blank",
-                  "noopener,noreferrer",
-                ),
-            }
-          : undefined,
+        action: {
+          label: "Download A5 PDF",
+          onClick: () =>
+            window.open(
+              deliveryChallanPdfUrl(challan.id),
+              "_blank",
+              "noopener,noreferrer",
+            ),
+        },
       });
       setDirectDcSheetOpen(false);
       setDirectDcVendorChallan("");
@@ -746,6 +750,14 @@ export function PurchaseOrderWorkspacePage() {
     (l) => l.destinationType === "direct_to_site",
   );
 
+  const resolvedDeliveryMode: "direct_to_site" | "warehouse" | "mixed" =
+    purchaseOrder.deliveryMode ??
+    (lines.length > 0 && directSiteLines.length === lines.length
+      ? "direct_to_site"
+      : directSiteLines.length > 0
+        ? "mixed"
+        : "warehouse");
+
   const openGenerateDirectDcSheet = () => {
     const initial: Record<string, string> = {};
     for (const line of directSiteLines) {
@@ -836,6 +848,31 @@ export function PurchaseOrderWorkspacePage() {
             <Badge variant="outline" className="font-mono text-xs">
               Rev R{currentRevision.revisionNumber}
             </Badge>
+            {resolvedDeliveryMode === "direct_to_site" ? (
+              <Badge
+                variant="outline"
+                className="gap-1 border-amber-500/40 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300"
+              >
+                <Truck className="size-3" />
+                Direct to Site
+              </Badge>
+            ) : resolvedDeliveryMode === "mixed" ? (
+              <Badge
+                variant="outline"
+                className="gap-1 border-blue-500/40 bg-blue-500/10 text-xs text-blue-700 dark:text-blue-300"
+              >
+                <Truck className="size-3" />
+                Mixed (Site + Warehouse)
+              </Badge>
+            ) : (
+              <Badge
+                variant="outline"
+                className="gap-1 border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-700 dark:text-emerald-300"
+              >
+                <Warehouse className="size-3" />
+                Central Warehouse
+              </Badge>
+            )}
           </div>
         </div>
 
@@ -1022,15 +1059,32 @@ export function PurchaseOrderWorkspacePage() {
 
         <Card className="shadow-2xs">
           <CardHeader className="p-4 pb-2">
-            <CardDescription className="text-xs">
-              Delivery Location
-            </CardDescription>
-            <CardTitle className="truncate text-sm font-semibold">
+            <div className="flex items-center justify-between gap-2">
+              <CardDescription className="text-xs">
+                Delivery Location
+              </CardDescription>
+              <span className="text-[10px] font-medium text-muted-foreground">
+                {resolvedDeliveryMode === "direct_to_site"
+                  ? "Direct to Project Site"
+                  : resolvedDeliveryMode === "mixed"
+                    ? "Site + Warehouse"
+                    : "Central Warehouse"}
+              </span>
+            </div>
+            <CardTitle className="truncate text-sm font-semibold" title={purchaseOrder.shippingAddress || purchaseOrder.deliveryLocation}>
               {purchaseOrder.deliveryLocation}
             </CardTitle>
           </CardHeader>
-          <CardContent className="p-4 pt-0 font-mono text-xs text-muted-foreground tabular-nums">
-            Due: {purchaseOrder.deliveryDueDate || "Standard delivery"}
+          <CardContent className="p-4 pt-0 space-y-0.5 text-xs text-muted-foreground">
+            {purchaseOrder.shippingAddress &&
+              purchaseOrder.shippingAddress !== purchaseOrder.deliveryLocation && (
+                <p className="truncate" title={purchaseOrder.shippingAddress}>
+                  {purchaseOrder.shippingAddress}
+                </p>
+              )}
+            <p className="font-mono tabular-nums">
+              Due: {purchaseOrder.deliveryDueDate || "Standard delivery"}
+            </p>
           </CardContent>
         </Card>
 
@@ -1048,6 +1102,80 @@ export function PurchaseOrderWorkspacePage() {
             {formatInr(purchaseOrder.taxAmount)}
           </CardContent>
         </Card>
+      </div>
+
+      {/* Compact PO Metadata Strip */}
+      <div className="grid gap-3 rounded-lg border bg-card/60 px-4 py-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+        <div className="space-y-0.5">
+          <p className="text-[11px] font-medium text-muted-foreground">
+            PO Date &amp; Issuance
+          </p>
+          <p className="font-mono font-medium tabular-nums">
+            Created {new Date(purchaseOrder.createdAt).toLocaleDateString("en-IN")}
+          </p>
+          <p className="text-[11px] text-muted-foreground font-mono tabular-nums">
+            {currentRevision.issuedAt
+              ? `Issued ${new Date(currentRevision.issuedAt).toLocaleDateString("en-IN")}`
+              : "Not yet issued"}
+          </p>
+        </div>
+
+        <div className="space-y-0.5">
+          <p className="text-[11px] font-medium text-muted-foreground">
+            Source Reference
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5 font-mono">
+            {purchaseOrder.requisitionId && purchaseOrder.requisitionNumber ? (
+              <Link
+                to={`/procurement/requisitions/${purchaseOrder.requisitionId}`}
+                className="font-medium text-primary hover:underline"
+              >
+                {purchaseOrder.requisitionNumber}
+              </Link>
+            ) : (
+              <span className="text-muted-foreground">Direct PO</span>
+            )}
+            {purchaseOrder.rfqNumber && (
+              <>
+                <span className="text-muted-foreground">·</span>
+                <span>{purchaseOrder.rfqNumber}</span>
+              </>
+            )}
+          </div>
+          {purchaseOrder.notes && (
+            <p className="truncate text-[11px] text-muted-foreground" title={purchaseOrder.notes}>
+              {purchaseOrder.notes}
+            </p>
+          )}
+        </div>
+
+        <div className="space-y-0.5">
+          <p className="text-[11px] font-medium text-muted-foreground">
+            Created / Approved By
+          </p>
+          <p className="font-medium">
+            {purchaseOrder.createdByName || "Procurement User"}
+          </p>
+          <p className="text-[11px] text-muted-foreground">
+            {currentRevision.approvedByName
+              ? `Approved by ${currentRevision.approvedByName}`
+              : currentRevision.approvedAt
+                ? `Approved ${new Date(currentRevision.approvedAt).toLocaleDateString("en-IN")}`
+                : "Pending approval"}
+          </p>
+        </div>
+
+        <div className="space-y-0.5">
+          <p className="text-[11px] font-medium text-muted-foreground">
+            Payment &amp; Delivery Terms
+          </p>
+          <p className="truncate font-medium" title={purchaseOrder.paymentTerms}>
+            {purchaseOrder.paymentTerms || "Standard terms"}
+          </p>
+          <p className="truncate text-[11px] text-muted-foreground" title={purchaseOrder.deliveryTerms}>
+            {purchaseOrder.deliveryTerms} · GST {formatInr(purchaseOrder.taxAmount)}
+          </p>
+        </div>
       </div>
 
       {purchaseOrder.status === "short_closed" &&
@@ -1163,13 +1291,23 @@ export function PurchaseOrderWorkspacePage() {
                             {line.lineNumber}
                           </TableCell>
                           <TableCell className="max-w-[340px] py-2.5 whitespace-normal">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono text-[11px] font-semibold text-foreground/80">
-                                {line.itemCode}
-                              </span>
-                              <span className="text-xs font-semibold text-foreground">
+                            <div className="space-y-0.5">
+                              <div className="text-xs font-semibold text-foreground">
                                 {line.itemName}
-                              </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                                <span>{line.itemCode}</span>
+                                {line.destinationType && (
+                                  <Badge
+                                    variant="secondary"
+                                    className="h-4 px-1 text-[9px] font-normal"
+                                  >
+                                    {line.destinationType === "direct_to_site"
+                                      ? "Direct to Site"
+                                      : "Warehouse"}
+                                  </Badge>
+                                )}
+                              </div>
                             </div>
                             {line.specification && (
                               <ExpandableSpec text={line.specification} />
@@ -1535,28 +1673,74 @@ export function PurchaseOrderWorkspacePage() {
             transition={TRANSITION_FAST}
             className="space-y-4"
           >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span>
+                  Company-branded Delivery Challans for Direct-to-Site PO lines.
+                </span>
+                {resolvedDeliveryMode === "warehouse" && (
+                  <Badge variant="outline" className="text-[11px]">
+                    Warehouse-Only PO
+                  </Badge>
+                )}
+              </div>
+              {capabilities.canCreateDirectDc && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 gap-1.5 text-xs"
+                  onClick={openGenerateDirectDcSheet}
+                >
+                  <Plus className="size-3.5" />
+                  Generate Site DC
+                </Button>
+              )}
+            </div>
+
             {directDeliveryChallans.length === 0 ? (
               <Card className="border-dashed">
                 <CardContent className="flex flex-col items-center justify-center p-8 text-center">
                   <div className="grid size-12 place-items-center rounded-full bg-muted">
                     <FileText className="size-6 text-muted-foreground" />
                   </div>
-                  <h3 className="mt-4 text-sm font-semibold">
-                    No Direct-to-Site Delivery Challans Yet
-                  </h3>
+                  <div className="mt-4 flex items-center gap-2">
+                    <h3 className="text-sm font-semibold">
+                      {purchaseOrder.status === "delivered" ||
+                      purchaseOrder.status === "closed"
+                        ? "PO Already Delivered via GRN"
+                        : resolvedDeliveryMode === "warehouse"
+                          ? "Central Warehouse Delivery PO"
+                          : "No Direct-to-Site Delivery Challans Yet"}
+                    </h3>
+                  </div>
                   <p className="mt-1 max-w-md text-xs text-muted-foreground">
-                    Generate an official Company Delivery Challan for
-                    direct-to-site lines so the Site Engineer can verify POD
-                    without seeing vendor identity or PO rates.
+                    {purchaseOrder.status === "delivered" ||
+                    purchaseOrder.status === "closed"
+                      ? "This PO is already marked Delivered via GRN. Site DCs can only be generated while a Direct-to-Site PO is Issued or Partially Delivered."
+                      : resolvedDeliveryMode === "warehouse"
+                        ? "All lines on this PO deliver to Central Warehouse (Store). Receive goods using Record Delivery (GRN), then issue to site via Inventory → MIR Queue → Dispatch."
+                        : "Generate an official Company Delivery Challan for direct-to-site lines so the Site Engineer can verify POD without seeing vendor identity or PO rates."}
                   </p>
-                  {capabilities.canCreateDirectDc && (
+                  {capabilities.canCreateDirectDc ? (
                     <Button
                       onClick={openGenerateDirectDcSheet}
                       className="mt-4 h-8 gap-1.5 text-xs"
                       size="sm"
                     >
-                      <FileText className="size-3.5" /> Generate Site DC
+                      <Plus className="size-3.5" /> Generate Site DC
                     </Button>
+                  ) : (
+                    resolvedDeliveryMode === "warehouse" &&
+                    capabilities.canReceive && (
+                      <Button
+                        onClick={() => setReceiptSheetOpen(true)}
+                        variant="outline"
+                        className="mt-4 h-8 gap-1.5 text-xs"
+                        size="sm"
+                      >
+                        <Truck className="size-3.5" /> Record Delivery (GRN)
+                      </Button>
+                    )
                   )}
                 </CardContent>
               </Card>
@@ -2056,19 +2240,64 @@ export function PurchaseOrderWorkspacePage() {
           side="right"
           className="flex w-full flex-col gap-0 p-0 sm:max-w-3xl"
         >
-          <SheetHeader className="shrink-0 border-b bg-card px-6 py-4 pr-12">
+          <SheetHeader>
             <SheetTitle className="text-base font-semibold">
               Generate Site Delivery Challan — {purchaseOrder.poNumber}
             </SheetTitle>
             <SheetDescription className="text-xs">
               Issue a Company Delivery Challan for direct-to-site PO lines. The
-              generated PDF shows company branding &amp; item quantities only
+              generated A5 PDF shows company branding &amp; item quantities only
               (vendor identity and PO pricing are omitted).
             </SheetDescription>
           </SheetHeader>
 
-          <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+          <SheetBody className="space-y-5 pt-5">
+            {createDirectDcMutation.isError && (
+              <Alert variant="destructive">
+                <AlertCircle className="size-4" />
+                <AlertTitle className="text-xs font-semibold">
+                  Unable to Generate Site DC
+                </AlertTitle>
+                <AlertDescription className="text-xs">
+                  {getApiErrorMessage(createDirectDcMutation.error)}
+                </AlertDescription>
+              </Alert>
+            )}
+
+            <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-xs sm:grid-cols-2">
+              <div>
+                <p className="text-[10px] uppercase text-muted-foreground">
+                  PO Reference
+                </p>
+                <p className="font-mono font-semibold">
+                  {purchaseOrder.poNumber} · {purchaseOrder.title}
+                </p>
+              </div>
+              <div>
+                <p className="text-[10px] uppercase text-muted-foreground">
+                  Project &amp; Destination Site
+                </p>
+                <p className="font-medium">
+                  {purchaseOrder.projectTitle} ({purchaseOrder.projectNumber})
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  {purchaseOrder.deliveryLocation}
+                </p>
+              </div>
+            </div>
+
             <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Dispatch Date
+                </Label>
+                <Input
+                  type="date"
+                  className="h-9 font-mono text-xs"
+                  value={directDcDispatchDate}
+                  onChange={(e) => setDirectDcDispatchDate(e.target.value)}
+                />
+              </div>
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">
                   Vendor Challan # (Internal Audit Ref)
@@ -2088,7 +2317,7 @@ export function PurchaseOrderWorkspacePage() {
                   className="h-9 font-mono text-xs"
                   placeholder="e.g. GJ-01-XX-9001"
                   value={directDcVehicle}
-                  onChange={(e) => setDirectDcVehicle(e.target.value)}
+                  onChange={(e) => setDirectDcVehicle(e.target.value.toUpperCase())}
                 />
               </div>
               <div className="space-y-1.5">
@@ -2102,7 +2331,7 @@ export function PurchaseOrderWorkspacePage() {
                   onChange={(e) => setDirectDcTransporter(e.target.value)}
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 sm:col-span-2">
                 <Label className="text-xs font-semibold">
                   Site Receiver Name (Optional)
                 </Label>
@@ -2159,15 +2388,18 @@ export function PurchaseOrderWorkspacePage() {
                           line.remainingDirectDispatchableQty ?? 0,
                         );
                         const val = directDcQtys[line.id] ?? "";
+                        const num = Number(val);
                         const invalid =
-                          val !== "" && (Number(val) < 0 || Number(val) > rem);
+                          val !== "" && (Number.isNaN(num) || num < 0 || num > rem);
                         return (
                           <TableRow key={line.id}>
                             <TableCell className="py-2.5 text-xs">
-                              <span className="font-mono font-semibold">
+                              <div className="font-semibold text-foreground">
+                                {line.itemName}
+                              </div>
+                              <div className="font-mono text-[11px] text-muted-foreground">
                                 {line.itemCode}
-                              </span>{" "}
-                              — {line.itemName}
+                              </div>
                             </TableCell>
                             <TableCell className="py-2.5 text-right font-mono text-xs tabular-nums">
                               {line.quantity} {line.unitSymbol}
@@ -2178,10 +2410,8 @@ export function PurchaseOrderWorkspacePage() {
                             </TableCell>
                             <TableCell className="py-2.5 text-right">
                               <Input
-                                type="number"
-                                min="0"
-                                max={rem}
-                                step="0.0001"
+                                type="text"
+                                inputMode="decimal"
                                 className={cn(
                                   "h-8 font-mono text-xs tabular-nums text-right",
                                   invalid && "border-destructive",
@@ -2202,9 +2432,9 @@ export function PurchaseOrderWorkspacePage() {
                 </Table>
               </div>
             </div>
-          </div>
+          </SheetBody>
 
-          <SheetFooter className="shrink-0 flex-row justify-end gap-2 border-t bg-card px-6 py-3">
+          <SheetFooter className="flex-row justify-end gap-2">
             <Button
               type="button"
               variant="outline"

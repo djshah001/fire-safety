@@ -28,6 +28,22 @@ describe('priceInquiry schemas', () => {
     expect(parsed.items[0]?.itemName).toBe('Optical Smoke Detector');
   });
 
+  it('accepts BOQ specifications up to 2000 characters', () => {
+    const valid = {
+      title: 'Long specification BOQ inquiry',
+      items: [
+        {
+          itemName: 'UL/FM Fire Pump',
+          unit: 'NOS',
+          quantity: '1',
+          specification: 'S'.repeat(2000),
+        },
+      ],
+    };
+    const parsed = createPriceInquirySchema.parse(valid);
+    expect(parsed.items[0]?.specification).toHaveLength(2000);
+  });
+
   it('rejects inquiry creation with zero items', () => {
     const invalid = {
       title: 'Empty inquiry',
@@ -73,6 +89,26 @@ describe('priceInquiry schemas', () => {
     expect(parsed.responses).toHaveLength(1);
     expect(parsed.responses[0]?.unitRate).toBe('45.50');
     expect(parsed.saveToPriceList).toBe(true);
+  });
+
+  it('validates top-level rateValidUntil without per-line validUntil', () => {
+    const valid = {
+      rateValidUntil: '2026-12-31',
+      responses: [
+        {
+          itemRef: {
+            itemName: 'Gate Valve 100mm',
+            quantity: '4',
+            unit: 'NOS',
+          },
+          unitRate: '4200.00',
+          currency: 'INR',
+        },
+      ],
+    };
+    const parsed = submitPriceResponseSchema.parse(valid);
+    expect(parsed.rateValidUntil).toBe('2026-12-31');
+    expect(parsed.responses[0]?.validUntil).toBeUndefined();
   });
 });
 

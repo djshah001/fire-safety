@@ -83,6 +83,7 @@ const FOLDER_LABELS: Record<DocumentSubfolder, string> = {
   design: 'Design Packages',
   surveys: 'Site Surveys',
   quotations: 'Quotations',
+  boq_imports: 'BOQ Excel Imports',
   procurement: 'Procurement (PO & RTV)',
   store_challans: 'Store & Delivery Challans',
   execution: 'Execution (DPR & Expenses)',

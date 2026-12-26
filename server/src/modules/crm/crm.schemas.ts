@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { generateSiteLayoutSchema, siteTypeEnum } from "./siteLayout.schemas.js";
 
 const optionalText = (maximum: number) =>
   z
@@ -61,6 +62,9 @@ export const addressInputSchema = z.object({
 
 export const siteInputSchema = addressInputSchema.omit({ label: true }).extend({
   name: z.string().trim().min(2).max(120),
+  siteType: siteTypeEnum.optional(),
+  layoutStatus: z.enum(['pending', 'not_applicable']).optional(),
+  initialLayout: generateSiteLayoutSchema.optional(),
 });
 
 export const customerInputSchema = z.object({
@@ -163,6 +167,8 @@ export const leadInputSchema = z
     customerId: z.uuid().optional(),
     primaryContactId: z.uuid().optional(),
     siteId: z.uuid().optional(),
+    estimatedTowers: z.coerce.number().int().min(1).max(100).optional().nullable(),
+    estimatedFloors: z.coerce.number().int().min(1).max(200).optional().nullable(),
   })
   .superRefine((value, context) => {
     const resolved =
@@ -211,6 +217,8 @@ export const leadUpdateSchema = z
     purposeId: z.uuid().optional(),
     sectorId: z.uuid().optional(),
     ownerUserId: z.uuid().optional(),
+    estimatedTowers: z.coerce.number().int().min(1).max(100).optional().nullable(),
+    estimatedFloors: z.coerce.number().int().min(1).max(200).optional().nullable(),
   })
   .superRefine((value, context) => {
     if (value.serviceCategoryIds !== undefined && value.serviceCategoryIds.length === 0) {

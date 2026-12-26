@@ -14,8 +14,18 @@ export const masterListQuerySchema = z.object({
   status: z.enum(['active', 'inactive']).optional(),
   isActive: z.preprocess((val) => val === 'true' ? true : val === 'false' ? false : val, z.boolean().optional()),
   categoryId: z.uuid().optional(),
+  categoryIds: z.preprocess(
+    (val) => (typeof val === 'string' ? val.split(',').map((s) => s.trim()).filter(Boolean) : val),
+    z.array(z.uuid()).optional(),
+  ),
+  brandId: z.uuid().optional(),
+  brandIds: z.preprocess(
+    (val) => (typeof val === 'string' ? val.split(',').map((s) => s.trim()).filter(Boolean) : val),
+    z.array(z.uuid()).optional(),
+  ),
   familyId: z.uuid().optional(),
   itemType: z.enum(['standard', 'consumable']).optional(),
+  createdVia: z.enum(['manual', 'inline_variant', 'boq_import']).optional(),
   search: optionalText(120),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(500).default(20),
@@ -279,6 +289,8 @@ export const vendorBaseSchema = z.object({
   taxIdentifier: optionalText(40),
 
   // Supply details
+  categoryIds: z.array(z.uuid()).max(100).optional(),
+  brandIds: z.array(z.uuid()).max(100).optional(),
   brandsSupplied: z.array(z.string().trim().min(1).max(100)).default([]),
   deliveryLocations: optionalText(1000),
   typicalLeadTimeDays: z.coerce.number().int().min(0).max(365).optional(),

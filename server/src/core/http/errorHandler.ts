@@ -30,14 +30,18 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, request, respo
 
   if (error instanceof ZodError) {
     response.locals.logErrorCode = 'VALIDATION_ERROR';
+    const fieldErrors = error.issues.map((issue) => ({
+      path: issue.path.join('.'),
+      message: issue.message,
+    }));
+    const summary = fieldErrors
+      .map((fe) => (fe.path ? `${fe.path}: ${fe.message}` : fe.message))
+      .join(' ');
     response.status(422).json({
       error: {
         code: 'VALIDATION_ERROR',
-        message: 'The request could not be validated.',
-        fieldErrors: error.issues.map((issue) => ({
-          path: issue.path.join('.'),
-          message: issue.message,
-        })),
+        message: summary || 'The request could not be validated.',
+        fieldErrors,
       },
       requestId,
     });

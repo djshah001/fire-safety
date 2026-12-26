@@ -11,6 +11,7 @@ import {
   type ProjectPrivateFileCategory,
 } from '../projects/projectFiles.service.js';
 import { assertProjectWritable, type ProjectWriteAction } from '../projects/projectWriteLock.js';
+import { validateProjectLocationInTx } from '../projects/projectLocations.service.js';
 import { resolveActiveDelegationInTx } from '../projects/reviewDelegation.js';
 import {
   onHandoverCertifiedInTx,
@@ -213,6 +214,19 @@ export class QualityService {
       }
     }
 
+    const resolvedLoc =
+      parsed.projectStructureId || parsed.projectFloorId
+        ? await validateProjectLocationInTx(
+            (typeof this.repo.getDb === 'function' ? this.repo.getDb() : undefined) as never,
+            principal.companyId,
+            projectId,
+            {
+              projectStructureId: parsed.projectStructureId,
+              projectFloorId: parsed.projectFloorId,
+            },
+          )
+        : { projectStructureId: null, projectFloorId: null };
+
     const inspectionNumber = await this.repo.allocateDocumentNumber(
       principal.companyId,
       'quality_inspection',
@@ -223,6 +237,8 @@ export class QualityService {
       companyId: principal.companyId,
       projectId,
       templateId: parsed.templateId ?? null,
+      projectStructureId: resolvedLoc.projectStructureId,
+      projectFloorId: resolvedLoc.projectFloorId,
       inspectionNumber,
       title: parsed.title,
       category: parsed.category,
@@ -533,6 +549,19 @@ export class QualityService {
       );
     }
 
+    const resolvedTestLoc =
+      parsed.projectStructureId || parsed.projectFloorId
+        ? await validateProjectLocationInTx(
+            (typeof this.repo.getDb === 'function' ? this.repo.getDb() : undefined) as never,
+            principal.companyId,
+            projectId,
+            {
+              projectStructureId: parsed.projectStructureId,
+              projectFloorId: parsed.projectFloorId,
+            },
+          )
+        : { projectStructureId: null, projectFloorId: null };
+
     const reportNumber = await this.repo.allocateDocumentNumber(
       principal.companyId,
       'test_report',
@@ -543,6 +572,8 @@ export class QualityService {
       companyId: principal.companyId,
       projectId,
       inspectionId: parsed.inspectionId ?? null,
+      projectStructureId: resolvedTestLoc.projectStructureId,
+      projectFloorId: resolvedTestLoc.projectFloorId,
       reportNumber,
       testType: parsed.testType,
       testDate: parsed.testDate,
@@ -783,6 +814,19 @@ export class QualityService {
       { isDlpItem: parsed.isDlpItem },
     );
 
+    const resolvedPunchLoc =
+      parsed.projectStructureId || parsed.projectFloorId
+        ? await validateProjectLocationInTx(
+            (typeof this.repo.getDb === 'function' ? this.repo.getDb() : undefined) as never,
+            principal.companyId,
+            projectId,
+            {
+              projectStructureId: parsed.projectStructureId,
+              projectFloorId: parsed.projectFloorId,
+            },
+          )
+        : { projectStructureId: null, projectFloorId: null };
+
     const itemNumber = await this.repo.allocateDocumentNumber(
       principal.companyId,
       'punch_item',
@@ -795,6 +839,8 @@ export class QualityService {
       inspectionId: parsed.inspectionId ?? parsed.sourceInspectionId ?? null,
       sourceInspectionId: parsed.sourceInspectionId ?? null,
       sourceTestReportId: parsed.sourceTestReportId ?? null,
+      projectStructureId: resolvedPunchLoc.projectStructureId,
+      projectFloorId: resolvedPunchLoc.projectFloorId,
       itemNumber,
       title: parsed.title,
       description: parsed.description,

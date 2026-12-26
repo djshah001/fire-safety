@@ -22,6 +22,7 @@ import type {
 
 import type { CurrentUser } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
+import { siteLayoutQuery } from "@/api/siteLayout";
 import {
   applyBoqTemplate,
   boqCatalogQuery,
@@ -69,6 +70,7 @@ import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SearchableSelect } from "@/components/ui/searchable-select";
+import { cn } from "@/lib/utils";
 import {
   Sheet,
   SheetBody,
@@ -87,6 +89,11 @@ import {
   toSyncLinesPayload,
   type InlineBoqLineValue,
 } from "./components/InlineBoqGrid";
+import { BoqExcelImportSheet } from "./boq-import/BoqExcelImportSheet";
+import {
+  ResolveDraftCustomSheet,
+  type DraftLineResolveTarget,
+} from "./boq-import/ResolveDraftCustomSheet";
 
 type Modal =
   | "create"
@@ -122,7 +129,15 @@ export function BoqWorkspacePage() {
 
   // Template switch state
   const [switchTemplateId, setSwitchTemplateId] = useState("");
+  const [createTemplateId, setCreateTemplateId] = useState("");
+  const [createStartBlank, setCreateStartBlank] = useState(false);
   const [switchMode, setSwitchMode] = useState<"append" | "replace">("append");
+  const [importSheetRevision, setImportSheetRevision] = useState<BoqRevision | null>(null);
+  const [resolveDraftState, setResolveDraftState] = useState<{
+    boqId: string;
+    boqRowVersion: number;
+    target: DraftLineResolveTarget;
+  } | null>(null);
 
   useEffect(() => {
     if (!gridDirty) return;
@@ -200,6 +215,8 @@ export function BoqWorkspacePage() {
         const source = workspace.data.boqs[0];
         return createBoqRevision(jobId, {
           designRevisionId,
+          templateId: createStartBlank ? undefined : (createTemplateId || undefined),
+          startBlank: createStartBlank,
           sourceBoqRevisionId:
             source && source.status === "returned"
               ? source.id
@@ -299,6 +316,9 @@ export function BoqWorkspacePage() {
           brandName: null,
           quantity: l.quantity || "0",
           unitSymbol: l.unitSymbol || "NOS",
+          isRateOnly: Boolean(l.isRateOnly),
+          tenderSectionPath: l.tenderSectionPath ?? null,
+          tenderItemCode: l.tenderItemCode ?? null,
         }))
       : primaryBoq.technicalLines.map((l, idx) => ({
           id: l.id,
@@ -328,6 +348,9 @@ export function BoqWorkspacePage() {
           brandName: l.brand ?? null,
           quantity: String(l.quantity),
           unitSymbol: l.unitSymbol,
+          isRateOnly: Boolean(l.isRateOnly),
+          tenderSectionPath: l.tenderSectionPath ?? null,
+          tenderItemCode: l.tenderItemCode ?? null,
         }));
 
     const childrenByParent = new Map<string, SharedDocumentLine[]>();
@@ -358,6 +381,9 @@ export function BoqWorkspacePage() {
       brandName: entry.brandName,
       quantity: entry.quantity,
       unitSymbol: entry.unitSymbol,
+      isRateOnly: Boolean(entry.isRateOnly),
+      tenderSectionPath: entry.tenderSectionPath ?? null,
+      tenderItemCode: entry.tenderItemCode ?? null,
       unitRate: "0",
       supplyRate: "0",
       labourRate: "0",
@@ -430,6 +456,8 @@ export function BoqWorkspacePage() {
     workspace.data?.documentBranding,
     workspace.data?.job,
   ]);
+
+  const siteLayout = useQuery(siteLayoutQuery(workspace.data?.job.siteId));
 
   if (workspace.isPending) {
     return (
@@ -566,6 +594,13 @@ export function BoqWorkspacePage() {
             <Button
               onClick={() => {
                 setDesignRevisionId(latestDesignId!);
+                const sectorTemplates = availableTemplates.filter(
+                  (template) =>
+                    template.sectorId === job.sectorId ||
+                    template.sectorName === job.sectorName,
+                );
+                setCreateTemplateId(sectorTemplates.length === 1 ? sectorTemplates[0]!.id : "");
+                setCreateStartBlank(false);
                 setModal("create");
               }}
             >
@@ -574,6 +609,19 @@ export function BoqWorkspacePage() {
             </Button>
           )}
         </div>
+
+        {siteLayout.data && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+            <Badge variant="outline" className="font-normal">
+              Site:{" "}
+              {siteLayout.data.summary.activeStructureCount > 0
+                ? `${siteLayout.data.summary.totalTowers > 0 ? `${siteLayout.data.summary.totalTowers} Tower${siteLayout.data.summary.totalTowers === 1 ? "" : "s"}` : `${siteLayout.data.summary.activeStructureCount} Structure${siteLayout.data.summary.activeStructureCount === 1 ? "" : "s"}`} · ${siteLayout.data.summary.activeFloorCount} Levels`
+                : siteLayout.data.summary.layoutStatus === "not_applicable"
+                  ? "No Building Layout Needed"
+                  : "Layout Pending"}
+            </Badge>
+          </div>
+        )}
 
         {job.designerUserId && job.designerUserId === job.designHeadUserId && (
           <Alert className="mt-4">
@@ -679,10 +727,24 @@ export function BoqWorkspacePage() {
                 unitSymbol: line.unitSymbol,
                 allowFractional: line.allowFractional,
                 itemType: line.itemType,
+                catalogScope: line.catalogScope ?? "master",
+                isRateOnly: line.isRateOnly ?? false,
+                tenderSectionPath: line.tenderSectionPath ?? null,
+                tenderItemCode: line.tenderItemCode ?? null,
+                tenderDescription: line.tenderDescription ?? null,
+                matchedVia: line.matchedVia ?? null,
                 section: line.section,
                 quantity: String(line.quantity),
                 notes: line.notes ?? "",
               }));
+
+              const draftCustomCount = revision.technicalLines.filter(
+                (l) => l.catalogScope === "draft_custom",
+              ).length;
+              const canImportExcel =
+                revision.canEditQuantity &&
+                (user.permissions.includes("engineering.boq.import") ||
+                  user.permissions.includes("system.access.all"));
 
               return (
                 <Card key={revision.id} className="shadow-xs overflow-hidden">
@@ -750,6 +812,16 @@ export function BoqWorkspacePage() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        {canImportExcel && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setImportSheetRevision(revision)}
+                          >
+                            <FileSpreadsheet className="h-3.5 w-3.5 mr-1.5" />
+                            Import Excel
+                          </Button>
+                        )}
                         {revision.canEditQuantity && (
                           <Button
                             size="sm"
@@ -813,7 +885,7 @@ export function BoqWorkspacePage() {
                               syncLinesMutation.isPending ||
                               revision.technicalLines.length === 0 ||
                               revision.technicalLines.some(
-                                (line) => Number(line.quantity) <= 0,
+                                (line) => !line.isRateOnly && Number(line.quantity) <= 0,
                               )
                             }
                             onClick={() =>
@@ -860,6 +932,19 @@ export function BoqWorkspacePage() {
                   </CardHeader>
 
                   <CardContent className="space-y-4 p-4 sm:p-6">
+                    {draftCustomCount > 0 && (
+                      <Alert className="border-amber-500/40 bg-amber-500/10">
+                        <AlertTriangle className="h-4 w-4 text-amber-600" />
+                        <AlertTitle className="text-xs font-semibold">
+                          {draftCustomCount} Draft Custom line(s) require resolution before Quotation Acceptance
+                        </AlertTitle>
+                        <AlertDescription className="text-xs">
+                          Click <strong>Resolve</strong> on any Draft Custom badge below to promote the item to
+                          Master Catalog or map it to an existing Master item.
+                        </AlertDescription>
+                      </Alert>
+                    )}
+
                     <InlineBoqGrid
                       lines={gridLines}
                       resetKey={`${revision.id}:${revision.rowVersion}`}
@@ -894,6 +979,22 @@ export function BoqWorkspacePage() {
                               )
                           : undefined
                       }
+                      onResolveDraftLine={(line) => {
+                        if (!line.id) return;
+                        setResolveDraftState({
+                          boqId: revision.id,
+                          boqRowVersion: revision.rowVersion,
+                          target: {
+                            lineId: line.id,
+                            itemCode: line.itemCode,
+                            itemName: line.itemName,
+                            specification: line.specification ?? '',
+                            unitId: line.unitId,
+                            unitSymbol: line.unitSymbol,
+                            tenderDescription: line.tenderDescription ?? null,
+                          },
+                        });
+                      }}
                       onSave={
                         revision.canEditQuantity
                           ? async (nextLines, nextSectionOrder) => {
@@ -967,6 +1068,12 @@ export function BoqWorkspacePage() {
           designRevisionId={designRevisionId}
           setDesignRevisionId={setDesignRevisionId}
           templates={availableTemplates}
+          jobSectorId={job.sectorId}
+          jobSectorName={job.sectorName}
+          createTemplateId={createTemplateId}
+          setCreateTemplateId={setCreateTemplateId}
+          createStartBlank={createStartBlank}
+          setCreateStartBlank={setCreateStartBlank}
           switchTemplateId={switchTemplateId}
           setSwitchTemplateId={setSwitchTemplateId}
           switchMode={switchMode}
@@ -1013,6 +1120,41 @@ export function BoqWorkspacePage() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        {importSheetRevision && jobId && (
+          <BoqExcelImportSheet
+            open={Boolean(importSheetRevision)}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setImportSheetRevision(null);
+            }}
+            jobId={jobId}
+            revision={importSheetRevision}
+            catalogItems={catalog.data ?? []}
+            onCommitted={async () => {
+              setGridDirty(false);
+              await invalidate();
+            }}
+          />
+        )}
+
+        {jobId && resolveDraftState && (
+          <ResolveDraftCustomSheet
+            open={Boolean(resolveDraftState)}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setResolveDraftState(null);
+            }}
+            jobId={jobId}
+            boqId={resolveDraftState.boqId}
+            boqRowVersion={resolveDraftState.boqRowVersion}
+            target={resolveDraftState.target}
+            catalogItems={catalog.data ?? []}
+            categories={workspace.data?.categories ?? []}
+            families={workspace.data?.families ?? []}
+            onResolved={async () => {
+              await invalidate();
+            }}
+          />
+        )}
       </main>
         </div>
       </div>
@@ -1030,6 +1172,12 @@ function BoqDialog({
   setSwitchTemplateId,
   switchMode,
   setSwitchMode,
+  jobSectorId,
+  jobSectorName,
+  createTemplateId,
+  setCreateTemplateId,
+  createStartBlank,
+  setCreateStartBlank,
   selectedCount,
   error,
   busy,
@@ -1045,6 +1193,12 @@ function BoqDialog({
   setSwitchTemplateId: (value: string) => void;
   switchMode: "append" | "replace";
   setSwitchMode: (value: "append" | "replace") => void;
+  jobSectorId?: string;
+  jobSectorName?: string;
+  createTemplateId: string;
+  setCreateTemplateId: (value: string) => void;
+  createStartBlank: boolean;
+  setCreateStartBlank: (value: boolean) => void;
   selectedCount: number;
   error?: string;
   busy: boolean;
@@ -1096,6 +1250,76 @@ function BoqDialog({
             placeholder="Initial technical scope from approved design baseline…"
             required
           />
+          <div className="space-y-2">
+            <Label>BOQ Starting Template *</Label>
+            {(() => {
+              const sectorTemplates = templates.filter(
+                (template) =>
+                  template.sectorId === jobSectorId ||
+                  template.sectorName === jobSectorName,
+              );
+              const allTemplates = sectorTemplates.length > 1 ? sectorTemplates : templates;
+              return (
+                <>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {allTemplates.map((template) => (
+                      <button
+                        key={template.id}
+                        type="button"
+                        onClick={() => {
+                          setCreateTemplateId(template.id);
+                          setCreateStartBlank(false);
+                        }}
+                        className={cn(
+                          "rounded-lg border p-3 text-left text-xs transition-colors",
+                          !createStartBlank && createTemplateId === template.id
+                            ? "border-primary bg-primary/10"
+                            : "border-border bg-card hover:bg-muted/40",
+                        )}
+                      >
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          {template.code}
+                        </span>
+                        <p className="mt-1 font-semibold text-foreground">{template.name}</p>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          {template.sectorName} · {template.itemCount} items
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={createStartBlank ? "default" : "outline"}
+                      onClick={() => {
+                        setCreateStartBlank(true);
+                        setCreateTemplateId("");
+                      }}
+                    >
+                      Start Blank
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={createStartBlank ? "outline" : "ghost"}
+                      onClick={() => {
+                        setCreateStartBlank(true);
+                        setCreateTemplateId("");
+                      }}
+                    >
+                      Import External Excel after creation
+                    </Button>
+                  </div>
+                  {templates.length > allTemplates.length && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Showing current sector templates. Other sectors remain available from the BOQ Templates page.
+                    </p>
+                  )}
+                </>
+              );
+            })()}
+          </div>
         </>
       )}
 
@@ -1213,7 +1437,7 @@ function BoqDialog({
 
   const submitDisabled =
     busy ||
-    (modal === "create" && !designRevisionId) ||
+    (modal === "create" && (!designRevisionId || (!createStartBlank && !createTemplateId))) ||
     (modal === "switch-template" && !switchTemplateId);
 
   if (isSheetModal) {

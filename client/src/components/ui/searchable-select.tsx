@@ -120,11 +120,6 @@ export function SearchableSelect({
                   <span className="truncate text-foreground">
                     {selected.label}
                   </span>
-                  {selected.meta && (
-                    <span className="hidden sm:inline shrink-0 truncate font-mono text-[11px] text-muted-foreground max-w-[140px]">
-                      {selected.meta}
-                    </span>
-                  )}
                 </span>
               ) : (
                 placeholder

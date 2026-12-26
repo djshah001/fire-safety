@@ -363,6 +363,8 @@ export async function createInspection(
     inspectionDate: string;
     witnessName?: string | null;
     isDlpItem?: boolean;
+    projectStructureId?: string | null;
+    projectFloorId?: string | null;
   },
 ) {
   const response = await apiClient.post<ApiEnvelope<{ inspection: QualityInspection }>>(
@@ -428,6 +430,8 @@ export async function createTestReport(
     remarks?: string | null;
     status: TestReportStatus;
     isDlpItem?: boolean;
+    projectStructureId?: string | null;
+    projectFloorId?: string | null;
   },
 ) {
   const response = await apiClient.post<ApiEnvelope<{ testReport: QualityTestReport }>>(
@@ -450,6 +454,8 @@ export async function createPunchItem(
     photoFileId?: string | null;
     photoUrl?: string | null;
     isDlpItem?: boolean;
+    projectStructureId?: string | null;
+    projectFloorId?: string | null;
   },
 ) {
   const response = await apiClient.post<ApiEnvelope<{ punchItem: ProjectPunchItem }>>(

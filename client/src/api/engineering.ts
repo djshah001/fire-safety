@@ -27,7 +27,7 @@ export type DesignJob = {
   designerIsOnLeave?: boolean | null; designHeadIsOnLeave?: boolean;
   authorizedByUserId?: string; authorizedByName?: string;
   lastModifiedByUserId?: string; lastModifiedByName?: string;
-  customerName?: string; sectorId?: string; sectorName?: string;
+  customerName?: string; siteId?: string | null; sectorId?: string; sectorName?: string;
   serviceCategoryId?: string; serviceCategoryName?: string;
   surveyRequested: boolean; authorizationNotes: string; authorizedAt: string; rowVersion: number; updatedAt: string;
   designerAssignedAt: string | null; designDueAt: string | null; bufferExtensionsUsed: number; designerCompletedAt: string | null;
@@ -214,8 +214,16 @@ export type BoqLine = {
   hasCustomSpecificationOverride?: boolean;
   allowFractional: boolean;
   itemType?: 'standard' | 'consumable'; defaultBoqVisibility?: BoqLineVisibility;
+  catalogScope?: 'master' | 'draft_custom';
   brand: string | null; model: string | null; unitId: string; unitSymbol: string;
-  quantity: string; drawingReference: string | null; notes: string | null; rowVersion: number;
+  quantity: string; drawingReference: string | null; notes: string | null;
+  sourceRowIndex?: number | null;
+  tenderSectionPath?: string | null;
+  tenderItemCode?: string | null;
+  tenderDescription?: string | null;
+  isRateOnly?: boolean;
+  matchedVia?: 'exact_code' | 'alias' | 'fuzzy' | 'manual' | 'draft_custom' | null;
+  rowVersion: number;
 };
 export type EstimateCategory = 'material' | 'labour' | 'transport' | 'subcontracting' | 'overhead' | 'wastage' | 'margin';
 export const boqPdfUrl = (jobId: string, boqId: string, template?: PdfTemplateStyle) =>
@@ -273,6 +281,7 @@ export type BoqCatalogItem = {
   specificationValues?: Record<string, string> | null;
   familySpecsMeta?: BoqFamilySpecMetaItem[];
   unitId: string; unitName: string; unitSymbol: string; allowFractional: boolean;
+  createdVia?: 'manual' | 'inline_variant' | 'boq_import';
 };
 export type BoqTemplateStatus = 'draft' | 'active' | 'inactive';
 
@@ -306,7 +315,7 @@ export type DocumentBrandingPreviewConfig = {
   senderGstin: string | null;
 };
 
-export type BoqTemplateSummary = { id: string; sectorId: string; sectorName: string; name: string; itemCount: number };
+export type BoqTemplateSummary = { id: string; code: string; sectorId: string; sectorName: string; name: string; itemCount: number };
 export type ConfigurableFamilySpecification = {
   familyId?: string;
   key: string;
@@ -538,7 +547,7 @@ export async function updateBoqTemplateStatus(
   return response.data.data.template;
 }
 
-export async function createBoqRevision(jobId: string, input: { designRevisionId: string; sourceBoqRevisionId?: string; title: string; changeSummary: string }) { await apiClient.post(`/engineering/design-jobs/${jobId}/boqs`, input); }
+export async function createBoqRevision(jobId: string, input: { designRevisionId: string; sourceBoqRevisionId?: string; templateId?: string; startBlank?: boolean; title: string; changeSummary: string }) { await apiClient.post(`/engineering/design-jobs/${jobId}/boqs`, input); }
 export async function saveBoqQuantity(jobId: string, boqId: string, line: BoqLine, quantity: string, expectedBoqVersion: number) { await apiClient.patch(`/engineering/design-jobs/${jobId}/boqs/${boqId}/lines/${line.id}`, { quantity, expectedBoqVersion, expectedLineVersion: line.rowVersion }); }
 export type BoqSyncLineInput = {
   id?: string | null;

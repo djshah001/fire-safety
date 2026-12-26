@@ -107,16 +107,28 @@ export function getApiErrorMessage(error: unknown, fallback = 'The request could
     const status = error.response?.status;
     const apiError = error.response?.data?.error;
     if (apiError?.fieldErrors?.length) {
-      return apiError.fieldErrors.map((issue) => `${issue.path}: ${issue.message}`).join(' ');
+      return apiError.fieldErrors
+        .map((issue) => (issue.path ? `${issue.path}: ${issue.message}` : issue.message))
+        .join(' ');
     }
     if (apiError?.code || apiError?.message) {
       return translateApiErrorCode(apiError.code, apiError.message, fallback);
+    }
+    const rawMsg = (error.response?.data as { message?: unknown } | undefined)?.message;
+    if (typeof rawMsg === 'string' && rawMsg.trim().length > 0) {
+      return rawMsg;
     }
     if (status === 413) return 'The uploaded file exceeds the maximum allowed size.';
     if (status === 415) return 'This file type or content was rejected by server validation.';
     if (status === 429) return 'Upload rate or quota limit reached. Please try again later.';
     if (status === 507) return 'Server storage capacity is low. Please contact an administrator.';
+    if (error.message && error.message.trim().length > 0) {
+      return error.message;
+    }
     return fallback;
+  }
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message;
   }
   return fallback;
 }

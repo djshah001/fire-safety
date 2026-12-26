@@ -11,6 +11,8 @@ import {
   documentCounters,
   itemBrandOfferings,
   itemBrands,
+  itemCategories,
+  items,
   procurementRequisitionLines,
   procurementRequisitions,
   procurementRfqs,
@@ -29,6 +31,8 @@ import {
   quotations,
   sites,
   users,
+  vendorBrands,
+  vendorItemCategories,
   vendorOfferLines,
   vendorOffers,
   vendors,
@@ -61,6 +65,9 @@ const listFields = {
   purchaseManagerUserId: procurementRequisitions.purchaseManagerUserId,
   requiredBy: procurementRequisitions.requiredBy,
   deliveryLocation: procurementRequisitions.deliveryLocation,
+  deliveryDestinationType: procurementRequisitions.deliveryDestinationType,
+  deliveryWarehouseId: procurementRequisitions.deliveryWarehouseId,
+  deliveryWarehouseName: warehouses.name,
   rowVersion: procurementRequisitions.rowVersion,
   updatedAt: procurementRequisitions.updatedAt,
   rfqId: procurementRfqs.id,
@@ -88,6 +95,7 @@ export function createProcurementRepository(executor: DatabaseExecutor) {
       const where = and(...filters);
       const base = () => executor.select(listFields).from(procurementRequisitions)
         .leftJoin(projects, eq(projects.id, procurementRequisitions.projectId))
+        .leftJoin(warehouses, eq(warehouses.id, procurementRequisitions.deliveryWarehouseId))
         .leftJoin(quotationRevisions, eq(quotationRevisions.id, procurementRequisitions.quotationRevisionId))
         .leftJoin(quotations, eq(quotations.id, quotationRevisions.quotationId))
         .leftJoin(procurementRfqs, eq(procurementRfqs.requisitionId, procurementRequisitions.id));
@@ -112,6 +120,7 @@ export function createProcurementRepository(executor: DatabaseExecutor) {
         approvedByName: sql<string | null>`approver.name`,
       }).from(procurementRequisitions)
         .leftJoin(projects, eq(projects.id, procurementRequisitions.projectId))
+        .leftJoin(warehouses, eq(warehouses.id, procurementRequisitions.deliveryWarehouseId))
         .leftJoin(quotationRevisions, eq(quotationRevisions.id, procurementRequisitions.quotationRevisionId))
         .leftJoin(quotations, eq(quotations.id, quotationRevisions.quotationId))
         .leftJoin(procurementRfqs, eq(procurementRfqs.requisitionId, procurementRequisitions.id))
@@ -158,7 +167,11 @@ export function createProcurementRepository(executor: DatabaseExecutor) {
         projectNumber: projects.projectNumber,
         projectTitle: projects.title,
         opportunityId: projects.opportunityId,
+        siteName: sites.name,
+        siteAddressLine1: sites.addressLine1,
+        siteCity: sites.city,
       }).from(projects)
+        .leftJoin(sites, eq(sites.id, projects.siteId))
         .leftJoin(projectMembers, and(eq(projectMembers.projectId, projects.id), eq(projectMembers.userId, userId), eq(projectMembers.companyId, companyId)))
         .where(and(
           eq(projects.companyId, companyId),
@@ -242,15 +255,89 @@ export function createProcurementRepository(executor: DatabaseExecutor) {
     createRequisitionLines(inputs: Array<typeof procurementRequisitionLines.$inferInsert>) {
       return executor.insert(procurementRequisitionLines).values(inputs).returning();
     },
-    listRequisitionLines(companyId: string, requisitionId: string) {
-      return executor.select().from(procurementRequisitionLines).where(and(
-        eq(procurementRequisitionLines.companyId, companyId), eq(procurementRequisitionLines.requisitionId, requisitionId),
-      )).orderBy(asc(procurementRequisitionLines.lineNumber));
+    async listRequisitionLines(companyId: string, requisitionId: string) {
+      const rows = await executor
+        .select({
+          line: procurementRequisitionLines,
+          categoryId: itemCategories.id,
+          categoryName: itemCategories.name,
+        })
+        .from(procurementRequisitionLines)
+        .leftJoin(items, eq(items.id, procurementRequisitionLines.itemId))
+        .leftJoin(itemCategories, eq(itemCategories.id, items.categoryId))
+        .where(
+          and(
+            eq(procurementRequisitionLines.companyId, companyId),
+            eq(procurementRequisitionLines.requisitionId, requisitionId),
+          ),
+        )
+        .orderBy(asc(procurementRequisitionLines.lineNumber));
+      return rows.map((r) => ({
+        ...r.line,
+        categoryId: r.categoryId ?? null,
+        categoryName: r.categoryName ?? null,
+      }));
     },
 
-    listActiveVendors(companyId: string) {
-      return executor.select({ id: vendors.id, code: vendors.code, name: vendors.displayName })
-        .from(vendors).where(and(eq(vendors.companyId, companyId), eq(vendors.status, 'active'))).orderBy(asc(vendors.displayName));
+    async listActiveVendors(companyId: string) {
+      const vendorRows = await executor
+        .select({ id: vendors.id, code: vendors.code, name: vendors.displayName })
+        .from(vendors)
+        .where(and(eq(vendors.companyId, companyId), eq(vendors.status, 'active')))
+        .orderBy(asc(vendors.displayName));
+      const vendorIds = vendorRows.map((v) => v.id);
+      if (vendorIds.length === 0) return [];
+      const [catRows, brandRows] = await Promise.all([
+        executor
+          .select({
+            vendorId: vendorItemCategories.vendorId,
+            id: itemCategories.id,
+            code: itemCategories.code,
+            name: itemCategories.name,
+          })
+          .from(vendorItemCategories)
+          .innerJoin(itemCategories, eq(itemCategories.id, vendorItemCategories.categoryId))
+          .where(
+            and(
+              eq(vendorItemCategories.companyId, companyId),
+              inArray(vendorItemCategories.vendorId, vendorIds),
+            ),
+          )
+          .orderBy(asc(itemCategories.displayOrder), asc(itemCategories.name)),
+        executor
+          .select({
+            vendorId: vendorBrands.vendorId,
+            id: brands.id,
+            code: brands.code,
+            name: brands.name,
+          })
+          .from(vendorBrands)
+          .innerJoin(brands, eq(brands.id, vendorBrands.brandId))
+          .where(
+            and(
+              eq(vendorBrands.companyId, companyId),
+              inArray(vendorBrands.vendorId, vendorIds),
+            ),
+          )
+          .orderBy(asc(brands.name)),
+      ]);
+      const catsByVendor = new Map<string, Array<{ id: string; code: string; name: string }>>();
+      for (const c of catRows) {
+        const list = catsByVendor.get(c.vendorId) ?? [];
+        list.push({ id: c.id, code: c.code, name: c.name });
+        catsByVendor.set(c.vendorId, list);
+      }
+      const brandsByVendor = new Map<string, Array<{ id: string; code: string; name: string }>>();
+      for (const b of brandRows) {
+        const list = brandsByVendor.get(b.vendorId) ?? [];
+        list.push({ id: b.id, code: b.code, name: b.name });
+        brandsByVendor.set(b.vendorId, list);
+      }
+      return vendorRows.map((v) => ({
+        ...v,
+        categories: catsByVendor.get(v.id) ?? [],
+        brands: brandsByVendor.get(v.id) ?? [],
+      }));
     },
     findActiveVendors(companyId: string, vendorIds: string[]) {
       return executor.select({ id: vendors.id }).from(vendors).where(and(
@@ -263,11 +350,36 @@ export function createProcurementRepository(executor: DatabaseExecutor) {
       )).limit(1);
       return row;
     },
+    async findRfqById(companyId: string, rfqId: string) {
+      const [row] = await executor.select().from(procurementRfqs).where(and(
+        eq(procurementRfqs.companyId, companyId), eq(procurementRfqs.id, rfqId),
+      )).limit(1);
+      return row;
+    },
     async createRfq(input: typeof procurementRfqs.$inferInsert) {
       const [row] = await executor.insert(procurementRfqs).values(input).onConflictDoNothing().returning();
       return row;
     },
-    createRfqVendors(inputs: Array<typeof procurementRfqVendors.$inferInsert>) { return executor.insert(procurementRfqVendors).values(inputs).returning(); },
+    createRfqVendors(inputs: Array<typeof procurementRfqVendors.$inferInsert>) { return executor.insert(procurementRfqVendors).values(inputs).onConflictDoNothing().returning(); },
+    async incrementRfqVersion(companyId: string, rfqId: string, expectedVersion?: number) {
+      const conditions = [
+        eq(procurementRfqs.companyId, companyId),
+        eq(procurementRfqs.id, rfqId),
+        eq(procurementRfqs.status, 'open'),
+      ];
+      if (expectedVersion !== undefined) {
+        conditions.push(eq(procurementRfqs.rowVersion, expectedVersion));
+      }
+      const [row] = await executor
+        .update(procurementRfqs)
+        .set({
+          rowVersion: sql`${procurementRfqs.rowVersion} + 1`,
+          updatedAt: new Date(),
+        })
+        .where(and(...conditions))
+        .returning();
+      return row;
+    },
     createRfqLines(inputs: Array<typeof procurementRfqLines.$inferInsert>) { return executor.insert(procurementRfqLines).values(inputs).returning(); },
     async createComparison(input: typeof purchaseComparisons.$inferInsert) { const [row] = await executor.insert(purchaseComparisons).values(input).returning(); return row!; },
     async transitionRequisition(companyId: string, requisitionId: string, expectedVersion: number, from: 'pending_approval' | 'open' | 'sourcing', to: 'open' | 'sourcing' | 'selected') {

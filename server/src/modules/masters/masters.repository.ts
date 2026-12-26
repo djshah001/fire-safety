@@ -4,6 +4,7 @@ import {
   count,
   desc,
   eq,
+  exists,
   ilike,
   inArray,
   lte,
@@ -27,13 +28,16 @@ import {
   units,
   vendorAddresses,
   vendorBankAccounts,
+  vendorBrands,
   vendorContacts,
   vendorDocuments,
+  vendorItemCategories,
   vendorOnboardingInvitations,
   vendorPriceLists,
   vendors,
 } from "../../infrastructure/database/schema/index.js";
 import type { MasterListQuery } from "./masters.schemas.js";
+import { isMasterCatalogItemCondition } from "./catalogScope.js";
 
 function direction(input: MasterListQuery) {
   return input.direction === "desc" ? desc : asc;
@@ -238,10 +242,12 @@ export function createMastersRepository(executor: DatabaseExecutor) {
             : undefined);
       const where = and(
         eq(items.companyId, companyId),
+        isMasterCatalogItemCondition(),
         effectiveStatus ? eq(items.status, effectiveStatus) : undefined,
         input.categoryId ? eq(items.categoryId, input.categoryId) : undefined,
         input.familyId ? eq(items.familyId, input.familyId) : undefined,
         input.itemType ? eq(items.itemType, input.itemType) : undefined,
+        input.createdVia ? eq(items.createdVia, input.createdVia) : undefined,
         input.search
           ? or(
               ilike(items.code, `%${input.search}%`),
@@ -294,7 +300,13 @@ export function createMastersRepository(executor: DatabaseExecutor) {
           .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
           .leftJoin(brands, eq(brands.id, items.costingBrandId))
           .where(where)
-          .orderBy(direction(input)(sortColumn), asc(items.id))
+          .orderBy(
+            input.search
+              ? sql`case when ${items.createdVia} = 'manual' then 0 when ${items.createdVia} = 'inline_variant' then 1 else 2 end asc`
+              : sql`1`,
+            direction(input)(sortColumn),
+            asc(items.id),
+          )
           .limit(limit)
           .offset(offset),
         executor.select({ count: count() }).from(items).where(where),
@@ -357,6 +369,18 @@ export function createMastersRepository(executor: DatabaseExecutor) {
     },
 
     async listVendors(companyId: string, input: MasterListQuery) {
+      const categoryFilterIds = Array.from(
+        new Set([
+          ...(input.categoryId ? [input.categoryId] : []),
+          ...(input.categoryIds ?? []),
+        ]),
+      );
+      const brandFilterIds = Array.from(
+        new Set([
+          ...(input.brandId ? [input.brandId] : []),
+          ...(input.brandIds ?? []),
+        ]),
+      );
       const where = and(
         eq(vendors.companyId, companyId),
         input.status ? eq(vendors.status, input.status) : undefined,
@@ -367,6 +391,34 @@ export function createMastersRepository(executor: DatabaseExecutor) {
           ? eq(vendors.isArchived, input.isArchived)
           : undefined,
         input.vendorType ? eq(vendors.vendorType, input.vendorType) : undefined,
+        categoryFilterIds.length > 0
+          ? exists(
+              executor
+                .select({ id: vendorItemCategories.id })
+                .from(vendorItemCategories)
+                .where(
+                  and(
+                    eq(vendorItemCategories.companyId, companyId),
+                    eq(vendorItemCategories.vendorId, vendors.id),
+                    inArray(vendorItemCategories.categoryId, categoryFilterIds),
+                  ),
+                ),
+            )
+          : undefined,
+        brandFilterIds.length > 0
+          ? exists(
+              executor
+                .select({ id: vendorBrands.id })
+                .from(vendorBrands)
+                .where(
+                  and(
+                    eq(vendorBrands.companyId, companyId),
+                    eq(vendorBrands.vendorId, vendors.id),
+                    inArray(vendorBrands.brandId, brandFilterIds),
+                  ),
+                ),
+            )
+          : undefined,
         input.search
           ? or(
               ilike(vendors.code, `%${input.search}%`),
@@ -375,6 +427,35 @@ export function createMastersRepository(executor: DatabaseExecutor) {
               ilike(vendors.gstin, `%${input.search}%`),
               ilike(vendorContacts.name, `%${input.search}%`),
               ilike(vendorContacts.phone, `%${input.search}%`),
+              exists(
+                executor
+                  .select({ id: vendorItemCategories.id })
+                  .from(vendorItemCategories)
+                  .innerJoin(
+                    itemCategories,
+                    eq(itemCategories.id, vendorItemCategories.categoryId),
+                  )
+                  .where(
+                    and(
+                      eq(vendorItemCategories.companyId, companyId),
+                      eq(vendorItemCategories.vendorId, vendors.id),
+                      ilike(itemCategories.name, `%${input.search}%`),
+                    ),
+                  ),
+              ),
+              exists(
+                executor
+                  .select({ id: vendorBrands.id })
+                  .from(vendorBrands)
+                  .innerJoin(brands, eq(brands.id, vendorBrands.brandId))
+                  .where(
+                    and(
+                      eq(vendorBrands.companyId, companyId),
+                      eq(vendorBrands.vendorId, vendors.id),
+                      ilike(brands.name, `%${input.search}%`),
+                    ),
+                  ),
+              ),
             )
           : undefined,
       );
@@ -447,7 +528,172 @@ export function createMastersRepository(executor: DatabaseExecutor) {
           .leftJoin(vendorContacts, contactJoin)
           .where(where),
       ]);
-      return { items: rows, total: total[0]?.count ?? 0 };
+      const { categoriesByVendor, brandsByVendor } =
+        await this.listVendorCategoriesAndBrands(
+          companyId,
+          rows.map((r) => r.id),
+        );
+      return {
+        items: rows.map((row) => ({
+          ...row,
+          categories: categoriesByVendor.get(row.id) ?? [],
+          brands: brandsByVendor.get(row.id) ?? [],
+        })),
+        total: total[0]?.count ?? 0,
+      };
+    },
+
+    async listVendorCategoriesAndBrands(companyId: string, vendorIds: string[]) {
+      const categoriesByVendor = new Map<
+        string,
+        Array<{ id: string; code: string; name: string }>
+      >();
+      const brandsByVendor = new Map<
+        string,
+        Array<{ id: string; code: string; name: string; isAuthorizedDealer: boolean }>
+      >();
+      if (vendorIds.length === 0) {
+        return { categoriesByVendor, brandsByVendor };
+      }
+
+      const [categoryRows, brandRows] = await Promise.all([
+        executor
+          .select({
+            vendorId: vendorItemCategories.vendorId,
+            id: itemCategories.id,
+            code: itemCategories.code,
+            name: itemCategories.name,
+          })
+          .from(vendorItemCategories)
+          .innerJoin(
+            itemCategories,
+            eq(itemCategories.id, vendorItemCategories.categoryId),
+          )
+          .where(
+            and(
+              eq(vendorItemCategories.companyId, companyId),
+              inArray(vendorItemCategories.vendorId, vendorIds),
+            ),
+          )
+          .orderBy(asc(itemCategories.displayOrder), asc(itemCategories.name)),
+        executor
+          .select({
+            vendorId: vendorBrands.vendorId,
+            id: brands.id,
+            code: brands.code,
+            name: brands.name,
+            isAuthorizedDealer: vendorBrands.isAuthorizedDealer,
+          })
+          .from(vendorBrands)
+          .innerJoin(brands, eq(brands.id, vendorBrands.brandId))
+          .where(
+            and(
+              eq(vendorBrands.companyId, companyId),
+              inArray(vendorBrands.vendorId, vendorIds),
+            ),
+          )
+          .orderBy(asc(brands.name)),
+      ]);
+
+      for (const row of categoryRows) {
+        const list = categoriesByVendor.get(row.vendorId) ?? [];
+        list.push({ id: row.id, code: row.code, name: row.name });
+        categoriesByVendor.set(row.vendorId, list);
+      }
+      for (const row of brandRows) {
+        const list = brandsByVendor.get(row.vendorId) ?? [];
+        list.push({
+          id: row.id,
+          code: row.code,
+          name: row.name,
+          isAuthorizedDealer: row.isAuthorizedDealer,
+        });
+        brandsByVendor.set(row.vendorId, list);
+      }
+
+      return { categoriesByVendor, brandsByVendor };
+    },
+
+    async findActiveItemCategoriesByIds(companyId: string, categoryIds: string[]) {
+      if (categoryIds.length === 0) return [];
+      return executor
+        .select({ id: itemCategories.id })
+        .from(itemCategories)
+        .where(
+          and(
+            eq(itemCategories.companyId, companyId),
+            eq(itemCategories.status, "active"),
+            inArray(itemCategories.id, categoryIds),
+          ),
+        );
+    },
+
+    async findActiveBrandsByIds(companyId: string, brandIds: string[]) {
+      if (brandIds.length === 0) return [];
+      return executor
+        .select({ id: brands.id })
+        .from(brands)
+        .where(
+          and(
+            eq(brands.companyId, companyId),
+            eq(brands.status, "active"),
+            inArray(brands.id, brandIds),
+          ),
+        );
+    },
+
+    async replaceVendorCategories(
+      companyId: string,
+      vendorId: string,
+      categoryIds: string[],
+    ) {
+      await executor
+        .delete(vendorItemCategories)
+        .where(
+          and(
+            eq(vendorItemCategories.companyId, companyId),
+            eq(vendorItemCategories.vendorId, vendorId),
+          ),
+        );
+      if (categoryIds.length > 0) {
+        await executor
+          .insert(vendorItemCategories)
+          .values(
+            categoryIds.map((categoryId) => ({
+              companyId,
+              vendorId,
+              categoryId,
+            })),
+          )
+          .onConflictDoNothing();
+      }
+    },
+
+    async replaceVendorBrands(
+      companyId: string,
+      vendorId: string,
+      brandIds: string[],
+    ) {
+      await executor
+        .delete(vendorBrands)
+        .where(
+          and(
+            eq(vendorBrands.companyId, companyId),
+            eq(vendorBrands.vendorId, vendorId),
+          ),
+        );
+      if (brandIds.length > 0) {
+        await executor
+          .insert(vendorBrands)
+          .values(
+            brandIds.map((brandId) => ({
+              companyId,
+              vendorId,
+              brandId,
+            })),
+          )
+          .onConflictDoNothing();
+      }
     },
 
     async findUnit(companyId: string, id: string) {
@@ -1182,6 +1428,7 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         .where(
           and(
             eq(items.companyId, companyId),
+            isMasterCatalogItemCondition(),
             inArray(items.id, itemIds),
             eq(items.status, "active"),
             eq(units.status, "active"),
@@ -1535,6 +1782,7 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         bankAccountsList,
         documentsList,
         priceListsList,
+        matrix,
       ] = await Promise.all([
         executor
           .select()
@@ -1610,6 +1858,7 @@ export function createMastersRepository(executor: DatabaseExecutor) {
             ),
           )
           .orderBy(asc(vendorPriceLists.vendorProductName)),
+        this.listVendorCategoriesAndBrands(companyId, [id]),
       ]);
 
       const maskedBankAccounts = bankAccountsList.map((acc) => ({
@@ -1627,6 +1876,8 @@ export function createMastersRepository(executor: DatabaseExecutor) {
         bankAccounts: maskedBankAccounts,
         documents: documentsList,
         priceList: priceListsList,
+        categories: matrix.categoriesByVendor.get(id) ?? [],
+        brands: matrix.brandsByVendor.get(id) ?? [],
       };
     },
 

@@ -22,6 +22,7 @@ export async function renderDeliveryChallanPdf(
     enriched = {
       ...dc,
       companyName: branding.companyName || dc.companyName,
+      companyLegalName: dc.companyLegalName ?? branding.legalName ?? branding.companyName ?? dc.companyName,
       companyAddress: dc.companyAddress ?? branding.addressLine,
       companyGstin: dc.companyGstin ?? branding.gstin,
       companyContact: dc.companyContact ?? (contact || null),
@@ -40,5 +41,6 @@ export async function renderDeliveryChallanPdf(
   const html = buildDeliveryChallanHtml(enriched);
   return printPdf(html, deliveryChallanFooter(enriched), {
     hasFooterBanner: hasActiveFooterBanner(enriched.fullFooterDataUrl, enriched.showFooterBanner),
+    format: "A5",
   });
 }

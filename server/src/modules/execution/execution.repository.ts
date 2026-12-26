@@ -572,6 +572,8 @@ export class ExecutionRepository {
       weightage: string;
       plannedQuantity?: string | null;
       unitSymbol?: string | null;
+      projectStructureId?: string | null;
+      projectFloorId?: string | null;
     },
     executor: TxOrDb = this.db,
   ) {
@@ -889,6 +891,8 @@ export class ExecutionRepository {
       reportNumber: string;
       reportDate: string;
       workAreaOrShift?: string;
+      projectStructureId?: string | null;
+      projectFloorId?: string | null;
       siteEngineerUserId: string;
       status: string;
       submittedAt?: Date | null;

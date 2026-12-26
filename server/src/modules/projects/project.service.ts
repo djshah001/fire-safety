@@ -57,6 +57,7 @@ import { getBusinessDayString } from '../platform/platform.businessDays.js';
 import { validateAndCleanupProjectMaterials } from '../inventory/projectClosureCleanup.js';
 import { createProjectRepository } from './project.repository.js';
 import { assertProjectWritable } from './projectWriteLock.js';
+import { snapshotSiteScopeToProjectInTx } from './projectLocations.service.js';
 
 type StartInput = {
   title: string;
@@ -79,6 +80,9 @@ type StartInput = {
   selectedPackIds?: string[];
   paceFactor?: number;
   paymentScheduleRows?: PaymentScheduleStartRowInput[];
+  scopedSiteStructureIds?: string[];
+  scopedSiteFloorIds?: string[];
+  markSingleArea?: boolean;
   idempotencyKey: string;
 };
 
@@ -991,6 +995,23 @@ export class ProjectService {
       );
     }
     if (
+      preflightAccepted.boqRevisionId &&
+      typeof repository.listUnresolvedDraftCustomItemsForBoq === 'function'
+    ) {
+      const unresolvedDraft = await repository.listUnresolvedDraftCustomItemsForBoq(
+        principal.companyId,
+        preflightAccepted.boqRevisionId,
+      );
+      if (unresolvedDraft.length > 0) {
+        throw new AppError(
+          'UNRESOLVED_DRAFT_CUSTOM_ITEMS',
+          `Cannot start project while ${unresolvedDraft.length} BOQ line(s) still reference unresolved Draft Custom items.`,
+          409,
+          { unresolvedCount: unresolvedDraft.length, lines: unresolvedDraft },
+        );
+      }
+    }
+    if (
       !context.siteId ||
       !context.siteName ||
       context.siteStatus !== "active" ||
@@ -1157,6 +1178,23 @@ export class ProjectService {
           );
         }
         if (
+          accepted.boqRevisionId &&
+          typeof tx.listUnresolvedDraftCustomItemsForBoq === 'function'
+        ) {
+          const unresolvedInTx = await tx.listUnresolvedDraftCustomItemsForBoq(
+            principal.companyId,
+            accepted.boqRevisionId,
+          );
+          if (unresolvedInTx.length > 0) {
+            throw new AppError(
+              'UNRESOLVED_DRAFT_CUSTOM_ITEMS',
+              `Cannot start project while ${unresolvedInTx.length} BOQ line(s) still reference unresolved Draft Custom items.`,
+              409,
+              { unresolvedCount: unresolvedInTx.length, lines: unresolvedInTx },
+            );
+          }
+        }
+        if (
           (accepted.designRevisionId && accepted.designRevisionId !== design.id) ||
           (boq && accepted.boqRevisionId && accepted.boqRevisionId !== boq.id)
         ) {
@@ -1187,6 +1225,17 @@ export class ProjectService {
           manualFulfillmentPlan: Boolean(input.manualFulfillmentPlan),
           billingMode: resolvedBillingMode,
         });
+        await snapshotSiteScopeToProjectInTx(
+          transaction,
+          principal.companyId,
+          project.id,
+          context.siteId!,
+          {
+            scopedSiteStructureIds: input.scopedSiteStructureIds,
+            scopedSiteFloorIds: input.scopedSiteFloorIds,
+            markSingleArea: input.markSingleArea,
+          },
+        );
         await tx.createMembers(
           requestedMembers.map((userId) => ({
             companyId: principal.companyId,

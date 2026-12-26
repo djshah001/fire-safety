@@ -134,6 +134,7 @@ export type HrEmployeeListItem = {
   hasLinkedUser: boolean;
   linkedUserActive: boolean;
   linkedUserEmployeeCode: string | null;
+  linkedUserRowVersion: number | null;
   linkedUserEmail: string | null;
   linkedUserName: string | null;
   linkedUserCodeMismatch: boolean;
@@ -178,6 +179,7 @@ export type HrEmployeeDetail = {
   hasLinkedUser: boolean;
   linkedUserActive: boolean;
   linkedUserEmployeeCode: string | null;
+  linkedUserRowVersion: number | null;
   linkedUserName: string | null;
   linkedUserEmail: string | null;
   linkedUserCodeMismatch: boolean;

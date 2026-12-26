@@ -90,16 +90,28 @@ export const inlineBoqLineSchema = z
     })).optional(),
     hasCustomSpecificationOverride: z.boolean().optional(),
     categoryDisplayOrder: z.number().nullable().optional(),
+    catalogScope: z.enum(["master", "draft_custom"]).optional(),
+    isRateOnly: z.boolean().optional(),
+    tenderSectionPath: z.string().nullable().optional(),
+    tenderItemCode: z.string().nullable().optional(),
+    tenderDescription: z.string().nullable().optional(),
+    matchedVia: z.string().nullable().optional(),
     section: z.string().trim().min(1, "Section name is required.").max(120),
     quantity: z
       .string()
       .trim()
-      .regex(/^\d{1,14}(?:\.\d{1,4})?$/, "Enter a valid positive quantity.")
-      .refine((v) => Number(v) > 0, "Quantity must be greater than zero."),
+      .regex(/^\d{1,14}(?:\.\d{1,4})?$/, "Enter a valid quantity."),
     notes: z.string().max(1000).optional().nullable(),
   })
   .superRefine((line, ctx) => {
-    if (!line.allowFractional && !Number.isInteger(Number(line.quantity))) {
+    if (!line.isRateOnly && Number(line.quantity) <= 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["quantity"],
+        message: "Quantity must be greater than zero.",
+      });
+    }
+    if (!line.isRateOnly && !line.allowFractional && !Number.isInteger(Number(line.quantity))) {
       ctx.addIssue({
         code: "custom",
         path: ["quantity"],
@@ -326,6 +338,7 @@ export interface InlineBoqGridProps {
   onLinesChange?: (lines: InlineBoqLineValue[], isDirty: boolean, sectionOrder: string[]) => void;
   onDirtyChange?: (isDirty: boolean) => void;
   onAddSection?: (sectionName: string) => void;
+  onResolveDraftLine?: (line: InlineBoqLineValue) => void;
   saveTriggerNonce?: number;
   externalInsertRequest?: {
     nonce: number;
@@ -411,6 +424,7 @@ type GridRowProps = {
   onToggleNotes: (clientId: string) => void;
   onRemoveRow: (index: number) => void;
   onQtyEnter: (index: number, sectionName: string, isLastInSection: boolean) => void;
+  onResolveDraftLine?: (line: InlineBoqLineValue) => void;
 };
 
 const InlineBoqGridRow = memo(function InlineBoqGridRow({
@@ -449,14 +463,16 @@ const InlineBoqGridRow = memo(function InlineBoqGridRow({
   onToggleNotes,
   onRemoveRow,
   onQtyEnter,
+  onResolveDraftLine,
 }: GridRowProps) {
   const isChild = rowData.lineVisibility === "internal_bundled";
   const numericQty = Number(rowData.quantity);
-  const invalidQty =
-    !rowData.quantity.trim() ||
-    !Number.isFinite(numericQty) ||
-    numericQty <= 0 ||
-    (!rowData.allowFractional && !Number.isInteger(numericQty));
+  const invalidQty = rowData.isRateOnly
+    ? false
+    : !rowData.quantity.trim() ||
+      !Number.isFinite(numericQty) ||
+      numericQty <= 0 ||
+      (!rowData.allowFractional && !Number.isInteger(numericQty));
   const hasNotes = Boolean(rowData.notes && rowData.notes.trim().length > 0);
   const specText = rowData.specification?.trim() || "—";
 
@@ -481,6 +497,8 @@ const InlineBoqGridRow = memo(function InlineBoqGridRow({
         }}
         className={cn(
           "align-middle transition-colors",
+          rowData.catalogScope === "draft_custom" &&
+            "border-l-4 border-l-amber-500 bg-amber-500/10 hover:bg-amber-500/15",
           isSelected
             ? "bg-primary/[0.06] hover:bg-primary/[0.09]"
             : isChild
@@ -559,12 +577,53 @@ const InlineBoqGridRow = memo(function InlineBoqGridRow({
             {specText}
           </p>
           <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+            {(() => {
+              const hintText = rowData.tenderDescription ?? rowData.notes ?? "";
+              const hint = hintText.match(/(?:make|brand)\s*[:-]\s*([^.;\n]{2,60})/i);
+              return hint ? (
+                <Badge
+                  variant="outline"
+                  className="h-4 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+                >
+                  Tender {hint[0]}
+                </Badge>
+              ) : null;
+            })()}
             {rowData.unitSymbol && (
               <Badge variant="outline" className="h-4 px-1 text-[10px] font-normal">
                 {rowData.unitSymbol}
               </Badge>
             )}
-            {!rowData.allowFractional && (
+            {rowData.catalogScope === "draft_custom" && (
+              <>
+                <Badge
+                  variant="outline"
+                  className="h-4 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+                >
+                  Draft Custom
+                </Badge>
+                {onResolveDraftLine && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-4 px-1.5 text-[10px]"
+                    onClick={() => onResolveDraftLine(rowData)}
+                  >
+                    Resolve
+                  </Button>
+                )}
+              </>
+            )}
+            {rowData.isRateOnly && (
+              <Badge
+                variant="outline"
+                className="h-4 border-sky-500/40 bg-sky-500/10 px-1.5 text-[10px] font-medium text-sky-800 dark:text-sky-300"
+              >
+                Rate Only
+              </Badge>
+            )}
+            {!rowData.isRateOnly && !rowData.allowFractional && (
               <span className="text-[10px] text-muted-foreground">Whole units</span>
             )}
             {configurableFamily && (
@@ -597,7 +656,14 @@ const InlineBoqGridRow = memo(function InlineBoqGridRow({
 
         {/* Quantity */}
         <TableCell className="w-32 text-right whitespace-nowrap">
-          {readOnly ? (
+          {rowData.isRateOnly ? (
+            <Badge
+              variant="outline"
+              className="border-sky-500/40 bg-sky-500/10 text-[10px] font-medium text-sky-800 dark:text-sky-300"
+            >
+              Rate Only
+            </Badge>
+          ) : readOnly ? (
             <span className="font-mono text-xs tabular-nums font-medium">
               {normalizeInlineBoqDisplayQty(rowData.quantity)}
             </span>
@@ -781,6 +847,7 @@ export function InlineBoqGrid({
   onLinesChange,
   onDirtyChange,
   onAddSection,
+  onResolveDraftLine,
   externalInsertRequest,
   saveTriggerNonce,
 }: InlineBoqGridProps) {
@@ -1502,11 +1569,19 @@ export function InlineBoqGrid({
         setDragIndex(null);
         return;
       }
-      const delta: -1 | 1 = dropTargetIndex < dragIndex ? -1 : 1;
-      handleMoveRow(dragIndex, delta);
+      const next = [...current];
+      const [moved] = next.splice(dragIndex, 1);
+      if (!moved) {
+        setDragIndex(null);
+        return;
+      }
+      next.splice(dropTargetIndex, 0, moved);
+      const normalized = next.map((line, index) => ({ ...line, sortOrder: index + 1 }));
+      replace(normalized);
+      pushExternalSync(normalized, true);
       setDragIndex(null);
     },
-    [dragIndex, readOnly, hasActiveFilter, form, handleMoveRow],
+    [dragIndex, readOnly, hasActiveFilter, form, replace, pushExternalSync],
   );
 
   const handleToggleNotes = useCallback((clientId: string) => {
@@ -2393,6 +2468,7 @@ export function InlineBoqGrid({
                               onToggleNotes={handleToggleNotes}
                               onRemoveRow={handleRemoveRow}
                               onQtyEnter={handleQtyEnter}
+                              onResolveDraftLine={onResolveDraftLine}
                             />
                           );
                         })

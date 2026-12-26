@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiErrorMessage } from '@/api/client';
+import { ProjectLocationPicker } from '@/components/site-layout/ProjectLocationPicker';
 import { MutationRetryAlert } from '@/components/feedback/MutationRetryAlert';
 import {
   cancelPunchItem,
@@ -118,6 +119,8 @@ export function PunchItemsTab({
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [location, setLocation] = useState('');
+  const [projectStructureId, setProjectStructureId] = useState<string | null>(null);
+  const [projectFloorId, setProjectFloorId] = useState<string | null>(null);
   const [severity, setSeverity] = useState<PunchSeverity>('major');
   const [assignedUserId, setAssignedUserId] = useState<string>('none');
   const [dueDate, setDueDate] = useState('');
@@ -163,6 +166,8 @@ export function PunchItemsTab({
       dueDate?: string | null;
       photoFileId?: string | null;
       photoUrl?: string | null;
+      projectStructureId?: string | null;
+      projectFloorId?: string | null;
     }) => createPunchItem(projectId, payload),
     onSuccess: () => {
       toast.success('Punch item logged successfully');
@@ -170,6 +175,8 @@ export function PunchItemsTab({
       setTitle('');
       setDescription('');
       setLocation('');
+      setProjectStructureId(null);
+      setProjectFloorId(null);
       setPhotoFileId(null);
       queryClient.invalidateQueries({
         queryKey: ['projects', projectId, 'punch-items'],
@@ -631,6 +638,16 @@ export function PunchItemsTab({
               />
             </div>
 
+            <ProjectLocationPicker
+              projectId={projectId}
+              structureId={projectStructureId}
+              floorId={projectFloorId}
+              onChange={(next) => {
+                setProjectStructureId(next.projectStructureId);
+                setProjectFloorId(next.projectFloorId);
+              }}
+            />
+
             <div className="grid grid-cols-2 gap-2.5">
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">Severity</Label>
@@ -709,6 +726,8 @@ export function PunchItemsTab({
                       assignedUserId === 'none' ? null : assignedUserId,
                     dueDate: dueDate || null,
                     photoFileId: photoFileId || null,
+                    projectStructureId,
+                    projectFloorId,
                   })
                 }
               />
@@ -743,6 +762,8 @@ export function PunchItemsTab({
                     assignedUserId === 'none' ? null : assignedUserId,
                   dueDate: dueDate || null,
                   photoFileId: photoFileId || null,
+                  projectStructureId,
+                  projectFloorId,
                 });
               }}
             >

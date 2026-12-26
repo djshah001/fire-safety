@@ -75,6 +75,8 @@ import {
   copyTextWithFallback,
 } from "@/lib/rfqInquiryMessage";
 import { cn } from "@/lib/utils";
+import { computeVendorMatch } from "@/lib/vendorMatch";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 
 interface Props {
   inquiryId: string | null;
@@ -205,6 +207,8 @@ export function PriceComparisonSheet({
   const [showInviteCard, setShowInviteCard] = useState(false);
   const [vendorComboboxOpen, setVendorComboboxOpen] = useState(false);
   const [selectedVendorId, setSelectedVendorId] = useState("");
+  const [vendorCategoryFilter, setVendorCategoryFilter] = useState("__all__");
+  const [vendorBrandFilter, setVendorBrandFilter] = useState("__all__");
   const [whatsappNumber, setWhatsappNumber] = useState("");
   const [sendMsg91, setSendMsg91] = useState(false);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
@@ -213,8 +217,46 @@ export function PriceComparisonSheet({
     ...vendorLookupsQuery(),
     enabled: open && showInviteCard,
   });
-  const vendorList = (vendorsQuery.data?.items as Vendor[] | undefined) ?? [];
-  const selectedVendor = vendorList.find((v) => v.id === selectedVendorId);
+  const allVendorList = (vendorsQuery.data?.items as Vendor[] | undefined) ?? [];
+  const invitedVendorIdSet = new Set(invitations.map((i) => i.vendor.id));
+  const uninvitedVendors = allVendorList.filter((v) => !invitedVendorIdSet.has(v.id));
+  const availableCategories = Array.from(
+    new Map(uninvitedVendors.flatMap((v) => (v.categories ?? []).map((c) => [c.id, c]))).values(),
+  ).sort((a, b) => a.name.localeCompare(b.name));
+  const availableBrands = Array.from(
+    new Map(uninvitedVendors.flatMap((v) => (v.brands ?? []).map((b) => [b.id, b]))).values(),
+  ).sort((a, b) => a.name.localeCompare(b.name));
+  const targetBrandIds = new Set(
+    inquiryItems.flatMap((it) => it.eligibleBrands?.map((b) => b.id) ?? []),
+  );
+  const targetBrandNames = new Set(
+    inquiryItems
+      .flatMap((it) => [
+        it.brandOffered?.trim().toLowerCase(),
+        ...(it.eligibleBrands?.map((b) => b.name.trim().toLowerCase()) ?? []),
+      ])
+      .filter((n): n is string => Boolean(n)),
+  );
+  const emptyCategorySet = new Set<string>();
+  const vendorListWithMatch = uninvitedVendors
+    .filter((v) => {
+      if (vendorCategoryFilter !== "__all__" && !(v.categories ?? []).some((c) => c.id === vendorCategoryFilter)) {
+        return false;
+      }
+      if (vendorBrandFilter !== "__all__" && !(v.brands ?? []).some((b) => b.id === vendorBrandFilter)) {
+        return false;
+      }
+      return true;
+    })
+    .map((v) => ({
+      vendor: v,
+      match: computeVendorMatch(v, emptyCategorySet, targetBrandIds, targetBrandNames),
+    }))
+    .sort((a, b) => {
+      if (b.match.score !== a.match.score) return b.match.score - a.match.score;
+      return a.vendor.displayName.localeCompare(b.vendor.displayName);
+    });
+  const selectedVendor = allVendorList.find((v) => v.id === selectedVendorId);
 
   const inviteMutation = useInviteVendor(inquiryId ?? "");
   const sendMsg91Mutation = useSendMsg91(inquiryId ?? "");
@@ -230,13 +272,15 @@ export function PriceComparisonSheet({
       toast.success("Vendor invited successfully!");
       if (res.msg91Result?.success) {
         toast.success("WhatsApp sent via MSG91.");
+      } else if (res.msg91Result && !res.msg91Result.success) {
+        toast.warning(res.msg91Result.error || "Invitation link created, but WhatsApp delivery was skipped.");
       }
       setSelectedVendorId("");
       setWhatsappNumber("");
       setSendMsg91(false);
       setShowInviteCard(false);
-    } catch {
-      toast.error("Failed to invite vendor.");
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, "Failed to invite vendor."));
     }
   }
 
@@ -373,6 +417,34 @@ export function PriceComparisonSheet({
                   <Label className="text-sm font-semibold">
                     Invite Vendor to Quote
                   </Label>
+                  {(availableCategories.length > 0 || availableBrands.length > 0) && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {availableCategories.length > 0 && (
+                        <SearchableSelect
+                          value={vendorCategoryFilter}
+                          onValueChange={setVendorCategoryFilter}
+                          placeholder="All Categories"
+                          searchPlaceholder="Filter category…"
+                          options={[
+                            { value: "__all__", label: "All Categories" },
+                            ...availableCategories.map((c) => ({ value: c.id, label: c.name })),
+                          ]}
+                        />
+                      )}
+                      {availableBrands.length > 0 && (
+                        <SearchableSelect
+                          value={vendorBrandFilter}
+                          onValueChange={setVendorBrandFilter}
+                          placeholder="All Brands"
+                          searchPlaceholder="Filter brand…"
+                          options={[
+                            { value: "__all__", label: "All Brands" },
+                            ...availableBrands.map((b) => ({ value: b.id, label: b.name })),
+                          ]}
+                        />
+                      )}
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <Popover
                       open={vendorComboboxOpen}
@@ -405,10 +477,10 @@ export function PriceComparisonSheet({
                           <CommandList>
                             <CommandEmpty>No vendor found.</CommandEmpty>
                             <CommandGroup>
-                              {vendorList.map((v) => (
+                              {vendorListWithMatch.map(({ vendor: v, match }) => (
                                 <CommandItem
                                   key={v.id}
-                                  value={`${v.displayName} ${v.code}`}
+                                  value={`${v.displayName} ${v.code} ${(v.categories ?? []).map((c) => c.name).join(" ")} ${(v.brands ?? []).map((b) => b.name).join(" ")}`}
                                   onSelect={() => {
                                     setSelectedVendorId(v.id);
                                     if (!whatsappNumber && v.primaryContact?.phone) {
@@ -420,18 +492,30 @@ export function PriceComparisonSheet({
                                 >
                                   <Check
                                     className={cn(
-                                      "mr-2 size-3.5",
+                                      "mr-2 size-3.5 shrink-0",
                                       selectedVendorId === v.id
                                         ? "opacity-100"
                                         : "opacity-0",
                                     )}
                                   />
-                                  <span className="truncate">
-                                    {v.displayName}
-                                  </span>
-                                  <span className="ml-auto font-mono text-[11px] text-muted-foreground">
-                                    {v.code}
-                                  </span>
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="flex items-center gap-2">
+                                      <span className="truncate font-medium">
+                                        {v.displayName}
+                                      </span>
+                                      <span className="ml-auto font-mono text-[11px] text-muted-foreground">
+                                        {v.code}
+                                      </span>
+                                    </div>
+                                    {match.label && (
+                                      <Badge
+                                        variant="outline"
+                                        className="h-auto border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-normal text-emerald-700 dark:text-emerald-400"
+                                      >
+                                        {match.label}
+                                      </Badge>
+                                    )}
+                                  </div>
                                 </CommandItem>
                               ))}
                             </CommandGroup>

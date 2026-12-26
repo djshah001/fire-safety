@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, date, index, integer, jsonb, numeric, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
-import { customers, opportunities, sites } from './crm.js';
+import { customers, opportunities, siteFloors, siteStructures, sites } from './crm.js';
 import { boqRevisions, designCustomerDecisions, designJobs, designPackageRevisions, quotationCustomerDecisions, quotationRevisions } from './engineering.js';
 import { users } from './identity.js';
 import { companies } from './organizations.js';
@@ -161,3 +161,40 @@ export const projectReviewDelegates = pgTable('project_review_delegates', {
   check('project_review_delegates_valid_range', sql`${table.validTo} > ${table.validFrom}`),
   check('project_review_delegates_max_30_days', sql`${table.validTo} <= ${table.validFrom} + interval '30 days'`),
 ]);
+
+export const projectStructures = pgTable('project_structures', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
+  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  siteStructureId: uuid('site_structure_id').notNull().references(() => siteStructures.id, { onDelete: 'restrict' }),
+  nameSnapshot: text('name_snapshot').notNull(),
+  structureType: text('structure_type').notNull(),
+  sortOrder: integer('sort_order').notNull().default(1),
+  isInScope: boolean('is_in_scope').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('project_structures_company_project_site_uidx').on(table.companyId, table.projectId, table.siteStructureId),
+  index('project_structures_project_order_idx').on(table.companyId, table.projectId, table.sortOrder),
+]);
+
+export const projectFloors = pgTable('project_floors', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
+  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  projectStructureId: uuid('project_structure_id').notNull().references(() => projectStructures.id, { onDelete: 'cascade' }),
+  siteFloorId: uuid('site_floor_id').notNull().references(() => siteFloors.id, { onDelete: 'restrict' }),
+  nameSnapshot: text('name_snapshot').notNull(),
+  floorType: text('floor_type').notNull(),
+  levelIndex: integer('level_index').notNull(),
+  sortOrder: integer('sort_order').notNull().default(1),
+  isInScope: boolean('is_in_scope').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('project_floors_company_project_site_uidx').on(table.companyId, table.projectId, table.siteFloorId),
+  index('project_floors_structure_level_idx').on(table.companyId, table.projectStructureId, table.levelIndex, table.sortOrder),
+]);
+
+export type ProjectStructure = typeof projectStructures.$inferSelect;
+export type ProjectFloor = typeof projectFloors.$inferSelect;

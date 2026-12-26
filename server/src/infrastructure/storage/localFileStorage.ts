@@ -33,7 +33,7 @@ const stagingRoot = path.join(uploadRoot, STAGING_DIR);
 const trashRoot = path.join(uploadRoot, TRASH_DIR);
 const LEGACY_FLAT_KEY_REGEX = /^[a-f0-9-]{36}(?:\.[a-z0-9]{1,10})?$/i;
 const SUBFOLDER_KEY_REGEX =
-  /^[A-Za-z0-9_-]{1,64}\/(leads|opportunities|design|surveys|quotations|procurement|store_challans|execution|quality_handover|finance|amc|hr_kyc|hr_attendance|hr_leave|hr_payslips)\/(?:\d{4}-\d{2}_)?[a-f0-9-]{36}(?:\.[a-z0-9]{1,10})?$/i;
+  /^[A-Za-z0-9_-]{1,64}\/(leads|opportunities|design|surveys|quotations|boq_imports|procurement|store_challans|execution|quality_handover|finance|amc|hr_kyc|hr_attendance|hr_leave|hr_payslips)\/(?:\d{4}-\d{2}_)?[a-f0-9-]{36}(?:\.[a-z0-9]{1,10})?$/i;
 
 const ROOT_ID_FILENAME = '.root-id';
 

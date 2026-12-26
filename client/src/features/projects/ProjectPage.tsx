@@ -46,6 +46,7 @@ import {
   closeProjectDlp,
   createProjectReviewDelegate,
   eligibleProjectMembersQuery,
+  projectLocationsQuery,
   projectQuery,
   projectReviewDelegatesQuery,
   projectWorkspaceSummaryQuery,
@@ -115,6 +116,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { BuildingProgressMatrixTab } from "./components/BuildingProgressMatrixTab";
 import { DailyProgressReportsTab } from "./execution/DailyProgressReportsTab";
 import { DelaysTab } from "./execution/DelaysTab";
 import { ExpensesTab } from "./execution/ExpensesTab";
@@ -283,6 +285,7 @@ export function ProjectPage() {
 
   const query = useQuery(projectQuery(projectId));
   const summaryQuery = useQuery(projectWorkspaceSummaryQuery(projectId, Boolean(projectId)));
+  const locationsQuery = useQuery(projectLocationsQuery(projectId));
   const allowedTabs = getAllowedProjectNavItems({
     visibleTabs: query.data?.accessScope?.visibleTabs,
     permissions: perms,
@@ -799,6 +802,19 @@ export function ProjectPage() {
               <p className="mt-1 text-xs text-muted-foreground sm:text-sm">
                 {project.customerName} · {project.siteName}
               </p>
+              {locationsQuery.data && locationsQuery.data.summary.inScopeStructures > 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <Badge variant="secondary" className="text-[11px] font-normal">
+                    {locationsQuery.data.summary.inScopeTowers > 0
+                      ? `${locationsQuery.data.summary.inScopeTowers} Tower${locationsQuery.data.summary.inScopeTowers === 1 ? "" : "s"}`
+                      : `${locationsQuery.data.summary.inScopeStructures} Structure${locationsQuery.data.summary.inScopeStructures === 1 ? "" : "s"}`}{" "}
+                    · {locationsQuery.data.summary.inScopeFloors} Floor{locationsQuery.data.summary.inScopeFloors === 1 ? "" : "s"}
+                    {locationsQuery.data.summary.siteStructuresCount > locationsQuery.data.summary.inScopeStructures
+                      ? ` (of ${locationsQuery.data.summary.siteStructuresCount} on Site)`
+                      : ""}
+                  </Badge>
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge status={project.status} />
@@ -1639,6 +1655,11 @@ export function ProjectPage() {
                 </section>
               )}
             </div>
+          </TabsContent>
+
+          {/* Tab 1.5: Building Progress (Tower × Floor Matrix) */}
+          <TabsContent value="building-progress">
+            <BuildingProgressMatrixTab projectId={projectId!} />
           </TabsContent>
 
           {/* Tab 2: Milestones & Tasks */}

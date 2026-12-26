@@ -18,6 +18,12 @@ export const permissionCatalog = {
     "View customers, contacts, addresses, and sites in an assigned context.",
   "crm.customer_master.manage":
     "Create and update customer, contact, address, and site records in scope.",
+  "site.layout.read":
+    "View customer site building structures (towers/blocks) and floors/levels.",
+  "site.layout.write":
+    "Create, generate, edit, and archive customer site building structures and floors.",
+  "site.layout.verify":
+    "Mark a customer site building layout as CAD-verified or not applicable.",
   "crm.customer.merge":
     "Merge duplicate customer records cleanly into a surviving customer.",
   "crm.customer.export":
@@ -44,6 +50,8 @@ export const permissionCatalog = {
     "Prepare internal cost estimates for assigned engineering work.",
   "engineering.boq.template.manage":
     "Configure sector-based BOQ item and approval templates.",
+  "engineering.boq.import":
+    "Import external tender BOQs from Excel into draft BOQ revisions and resolve draft custom items.",
   "engineering.boq.purchase_review":
     "Review a costed BOQ as its explicitly assigned purchase head.",
   "engineering.boq.final_review":
@@ -66,6 +74,8 @@ export const permissionCatalog = {
     "View projects where the employee is an explicit project member.",
   "project.start":
     "Start one project from an exact customer-approved design in assigned scope.",
+  "project.scope.manage":
+    "Select and sync in-scope building structures and floors for a project.",
   "project.member.manage":
     "Add, update, or remove assigned team members on a project.",
   "project.status.manage":
@@ -230,6 +240,8 @@ export const salesExecutivePermissionCodes: PermissionCode[] = [
   "crm.service_category.read",
   "crm.customer.read",
   "crm.customer_master.manage",
+  "site.layout.read",
+  "site.layout.write",
   "crm.customer.export",
   "crm.customer.import",
   "crm.lead.read",
@@ -266,7 +278,10 @@ export const salesManagerPermissionCodes: PermissionCode[] = [
 ];
 
 export const designEngineerPermissionCodes: PermissionCode[] = [
+  "site.layout.read",
+  "site.layout.write",
   "engineering.design.write",
+  "engineering.boq.import",
   "project.read",
   "project.execution.read",
   "hr.attendance.self.read",
@@ -278,7 +293,11 @@ export const designEngineerPermissionCodes: PermissionCode[] = [
 ];
 
 export const designHeadPermissionCodes: PermissionCode[] = [
+  "site.layout.read",
+  "site.layout.write",
+  "site.layout.verify",
   "engineering.design.write",
+  "engineering.boq.import",
   "engineering.design.assign_engineer",
   "engineering.design.review",
   "engineering.quotation.read",
@@ -315,6 +334,7 @@ export const purchaseExecutivePermissionCodes: PermissionCode[] = [
   "masters.item.import",
   "engineering.estimate.read",
   "engineering.estimate.write",
+  "site.layout.read",
   "project.read",
   "procurement.sourcing.read",
   "procurement.requisition.create",
@@ -351,6 +371,7 @@ export const purchaseManagerPermissionCodes: PermissionCode[] = [
   "engineering.estimate.read",
   "engineering.boq.template.manage",
   "engineering.boq.purchase_review",
+  "site.layout.read",
   "project.read",
   "procurement.sourcing.read",
   "procurement.comparison.select",
@@ -388,6 +409,7 @@ export const boqAdminApproverPermissionCodes: PermissionCode[] = [
 export const receiverPermissionCodes: PermissionCode[] = [
   "procurement.vendor.read",
   "procurement.item.read",
+  "site.layout.read",
   "project.read",
   "procurement.purchase_order.read",
   "procurement.goods_receipt.read",
@@ -410,6 +432,7 @@ export const receiverPermissionCodes: PermissionCode[] = [
 export const storekeeperPermissionCodes: PermissionCode[] = [
   "procurement.vendor.read",
   "procurement.item.read",
+  "site.layout.read",
   "project.read",
   "procurement.purchase_order.read",
   "procurement.goods_receipt.read",
@@ -439,6 +462,7 @@ export const storekeeperPermissionCodes: PermissionCode[] = [
 ];
 
 export const siteEngineerPermissionCodes: PermissionCode[] = [
+  "site.layout.read",
   "project.read",
   "project.execution.read",
   "project.task.manage",
@@ -470,8 +494,12 @@ export const siteEngineerPermissionCodes: PermissionCode[] = [
 
 export const managementPermissionCodes: PermissionCode[] = [
   "crm.customer.merge",
+  "site.layout.read",
+  "site.layout.write",
+  "site.layout.verify",
   "project.read",
   "project.start",
+  "project.scope.manage",
   "project.member.manage",
   "inventory.warehouse.read",
   "inventory.stock.read",
@@ -542,6 +570,7 @@ export const accountantPermissionCodes: PermissionCode[] = [
   "masters.vendor.export",
   "procurement.purchase_order.read",
   "procurement.goods_receipt.read",
+  "site.layout.read",
   "project.read",
   "project.execution.read",
   "finance.invoice.read",
@@ -579,7 +608,10 @@ export const accountantPermissionCodes: PermissionCode[] = [
   "hr.advance.approve",
 ];
 export const projectManagerPermissionCodes: PermissionCode[] = [
+  "site.layout.read",
+  "site.layout.write",
   "project.read",
+  "project.scope.manage",
   "project.member.manage",
   "procurement.purchase_order.read",
   "procurement.goods_receipt.read",

@@ -141,14 +141,14 @@ export const createGoodsReceiptLineSchema = z.object({
 });
 
 export const createGoodsReceiptSchema = z.object({
-  vendorChallanNumber: z.string().trim().min(1, 'Challan / delivery reference is required.').max(100),
+  vendorChallanNumber: z.string().trim().min(1, 'Vendor Challan / Delivery Doc # is required.').max(100),
   vendorChallanDate: date,
-  deliveryLocation: z.string().trim().min(3).max(500),
+  deliveryLocation: z.string().trim().min(3, 'Delivery location must be at least 3 characters.').max(500),
   vehicleNumber: z.string().trim().max(50).optional(),
   transporterName: z.string().trim().max(160).optional(),
   notes: z.string().trim().max(2_000).optional(),
   excessApprovalReason: z.string().trim().max(2_000).optional(),
-  lines: z.array(createGoodsReceiptLineSchema).min(1).max(200),
+  lines: z.array(createGoodsReceiptLineSchema).min(1, 'At least one item must have a positive delivered quantity.').max(200),
 });
 
 export const goodsReceiptParamsSchema = z.object({

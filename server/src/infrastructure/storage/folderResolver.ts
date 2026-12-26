@@ -12,6 +12,7 @@ export const DOCUMENT_SUBFOLDERS = [
   'design',
   'surveys',
   'quotations',
+  'boq_imports',
   'procurement',
   'store_challans',
   'execution',

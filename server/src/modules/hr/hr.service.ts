@@ -342,6 +342,7 @@ export interface HrEmployeeDetailDto {
   hasLinkedUser: boolean;
   linkedUserActive: boolean;
   linkedUserEmployeeCode: string | null;
+  linkedUserRowVersion: number | null;
   linkedUserName: string | null;
   linkedUserEmail: string | null;
   linkedUserCodeMismatch: boolean;
@@ -428,6 +429,7 @@ function toEmployeeDetailDto(
     hasLinkedUser,
     linkedUserActive,
     linkedUserEmployeeCode: row.linkedUserEmployeeCode ?? null,
+    linkedUserRowVersion: row.linkedUserRowVersion ?? null,
     linkedUserName: row.linkedUserName ?? null,
     linkedUserEmail: row.linkedUserEmail ?? null,
     linkedUserCodeMismatch,

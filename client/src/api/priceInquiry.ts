@@ -206,6 +206,8 @@ export function useSendMsg91(inquiryId: string) {
 export function useSubmitPublicPriceResponse(token: string) {
   return useMutation({
     mutationFn: async (data: {
+      rateValidUntil?: string;
+      validUntil?: string;
       responses: Array<{
         itemRef: InquiryItem;
         unitRate: string;

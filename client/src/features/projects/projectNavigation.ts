@@ -7,6 +7,7 @@ import {
   Gauge,
   GitPullRequest,
   IndianRupee,
+  Layers,
   ListTodo,
   Receipt,
   ShieldCheck,
@@ -17,6 +18,7 @@ import {
 
 export type ProjectTabValue =
   | 'overview'
+  | 'building-progress'
   | 'materials'
   | 'tasks'
   | 'dpr'
@@ -68,6 +70,7 @@ export const PROJECT_NAV_GROUPS: ReadonlyArray<{
 
 export const PROJECT_NAV_ITEMS: ReadonlyArray<ProjectNavItem> = [
   { value: 'overview', label: 'Overview', group: 'overview', accessKey: 'overview', icon: FileCheck2 },
+  { value: 'building-progress', label: 'Building Progress', group: 'overview', accessKey: 'overview', icon: Layers },
   { value: 'materials', label: 'Materials & Stock', group: 'materials', accessKey: 'materials', icon: Truck },
   { value: 'tasks', label: 'Milestones & Tasks', group: 'execution', accessKey: 'execution', icon: ListTodo },
   { value: 'dpr', label: 'DPR', group: 'execution', accessKey: 'execution', icon: FileText },

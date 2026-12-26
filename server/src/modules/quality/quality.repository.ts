@@ -46,6 +46,10 @@ export type TxOrDb = NodePgDatabase<Record<string, unknown>>;
 export class QualityRepository {
   constructor(private readonly db: NodePgDatabase<Record<string, unknown>>) {}
 
+  getDb(): TxOrDb {
+    return this.db;
+  }
+
   async withTransaction<T>(callback: (tx: TxOrDb) => Promise<T>): Promise<T> {
     return this.db.transaction(async (tx) => callback(tx as TxOrDb));
   }

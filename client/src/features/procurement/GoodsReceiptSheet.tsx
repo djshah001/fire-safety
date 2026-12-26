@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
   Sheet,
+  SheetBody,
   SheetContent,
   SheetDescription,
   SheetFooter,
@@ -23,6 +24,7 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { cn } from '@/lib/utils';
 
 interface GoodsReceiptSheetProps {
   open: boolean;
@@ -57,6 +59,12 @@ export function GoodsReceiptSheet({
   const [rejectedQtys, setRejectedQtys] = useState<Record<string, string>>({});
   const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
   const [excessReasons, setExcessReasons] = useState<Record<string, string>>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{
+    challanNumber?: string;
+    challanDate?: string;
+    deliveryLocation?: string;
+  }>({});
 
   const hasAnyExcess = lines.some((line) => {
     const rem = Math.max(0, Number(line.quantity) - Number(line.receivedQuantity));
@@ -66,7 +74,28 @@ export function GoodsReceiptSheet({
 
   const mutation = useMutation({
     mutationFn: async () => {
-      if (!challanNumber.trim()) throw new Error('Vendor challan reference is required.');
+      setFormError(null);
+      const nextFieldErrors: {
+        challanNumber?: string;
+        challanDate?: string;
+        deliveryLocation?: string;
+      } = {};
+      if (!challanNumber.trim()) {
+        nextFieldErrors.challanNumber = 'Vendor Challan / Delivery Doc # is required.';
+      }
+      if (!challanDate) {
+        nextFieldErrors.challanDate = 'Challan Date is required.';
+      }
+      const effectiveLocation = deliveryLocation.trim() || purchaseOrder.deliveryLocation || '';
+      if (effectiveLocation.trim().length < 3) {
+        nextFieldErrors.deliveryLocation = 'Delivery Site / Location must be at least 3 characters.';
+      }
+      setFieldErrors(nextFieldErrors);
+      if (Object.keys(nextFieldErrors).length > 0) {
+        const firstMsg = Object.values(nextFieldErrors).join(' ');
+        setFormError(firstMsg);
+        throw new Error(firstMsg);
+      }
 
       const receiptLines = lines
         .map((line) => {
@@ -76,7 +105,7 @@ export function GoodsReceiptSheet({
           );
           const del = deliveredQtys[line.id] !== undefined ? deliveredQtys[line.id] : String(rem);
           const delNum = Number(del);
-          if (delNum <= 0) return null;
+          if (Number.isNaN(delNum) || delNum <= 0) return null;
 
           const isExcess = delNum > rem;
           const excessReason = excessReasons[line.id]?.trim();
@@ -94,6 +123,11 @@ export function GoodsReceiptSheet({
           }
 
           const rej = inspectNow && rejectedQtys[line.id] ? Number(rejectedQtys[line.id]) : 0;
+          if (Number.isNaN(rej) || rej < 0 || rej > delNum) {
+            throw new Error(
+              `Rejected quantity must be between 0 and ${delNum} for "${line.itemName}".`,
+            );
+          }
           const acc = inspectNow ? Math.max(0, delNum - rej) : 0;
 
           if (rej > 0 && !rejectionReasons[line.id]?.trim()) {
@@ -118,7 +152,7 @@ export function GoodsReceiptSheet({
       return createGoodsReceipt(purchaseOrder.id, {
         vendorChallanNumber: challanNumber.trim(),
         vendorChallanDate: challanDate,
-        deliveryLocation: deliveryLocation.trim() || purchaseOrder.deliveryLocation,
+        deliveryLocation: effectiveLocation.trim(),
         vehicleNumber: vehicleNumber.trim() || undefined,
         transporterName: transporterName.trim() || undefined,
         notes: notes.trim() || undefined,
@@ -127,6 +161,8 @@ export function GoodsReceiptSheet({
     },
     onSuccess: (data) => {
       toast.success(`Goods Receipt ${data.grnNumber} recorded successfully!`);
+      setFormError(null);
+      setFieldErrors({});
       queryClient.invalidateQueries({
         queryKey: ['procurement', 'purchase-orders', purchaseOrder.id],
       });
@@ -137,7 +173,9 @@ export function GoodsReceiptSheet({
       resetForm();
     },
     onError: (err) => {
-      toast.error(getApiErrorMessage(err));
+      const msg = getApiErrorMessage(err);
+      setFormError(msg);
+      toast.error(msg);
     },
   });
 
@@ -151,15 +189,29 @@ export function GoodsReceiptSheet({
     setRejectedQtys({});
     setRejectionReasons({});
     setExcessReasons({});
+    setFormError(null);
+    setFieldErrors({});
   };
 
+  const activeErrorMessage =
+    formError ?? (mutation.isError ? getApiErrorMessage(mutation.error) : null);
+
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          setFormError(null);
+          setFieldErrors({});
+        }
+        onOpenChange(next);
+      }}
+    >
       <SheetContent
         side="right"
         className="flex h-full w-full flex-col gap-0 p-0 sm:max-w-3xl"
       >
-        <SheetHeader className="border-b p-6 pb-4">
+        <SheetHeader>
           <div className="flex items-center gap-2">
             <div className="grid size-9 place-items-center rounded-lg bg-primary/10 text-primary">
               <Truck className="size-5" />
@@ -173,57 +225,116 @@ export function GoodsReceiptSheet({
           </div>
         </SheetHeader>
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <SheetBody className="space-y-5 pt-5">
+          {activeErrorMessage && (
+            <Alert variant="destructive">
+              <AlertTriangle className="size-4" />
+              <AlertTitle className="text-xs font-semibold">
+                Unable to Save Goods Receipt
+              </AlertTitle>
+              <AlertDescription className="text-xs">
+                {activeErrorMessage}
+              </AlertDescription>
+            </Alert>
+          )}
+
           {/* Challan & Logistics Information */}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="challanNo">
+              <Label
+                htmlFor="challanNo"
+                className={cn(fieldErrors.challanNumber && 'text-destructive')}
+              >
                 Vendor Challan / Delivery Doc # <span className="text-destructive">*</span>
               </Label>
               <Input
                 id="challanNo"
                 placeholder="e.g. DC-2026-9042"
+                className={cn(
+                  fieldErrors.challanNumber &&
+                    'border-destructive focus-visible:ring-destructive',
+                )}
                 value={challanNumber}
-                onChange={(e) => setChallanNumber(e.target.value)}
+                onChange={(e) => {
+                  setChallanNumber(e.target.value);
+                  if (fieldErrors.challanNumber && e.target.value.trim()) {
+                    setFieldErrors((prev) => ({ ...prev, challanNumber: undefined }));
+                  }
+                }}
                 required
               />
+              {fieldErrors.challanNumber && (
+                <p className="text-[11px] text-destructive">{fieldErrors.challanNumber}</p>
+              )}
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="challanDate">
+              <Label
+                htmlFor="challanDate"
+                className={cn(fieldErrors.challanDate && 'text-destructive')}
+              >
                 Challan Date <span className="text-destructive">*</span>
               </Label>
               <Input
                 id="challanDate"
                 type="date"
+                className={cn(
+                  fieldErrors.challanDate &&
+                    'border-destructive focus-visible:ring-destructive',
+                )}
                 value={challanDate}
-                onChange={(e) => setChallanDate(e.target.value)}
+                onChange={(e) => {
+                  setChallanDate(e.target.value);
+                  if (fieldErrors.challanDate && e.target.value) {
+                    setFieldErrors((prev) => ({ ...prev, challanDate: undefined }));
+                  }
+                }}
                 required
               />
+              {fieldErrors.challanDate && (
+                <p className="text-[11px] text-destructive">{fieldErrors.challanDate}</p>
+              )}
             </div>
 
             <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="delLoc">Delivery Site / Location</Label>
+              <Label
+                htmlFor="delLoc"
+                className={cn(fieldErrors.deliveryLocation && 'text-destructive')}
+              >
+                Delivery Site / Location <span className="text-destructive">*</span>
+              </Label>
               <Input
                 id="delLoc"
+                className={cn(
+                  fieldErrors.deliveryLocation &&
+                    'border-destructive focus-visible:ring-destructive',
+                )}
                 value={deliveryLocation}
-                onChange={(e) => setDeliveryLocation(e.target.value)}
+                onChange={(e) => {
+                  setDeliveryLocation(e.target.value);
+                  if (fieldErrors.deliveryLocation && e.target.value.trim().length >= 3) {
+                    setFieldErrors((prev) => ({ ...prev, deliveryLocation: undefined }));
+                  }
+                }}
                 placeholder="Site address or warehouse location"
               />
+              {fieldErrors.deliveryLocation && (
+                <p className="text-[11px] text-destructive">{fieldErrors.deliveryLocation}</p>
+              )}
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="vehicle">Vehicle Number</Label>
+              <Label htmlFor="vehicle">Vehicle Number (Optional)</Label>
               <Input
                 id="vehicle"
                 placeholder="e.g. GJ-01-AB-1234"
                 value={vehicleNumber}
-                onChange={(e) => setVehicleNumber(e.target.value)}
+                onChange={(e) => setVehicleNumber(e.target.value.toUpperCase())}
               />
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="transporter">Transporter Name</Label>
+              <Label htmlFor="transporter">Transporter Name (Optional)</Label>
               <Input
                 id="transporter"
                 placeholder="e.g. VRL Logistics"
@@ -233,7 +344,7 @@ export function GoodsReceiptSheet({
             </div>
 
             <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="notes">Remarks / Delivery Notes</Label>
+              <Label htmlFor="notes">Remarks / Delivery Notes (Optional)</Label>
               <Textarea
                 id="notes"
                 placeholder="Optional delivery notes or package seal numbers"
@@ -333,9 +444,9 @@ export function GoodsReceiptSheet({
                         <div className="space-y-1">
                           <Label className="text-xs">Delivered Quantity ({line.unitSymbol})</Label>
                           <Input
-                            type="number"
-                            step="0.0001"
-                            min="0"
+                            type="text"
+                            inputMode="decimal"
+                            className="h-9 font-mono text-xs tabular-nums"
                             value={currentDel}
                             onChange={(e) =>
                               setDeliveredQtys((prev) => ({
@@ -350,10 +461,9 @@ export function GoodsReceiptSheet({
                           <div className="space-y-1">
                             <Label className="text-xs">Rejected Quantity ({line.unitSymbol})</Label>
                             <Input
-                              type="number"
-                              step="0.0001"
-                              min="0"
-                              max={currentDelNum || remaining}
+                              type="text"
+                              inputMode="decimal"
+                              className="h-9 font-mono text-xs tabular-nums"
                               value={currentRej}
                               onChange={(e) =>
                                 setRejectedQtys((prev) => ({
@@ -411,9 +521,9 @@ export function GoodsReceiptSheet({
               })}
             </div>
           </div>
-        </div>
+        </SheetBody>
 
-        <SheetFooter className="border-t p-4 sm:justify-between">
+        <SheetFooter className="sm:justify-between">
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>

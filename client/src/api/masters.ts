@@ -5,7 +5,8 @@ export type MasterStatus = 'active' | 'inactive';
 export type MasterSort = 'code' | 'name' | 'status' | 'updatedAt' | 'displayOrder';
 export type MasterFilters = {
   search?: string; status?: MasterStatus; isActive?: boolean;
-  categoryId?: string; familyId?: string;
+  createdVia?: 'manual' | 'inline_variant' | 'boq_import';
+  categoryId?: string; brandId?: string; familyId?: string;
   page?: number; pageSize?: number; limit?: number;
   sort?: MasterSort; direction?: 'asc' | 'desc';
 };
@@ -51,6 +52,7 @@ export type Item = {
   model: string | null; specificationValues: Record<string, string | number | boolean>;
   categoryId: string; categoryName: string; unitId: string; unitName: string; unitSymbol: string;
   brands: Array<{ id: string; code: string; name: string; status: MasterStatus }>;
+  createdVia?: 'manual' | 'inline_variant' | 'boq_import';
   status: MasterStatus; rowVersion: number; updatedAt: string;
 };
 
@@ -164,6 +166,8 @@ export type Vendor = {
   tradeName: string | null;
   vendorType: VendorType;
   supplierCategories: string[];
+  categories?: Array<{ id: string; code: string; name: string }>;
+  brands?: Array<{ id: string; code: string; name: string; isAuthorizedDealer?: boolean }>;
   website: string | null;
   companyDescription: string | null;
   legalName: string | null;

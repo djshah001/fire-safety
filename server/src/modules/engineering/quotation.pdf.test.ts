@@ -550,7 +550,7 @@ describe("quotation print template", () => {
       lines: [],
     });
     expect(dcHtml).toContain('alt="Full letterhead"');
-    expect(dcHtml).toContain("28mm");
+    expect(dcHtml).toContain("22mm");
     expect(deliveryChallanFooter({ ...baseBranding, dcNumber: "DC-099", mirNumber: "MIR-099", dispatchedAt: "", companyName: "Kanha", project: { number: "P", title: "T", siteName: "S", siteAddress: "A" }, warehouse: { code: "W", name: "M", address: "A" }, dispatchedByName: "U", lines: [] })).toContain('alt="Full footer banner"');
 
     const invHtml = buildInvoiceHtml({
@@ -827,9 +827,163 @@ describe("quotation print template", () => {
     for (const call of printSpy.mock.calls) {
       expect(call[0]).toContain('alt="Full letterhead"');
       expect(call[1]).toContain('alt="Full footer banner"');
-      expect(call[2]).toEqual({ hasFooterBanner: true });
+      expect(call[2]).toMatchObject({ hasFooterBanner: true });
     }
+    expect(printSpy.mock.calls[1]?.[2]).toEqual({ hasFooterBanner: true, format: "A5" });
     vi.restoreAllMocks();
+  });
+
+  it("renders Delivery Challan in A5 portrait with IST date, Name-first layout, and uppercase vehicle number", async () => {
+    const { buildDeliveryChallanHtml } = await import(
+      "../../infrastructure/documents/deliveryChallan.template.js"
+    );
+    const html = buildDeliveryChallanHtml({
+      dcNumber: "DC-2026-00004",
+      mirNumber: "MIR-2026-00004",
+      dispatchedAt: "2026-12-26T04:48:11.623Z",
+      companyName: "Kanha Fire Safety",
+      project: {
+        number: "DEMO-PRJ-PROC-001",
+        title: "Demo Alpha Towers Fire Safety Installation",
+        siteName: "Alpha Towers Site",
+        siteAddress: "Ahmedabad",
+      },
+      warehouse: {
+        code: "WH-CENTRAL",
+        name: "Central Warehouse - Ahmedabad",
+        address: "Naroda, Ahmedabad",
+      },
+      dispatchedByName: "Storekeeper",
+      vehicleNumber: "gj053697",
+      transporterName: "shreeji logistics",
+      receiverName: "ramesh patel",
+      lines: [
+        {
+          lineNumber: 1,
+          itemCode: "DEMO-REF-R40",
+          itemName: "MS structural pipe support",
+          brandName: "Jindal",
+          unitSymbol: "nos",
+          dispatchedQty: "10",
+        },
+      ],
+    });
+    expect(html).toContain("size: A5 portrait;");
+    expect(html).not.toContain("2026-12-26T04:48:11.623Z");
+    expect(html).toContain("26 Dec 2026, 10:18 AM");
+    expect(html).toContain("GJ053697");
+    expect(html).toContain("Shreeji Logistics");
+    expect(html).toContain("Ramesh Patel");
+    expect(html).toContain("MS structural pipe support");
+    expect(html).toContain("Central Warehouse - Ahmedabad");
+    expect(html).not.toContain("<th>Item Code</th>");
+  });
+
+  it("renders redesigned Purchase Order A4 and Delivery Challan A5 with For Legal Name, clean quantities, and zero None terms", async () => {
+    const { buildPurchaseOrderHtml } = await import(
+      "../../infrastructure/documents/purchaseOrder.template.js"
+    );
+    const { buildDeliveryChallanHtml } = await import(
+      "../../infrastructure/documents/deliveryChallan.template.js"
+    );
+
+    const poHtml = buildPurchaseOrderHtml({
+      poNumber: "PO-2026-0002",
+      revisionNumber: 0,
+      date: "2026-12-26",
+      deliveryDueDate: "2027-01-02",
+      title: "Direct Supply for Alpha Towers",
+      currency: "INR",
+      status: "issued",
+      deliveryMode: "direct_to_site",
+      companyName: "Fire Safety",
+      companyLegalName: "Kanha Fire Safety Service",
+      headerMode: "full_letterhead",
+      fullLetterheadDataUrl: "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=",
+      vendor: {
+        name: "Agni Fire Solutions",
+        code: "DEMO-VEN-002",
+        gstin: "24AABCA1234D1Z5",
+        address: "GIDC Kathwada, Ahmedabad",
+      },
+      project: {
+        number: "DEMO-PRJ-PROC-001",
+        title: "Demo Alpha Towers Fire Safety Installation",
+      },
+      paymentTerms: "None",
+      deliveryTerms: "FOR Site Delivery",
+      deliveryLocation: "Demo project site, Ahmedabad",
+      notes: "None",
+      subtotal: "10000.00",
+      taxAmount: "1800.00",
+      grandTotal: "11800.00",
+      lines: [
+        {
+          lineNumber: 1,
+          itemCode: "DEMO-REF-R58",
+          itemName: "Landing Valve Type A",
+          specification: "Gunmetal 63mm single headed landing valve",
+          brandOffered: "AGNI",
+          unitSymbol: "Nos",
+          quantity: "2.0000",
+          unitRate: "5000.00",
+          taxPercent: "18.00",
+          taxAmount: "1800.00",
+          lineTotal: "11800.00",
+          destinationType: "direct_to_site",
+        },
+      ],
+    });
+
+    expect(poHtml).toContain("DIRECT TO SITE");
+    expect(poHtml).toContain("26 Dec 2026");
+    expect(poHtml).toContain("02 Jan 2027");
+    expect(poHtml).not.toContain("2026-12-26");
+    expect(poHtml).not.toContain("2027-01-02");
+    expect(poHtml).toContain("For Kanha Fire Safety Service");
+    expect(poHtml).not.toContain("For Fire Safety");
+    expect(poHtml).not.toContain("Payment Terms:</strong> None");
+    expect(poHtml).not.toContain("Special Notes");
+    expect(poHtml).toContain("1. Delivery Terms:");
+    expect(poHtml).toContain("2. Inspection:");
+    expect(poHtml).toContain("Landing Valve Type A");
+    expect(poHtml).toContain("Make: AGNI");
+    expect(poHtml).toContain(">2<");
+
+    const dcHtml = buildDeliveryChallanHtml({
+      dcNumber: "DC-2026-00005",
+      sourceType: "po_direct",
+      poNumber: "PO-2026-0002",
+      dispatchedAt: "2026-12-26T07:12:00.000Z",
+      companyName: "Fire Safety",
+      companyLegalName: "Kanha Fire Safety Service",
+      headerMode: "full_letterhead",
+      fullLetterheadDataUrl: "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=",
+      project: {
+        number: "DEMO-PRJ-PROC-001",
+        title: "Demo Alpha Towers Fire Safety Installation",
+        siteName: "Demo project site",
+        siteAddress: "Ahmedabad",
+      },
+      dispatchedByName: "Store Admin",
+      lines: [
+        {
+          lineNumber: 1,
+          itemCode: "DEMO-REF-R58",
+          itemName: "Landing Valve Type A",
+          brandName: "AGNI",
+          unitSymbol: "Nos",
+          dispatchedQty: "2.0000",
+        },
+      ],
+    });
+
+    expect(dcHtml).toContain("size: A5 portrait;");
+    expect(dcHtml).toContain("Direct-to-Site Delivery");
+    expect(dcHtml).toContain("26 Dec 2026, 12:42 PM");
+    expect(dcHtml).toContain("For Kanha Fire Safety Service");
+    expect(dcHtml).not.toContain("For Fire Safety");
+    expect(dcHtml).toContain(">2<");
   });
 
   it("derives WCAG 2.1 contrast and deterministic white-blended tints from sectionBandColor", () => {

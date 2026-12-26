@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiErrorMessage } from '@/api/client';
+import { ProjectLocationPicker } from '@/components/site-layout/ProjectLocationPicker';
 import {
   checklistTemplatesQueryOptions,
   createInspection,
@@ -91,6 +92,8 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
   );
   const [scheduleTemplateId, setScheduleTemplateId] = useState<string>('none');
   const [scheduleWitness, setScheduleWitness] = useState('');
+  const [projectStructureId, setProjectStructureId] = useState<string | null>(null);
+  const [projectFloorId, setProjectFloorId] = useState<string | null>(null);
 
   // Form states for executing checklist
   const [checklistResults, setChecklistResults] = useState<
@@ -135,12 +138,16 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
       category: ChecklistCategory;
       inspectionDate: string;
       witnessName?: string | null;
+      projectStructureId?: string | null;
+      projectFloorId?: string | null;
     }) => createInspection(projectId, payload),
     onSuccess: () => {
       toast.success('Inspection scheduled successfully');
       setIsScheduleOpen(false);
       setScheduleTitle('');
       setScheduleWitness('');
+      setProjectStructureId(null);
+      setProjectFloorId(null);
       queryClient.invalidateQueries({
         queryKey: ['projects', projectId, 'inspections'],
       });
@@ -574,6 +581,15 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
                   onChange={(e) => setScheduleWitness(e.target.value)}
                 />
               </div>
+              <ProjectLocationPicker
+                projectId={projectId}
+                structureId={projectStructureId}
+                floorId={projectFloorId}
+                onChange={(next) => {
+                  setProjectStructureId(next.projectStructureId);
+                  setProjectFloorId(next.projectFloorId);
+                }}
+              />
             </div>
           </div>
 
@@ -598,6 +614,8 @@ export function InspectionsTab({ projectId }: { projectId: string }) {
                   templateId:
                     scheduleTemplateId === 'none' ? null : scheduleTemplateId,
                   witnessName: scheduleWitness.trim() || null,
+                  projectStructureId,
+                  projectFloorId,
                 });
               }}
             >

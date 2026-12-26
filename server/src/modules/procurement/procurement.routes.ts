@@ -4,6 +4,7 @@ import { sendData } from '../../core/http/response.js';
 import { requireAuthentication, requireCsrf, requirePermission } from '../auth/auth.middleware.js';
 import { getPrincipal } from '../auth/auth.types.js';
 import {
+  addRfqVendorsSchema,
   convertInquiryOffersSchema,
   createRequisitionSchema,
   createRfqSchema,
@@ -13,6 +14,7 @@ import {
   requisitionListQuerySchema,
   requisitionOptionsQuerySchema,
   requisitionParamsSchema,
+  rfqParamsSchema,
   selectSplitAwardSchema,
   selectVendorOfferSchema,
   substitutionDecisionSchema,
@@ -118,6 +120,17 @@ export function createProcurementRouter() {
     const { requisitionId } = requisitionParamsSchema.parse(request.params);
     const rfq = await procurementService.createRfq(getPrincipal(request), requisitionId, createRfqSchema.parse(request.body), getRequestId(request));
     sendData(request, response, { rfq }, 201);
+  });
+
+  router.post('/rfqs/:rfqId/vendors', requireCsrf, requirePermission('procurement.rfq.manage'), async (request, response) => {
+    const { rfqId } = rfqParamsSchema.parse(request.params);
+    const result = await procurementService.addRfqVendors(
+      getPrincipal(request),
+      rfqId,
+      addRfqVendorsSchema.parse(request.body),
+      getRequestId(request),
+    );
+    sendData(request, response, result, 200);
   });
 
   router.post('/requisitions/:requisitionId/offers', requireCsrf, requirePermission('procurement.offer.manage'), async (request, response) => {

@@ -328,17 +328,19 @@ export async function renderCustomerBoqOrQuotationExcel(input: {
         }
         const unitCol = showMake ? 4 : 3;
         boqSheet.getCell(rowNumber, unitCol).value = safeText(line.unitSymbol);
-        boqSheet.getCell(rowNumber, qtyCol).value = numeric(line.quantity);
+        boqSheet.getCell(rowNumber, qtyCol).value = line.isRateOnly ? 'Rate Only' : numeric(line.quantity);
 
         if (isQuotation) {
           const disc = new Decimal(line.discountAmount || '0');
           boqSheet.getCell(rowNumber, rateCol).value = numeric(line.quotedUnitRate);
-          boqSheet.getCell(rowNumber, amountCol).value = {
-            formula: disc.isZero()
-              ? `${qtyColLetter}${rowNumber}*${rateColLetter}${rowNumber}`
-              : `ROUND(${qtyColLetter}${rowNumber}*${rateColLetter}${rowNumber},2)-${disc.toFixed(2)}`,
-            result: numeric(line.lineTotal),
-          };
+          boqSheet.getCell(rowNumber, amountCol).value = line.isRateOnly
+            ? 'Rate Only'
+            : {
+                formula: disc.isZero()
+                  ? `${qtyColLetter}${rowNumber}*${rateColLetter}${rowNumber}`
+                  : `ROUND(${qtyColLetter}${rowNumber}*${rateColLetter}${rowNumber},2)-${disc.toFixed(2)}`,
+                result: numeric(line.lineTotal),
+              };
           boqSheet.getCell(rowNumber, amountCol).font = { name: 'Arial', size: 8.5, bold: true };
         }
         rowNumber += 1;
@@ -381,17 +383,19 @@ export async function renderCustomerBoqOrQuotationExcel(input: {
           }
           const unitCol = showMake ? 4 : 3;
           boqSheet.getCell(rowNumber, unitCol).value = safeText(line.unitSymbol);
-          boqSheet.getCell(rowNumber, qtyCol).value = numeric(line.quantity);
+          boqSheet.getCell(rowNumber, qtyCol).value = line.isRateOnly ? 'Rate Only' : numeric(line.quantity);
 
           if (isQuotation) {
             const disc = new Decimal(line.discountAmount || '0');
             boqSheet.getCell(rowNumber, rateCol).value = numeric(line.quotedUnitRate);
-            boqSheet.getCell(rowNumber, amountCol).value = {
-              formula: disc.isZero()
-                ? `${qtyColLetter}${rowNumber}*${rateColLetter}${rowNumber}`
-                : `ROUND(${qtyColLetter}${rowNumber}*${rateColLetter}${rowNumber},2)-${disc.toFixed(2)}`,
-              result: numeric(line.lineTotal),
-            };
+            boqSheet.getCell(rowNumber, amountCol).value = line.isRateOnly
+              ? 'Rate Only'
+              : {
+                  formula: disc.isZero()
+                    ? `${qtyColLetter}${rowNumber}*${rateColLetter}${rowNumber}`
+                    : `ROUND(${qtyColLetter}${rowNumber}*${rateColLetter}${rowNumber},2)-${disc.toFixed(2)}`,
+                  result: numeric(line.lineTotal),
+                };
             boqSheet.getCell(rowNumber, amountCol).font = { name: 'Arial', size: 8.5, bold: true };
           }
           if (showMake && sub.renderMakeCell && sub.makeRowSpan > 1) {

@@ -32,10 +32,12 @@ import type {
 
 async function generateInquiryCode(companyId: string): Promise<string> {
   const result = await db
-    .select({ count: sql<number>`count(*)::int` })
+    .select({
+      maxSeq: sql<number>`coalesce(max(nullif(regexp_replace(${vendorPriceInquiries.inquiryCode}, '[^0-9]', '', 'g'), '')::int), 0)`,
+    })
     .from(vendorPriceInquiries)
     .where(eq(vendorPriceInquiries.companyId, companyId));
-  const seq = (result[0]?.count ?? 0) + 1;
+  const seq = (result[0]?.maxSeq ?? 0) + 1;
   return `PRI-${String(seq).padStart(6, "0")}`;
 }
 
@@ -406,6 +408,13 @@ export class PriceInquiryService {
         ),
       );
     if (!vendor) throw new AppError("NOT_FOUND", "Vendor not found.", 404);
+    if (vendor.status !== "active") {
+      throw new AppError(
+        "VALIDATION_ERROR",
+        "Only active vendors can be invited to a price inquiry.",
+        422,
+      );
+    }
 
     let defaultPhone = input.whatsappNumber?.trim() || null;
     let contactName = vendor.displayName;
@@ -426,47 +435,83 @@ export class PriceInquiryService {
       }
     }
 
-    const token = crypto.randomBytes(32).toString("hex");
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + input.expiryDays);
+    const [existingInvitation] = await db
+      .select()
+      .from(vendorPriceInquiryInvitations)
+      .where(
+        and(
+          eq(vendorPriceInquiryInvitations.inquiryId, inquiryId),
+          eq(vendorPriceInquiryInvitations.companyId, principal.companyId),
+          eq(vendorPriceInquiryInvitations.vendorId, input.vendorId),
+        ),
+      )
+      .orderBy(desc(vendorPriceInquiryInvitations.createdAt))
+      .limit(1);
 
-    const [invitation] = await db
-      .insert(vendorPriceInquiryInvitations)
-      .values({
-        inquiryId,
-        companyId: principal.companyId,
-        vendorId: input.vendorId,
-        token,
-        whatsappNumber: defaultPhone,
-        status: "pending",
-        expiresAt,
-      })
-      .returning();
+    let invitation =
+      existingInvitation && existingInvitation.expiresAt > new Date()
+        ? existingInvitation
+        : undefined;
 
-    if (!invitation)
-      throw new AppError("INTERNAL_ERROR", "Failed to create invitation.", 500);
+    if (!invitation) {
+      const token = crypto.randomBytes(32).toString("hex");
+      const expiresAt = new Date();
+      expiresAt.setDate(expiresAt.getDate() + input.expiryDays);
 
-    let msg91Result = null;
-    const submissionUrl = `${env.APP_ORIGIN}/vendor-price/${token}`;
+      const [created] = await db
+        .insert(vendorPriceInquiryInvitations)
+        .values({
+          inquiryId,
+          companyId: principal.companyId,
+          vendorId: input.vendorId,
+          token,
+          whatsappNumber: defaultPhone,
+          status: "pending",
+          expiresAt,
+        })
+        .returning();
 
-    if (input.sendMsg91 && defaultPhone) {
-      msg91Result = await msg91WhatsAppService.sendVendorPriceInquiry({
-        to: defaultPhone,
-        contactName,
-        inquiryTitle: inquiry.title,
-        submissionUrl,
-      });
+      if (!created)
+        throw new AppError("INTERNAL_ERROR", "Failed to create invitation.", 500);
+      invitation = created;
+    } else if (defaultPhone && !invitation.whatsappNumber) {
+      const [updated] = await db
+        .update(vendorPriceInquiryInvitations)
+        .set({ whatsappNumber: defaultPhone })
+        .where(eq(vendorPriceInquiryInvitations.id, invitation.id))
+        .returning();
+      if (updated) invitation = updated;
+    }
 
-      if (msg91Result.success) {
-        await db
-          .update(vendorPriceInquiryInvitations)
-          .set({
-            status: "sent",
-            sentAt: new Date(),
-            msg91MessageId: msg91Result.messageId,
-          })
-          .where(eq(vendorPriceInquiryInvitations.id, invitation.id));
-        invitation.status = "sent";
+    let msg91Result: { success: boolean; status: string; messageId?: string | null; error?: string } | null = null;
+    const submissionUrl = `${env.APP_ORIGIN}/vendor-price/${invitation.token}`;
+
+    if (input.sendMsg91) {
+      if (defaultPhone) {
+        msg91Result = await msg91WhatsAppService.sendVendorPriceInquiry({
+          to: defaultPhone,
+          contactName,
+          inquiryTitle: inquiry.title,
+          submissionUrl,
+        });
+
+        if (msg91Result.success) {
+          await db
+            .update(vendorPriceInquiryInvitations)
+            .set({
+              status: "sent",
+              sentAt: new Date(),
+              msg91MessageId: msg91Result.messageId ?? null,
+            })
+            .where(eq(vendorPriceInquiryInvitations.id, invitation.id));
+          invitation.status = "sent";
+        }
+      } else {
+        msg91Result = {
+          success: false,
+          status: "skipped",
+          error: "No WhatsApp or mobile number found on this vendor. Link generated for manual sharing.",
+        };
       }
     }
 
@@ -634,6 +679,7 @@ export class PriceInquiryService {
         );
       }
 
+      const commonValidUntil = input.rateValidUntil ?? input.validUntil;
       const responseRows = input.responses.map((r) => ({
         invitationId: invitation.id,
         inquiryId: invitation.inquiryId,
@@ -645,7 +691,7 @@ export class PriceInquiryService {
         leadTimeDays: r.leadTimeDays,
         notes: r.notes,
         moq: r.moq,
-        validUntil: r.validUntil,
+        validUntil: r.validUntil ?? commonValidUntil,
       }));
 
       const inserted = await tx

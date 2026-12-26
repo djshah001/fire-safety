@@ -22,6 +22,11 @@ import type {
   QuotationPdfColumnsConfig,
   QuotationPdfRenderSnapshot,
 } from "../../../core/documents/quotationSettings.js";
+import type {
+  BoqImportColumnMapping,
+  BoqImportParseSummary,
+  BoqImportParsedRow,
+} from "../../../modules/engineering/boq-import/boqImport.types.js";
 import { leadPurposes, leads, marketSectors, opportunities } from "./crm.js";
 import {
   brands,
@@ -736,6 +741,12 @@ export const boqLines = pgTable(
     quantity: numeric("quantity", { precision: 18, scale: 4 }).notNull(),
     drawingReference: varchar("drawing_reference", { length: 200 }),
     notes: varchar("notes", { length: 1_000 }),
+    sourceRowIndex: integer("source_row_index"),
+    tenderSectionPath: text("tender_section_path"),
+    tenderItemCode: varchar("tender_item_code", { length: 64 }),
+    tenderDescription: text("tender_description"),
+    isRateOnly: boolean("is_rate_only").notNull().default(false),
+    matchedVia: varchar("matched_via", { length: 30 }),
     rowVersion: integer("row_version").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -770,6 +781,10 @@ export const boqLines = pgTable(
     check(
       "boq_lines_parent_visibility_consistent",
       sql`(${table.lineVisibility} = 'internal_bundled' and ${table.parentLineId} is not null) or (${table.lineVisibility} = 'customer' and ${table.parentLineId} is null)`,
+    ),
+    check(
+      "boq_lines_matched_via_valid",
+      sql`${table.matchedVia} is null or ${table.matchedVia} in ('exact_code', 'alias', 'fuzzy', 'manual', 'draft_custom')`,
     ),
   ],
 );
@@ -1240,6 +1255,7 @@ export const quotationLines = pgTable(
     lineTotal: numeric("line_total", { precision: 20, scale: 2 })
       .notNull()
       .default("0"),
+    isRateOnly: boolean("is_rate_only").notNull().default(false),
     notes: varchar("notes", { length: 1_000 }),
     rowVersion: integer("row_version").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -1259,7 +1275,10 @@ export const quotationLines = pgTable(
       table.boqLineId,
     ),
     check("quotation_lines_number_positive", sql`${table.lineNumber} > 0`),
-    check("quotation_lines_quantity_positive", sql`${table.quantity} > 0`),
+    check(
+      "quotation_lines_quantity_positive",
+      sql`${table.quantity} > 0 or (${table.isRateOnly} = true and ${table.quantity} >= 0)`,
+    ),
     check(
       "quotation_lines_amounts_valid",
       sql`${table.unitRate} >= 0 and ${table.supplyRate} >= 0 and ${table.labourRate} >= 0 and ${table.miscellaneousRate} >= 0 and ${table.markupPercent} between 0 and 1000 and ${table.markupAmount} >= 0 and ${table.quotedUnitRate} >= 0 and ${table.discountAmount} >= 0 and ${table.lineSubtotal} >= 0 and ${table.lineTotal} >= 0 and ${table.discountAmount} <= ${table.lineSubtotal}`,
@@ -1424,6 +1443,99 @@ export const quotationCustomerDecisions = pgTable(
     check(
       "quotation_customer_evidence_required",
       sql`length(trim(${table.evidenceReference})) > 0`,
+    ),
+  ],
+);
+
+export const boqExcelImports = pgTable(
+  "boq_excel_imports",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "restrict" }),
+    designJobId: uuid("design_job_id")
+      .notNull()
+      .references(() => designJobs.id, { onDelete: "restrict" }),
+    boqRevisionId: uuid("boq_revision_id")
+      .notNull()
+      .references(() => boqRevisions.id, { onDelete: "restrict" }),
+    storageKey: varchar("storage_key", { length: 255 }).notNull(),
+    originalFilename: varchar("original_filename", { length: 255 }).notNull(),
+    fileSha256: varchar("file_sha256", { length: 64 }).notNull(),
+    byteSize: integer("byte_size").notNull(),
+    sheetName: varchar("sheet_name", { length: 120 }),
+    headerRowIndex: integer("header_row_index"),
+    columnMappingJson: jsonb("column_mapping_json").$type<BoqImportColumnMapping | null>(),
+    parseSummaryJson: jsonb("parse_summary_json").$type<BoqImportParseSummary | null>(),
+    parsedRowsJson: jsonb("parsed_rows_json").$type<BoqImportParsedRow[] | null>(),
+    status: varchar("status", { length: 20 }).notNull().default("staged"),
+    createdByUserId: uuid("created_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    committedByUserId: uuid("committed_by_user_id").references(() => users.id, {
+      onDelete: "restrict",
+    }),
+    committedAt: timestamp("committed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("boq_excel_imports_company_sha_status_idx").on(
+      table.companyId,
+      table.fileSha256,
+      table.status,
+    ),
+    index("boq_excel_imports_company_rev_status_idx").on(
+      table.companyId,
+      table.boqRevisionId,
+      table.status,
+    ),
+    index("boq_excel_imports_company_job_idx").on(
+      table.companyId,
+      table.designJobId,
+    ),
+    check(
+      "boq_excel_imports_status_valid",
+      sql`${table.status} in ('staged', 'committed', 'cancelled', 'expired', 'failed')`,
+    ),
+    check("boq_excel_imports_byte_size_positive", sql`${table.byteSize} > 0`),
+  ],
+);
+
+export const companyUnitAliases = pgTable(
+  "company_unit_aliases",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "restrict" }),
+    aliasNormalized: varchar("alias_normalized", { length: 60 }).notNull(),
+    unitId: uuid("unit_id")
+      .notNull()
+      .references(() => units.id, { onDelete: "restrict" }),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "restrict",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("company_unit_aliases_company_alias_uidx").on(
+      table.companyId,
+      table.aliasNormalized,
+    ),
+    index("company_unit_aliases_company_unit_idx").on(
+      table.companyId,
+      table.unitId,
     ),
   ],
 );

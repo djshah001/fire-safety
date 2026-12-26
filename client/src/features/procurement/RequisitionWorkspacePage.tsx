@@ -2,13 +2,16 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   CircleAlert,
+  Copy,
   FileCheck2,
   Loader2,
   Lock,
+  Mail,
   MessageSquare,
   Plus,
   Search,
@@ -24,6 +27,7 @@ import {
   createPurchaseOrdersFromAwards,
 } from "@/api/purchaseOrders";
 import {
+  addRfqVendors,
   approveProcurementRequisition,
   createProcurementRfq,
   procurementWorkspaceQuery,
@@ -33,6 +37,12 @@ import {
   type Equivalence,
   type ProcurementWorkspace,
 } from "@/api/procurement";
+import { priceInquiryDetailQuery } from "@/api/priceInquiry";
+import {
+  buildRfqEmailMessage,
+  buildRfqInquiryMessage,
+  copyTextWithFallback,
+} from "@/lib/rfqInquiryMessage";
 import { PriceInquirySheet } from "./PriceInquirySheet";
 import { PriceComparisonSheet } from "./PriceComparisonSheet";
 import { StatusBadge } from "@/components/data-table/StatusBadge";
@@ -69,9 +79,10 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { COLLAPSIBLE_PANEL, TRANSITION_FAST } from "@/lib/motion";
+import { computeVendorMatch } from "@/lib/vendorMatch";
 import { cn } from "@/lib/utils";
 
-type Modal = "rfq" | "offer" | "select";
+type Modal = "rfq" | "add_vendors" | "offer" | "select";
 
 function amount(currency: string, value: string) {
   return `${currency} ${Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -108,6 +119,21 @@ export function RequisitionWorkspacePage() {
   const [expandedOffers, setExpandedOffers] = useState<Record<string, boolean>>(
     {},
   );
+  const [selectedLineIds, setSelectedLineIds] = useState<string[]>([]);
+  const [copyVendorId, setCopyVendorId] = useState<string>("__none__");
+  const [copiedFormat, setCopiedFormat] = useState<"whatsapp" | "email" | null>(
+    null,
+  );
+  const [offerValidUntil, setOfferValidUntil] = useState("");
+  const [deviationNotesMap, setDeviationNotesMap] = useState<
+    Record<string, string>
+  >({});
+
+  const latestInquiryId = workspace.data?.priceInquiries?.[0]?.id ?? "";
+  const latestInquiryQuery = useQuery({
+    ...priceInquiryDetailQuery(latestInquiryId),
+    enabled: Boolean(latestInquiryId),
+  });
 
   const createSplitPosMutation = useMutation({
     mutationFn: async (vendorIdToOrder?: string) => {
@@ -200,6 +226,8 @@ export function RequisitionWorkspacePage() {
     setEquivalence({});
     setSelectedBrands({});
     setCustomBrands({});
+    setOfferValidUntil("");
+    setDeviationNotesMap({});
   };
 
   const action = useMutation({
@@ -214,6 +242,13 @@ export function RequisitionWorkspacePage() {
           commercialTerms: String(form.get("commercialTerms")),
           expectedVersion: data.requisition.rowVersion,
         });
+      if (modal === "add_vendors") {
+        if (!data.rfq) throw new Error("RFQ unavailable.");
+        return addRfqVendors(data.rfq.id, {
+          vendorIds,
+          expectedVersion: data.rfq.rowVersion,
+        });
+      }
       if (modal === "offer")
         return recordVendorOffer(requisitionId, {
           vendorId,
@@ -294,9 +329,11 @@ export function RequisitionWorkspacePage() {
       const message =
         modal === "rfq"
           ? "Internal RFQ workspace created."
-          : modal === "offer"
-            ? "Vendor offer recorded."
-            : "Supplier selected with an audit trail.";
+          : modal === "add_vendors"
+            ? "Vendors added to RFQ."
+            : modal === "offer"
+              ? "Vendor offer recorded."
+              : "Supplier selected with an audit trail.";
       await invalidate();
       close();
       toast.success(message);
@@ -681,10 +718,211 @@ export function RequisitionWorkspacePage() {
               </div>
             </CardHeader>
             <CardContent>
+              {lines.length > 0 && (() => {
+                const selectedSet = new Set(selectedLineIds);
+                const effectiveLines =
+                  selectedSet.size > 0
+                    ? lines.filter((l) => selectedSet.has(l.id))
+                    : lines;
+                const uniqueCategories = Array.from(
+                  new Map(
+                    lines
+                      .filter((l) => l.categoryId && l.categoryName)
+                      .map((l) => [l.categoryId!, l.categoryName!]),
+                  ).entries(),
+                );
+                const vendorPool =
+                  data.invitedVendors.length > 0
+                    ? data.invitedVendors
+                    : data.activeVendors;
+                const selectedVendorInvitation =
+                  copyVendorId !== "__none__"
+                    ? latestInquiryQuery.data?.invitations.find(
+                        (inv) => inv.vendor.id === copyVendorId,
+                      )
+                    : undefined;
+                const submissionUrl = selectedVendorInvitation?.invitation.token
+                  ? `${window.location.origin}/vendor-price/${selectedVendorInvitation.invitation.token}`
+                  : null;
+
+                const handleCopyInquiry = async (format: "whatsapp" | "email") => {
+                  const itemsPayload = effectiveLines.map((l) => {
+                    const matchingRfqLine = data.rfqLines?.find(
+                      (rl) => rl.requisitionLineId === l.id || rl.itemId === l.itemId,
+                    );
+                    return {
+                      itemId: l.itemId,
+                      itemName: l.itemNameSnapshot,
+                      itemCode: l.itemCodeSnapshot || undefined,
+                      unit: l.unitSymbolSnapshot,
+                      quantity: l.quantity,
+                      specification: l.specificationSnapshot || undefined,
+                      brandOffered: l.brandNameSnapshot || undefined,
+                      eligibleBrands: matchingRfqLine?.eligibleBrands,
+                    };
+                  });
+                  const messageInput = {
+                    companyName: latestInquiryQuery.data?.inquiry.companyName,
+                    inquiryCode: rfq?.rfqNumber ?? requisition.requisitionNumber,
+                    requiredByDate: rfq?.responseDueDate ?? requisition.requiredBy,
+                    deliveryCity: requisition.deliveryLocation,
+                    items: itemsPayload,
+                    submissionUrl,
+                  };
+                  const text =
+                    format === "whatsapp"
+                      ? buildRfqInquiryMessage(messageInput)
+                      : buildRfqEmailMessage(messageInput);
+                  const ok = await copyTextWithFallback(text);
+                  if (ok) {
+                    setCopiedFormat(format);
+                    toast.success(
+                      `${format === "whatsapp" ? "WhatsApp" : "Email"} inquiry copied (${effectiveLines.length} item${effectiveLines.length === 1 ? "" : "s"})!`,
+                    );
+                    setTimeout(() => setCopiedFormat(null), 2500);
+                  } else {
+                    toast.error("Could not copy inquiry message.");
+                  }
+                };
+
+                return (
+                  <div className="mb-4 space-y-2 rounded-lg border bg-muted/20 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="secondary" className="font-mono text-xs tabular-nums">
+                          {selectedSet.size > 0
+                            ? `${selectedSet.size} of ${lines.length} items selected`
+                            : `All ${lines.length} items`}
+                        </Badge>
+                        {selectedSet.size > 0 && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() => setSelectedLineIds([])}
+                          >
+                            Clear selection
+                          </Button>
+                        )}
+                        {uniqueCategories.length > 1 && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[11px] text-muted-foreground">
+                              By category:
+                            </span>
+                            {uniqueCategories.map(([catId, catName]) => {
+                              const catLineIds = lines
+                                .filter((l) => l.categoryId === catId)
+                                .map((l) => l.id);
+                              const allCatSelected =
+                                catLineIds.length > 0 &&
+                                catLineIds.every((id) => selectedSet.has(id));
+                              return (
+                                <Button
+                                  key={catId}
+                                  type="button"
+                                  size="sm"
+                                  variant={allCatSelected ? "default" : "outline"}
+                                  className="h-6 px-2 text-[11px]"
+                                  onClick={() => {
+                                    setSelectedLineIds((prev) => {
+                                      const next = new Set(prev);
+                                      if (allCatSelected) {
+                                        catLineIds.forEach((id) => next.delete(id));
+                                      } else {
+                                        catLineIds.forEach((id) => next.add(id));
+                                      }
+                                      return Array.from(next);
+                                    });
+                                  }}
+                                >
+                                  {catName} ({catLineIds.length})
+                                </Button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {vendorPool.length > 0 && (
+                          <div className="w-52">
+                            <SearchableSelect
+                              value={copyVendorId}
+                              onValueChange={setCopyVendorId}
+                              placeholder="Target Vendor (optional)"
+                              searchPlaceholder="Search vendor…"
+                              options={[
+                                { value: "__none__", label: "No specific vendor" },
+                                ...vendorPool.map((v) => ({
+                                  value: v.id,
+                                  label: v.name,
+                                })),
+                              ]}
+                            />
+                          </div>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 gap-1.5 border-emerald-500/40 text-xs text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950"
+                          onClick={() => void handleCopyInquiry("whatsapp")}
+                        >
+                          {copiedFormat === "whatsapp" ? (
+                            <>
+                              <Check className="size-3.5" />
+                              Copied!
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="size-3.5" />
+                              Copy WhatsApp Message
+                            </>
+                          )}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 gap-1.5 text-xs"
+                          onClick={() => void handleCopyInquiry("email")}
+                        >
+                          {copiedFormat === "email" ? (
+                            <>
+                              <Check className="size-3.5" />
+                              Copied!
+                            </>
+                          ) : (
+                            <>
+                              <Mail className="size-3.5" />
+                              Copy Email Text
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
               <div className="overflow-x-auto rounded-lg border">
                 <Table>
                   <TableHeader className="bg-muted/40">
                     <TableRow>
+                      <TableHead className="w-10 text-xs">
+                        <Checkbox
+                          aria-label="Select all items"
+                          checked={
+                            lines.length > 0 &&
+                            selectedLineIds.length === lines.length
+                          }
+                          onCheckedChange={(checked) =>
+                            setSelectedLineIds(
+                              checked === true ? lines.map((l) => l.id) : [],
+                            )
+                          }
+                        />
+                      </TableHead>
                       <TableHead className="w-12 text-xs">#</TableHead>
                       <TableHead className="text-xs">
                         Item / Approved Make &amp; specification
@@ -700,6 +938,19 @@ export function RequisitionWorkspacePage() {
                         key={line.id}
                         className="align-top transition-colors duration-150 hover:bg-muted/40"
                       >
+                        <TableCell className="py-2.5">
+                          <Checkbox
+                            aria-label={`Select ${line.itemNameSnapshot}`}
+                            checked={selectedLineIds.includes(line.id)}
+                            onCheckedChange={(checked) =>
+                              setSelectedLineIds((prev) =>
+                                checked === true
+                                  ? [...prev, line.id]
+                                  : prev.filter((id) => id !== line.id),
+                              )
+                            }
+                          />
+                        </TableCell>
                         <TableCell className="py-2.5 font-mono text-xs tabular-nums">
                           {line.lineNumber}
                         </TableCell>
@@ -773,9 +1024,27 @@ export function RequisitionWorkspacePage() {
                       </span>
                     </CardDescription>
                   </div>
-                  <Badge variant="outline" className="text-xs">
-                    {data.invitedVendors.length} invited
-                  </Badge>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline" className="text-xs">
+                      {data.invitedVendors.length} invited
+                    </Badge>
+                    {capabilities.canManageRfq && rfq.status === "open" && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2.5 text-xs"
+                        onClick={() => {
+                          setVendorIds([]);
+                          setVendorSearch("");
+                          setModal("add_vendors");
+                        }}
+                      >
+                        <Plus className="mr-1 size-3.5" />
+                        Add Vendor
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -978,7 +1247,7 @@ export function RequisitionWorkspacePage() {
                                             Make / specification
                                           </TableHead>
                                           <TableHead className="text-xs">
-                                            Technical basis
+                                            Technical Compliance
                                           </TableHead>
                                           <TableHead className="whitespace-nowrap text-right text-xs">
                                             Rate
@@ -1290,6 +1559,10 @@ export function RequisitionWorkspacePage() {
         setSplitAwardsMap={setSplitAwardsMap}
         equivalence={equivalence}
         setEquivalence={setEquivalence}
+        offerValidUntil={offerValidUntil}
+        setOfferValidUntil={setOfferValidUntil}
+        deviationNotesMap={deviationNotesMap}
+        setDeviationNotesMap={setDeviationNotesMap}
         selectedBrands={selectedBrands}
         setSelectedBrands={setSelectedBrands}
         customBrands={customBrands}
@@ -1508,6 +1781,10 @@ function ActionDialog({
   setSplitAwardsMap,
   equivalence,
   setEquivalence,
+  offerValidUntil,
+  setOfferValidUntil,
+  deviationNotesMap,
+  setDeviationNotesMap,
   selectedBrands,
   setSelectedBrands,
   customBrands,
@@ -1542,6 +1819,12 @@ function ActionDialog({
   setEquivalence: React.Dispatch<
     React.SetStateAction<Record<string, Equivalence>>
   >;
+  offerValidUntil: string;
+  setOfferValidUntil: React.Dispatch<React.SetStateAction<string>>;
+  deviationNotesMap: Record<string, string>;
+  setDeviationNotesMap: React.Dispatch<
+    React.SetStateAction<Record<string, string>>
+  >;
   selectedBrands: Record<string, string>;
   setSelectedBrands: React.Dispatch<
     React.SetStateAction<Record<string, string>>
@@ -1556,11 +1839,78 @@ function ActionDialog({
   const availableVendors = data.invitedVendors.filter(
     (vendor) => !data.offers.some((offer) => offer.vendorId === vendor.id),
   );
-  const filteredActiveVendors = data.activeVendors.filter((v) =>
-    `${v.name} ${v.code}`
-      .toLowerCase()
-      .includes(vendorSearch.trim().toLowerCase()),
+  const [vendorCategoryFilter, setVendorCategoryFilter] = useState("__all__");
+  const [vendorBrandFilter, setVendorBrandFilter] = useState("__all__");
+
+  const invitedVendorIdSet = new Set(data.invitedVendors.map((v) => v.id));
+  const candidateVendorsForModal =
+    modal === "add_vendors"
+      ? data.activeVendors.filter((v) => !invitedVendorIdSet.has(v.id))
+      : data.activeVendors;
+
+  const availableCategories = Array.from(
+    new Map(
+      candidateVendorsForModal.flatMap((v) =>
+        (v.categories ?? []).map((c) => [c.id, c]),
+      ),
+    ).values(),
+  ).sort((a, b) => a.name.localeCompare(b.name));
+
+  const availableBrands = Array.from(
+    new Map(
+      candidateVendorsForModal.flatMap((v) =>
+        (v.brands ?? []).map((b) => [b.id, b]),
+      ),
+    ).values(),
+  ).sort((a, b) => a.name.localeCompare(b.name));
+
+  const targetCategoryIds = new Set(
+    data.lines.map((l) => l.categoryId).filter((id): id is string => Boolean(id)),
   );
+  const targetBrandIds = new Set(
+    data.rfqLines.flatMap((rl) => rl.eligibleBrands?.map((b) => b.id) ?? []),
+  );
+  const targetBrandNames = new Set(
+    [
+      ...data.lines.map((l) => l.brandNameSnapshot?.trim().toLowerCase()),
+      ...data.rfqLines.flatMap(
+        (rl) => rl.eligibleBrands?.map((b) => b.name.trim().toLowerCase()) ?? [],
+      ),
+    ].filter((n): n is string => Boolean(n)),
+  );
+
+  const filteredActiveVendors = candidateVendorsForModal
+    .filter((v) => {
+      const q = vendorSearch.trim().toLowerCase();
+      if (q) {
+        const catText = (v.categories ?? []).map((c) => c.name).join(" ");
+        const brandText = (v.brands ?? []).map((b) => b.name).join(" ");
+        if (!`${v.name} ${v.code} ${catText} ${brandText}`.toLowerCase().includes(q)) {
+          return false;
+        }
+      }
+      if (
+        vendorCategoryFilter !== "__all__" &&
+        !(v.categories ?? []).some((c) => c.id === vendorCategoryFilter)
+      ) {
+        return false;
+      }
+      if (
+        vendorBrandFilter !== "__all__" &&
+        !(v.brands ?? []).some((b) => b.id === vendorBrandFilter)
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map((v) => ({
+      vendor: v,
+      match: computeVendorMatch(v, targetCategoryIds, targetBrandIds, targetBrandNames),
+    }))
+    .sort((a, b) => {
+      if (b.match.score !== a.match.score) return b.match.score - a.match.score;
+      return a.vendor.name.localeCompare(b.vendor.name);
+    });
 
   return (
     <Dialog
@@ -1581,27 +1931,33 @@ function ActionDialog({
             <DialogTitle className="text-base font-semibold">
               {modal === "rfq"
                 ? "Create internal RFQ"
-                : modal === "offer"
-                  ? "Record submitted vendor offer"
-                  : "Select supplier"}
+                : modal === "add_vendors"
+                  ? "Add vendors to RFQ"
+                  : modal === "offer"
+                    ? "Record submitted vendor offer"
+                    : "Select supplier"}
             </DialogTitle>
             <DialogDescription className="text-xs">
               {modal === "rfq"
                 ? "Choose active vendors and capture internal terms. This action does not send an external message."
-                : modal === "offer"
-                  ? "Normalize the complete offer across currency, freight, tax basis, lead time, make, specification, payment, and warranty."
-                  : "Selection needs an explicit reason. Lowest price is not mandatory."}
+                : modal === "add_vendors"
+                  ? "Select additional active vendors to invite to this open RFQ."
+                  : modal === "offer"
+                    ? "Normalize the complete offer across currency, freight, tax basis, lead time, make, specification, payment, and warranty."
+                    : "Selection needs an explicit reason. Lowest price is not mandatory."}
             </DialogDescription>
           </DialogHeader>
 
           <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
-            {modal === "rfq" && (
+            {(modal === "rfq" || modal === "add_vendors") && (
               <>
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Label className="text-xs font-semibold">
-                        Invite active vendors
+                        {modal === "add_vendors"
+                          ? "Select additional active vendors"
+                          : "Invite active vendors"}
                       </Label>
                       <Badge
                         variant="secondary"
@@ -1610,40 +1966,81 @@ function ActionDialog({
                         {vendorIds.length} selected
                       </Badge>
                     </div>
-                    {data.activeVendors.length > 6 && (
-                      <div className="relative w-full sm:w-56">
-                        <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
-                        <Input
-                          value={vendorSearch}
-                          onChange={(e) => setVendorSearch(e.target.value)}
-                          placeholder="Search vendors…"
-                          className="h-7.5 pl-8 pr-7 text-xs"
-                        />
-                        {vendorSearch && (
-                          <button
-                            type="button"
-                            aria-label="Clear vendor search"
-                            onClick={() => setVendorSearch("")}
-                            className="absolute right-2 top-2 text-muted-foreground hover:text-foreground"
-                          >
-                            <X className="size-3.5" />
-                          </button>
+                    {candidateVendorsForModal.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {availableCategories.length > 0 && (
+                          <div className="w-44">
+                            <SearchableSelect
+                              value={vendorCategoryFilter}
+                              onValueChange={setVendorCategoryFilter}
+                              placeholder="All Categories"
+                              searchPlaceholder="Filter category…"
+                              options={[
+                                { value: "__all__", label: "All Categories" },
+                                ...availableCategories.map((c) => ({
+                                  value: c.id,
+                                  label: c.name,
+                                })),
+                              ]}
+                            />
+                          </div>
+                        )}
+                        {availableBrands.length > 0 && (
+                          <div className="w-44">
+                            <SearchableSelect
+                              value={vendorBrandFilter}
+                              onValueChange={setVendorBrandFilter}
+                              placeholder="All Brands"
+                              searchPlaceholder="Filter brand…"
+                              options={[
+                                { value: "__all__", label: "All Brands" },
+                                ...availableBrands.map((b) => ({
+                                  value: b.id,
+                                  label: b.name,
+                                })),
+                              ]}
+                            />
+                          </div>
+                        )}
+                        {candidateVendorsForModal.length > 6 && (
+                          <div className="relative w-full sm:w-52">
+                            <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+                            <Input
+                              value={vendorSearch}
+                              onChange={(e) => setVendorSearch(e.target.value)}
+                              placeholder="Search vendors…"
+                              className="h-7.5 pl-8 pr-7 text-xs"
+                            />
+                            {vendorSearch && (
+                              <button
+                                type="button"
+                                aria-label="Clear vendor search"
+                                onClick={() => setVendorSearch("")}
+                                className="absolute right-2 top-2 text-muted-foreground hover:text-foreground"
+                              >
+                                <X className="size-3.5" />
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     )}
                   </div>
-                  <div className="grid max-h-56 gap-2 overflow-y-auto rounded-lg border p-3 sm:grid-cols-2">
+                  <div className="grid max-h-64 gap-2 overflow-y-auto rounded-lg border p-3 sm:grid-cols-2">
                     {filteredActiveVendors.length === 0 ? (
                       <p className="col-span-2 py-4 text-center text-xs text-muted-foreground">
-                        No vendors match "{vendorSearch}".
+                        {modal === "add_vendors" && candidateVendorsForModal.length === 0
+                          ? "All active vendors have already been invited to this RFQ."
+                          : "No vendors match the current filters."}
                       </p>
                     ) : (
-                      filteredActiveVendors.map((vendor) => (
+                      filteredActiveVendors.map(({ vendor, match }) => (
                         <label
-                          className="flex cursor-pointer items-center gap-3 rounded-md p-2 transition-colors hover:bg-muted"
+                          className="flex cursor-pointer items-start gap-3 rounded-md p-2 transition-colors hover:bg-muted"
                           key={vendor.id}
                         >
                           <Checkbox
+                            className="mt-0.5"
                             checked={vendorIds.includes(vendor.id)}
                             onCheckedChange={(checked) =>
                               setVendorIds(
@@ -1653,29 +2050,43 @@ function ActionDialog({
                               )
                             }
                           />
-                          <span className="text-xs">
-                            <span className="font-medium">{vendor.name}</span>{" "}
-                            <span className="font-mono text-muted-foreground">
-                              ({vendor.code})
-                            </span>
-                          </span>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="text-xs">
+                              <span className="font-medium">{vendor.name}</span>{" "}
+                              <span className="font-mono text-muted-foreground">
+                                ({vendor.code})
+                              </span>
+                            </div>
+                            {match.label && (
+                              <Badge
+                                variant="outline"
+                                className="h-auto border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-normal text-emerald-700 dark:text-emerald-400"
+                              >
+                                {match.label}
+                              </Badge>
+                            )}
+                          </div>
                         </label>
                       ))
                     )}
                   </div>
                 </div>
-                <Field
-                  label="Response due"
-                  name="responseDueDate"
-                  type="date"
-                  className="font-mono tabular-nums"
-                  required
-                />
-                <TextField
-                  label="Internal commercial terms"
-                  name="commercialTerms"
-                  required
-                />
+                {modal === "rfq" && (
+                  <>
+                    <Field
+                      label="Response due"
+                      name="responseDueDate"
+                      type="date"
+                      className="font-mono tabular-nums"
+                      required
+                    />
+                    <TextField
+                      label="Internal commercial terms"
+                      name="commercialTerms"
+                      required
+                    />
+                  </>
+                )}
               </>
             )}
 
@@ -1720,12 +2131,38 @@ function ActionDialog({
                     className="font-mono tabular-nums"
                     min={0}
                   />
-                  <Field
-                    label="Valid until (optional)"
-                    name="validUntil"
-                    type="date"
-                    className="font-mono tabular-nums"
-                  />
+                  <div className="space-y-1.5">
+                    <Field
+                      label="Offer / Rate Valid Until"
+                      name="validUntil"
+                      type="date"
+                      value={offerValidUntil}
+                      onChange={(e) => setOfferValidUntil(e.target.value)}
+                      className="font-mono tabular-nums"
+                    />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[7, 15, 30].map((days) => {
+                        const d = new Date();
+                        d.setDate(d.getDate() + days);
+                        const iso = d.toISOString().split("T")[0]!;
+                        return (
+                          <Button
+                            key={days}
+                            type="button"
+                            size="sm"
+                            variant={offerValidUntil === iso ? "default" : "outline"}
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() => setOfferValidUntil(iso)}
+                          >
+                            +{days} days
+                          </Button>
+                        );
+                      })}
+                      <span className="text-[11px] text-muted-foreground">
+                        Applies to all quoted items in this offer.
+                      </span>
+                    </div>
+                  </div>
                 </div>
                 <TextField label="Tax basis" name="taxBasis" required />
                 <TextField label="Payment terms" name="paymentTerms" required />
@@ -1847,7 +2284,7 @@ function ActionDialog({
                             />
                           </div>
                           <SelectField
-                            label="Technical equivalence"
+                            label="Technical Compliance"
                             value={equivalence[line.id] ?? "unknown"}
                             onChange={(value) =>
                               setEquivalence((current) => ({
@@ -1861,11 +2298,49 @@ function ActionDialog({
                               { value: "unknown", label: "Unknown" },
                             ]}
                           />
-                          <Field
-                            label="Deviation notes"
-                            name={`deviation:${line.id}`}
-                            required={equivalence[line.id] === "deviation"}
-                          />
+                          <div className="space-y-1.5 sm:col-span-2">
+                            <Field
+                              label="Technical Compliance / Spec Notes (Optional)"
+                              name={`deviation:${line.id}`}
+                              value={deviationNotesMap[line.id] ?? ""}
+                              onChange={(e) =>
+                                setDeviationNotesMap((prev) => ({
+                                  ...prev,
+                                  [line.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="e.g., As per BOQ spec, UL/FM listed, or note any make/model deviation"
+                              required={equivalence[line.id] === "deviation"}
+                            />
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {[
+                                { label: "As per BOQ spec", eq: "equivalent" as const },
+                                { label: "ISI Marked", eq: "equivalent" as const },
+                                { label: "UL / FM Approved", eq: "equivalent" as const },
+                                { label: "Alternate Make / Spec Deviation", eq: "deviation" as const },
+                              ].map((chip) => (
+                                <Button
+                                  key={chip.label}
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-[11px]"
+                                  onClick={() => {
+                                    setDeviationNotesMap((prev) => ({
+                                      ...prev,
+                                      [line.id]: chip.label,
+                                    }));
+                                    setEquivalence((prev) => ({
+                                      ...prev,
+                                      [line.id]: chip.eq,
+                                    }));
+                                  }}
+                                >
+                                  {chip.label}
+                                </Button>
+                              ))}
+                            </div>
+                          </div>
                         </CardContent>
                       </Card>
                     ))}

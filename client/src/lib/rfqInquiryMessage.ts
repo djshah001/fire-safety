@@ -59,6 +59,49 @@ export function buildRfqInquiryMessage(input: RfqInquiryMessageInput): string {
   return lines.join("\n");
 }
 
+/**
+ * Builds a clean plain-text email inquiry message for selected RFQ/requisition items.
+ */
+export function buildRfqEmailMessage(input: RfqInquiryMessageInput): string {
+  const lines: string[] = [];
+  const company = input.companyName?.trim() || "Our Team";
+  lines.push(`Subject: Request for Quotation — ${input.inquiryCode}`);
+  lines.push("");
+  lines.push("Dear Sir/Madam,");
+  lines.push("");
+  lines.push(`Please share your best quotation for the following item(s) against ${input.inquiryCode}:`);
+  if (input.requiredByDate?.trim()) {
+    lines.push(`Required By: ${input.requiredByDate.trim()}`);
+  }
+  if (input.deliveryCity?.trim()) {
+    lines.push(`Delivery Location: ${input.deliveryCity.trim()}`);
+  }
+  lines.push("");
+
+  input.items.forEach((item, idx) => {
+    const parts: string[] = [item.itemName.trim()];
+    const spec = item.specification?.trim();
+    if (spec) parts.push(`Spec: ${spec}`);
+    const brand = resolveItemBrandText(item);
+    if (brand) parts.push(`Make: ${brand}`);
+    const qty = item.quantity?.trim() || "1";
+    const unit = item.unit?.trim() || "NOS";
+    parts.push(`Qty: ${qty} ${unit}`);
+    lines.push(`${idx + 1}. ${parts.join(" | ")}`);
+  });
+
+  if (input.submissionUrl?.trim()) {
+    lines.push("");
+    lines.push(`You may submit your rates directly using this link: ${input.submissionUrl.trim()}`);
+  }
+  lines.push("");
+  lines.push("Kindly include rate validity, delivery lead time, and payment terms.");
+  lines.push("");
+  lines.push("Regards,");
+  lines.push(company);
+  return lines.join("\n");
+}
+
 export function normalizeIndianWhatsAppPhone(phone?: string | null): string {
   const digits = (phone ?? "").replace(/\D/g, "");
   if (!digits) return "";

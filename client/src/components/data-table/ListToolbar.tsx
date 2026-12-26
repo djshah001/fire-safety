@@ -1,5 +1,5 @@
 import { Filter, Search, X } from 'lucide-react';
-import type { ReactNode, RefObject } from 'react';
+import { useEffect, useState, type ReactNode, type RefObject } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -41,6 +41,19 @@ export function ListToolbar({
   activeFilters?: number;
   onClear?: () => void;
 }) {
+  const [searchValue, setSearchValue] = useState(search);
+
+  useEffect(() => {
+    setSearchValue(search);
+  }, [search]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      if (searchValue !== search) onSearch(searchValue.trim());
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [searchValue, search, onSearch]);
+
   return (
     <div className="space-y-2.5 rounded-xl border bg-card p-3 shadow-sm">
       <div className="flex flex-wrap gap-2">
@@ -48,9 +61,7 @@ export function ListToolbar({
           className="relative min-w-56 flex-1"
           onSubmit={(event) => {
             event.preventDefault();
-            onSearch(
-              String(new FormData(event.currentTarget).get('search') ?? '').trim(),
-            );
+            onSearch(searchValue.trim());
           }}
         >
           <Search
@@ -60,8 +71,8 @@ export function ListToolbar({
           <Input
             ref={searchInputRef}
             className="h-11 pl-10 pr-9"
-            defaultValue={search}
-            key={search}
+            value={searchValue}
+            onChange={(event) => setSearchValue(event.target.value)}
             name="search"
             placeholder={searchPlaceholder}
           />

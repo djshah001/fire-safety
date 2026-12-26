@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { isAdministrator } from "../../core/security/administrator.js";
 import { Decimal } from "decimal.js";
 import {
@@ -18,6 +19,7 @@ import { createCrmRepository } from '../crm/crm.repository.js';
 import { createNotificationRepository } from '../notifications/notification.repository.js';
 import { assertProjectWritable } from '../projects/projectWriteLock.js';
 import { createProcurementRepository } from './procurement.repository.js';
+import { isMasterCatalogItemCondition } from '../masters/catalogScope.js';
 import {
   approveRequisitionSchema,
   fromConsumableMirSchema,
@@ -53,11 +55,14 @@ import {
   siteReturnLines,
   warehouses,
   items,
+  itemCategories,
   units,
   itemBrandOfferings,
   brands,
   storeReplenishmentRequests,
+  vendorContacts,
   vendorPriceInquiries,
+  vendorPriceInquiryInvitations,
   vendorPriceInquiryResponses,
 } from "../../infrastructure/database/schema/index.js";
 
@@ -73,7 +78,9 @@ type RequisitionInput = {
   projectId: string;
   requestCategory?: "boq_scope" | "site_consumable";
   quotationRevisionId?: string | null;
-  warehouseId?: string;
+  warehouseId?: string | null;
+  deliveryDestinationType?: "central_warehouse" | "direct_to_site";
+  deliveryWarehouseId?: string | null;
   title: string;
   purchaseManagerUserId: string;
   requiredBy: string;
@@ -89,6 +96,8 @@ type RequisitionInput = {
     quantity: string;
     projectAllocationQty?: string;
     storeReplenishmentQty?: string;
+    deliveryDestinationType?: "central_warehouse" | "direct_to_site" | null;
+    destinationType?: "warehouse" | "direct_to_site" | null;
   }>;
 };
 type OfferInput = {
@@ -173,6 +182,8 @@ export class ProcurementService {
         id: string;
         projectNumber: string;
         title: string;
+        siteName: string | null;
+        siteAddress: string | null;
         defaultDeliveryLocation: string;
         acceptedQuotation: null | {
           quotationRevisionId: string;
@@ -190,6 +201,8 @@ export class ProcurementService {
 
     for (const row of projectRows) {
       if (!projectMap.has(row.projectId)) {
+        const siteAddress =
+          [row.siteAddressLine1, row.siteCity].filter(Boolean).join(", ") || null;
         const defaultLocation =
           [row.siteName, row.siteAddressLine1, row.siteCity]
             .filter(Boolean)
@@ -198,6 +211,8 @@ export class ProcurementService {
           id: row.projectId,
           projectNumber: row.projectNumber,
           title: row.projectTitle,
+          siteName: row.siteName ?? null,
+          siteAddress,
           defaultDeliveryLocation: defaultLocation,
           acceptedQuotation:
             row.quotationRevisionId && row.quotationId && row.quotationNumber
@@ -235,13 +250,27 @@ export class ProcurementService {
       }),
     );
 
-    const selectedWarehouse = query?.warehouseId
+    const centralStoreWarehouses = activeWarehouses.filter(
+      (wh) => wh.warehouseType !== "project_site_store",
+    );
+    const stockPoolWarehouses =
+      centralStoreWarehouses.length > 0 ? centralStoreWarehouses : activeWarehouses;
+
+    const requestedWarehouse = query?.warehouseId
       ? activeWarehouses.find((wh) => wh.id === query.warehouseId)
-      : activeWarehouses[0];
-    if (query?.warehouseId && !selectedWarehouse) {
+      : undefined;
+    if (query?.warehouseId && !requestedWarehouse) {
       throw new NotFoundError("Warehouse not found.");
     }
+    const selectedWarehouse =
+      requestedWarehouse && requestedWarehouse.warehouseType !== "project_site_store"
+        ? requestedWarehouse
+        : (stockPoolWarehouses[0] ?? null);
     const selectedWarehouseId = selectedWarehouse?.id ?? null;
+    const stockCheckWarehouseIds =
+      requestedWarehouse && requestedWarehouse.warehouseType !== "project_site_store"
+        ? [requestedWarehouse.id]
+        : stockPoolWarehouses.map((wh) => wh.id);
 
     const activeCatalogItems = await this.database
       .select({
@@ -256,7 +285,7 @@ export class ProcurementService {
       })
       .from(items)
       .innerJoin(units, eq(units.id, items.unitId))
-      .where(and(eq(items.companyId, principal.companyId), eq(items.status, "active")))
+      .where(and(eq(items.companyId, principal.companyId), isMasterCatalogItemCondition(), eq(items.status, "active")))
       .orderBy(asc(items.name));
 
     if (!query?.projectId) {
@@ -297,9 +326,16 @@ export class ProcurementService {
         brandName: brands.name,
         offeringModel: itemBrandOfferings.manufacturerModel,
         offeringSku: itemBrandOfferings.manufacturerSku,
+        itemType: items.itemType,
+        categoryCode: itemCategories.code,
+        categoryName: itemCategories.name,
+        allowFractional: units.allowFractional,
       })
       .from(quotationLines)
       .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
+      .innerJoin(items, eq(items.id, boqLines.itemId))
+      .innerJoin(units, eq(units.id, boqLines.unitId))
+      .leftJoin(itemCategories, eq(itemCategories.id, items.categoryId))
       .leftJoin(
         itemBrandOfferings,
         eq(itemBrandOfferings.id, quotationLines.offeringId),
@@ -329,21 +365,41 @@ export class ProcurementService {
       new Set(rawLines.map((row) => row.boqLine.itemId)),
     );
 
-    const [mainLocation] = selectedWarehouseId
+    const mainLocations =
+      stockCheckWarehouseIds.length > 0
+        ? await this.database
+            .select({ id: stockLocations.id, warehouseId: stockLocations.warehouseId })
+            .from(stockLocations)
+            .where(
+              and(
+                eq(stockLocations.companyId, principal.companyId),
+                inArray(stockLocations.warehouseId, stockCheckWarehouseIds),
+                eq(stockLocations.locationType, "main"),
+              ),
+            )
+        : [];
+    const mainLocationIds = mainLocations.map((l) => l.id);
+
+    const projectSiteStore = activeWarehouses.find(
+      (wh) => wh.warehouseType === "project_site_store",
+    );
+    const siteLocations = projectSiteStore
       ? await this.database
           .select({ id: stockLocations.id })
           .from(stockLocations)
+          .innerJoin(warehouses, eq(warehouses.id, stockLocations.warehouseId))
           .where(
             and(
               eq(stockLocations.companyId, principal.companyId),
-              eq(stockLocations.warehouseId, selectedWarehouseId),
-              eq(stockLocations.locationType, "main"),
+              eq(warehouses.projectId, selectedProject.id),
+              eq(warehouses.warehouseType, "project_site_store"),
+              eq(stockLocations.locationType, "site"),
             ),
           )
-          .limit(1)
-      : [undefined];
+      : [];
+    const siteLocationIds = siteLocations.map((l) => l.id);
 
-    const [mirRows, poProjectRows, reqProjectRows, balanceRows, incomingPoRows, thresholdRows] =
+    const [mirRows, poProjectRows, reqProjectRows, balanceRows, siteBalanceRows, incomingPoRows, thresholdRows] =
       await Promise.all([
         this.database
           .select({
@@ -408,7 +464,7 @@ export class ProcurementService {
               ),
             ),
           ),
-        mainLocation
+        mainLocationIds.length > 0
           ? this.database
               .select({
                 itemId: stockBalances.itemId,
@@ -420,8 +476,24 @@ export class ProcurementService {
               .where(
                 and(
                   eq(stockBalances.companyId, principal.companyId),
-                  eq(stockBalances.warehouseId, selectedWarehouseId!),
-                  eq(stockBalances.locationId, mainLocation.id),
+                  inArray(stockBalances.warehouseId, stockCheckWarehouseIds),
+                  inArray(stockBalances.locationId, mainLocationIds),
+                  inArray(stockBalances.itemId, itemIds),
+                ),
+              )
+          : Promise.resolve([]),
+        siteLocationIds.length > 0
+          ? this.database
+              .select({
+                itemId: stockBalances.itemId,
+                brandOfferingId: stockBalances.brandOfferingId,
+                onHand: stockBalances.quantityOnHand,
+              })
+              .from(stockBalances)
+              .where(
+                and(
+                  eq(stockBalances.companyId, principal.companyId),
+                  inArray(stockBalances.locationId, siteLocationIds),
                   inArray(stockBalances.itemId, itemIds),
                 ),
               )
@@ -522,10 +594,24 @@ export class ProcurementService {
       { onHand: Decimal; reserved: Decimal }
     >();
     for (const row of balanceRows) {
-      balanceByKey.set(stockKey(row.itemId, row.brandOfferingId), {
-        onHand: new Decimal(row.onHand),
-        reserved: new Decimal(row.reserved),
+      const k = stockKey(row.itemId, row.brandOfferingId);
+      const prev = balanceByKey.get(k) ?? {
+        onHand: new Decimal(0),
+        reserved: new Decimal(0),
+      };
+      balanceByKey.set(k, {
+        onHand: prev.onHand.plus(row.onHand),
+        reserved: prev.reserved.plus(row.reserved),
       });
+    }
+
+    const siteOnHandByKey = new Map<string, Decimal>();
+    for (const row of siteBalanceRows) {
+      const k = stockKey(row.itemId, row.brandOfferingId);
+      siteOnHandByKey.set(
+        k,
+        (siteOnHandByKey.get(k) ?? new Decimal(0)).plus(row.onHand),
+      );
     }
 
     const incomingByKey = new Map<string, Decimal>();
@@ -603,6 +689,16 @@ export class ProcurementService {
       const modelSku =
         [manufacturerModel, manufacturerSku].filter(Boolean).join(" · ") ||
         null;
+      const isServiceItem =
+        row.categoryCode?.toUpperCase() === "SERVICES" ||
+        /\bservices?\b/i.test(row.categoryName ?? "") ||
+        qLine.itemCodeSnapshot.toUpperCase().startsWith("SRV-");
+      const resolvedItemType: "standard" | "consumable" | "service" = isServiceItem
+        ? "service"
+        : row.itemType === "consumable"
+          ? "consumable"
+          : "standard";
+      const siteStockOnHandQty = siteOnHandByKey.get(key) ?? new Decimal(0);
 
       return {
         quotationLineId: qLine.id,
@@ -610,12 +706,15 @@ export class ProcurementService {
         lineVisibility: (qLine.lineVisibility as "customer" | "internal_bundled") ?? "customer",
         bundlePricingMode: (qLine.bundlePricingMode as "rollup_children" | "lump_sum_parent") ?? "rollup_children",
         lineNumber: qLine.lineNumber,
+        sectionName: qLine.sectionSnapshot ?? null,
         itemId: bLine.itemId,
         itemCode: qLine.itemCodeSnapshot,
         itemName: qLine.itemNameSnapshot,
+        itemType: resolvedItemType,
         specification: qLine.specificationSnapshot,
         unitId: bLine.unitId,
         unitSymbol: qLine.unitSymbolSnapshot,
+        allowFractional: row.allowFractional,
         brandOfferingId: qLine.offeringId ?? null,
         brandName: qLine.brandNameSnapshot ?? row.brandName ?? null,
         modelSku,
@@ -627,6 +726,12 @@ export class ProcurementService {
         storeOnHandQty: storeOnHandQty.toFixed(4),
         storeReservedQty: storeReservedQty.toFixed(4),
         storeFreeAvailableQty: storeFreeAvailableQty.toFixed(4),
+        centralStoreStock: {
+          onHand: storeOnHandQty.toFixed(4),
+          reserved: storeReservedQty.toFixed(4),
+          freeQty: storeFreeAvailableQty.toFixed(4),
+        },
+        siteStockOnHandQty: siteStockOnHandQty.toFixed(4),
         incomingOpenPoQty: incomingOpenPoQty.toFixed(4),
         minStock: minStock.toFixed(4),
         maxStock: maxStock.toFixed(4),
@@ -687,6 +792,87 @@ export class ProcurementService {
         );
 
       const now = new Date();
+      const deliveryDestinationType: "central_warehouse" | "direct_to_site" =
+        input.deliveryDestinationType ?? "central_warehouse";
+      let resolvedDeliveryWarehouseId: string | null =
+        input.deliveryWarehouseId ?? input.warehouseId ?? null;
+
+      if (deliveryDestinationType === "central_warehouse") {
+        if (input.deliveryDestinationType === "central_warehouse" && !resolvedDeliveryWarehouseId) {
+          throw validation(
+            "Choose an active Central Warehouse when delivery destination is Central Warehouse.",
+          );
+        }
+        if (resolvedDeliveryWarehouseId) {
+          const [wh] = await transaction
+            .select({
+              id: warehouses.id,
+              isActive: warehouses.isActive,
+              warehouseType: warehouses.warehouseType,
+            })
+            .from(warehouses)
+            .where(
+              and(
+                eq(warehouses.companyId, principal.companyId),
+                eq(warehouses.id, resolvedDeliveryWarehouseId),
+              ),
+            )
+            .limit(1);
+          if (!wh) {
+            throw new NotFoundError("Selected delivery warehouse was not found.");
+          }
+          if (wh.isActive !== 1) {
+            throw validation("Selected delivery warehouse is inactive.");
+          }
+          if (wh.warehouseType === "project_site_store") {
+            throw validation(
+              "Central Warehouse delivery requires a central store warehouse, not a Project Site Store.",
+            );
+          }
+        }
+      } else {
+        if (resolvedDeliveryWarehouseId) {
+          const [wh] = await transaction
+            .select({ id: warehouses.id, isActive: warehouses.isActive })
+            .from(warehouses)
+            .where(
+              and(
+                eq(warehouses.companyId, principal.companyId),
+                eq(warehouses.id, resolvedDeliveryWarehouseId),
+              ),
+            )
+            .limit(1);
+          if (!wh) {
+            throw new NotFoundError("Selected delivery warehouse was not found.");
+          }
+        } else {
+          const [siteWh] = await transaction
+            .select({ id: warehouses.id })
+            .from(warehouses)
+            .where(
+              and(
+                eq(warehouses.companyId, principal.companyId),
+                eq(warehouses.projectId, input.projectId),
+                eq(warehouses.warehouseType, "project_site_store"),
+                eq(warehouses.isActive, 1),
+              ),
+            )
+            .limit(1);
+          resolvedDeliveryWarehouseId = siteWh?.id ?? null;
+        }
+      }
+
+      const siteFallbackAddress = [
+        projectContext.siteName,
+        projectContext.siteAddressLine1,
+        projectContext.siteCity,
+      ]
+        .filter(Boolean)
+        .join(", ");
+      const resolvedDeliveryLocation =
+        input.deliveryLocation?.trim() ||
+        siteFallbackAddress ||
+        projectContext.projectTitle;
 
       if (isSiteConsumable) {
         const memberIds = new Set(
@@ -772,7 +958,9 @@ export class ProcurementService {
           buyerUserId: principal.userId,
           purchaseManagerUserId: input.purchaseManagerUserId,
           requiredBy: input.requiredBy,
-          deliveryLocation: input.deliveryLocation,
+          deliveryLocation: resolvedDeliveryLocation,
+          deliveryDestinationType,
+          deliveryWarehouseId: resolvedDeliveryWarehouseId,
           notes: input.notes,
         });
 
@@ -782,6 +970,13 @@ export class ProcurementService {
             const totalQty = new Decimal(reqInput.quantity);
             const projQty = new Decimal(reqInput.projectAllocationQty ?? reqInput.quantity);
             const storeQty = new Decimal(reqInput.storeReplenishmentQty ?? "0");
+            const effectiveLineDest =
+              reqInput.deliveryDestinationType ?? deliveryDestinationType;
+            const resolvedDestType: "warehouse" | "direct_to_site" =
+              reqInput.destinationType ??
+              (effectiveLineDest === "direct_to_site"
+                ? "direct_to_site"
+                : "warehouse");
             return {
               companyId: principal.companyId,
               requisitionId: requisition.id,
@@ -801,7 +996,8 @@ export class ProcurementService {
               quantity: totalQty.toFixed(4),
               projectAllocationQty: projQty.toFixed(4),
               storeReplenishmentQty: storeQty.toFixed(4),
-              destinationType: "warehouse" as const,
+              destinationType: resolvedDestType,
+              deliveryDestinationType: reqInput.deliveryDestinationType ?? null,
             };
           }),
         );
@@ -889,9 +1085,11 @@ export class ProcurementService {
           brandName: brands.name,
           offeringModel: itemBrandOfferings.manufacturerModel,
           offeringSku: itemBrandOfferings.manufacturerSku,
+          allowFractional: units.allowFractional,
         })
         .from(quotationLines)
         .innerJoin(boqLines, eq(boqLines.id, quotationLines.boqLineId))
+        .innerJoin(units, eq(units.id, boqLines.unitId))
         .leftJoin(
           itemBrandOfferings,
           eq(itemBrandOfferings.id, quotationLines.offeringId),
@@ -918,6 +1116,12 @@ export class ProcurementService {
 
       for (const row of selected) {
         const reqLine = requested.get(row.quotationLine.id)!;
+        const totalQty = new Decimal(reqLine.quantity);
+        if (!row.allowFractional && !totalQty.isInteger()) {
+          throw validation(
+            `Whole-unit quantity is required for ${row.quotationLine.itemNameSnapshot} (${row.quotationLine.unitSymbolSnapshot}).`,
+          );
+        }
         const projQty = new Decimal(
           reqLine.projectAllocationQty ?? reqLine.quantity,
         );
@@ -944,7 +1148,9 @@ export class ProcurementService {
         buyerUserId: principal.userId,
         purchaseManagerUserId: input.purchaseManagerUserId,
         requiredBy: input.requiredBy,
-        deliveryLocation: input.deliveryLocation,
+        deliveryLocation: resolvedDeliveryLocation,
+        deliveryDestinationType,
+        deliveryWarehouseId: resolvedDeliveryWarehouseId,
         notes: input.notes,
       });
 
@@ -966,6 +1172,13 @@ export class ProcurementService {
           const modelSku =
             [manufacturerModel, manufacturerSku].filter(Boolean).join(" · ") ||
             null;
+          const effectiveLineDest =
+            reqInput.deliveryDestinationType ?? deliveryDestinationType;
+          const resolvedDestType: "warehouse" | "direct_to_site" =
+            reqInput.destinationType ??
+            (effectiveLineDest === "direct_to_site"
+              ? "direct_to_site"
+              : "warehouse");
 
           return {
             companyId: principal.companyId,
@@ -985,7 +1198,8 @@ export class ProcurementService {
             quantity: totalQty.toFixed(4),
             projectAllocationQty: projQty.toFixed(4),
             storeReplenishmentQty: storeQty.toFixed(4),
-            destinationType: "warehouse" as const,
+            destinationType: resolvedDestType,
+            deliveryDestinationType: reqInput.deliveryDestinationType ?? null,
           };
         }),
       );
@@ -1412,6 +1626,184 @@ export class ProcurementService {
         },
       });
       return rfq;
+    });
+  }
+
+  async addRfqVendors(
+    principal: AuthenticatedPrincipal,
+    rfqId: string,
+    input: { vendorIds: string[]; expectedVersion?: number },
+    requestId: string,
+  ) {
+    this.assert(principal, "procurement.rfq.manage");
+    const repository = createProcurementRepository(this.database);
+    const rfq = await repository.findRfqById(principal.companyId, rfqId);
+    if (!rfq) {
+      throw new NotFoundError("RFQ not found.");
+    }
+    const requisition = await this.requisition(principal, rfq.requisitionId);
+    if (
+      !isAdministrator(principal) &&
+      requisition.buyerUserId !== principal.userId
+    ) {
+      throw new ForbiddenError("Only the assigned buyer can add vendors to this RFQ.");
+    }
+    if (rfq.status !== "open") {
+      throw new ConflictError(
+        `Cannot add vendors because RFQ ${rfq.rfqNumber} is ${rfq.status}.`,
+      );
+    }
+    if (
+      input.expectedVersion !== undefined &&
+      rfq.rowVersion !== input.expectedVersion
+    ) {
+      throw new ConflictError("The RFQ changed. Refresh and try again.");
+    }
+
+    const uniqueVendorIds = Array.from(new Set(input.vendorIds));
+    const activeVendors = await repository.findActiveVendors(
+      principal.companyId,
+      uniqueVendorIds,
+    );
+    if (activeVendors.length !== uniqueVendorIds.length) {
+      throw validation(
+        "Every invited vendor must be active and belong to this company.",
+      );
+    }
+
+    const existingInvited = await repository.listRfqVendors(
+      principal.companyId,
+      rfq.id,
+    );
+    const alreadyInvitedSet = new Set(existingInvited.map((v) => v.id));
+    const addedVendorIds = uniqueVendorIds.filter(
+      (id) => !alreadyInvitedSet.has(id),
+    );
+    const skippedAlreadyInvited = uniqueVendorIds.filter((id) =>
+      alreadyInvitedSet.has(id),
+    );
+
+    if (addedVendorIds.length === 0) {
+      return {
+        rfqId: rfq.id,
+        added: [] as string[],
+        skippedAlreadyInvited,
+        rowVersion: rfq.rowVersion,
+        invitations: [] as Array<{ vendorId: string; token: string }>,
+      };
+    }
+
+    return this.database.transaction(async (transaction) => {
+      const tx = createProcurementRepository(transaction);
+      const updatedRfq = await tx.incrementRfqVersion(
+        principal.companyId,
+        rfq.id,
+        input.expectedVersion,
+      );
+      if (!updatedRfq) {
+        throw new ConflictError("The RFQ changed or is no longer open.");
+      }
+
+      await tx.createRfqVendors(
+        addedVendorIds.map((vendorId) => ({
+          companyId: principal.companyId,
+          rfqId: rfq.id,
+          vendorId,
+        })),
+      );
+
+      // If there is an active linked price inquiry for this requisition, ensure portal quote tokens exist for newly added vendors.
+      const [activeInquiry] = await transaction
+        .select({ id: vendorPriceInquiries.id })
+        .from(vendorPriceInquiries)
+        .where(
+          and(
+            eq(vendorPriceInquiries.companyId, principal.companyId),
+            eq(vendorPriceInquiries.requisitionId, rfq.requisitionId),
+            eq(vendorPriceInquiries.status, "active"),
+          ),
+        )
+        .orderBy(desc(vendorPriceInquiries.createdAt))
+        .limit(1);
+
+      const generatedInvitations: Array<{ vendorId: string; token: string }> = [];
+      if (activeInquiry) {
+        const existingInvitations = await transaction
+          .select({ vendorId: vendorPriceInquiryInvitations.vendorId })
+          .from(vendorPriceInquiryInvitations)
+          .where(
+            and(
+              eq(vendorPriceInquiryInvitations.inquiryId, activeInquiry.id),
+              inArray(vendorPriceInquiryInvitations.vendorId, addedVendorIds),
+            ),
+          );
+        const invitedInInquiry = new Set(existingInvitations.map((r) => r.vendorId));
+        const missingInquiryVendors = addedVendorIds.filter(
+          (id) => !invitedInInquiry.has(id),
+        );
+
+        if (missingInquiryVendors.length > 0) {
+          const primaryContacts = await transaction
+            .select({
+              vendorId: vendorContacts.vendorId,
+              phone: vendorContacts.phone,
+            })
+            .from(vendorContacts)
+            .where(
+              and(
+                eq(vendorContacts.companyId, principal.companyId),
+                inArray(vendorContacts.vendorId, missingInquiryVendors),
+                eq(vendorContacts.isPrimary, true),
+              ),
+            );
+          const phoneMap = new Map(
+            primaryContacts
+              .filter((c) => c.phone?.trim())
+              .map((c) => [c.vendorId, c.phone!.trim()]),
+          );
+          const expiresAt = new Date();
+          expiresAt.setDate(expiresAt.getDate() + 14);
+          const newInvitations = missingInquiryVendors.map((vendorId) => ({
+            inquiryId: activeInquiry.id,
+            companyId: principal.companyId,
+            vendorId,
+            token: crypto.randomBytes(32).toString("hex"),
+            whatsappNumber: phoneMap.get(vendorId) ?? null,
+            status: "pending" as const,
+            expiresAt,
+          }));
+          const inserted = await transaction
+            .insert(vendorPriceInquiryInvitations)
+            .values(newInvitations)
+            .returning({
+              vendorId: vendorPriceInquiryInvitations.vendorId,
+              token: vendorPriceInquiryInvitations.token,
+            });
+          generatedInvitations.push(...inserted);
+        }
+      }
+
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: "procurement.rfq_vendors_added",
+        targetType: "procurement_rfq",
+        targetId: rfq.id,
+        requestId,
+        metadata: {
+          requisitionId: rfq.requisitionId,
+          addedVendorIds,
+          skippedAlreadyInvited,
+        },
+      });
+
+      return {
+        rfqId: rfq.id,
+        added: addedVendorIds,
+        skippedAlreadyInvited,
+        rowVersion: updatedRfq.rowVersion,
+        invitations: generatedInvitations,
+      };
     });
   }
 

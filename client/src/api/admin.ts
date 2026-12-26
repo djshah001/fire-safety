@@ -134,6 +134,17 @@ export async function resetEmployeePassword(input: {
   return response.data.data.user;
 }
 
+export async function updateAdminEmployeeDetails(
+  userId: string,
+  input: Record<string, unknown>,
+) {
+  const response = await apiClient.patch<ApiEnvelope<{ user: Employee; employee: unknown }>>(
+    `/admin/users/${userId}/admin-details`,
+    input,
+  );
+  return response.data.data;
+}
+
 export async function replaceEmployeeRoles(input: {
   employee: Employee; roleIds: string[]; reason: string;
 }) {

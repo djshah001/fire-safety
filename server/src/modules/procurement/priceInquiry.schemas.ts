@@ -6,7 +6,7 @@ export const inquiryItemSchema = z.object({
   itemCode: z.string().max(60).optional(),
   unit: z.string().max(30).optional(),
   quantity: z.string().regex(/^\d+(\.\d+)?$/).optional(),
-  specification: z.string().max(500).optional(),
+  specification: z.string().max(2000).optional(),
   brandOffered: z.string().max(160).optional(),
   eligibleBrands: z.array(z.object({
     id: z.string(),
@@ -46,6 +46,8 @@ export const priceInquiryTokenParamsSchema = z.object({
 });
 
 export const submitPriceResponseSchema = z.object({
+  rateValidUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  validUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   responses: z.array(z.object({
     itemRef: inquiryItemSchema,
     unitRate: z.string().regex(/^\d+(\.\d+)?$/),

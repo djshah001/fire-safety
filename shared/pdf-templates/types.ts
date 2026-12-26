@@ -43,6 +43,9 @@ export type SharedDocumentLine = PresentationInputLine & {
   quotedUnitRate: string;
   discountAmount: string;
   lineTotal: string;
+  isRateOnly?: boolean;
+  tenderSectionPath?: string | null;
+  tenderItemCode?: string | null;
 };
 
 export type SharedDocumentData = {

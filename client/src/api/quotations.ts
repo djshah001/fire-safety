@@ -218,6 +218,13 @@ export type QuotationLine = {
   defaultLabourRate?: string;
   defaultMiscRate?: string;
   isRateOverridden?: boolean;
+  isRateOnly?: boolean;
+  itemId?: string | null;
+  catalogScope?: 'master' | 'draft_custom';
+  tenderSectionPath?: string | null;
+  tenderItemCode?: string | null;
+  tenderDescription?: string | null;
+  matchedVia?: string | null;
   unitSymbol: string;
   quantity: string;
   unitRate: string;
@@ -260,6 +267,7 @@ export type QuotationRevision = {
   roundingAdjustment: string;
   grandTotal: string;
   paymentPlan?: null | { cashPercentage: string; nonCashPercentage: string };
+  unresolvedDraftItemsCount?: number;
   createdByUserId: string;
   submittedByUserId: string | null;
   submittedAt: string | null;

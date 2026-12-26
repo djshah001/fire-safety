@@ -167,7 +167,11 @@ export async function closePdfBrowser() {
 export async function printPdf(
   html: string,
   footer: string,
-  options?: { hasFooterBanner?: boolean },
+  options?: {
+    hasFooterBanner?: boolean;
+    format?: "A4" | "A5";
+    margin?: { top?: string; right?: string; bottom?: string; left?: string };
+  },
 ) {
   await acquire();
   if (idleTimer) {
@@ -198,16 +202,25 @@ export async function printPdf(
         waitUntil: "load",
         timeout: env.PDF_RENDER_TIMEOUT_MS,
       });
+      const isA5 = options?.format === "A5";
       return Buffer.from(
         await page.pdf({
-          format: "A4",
+          format: options?.format ?? "A4",
           printBackground: true,
           preferCSSPageSize: true,
           margin: {
-            top: "8mm",
-            right: "8mm",
-            bottom: options?.hasFooterBanner ? "28mm" : "14mm",
-            left: "8mm",
+            top: options?.margin?.top ?? (isA5 ? "7mm" : "8mm"),
+            right: options?.margin?.right ?? (isA5 ? "7mm" : "8mm"),
+            bottom:
+              options?.margin?.bottom ??
+              (options?.hasFooterBanner
+                ? isA5
+                  ? "22mm"
+                  : "28mm"
+                : isA5
+                  ? "12mm"
+                  : "14mm"),
+            left: options?.margin?.left ?? (isA5 ? "7mm" : "8mm"),
           },
           displayHeaderFooter: true,
           headerTemplate: "<span></span>",

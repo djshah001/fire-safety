@@ -244,8 +244,19 @@ export class PurchaseOrderService {
         hasPermission(principal, 'procurement.purchase_order.create'),
     };
 
+    const directCount = enrichedLines.filter((l) => l.destinationType === 'direct_to_site').length;
+    const deliveryMode: 'direct_to_site' | 'warehouse' | 'mixed' =
+      directCount === 0
+        ? 'warehouse'
+        : directCount === enrichedLines.length
+          ? 'direct_to_site'
+          : 'mixed';
+
     return {
-      purchaseOrder: po,
+      purchaseOrder: {
+        ...po,
+        deliveryMode,
+      },
       currentRevision,
       revisions,
       lines: enrichedLines,
@@ -322,7 +333,13 @@ export class PurchaseOrderService {
         quantity: qty.toFixed(4),
         projectAllocationQty,
         storeReplenishmentQty,
-        destinationType: reqLine?.destinationType ?? ('warehouse' as const),
+        destinationType:
+          reqLine?.destinationType ??
+          (reqLine?.deliveryDestinationType === 'direct_to_site'
+            ? 'direct_to_site'
+            : workspace.requisition.deliveryDestinationType === 'direct_to_site'
+              ? 'direct_to_site'
+              : ('warehouse' as const)),
         unitRate: rate.toFixed(2),
         taxPercent: '18.00',
         taxAmount: lineTax.toFixed(2),
@@ -558,7 +575,13 @@ export class PurchaseOrderService {
             quantity: qty.toFixed(4),
             projectAllocationQty,
             storeReplenishmentQty,
-            destinationType: reqLine?.destinationType ?? ('warehouse' as const),
+            destinationType:
+              reqLine?.destinationType ??
+              (reqLine?.deliveryDestinationType === 'direct_to_site'
+                ? 'direct_to_site'
+                : workspace.requisition.deliveryDestinationType === 'direct_to_site'
+                  ? 'direct_to_site'
+                  : ('warehouse' as const)),
             unitRate: rate.toFixed(2),
             taxPercent: '18.00',
             taxAmount: lineTax.toFixed(2),
@@ -1034,7 +1057,18 @@ export class PurchaseOrderService {
       throw new ConflictError('The revision was updated by another process. Please reload.');
     }
 
-    const lines = await repo.getLinesForRevision(principal.companyId, revisionId);
+    const [lines, vendorContact] = await Promise.all([
+      repo.getLinesForRevision(principal.companyId, revisionId),
+      repo.getPrimaryVendorContact(principal.companyId, po.vendorId),
+    ]);
+
+    const directCount = lines.filter((l) => l.destinationType === 'direct_to_site').length;
+    const deliveryMode: 'direct_to_site' | 'warehouse' | 'mixed' =
+      directCount === 0
+        ? 'warehouse'
+        : directCount === lines.length
+          ? 'direct_to_site'
+          : 'mixed';
 
     // Build PDF outside database locks
     const now = new Date();
@@ -1045,10 +1079,16 @@ export class PurchaseOrderService {
       title: po.title,
       currency: po.currency,
       status: 'issued',
+      deliveryMode,
       companyName: activeCompanyProfile.defaults.defaultOperationsName,
       vendor: {
         name: po.vendorName,
         code: po.vendorCode,
+        contactName: vendorContact?.name ?? null,
+        email: vendorContact?.email ?? null,
+        phone: vendorContact?.phone ?? null,
+        address: po.vendorAddress ?? null,
+        gstin: po.vendorGstin ?? null,
       },
       project: po.projectNumber
         ? {
@@ -1079,6 +1119,7 @@ export class PurchaseOrderService {
         taxPercent: l.taxPercent,
         taxAmount: l.taxAmount,
         lineTotal: l.lineTotal,
+        destinationType: l.destinationType,
       })),
     }, undefined, principal.companyId);
 

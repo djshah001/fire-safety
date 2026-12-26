@@ -9,6 +9,8 @@ import {
   amcContracts,
   amcServiceTickets,
   amcVisits,
+  hrEmployees,
+  users,
 } from '../../infrastructure/database/schema/index.js';
 import { createAuthRepository } from '../auth/auth.repository.js';
 import type { AuthenticatedPrincipal } from '../auth/auth.types.js';
@@ -210,6 +212,299 @@ export class AdminService {
         metadata: { reason },
       });
       return role;
+    });
+  }
+
+  async updateAdminEmployeeDetails(
+    principal: AuthenticatedPrincipal,
+    userId: string,
+    input: {
+      expectedUserVersion: number;
+      expectedProfileVersion?: number;
+      name?: string;
+      employeeCode?: string;
+      email?: string;
+      status?: 'active' | 'disabled';
+      disabledReason?: string;
+      roleIds?: string[];
+      newPassword?: string;
+      mustChangePassword?: boolean;
+      [key: string]: unknown;
+    },
+    requestId: string,
+  ) {
+    if (!isAdministrator(principal)) {
+      throw new ForbiddenError('Only system administrators can update all employee details.');
+    }
+
+    return this.database.transaction(async (transaction) => {
+      const repository = createAdminRepository(transaction);
+      const [existingUser] = await transaction
+        .select()
+        .from(users)
+        .where(and(eq(users.companyId, principal.companyId), eq(users.id, userId)))
+        .limit(1);
+      if (!existingUser) throw new NotFoundError('Employee account not found.');
+      if (existingUser.rowVersion !== input.expectedUserVersion) {
+        throw new ConflictError('The employee changed before this update. Refresh and try again.');
+      }
+
+      const [existingProfile] = await transaction
+        .select()
+        .from(hrEmployees)
+        .where(and(eq(hrEmployees.companyId, principal.companyId), eq(hrEmployees.userId, userId)))
+        .limit(1);
+      if (existingProfile && input.expectedProfileVersion !== undefined &&
+          existingProfile.rowVersion !== input.expectedProfileVersion) {
+        throw new ConflictError('The employee HR profile changed before this update. Refresh and try again.');
+      }
+      if (existingProfile && input.reportingManagerEmployeeId !== undefined) {
+        if (input.reportingManagerEmployeeId === existingProfile.id) {
+          throw new AppError('INVALID_REPORTING_MANAGER', 'An employee cannot report to themselves.', 422);
+        }
+        if (input.reportingManagerEmployeeId) {
+          let currentId: string | null =
+            typeof input.reportingManagerEmployeeId === 'string'
+              ? input.reportingManagerEmployeeId
+              : null;
+          const visited = new Set<string>();
+          for (let depth = 0; depth < 100 && currentId; depth += 1) {
+            if (visited.has(currentId)) {
+              throw new AppError('INVALID_REPORTING_MANAGER', 'Circular reporting manager chain detected.', 422);
+            }
+            visited.add(currentId);
+            if (currentId === existingProfile.id) {
+              throw new AppError('INVALID_REPORTING_MANAGER', 'Circular reporting manager chain detected.', 422);
+            }
+            const [manager] = await transaction
+              .select({ reportingManagerEmployeeId: hrEmployees.reportingManagerEmployeeId })
+              .from(hrEmployees)
+              .where(and(
+                eq(hrEmployees.companyId, principal.companyId),
+                eq(hrEmployees.id, currentId),
+              ))
+              .limit(1);
+            currentId = manager?.reportingManagerEmployeeId ?? null;
+          }
+        }
+      }
+
+      const nextEmail = input.email ? input.email.trim().toLowerCase() : existingUser.emailNormalized;
+      const nextEmployeeCode = input.employeeCode
+        ? input.employeeCode.trim().toUpperCase()
+        : existingUser.employeeCode;
+      if (nextEmail !== existingUser.emailNormalized) {
+        const [emailHolder] = await transaction
+          .select({ id: users.id })
+          .from(users)
+          .where(and(eq(users.companyId, principal.companyId), eq(users.emailNormalized, nextEmail)))
+          .limit(1);
+        if (emailHolder && emailHolder.id !== userId) {
+          throw new ConflictError('EMAIL_ALREADY_IN_USE');
+        }
+      }
+      if (nextEmployeeCode && nextEmployeeCode !== existingUser.employeeCode) {
+        const [codeHolder] = await transaction
+          .select({ id: users.id })
+          .from(users)
+          .where(and(eq(users.companyId, principal.companyId), eq(users.employeeCode, nextEmployeeCode)))
+          .limit(1);
+        if (codeHolder && codeHolder.id !== userId) {
+          throw new ConflictError('EMPLOYEE_CODE_EXISTS');
+        }
+        if (existingProfile) {
+          const [hrCodeHolder] = await transaction
+            .select({ id: hrEmployees.id })
+            .from(hrEmployees)
+            .where(and(
+              eq(hrEmployees.companyId, principal.companyId),
+              eq(hrEmployees.employeeCode, nextEmployeeCode),
+            ))
+            .limit(1);
+          if (hrCodeHolder && hrCodeHolder.id !== existingProfile.id) {
+            throw new ConflictError('EMPLOYEE_CODE_EXISTS');
+          }
+        }
+      }
+
+      const now = new Date();
+      if (input.status === 'disabled' && principal.userId === userId) {
+        throw new ConflictError('LAST_ADMIN_PROTECTED');
+      }
+      if (input.status === 'disabled' && existingUser.status === 'active') {
+        const hadAdminPermission = await repository.userHasPermission(
+          principal.companyId,
+          userId,
+          'system.access.all',
+          now,
+        );
+        if (hadAdminPermission) {
+          const activeAdminCount = await repository.countActiveUsersWithPermission(
+            principal.companyId,
+            'system.access.all',
+            new Date(),
+          );
+          if (activeAdminCount <= 1) throw new ConflictError('LAST_ADMIN_PROTECTED');
+        }
+      }
+
+      if (input.roleIds) {
+        const matchingRoles = await repository.findRoles(principal.companyId, input.roleIds);
+        if (matchingRoles.length !== input.roleIds.length) {
+          throw new ConflictError('One or more roles are inactive or do not belong to this company.');
+        }
+        const keepsSystemAdmin = await repository.rolesHavePermission(
+          principal.companyId,
+          input.roleIds,
+          'system.access.all',
+        );
+        if (!keepsSystemAdmin && principal.userId === userId) {
+          throw new ConflictError('LAST_ADMIN_PROTECTED');
+        }
+        if (!keepsSystemAdmin) {
+          const hadSystemAdmin = await repository.userHasPermission(
+            principal.companyId,
+            userId,
+            'system.access.all',
+            now,
+          );
+          if (hadSystemAdmin) {
+            const activeAdminCount = await repository.countActiveUsersWithPermission(
+              principal.companyId,
+              'system.access.all',
+              now,
+            );
+            if (activeAdminCount <= 1) {
+              throw new ConflictError('LAST_ADMIN_PROTECTED');
+            }
+          }
+        }
+      }
+
+      const accountSensitiveChanged =
+        input.email !== undefined ||
+        input.status === 'disabled' ||
+        input.newPassword !== undefined ||
+        input.roleIds !== undefined;
+      const nextPasswordHash = input.newPassword ? await hashPassword(input.newPassword) : existingUser.passwordHash;
+      const nextStatus = input.status ?? existingUser.status;
+      const nextDisabledAt = nextStatus === 'disabled'
+        ? (existingUser.disabledAt ?? now)
+        : null;
+      const nextDisabledReason = nextStatus === 'disabled'
+        ? (input.disabledReason?.trim() || existingUser.disabledReason || 'Disabled by administrator.')
+        : null;
+
+      const [updatedUser] = await transaction
+        .update(users)
+        .set({
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(nextEmployeeCode !== undefined ? { employeeCode: nextEmployeeCode } : {}),
+          ...(input.email !== undefined ? { email: input.email.trim(), emailNormalized: nextEmail } : {}),
+          status: nextStatus,
+          disabledAt: nextDisabledAt,
+          disabledReason: nextDisabledReason,
+          ...(input.newPassword !== undefined ? {
+            passwordHash: nextPasswordHash,
+            mustChangePassword: input.mustChangePassword ?? true,
+            passwordChangedAt: now,
+          } : {}),
+          ...(input.mustChangePassword !== undefined && input.newPassword === undefined
+            ? { mustChangePassword: input.mustChangePassword }
+            : {}),
+          accessVersion: accountSensitiveChanged
+            ? existingUser.accessVersion + 1
+            : existingUser.accessVersion,
+          rowVersion: existingUser.rowVersion + 1,
+          updatedAt: now,
+        })
+        .where(and(
+          eq(users.companyId, principal.companyId),
+          eq(users.id, userId),
+          eq(users.rowVersion, input.expectedUserVersion),
+        ))
+        .returning();
+      if (!updatedUser) {
+        throw new ConflictError('The employee changed before this update. Refresh and try again.');
+      }
+
+      if (input.roleIds) {
+        await repository.replaceCompanyRoles(principal.companyId, userId, [...new Set(input.roleIds)], now);
+      }
+
+      let updatedProfile = existingProfile;
+      if (existingProfile) {
+        const profilePatch: Record<string, unknown> = {};
+        const profileFields = [
+          'employeeCode','fullName','workEmail','personalEmail','phone','alternatePhone','dateOfBirth','gender',
+          'currentAddress','permanentAddress','emergencyContactName','emergencyContactPhone',
+          'emergencyContactRelation','departmentId','designationId','reportingManagerEmployeeId',
+          'branchId','defaultShiftId','employmentType','employmentStatus','joiningDate',
+          'probationEndDate','confirmationDate','resignationDate','exitDate','pan','aadhaarLast4',
+          'pfUan','esicNumber','bankName','bankAccountHolderName','bankAccountNumber','bankIfscCode',
+          'bankBranch','upiId',
+        ] as const;
+        for (const field of profileFields) {
+          if (input[field] !== undefined) profilePatch[field] = input[field];
+        }
+        if (input.fullName !== undefined) profilePatch.fullName = input.fullName;
+        if (input.name !== undefined && input.fullName === undefined) profilePatch.fullName = input.name;
+        if (input.email !== undefined && input.workEmail === undefined) profilePatch.workEmail = input.email.trim();
+        if (Object.keys(profilePatch).length > 0) {
+          const [profile] = await transaction
+            .update(hrEmployees)
+            .set({
+              ...profilePatch,
+              updatedByUserId: principal.userId,
+              rowVersion: existingProfile.rowVersion + 1,
+              updatedAt: now,
+            } as typeof hrEmployees.$inferInsert)
+            .where(and(
+              eq(hrEmployees.companyId, principal.companyId),
+              eq(hrEmployees.id, existingProfile.id),
+              eq(hrEmployees.rowVersion, existingProfile.rowVersion),
+            ))
+            .returning();
+          if (!profile) throw new ConflictError('The employee HR profile changed before this update.');
+          updatedProfile = profile;
+        }
+      }
+
+      if (accountSensitiveChanged) {
+        const authRepository = createAuthRepository(transaction);
+        await authRepository.revokeUserSessions(
+          userId,
+          now,
+          input.newPassword ? 'password_reset' : input.status === 'disabled' ? 'account_disabled' : 'identity_details_changed',
+        );
+      }
+
+      const changedFields = Object.keys(input).filter((key) =>
+        key !== 'expectedUserVersion' &&
+        key !== 'expectedProfileVersion' &&
+        key !== 'newPassword' &&
+        input[key] !== undefined,
+      );
+      const safeDiff: Record<string, unknown> = {};
+      for (const field of changedFields) {
+        if (['pan', 'aadhaarLast4', 'bankAccountNumber'].includes(field)) {
+          const value = String(input[field] ?? '');
+          safeDiff[field] = value ? `****${value.slice(-4)}` : null;
+        } else if (field !== 'newPassword') {
+          safeDiff[field] = input[field];
+        }
+      }
+      await createAuthRepository(transaction).appendAuditEvent({
+        companyId: principal.companyId,
+        actorUserId: principal.userId,
+        action: 'hr.employee.admin_updated',
+        targetType: 'user',
+        targetId: userId,
+        requestId,
+        metadata: { changedFields, safeDiff },
+      });
+
+      return { user: updatedUser, employee: updatedProfile ?? null };
     });
   }
 

@@ -2,6 +2,7 @@ export interface CatalogSearchableItem {
   id: string;
   code: string;
   name: string;
+  createdVia?: 'manual' | 'inline_variant' | 'boq_import';
   specification?: string | null;
   categoryName?: string | null;
   familyName?: string | null;
@@ -154,6 +155,10 @@ export function searchCatalogItems<T extends CatalogSearchableItem>(
   scored.sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
     if (a.subRank !== b.subRank) return a.subRank - b.subRank;
+    const sourceRank = (item: T) =>
+      item.createdVia === 'manual' ? 0 : item.createdVia === 'inline_variant' ? 1 : item.createdVia === 'boq_import' ? 2 : 1;
+    const sourceCmp = sourceRank(a.item) - sourceRank(b.item);
+    if (sourceCmp !== 0) return sourceCmp;
     const nameCmp = a.item.name.localeCompare(b.item.name);
     if (nameCmp !== 0) return nameCmp;
     return a.item.code.localeCompare(b.item.code);

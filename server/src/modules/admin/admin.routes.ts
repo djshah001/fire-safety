@@ -18,6 +18,7 @@ import {
   listRolesQuerySchema,
   listUsersQuerySchema,
   replaceUserRolesSchema,
+  adminEmployeeDetailsSchema,
   returnFromLeaveSchema,
   roleIdParamsSchema,
   updateRolePermissionsSchema,
@@ -168,6 +169,24 @@ export function createAdminRouter() {
     );
     sendData(request, response, { user: employeeDto(user) });
   });
+
+  router.patch(
+    '/users/:userId/admin-details',
+    requireCsrf,
+    requireCompanyPermission('identity.users.manage'),
+    requireCompanyPermission('identity.roles.manage'),
+    async (request, response) => {
+      const { userId } = userIdParamsSchema.parse(request.params);
+      const input = adminEmployeeDetailsSchema.parse(request.body);
+      const result = await adminService.updateAdminEmployeeDetails(
+        getPrincipal(request),
+        userId,
+        input,
+        getRequestId(request),
+      );
+      sendData(request, response, { user: employeeDto(result.user), employee: result.employee });
+    },
+  );
 
   router.put(
     '/users/:userId/roles',

@@ -1085,6 +1085,8 @@ export class MastersService {
       additionalContacts = [],
       additionalAddresses = [],
       bankAccounts = [],
+      categoryIds,
+      brandIds,
       code: inputCode,
       status = 'active',
       ...vendorInput
@@ -1170,8 +1172,48 @@ export class MastersService {
       });
     }
 
+    await this.syncVendorMatrix(repository, principal.companyId, vendor!.id, categoryIds, brandIds);
+
     await this.audit(transaction, principal, requestId, auditAction, 'vendor', vendor!.id, { code: vendor!.code });
     return vendor!;
+  }
+
+  private async syncVendorMatrix(
+    repository: ReturnType<typeof createMastersRepository>,
+    companyId: string,
+    vendorId: string,
+    categoryIds?: string[],
+    brandIds?: string[],
+  ) {
+    if (categoryIds !== undefined) {
+      const uniqueCatIds = Array.from(new Set(categoryIds));
+      if (uniqueCatIds.length > 0) {
+        const found = await repository.findActiveItemCategoriesByIds(companyId, uniqueCatIds);
+        if (found.length !== uniqueCatIds.length) {
+          throw new AppError(
+            'VALIDATION_ERROR',
+            'One or more selected categories are invalid, inactive, or belong to another company.',
+            422,
+          );
+        }
+      }
+      await repository.replaceVendorCategories(companyId, vendorId, uniqueCatIds);
+    }
+
+    if (brandIds !== undefined) {
+      const uniqueBrandIds = Array.from(new Set(brandIds));
+      if (uniqueBrandIds.length > 0) {
+        const found = await repository.findActiveBrandsByIds(companyId, uniqueBrandIds);
+        if (found.length !== uniqueBrandIds.length) {
+          throw new AppError(
+            'VALIDATION_ERROR',
+            'One or more selected brands are invalid, inactive, or belong to another company.',
+            422,
+          );
+        }
+      }
+      await repository.replaceVendorBrands(companyId, vendorId, uniqueBrandIds);
+    }
   }
 
   async updateVendorInTx(
@@ -1188,6 +1230,8 @@ export class MastersService {
       additionalContacts,
       additionalAddresses,
       bankAccounts,
+      categoryIds,
+      brandIds,
       expectedVersion,
       code: _code,
       status,
@@ -1288,6 +1332,8 @@ export class MastersService {
         });
       }
     }
+
+    await this.syncVendorMatrix(repository, principal.companyId, id, categoryIds, brandIds);
 
     await this.audit(transaction, principal, requestId, auditAction, 'vendor', id, { code: vendor.code });
     return vendor;

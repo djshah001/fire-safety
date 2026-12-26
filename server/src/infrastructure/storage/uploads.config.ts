@@ -11,6 +11,7 @@ export type UploadPolicyKey =
   | 'crmImport'
   | 'masterImport'
   | 'dataExchangeImport'
+  | 'boqExcelImport'
   | 'engineeringCad'
   | 'engineeringPdf'
   | 'engineeringSurvey'
@@ -143,6 +144,17 @@ export const UPLOAD_POLICIES: Readonly<Record<UploadPolicyKey, UploadPolicySpec>
     ]),
     allowedExtensions: ['.xlsx'],
     maxFileBytes: 5 * MIB,
+    maxFiles: 1,
+  },
+  boqExcelImport: {
+    key: 'boqExcelImport',
+    label: 'BOQ Excel Import',
+    allowedMimeTypes: new Set([
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/octet-stream',
+    ]),
+    allowedExtensions: ['.xlsx'],
+    maxFileBytes: 10 * MIB,
     maxFiles: 1,
   },
   engineeringCad: {

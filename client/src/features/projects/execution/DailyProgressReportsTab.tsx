@@ -17,6 +17,7 @@ import { toast } from 'sonner';
 import { currentUserQuery } from '@/api/auth';
 import { getApiErrorMessage } from '@/api/client';
 import { uploadProjectPrivateFile } from '@/api/projects';
+import { ProjectLocationPicker } from '@/components/site-layout/ProjectLocationPicker';
 import { MutationRetryAlert } from '@/components/feedback/MutationRetryAlert';
 import {
   createDailyReport,
@@ -142,6 +143,8 @@ export function DailyProgressReportsTab({
     new Date().toISOString().split('T')[0]!,
   );
   const [workAreaOrShift, setWorkAreaOrShift] = useState('general');
+  const [projectStructureId, setProjectStructureId] = useState<string | null>(null);
+  const [projectFloorId, setProjectFloorId] = useState<string | null>(null);
   const [reportAttemptKey, setReportAttemptKey] = useState(() =>
     crypto.randomUUID(),
   );
@@ -489,6 +492,8 @@ export function DailyProgressReportsTab({
     return {
       reportDate,
       workAreaOrShift: workAreaOrShift.trim() || 'general',
+      projectStructureId,
+      projectFloorId,
       weatherCondition,
       workSummary: workSummary.trim(),
       obstaclesEncountered: obstacles.trim() || undefined,
@@ -893,6 +898,17 @@ export function DailyProgressReportsTab({
                   placeholder="general"
                   value={workAreaOrShift}
                   onChange={(e) => setWorkAreaOrShift(e.target.value)}
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <ProjectLocationPicker
+                  projectId={projectId}
+                  structureId={projectStructureId}
+                  floorId={projectFloorId}
+                  onChange={(next) => {
+                    setProjectStructureId(next.projectStructureId);
+                    setProjectFloorId(next.projectFloorId);
+                  }}
                 />
               </div>
               <div className="space-y-1.5">

@@ -4,6 +4,7 @@ import {
   CalendarOff,
   KeyRound,
   LoaderCircle,
+  Pencil,
   Plus,
   Power,
   RefreshCw,
@@ -12,7 +13,7 @@ import {
   UserRoundCheck,
   UserRoundX,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
 import { z } from "zod";
@@ -26,6 +27,7 @@ import {
   resetEmployeePassword,
   replaceEmployeeRoles,
   rolesQuery,
+  updateAdminEmployeeDetails,
   type Employee,
 } from "@/api/admin";
 import type { CurrentUser } from "@/api/auth";
@@ -193,6 +195,7 @@ export function EmployeesPage() {
   const [forceUnassign, setForceUnassign] = useState(false);
 
   const [roleEmployee, setRoleEmployee] = useState<Employee>();
+  const [detailsEmployee, setDetailsEmployee] = useState<Employee>();
   const [leaveEmployee, setLeaveEmployee] = useState<Employee>();
   const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>([]);
   const [roleReason, setRoleReason] = useState("");
@@ -730,6 +733,15 @@ export function EmployeesPage() {
                     {canManage && (
                       <TableCell className="pr-6">
                         <div className="flex justify-end gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            aria-label={`Edit account details for ${employee.name}`}
+                            onClick={() => setDetailsEmployee(employee)}
+                          >
+                            <Pencil aria-hidden="true" className="size-4" />
+                            Edit Details
+                          </Button>
                           <Button
                             size="sm"
                             variant="outline"
@@ -1408,6 +1420,21 @@ export function EmployeesPage() {
           )}
         </DialogContent>
       </Dialog>
+      {detailsEmployee && (
+        <AdminEmployeeDetailsDialog
+          employee={detailsEmployee}
+          roles={roles.data ?? []}
+          open={Boolean(detailsEmployee)}
+          onOpenChange={(open) => {
+            if (!open) setDetailsEmployee(undefined);
+          }}
+          onSaved={async () => {
+            await refreshEmployees();
+            setNotice("Employee account details updated successfully.");
+            setDetailsEmployee(undefined);
+          }}
+        />
+      )}
       <LeaveHandoverSheet
         employee={leaveEmployee}
         open={Boolean(leaveEmployee)}
@@ -1417,5 +1444,262 @@ export function EmployeesPage() {
         onCompleted={refreshEmployees}
       />
     </main>
+  );
+}
+
+function AdminEmployeeDetailsDialog({
+  employee,
+  roles,
+  open,
+  onOpenChange,
+  onSaved,
+}: {
+  employee: Employee;
+  roles: Array<{ id: string; code: string; name: string; description: string | null }>;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [name, setName] = useState(employee.name);
+  const [employeeCode, setEmployeeCode] = useState(employee.employeeCode ?? "");
+  const [email, setEmail] = useState(employee.email);
+  const [status, setStatus] = useState(employee.status);
+  const [disabledReason, setDisabledReason] = useState("");
+  const [roleIds, setRoleIds] = useState<string[]>(
+    employee.roles.map((role) => role.id),
+  );
+  const [newPassword, setNewPassword] = useState("");
+  const [mustChangePassword, setMustChangePassword] = useState(
+    employee.mustChangePassword,
+  );
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setName(employee.name);
+    setEmployeeCode(employee.employeeCode ?? "");
+    setEmail(employee.email);
+    setStatus(employee.status);
+    setDisabledReason("");
+    setRoleIds(employee.roles.map((role) => role.id));
+    setNewPassword("");
+    setMustChangePassword(employee.mustChangePassword);
+    setError(null);
+  }, [employee]);
+
+  const mutation = useMutation({
+    mutationFn: () =>
+      updateAdminEmployeeDetails(employee.id, {
+        expectedUserVersion: employee.rowVersion,
+        name: name.trim(),
+        fullName: name.trim(),
+        employeeCode: employeeCode.trim().toUpperCase(),
+        email: email.trim().toLowerCase(),
+        workEmail: email.trim().toLowerCase(),
+        status,
+        ...(status === "disabled" && disabledReason.trim()
+          ? { disabledReason: disabledReason.trim() }
+          : {}),
+        roleIds,
+        ...(newPassword
+          ? { newPassword, mustChangePassword }
+          : { mustChangePassword }),
+      }),
+    onSuccess: async () => {
+      await onSaved();
+    },
+    onError: (mutationError) => {
+      setError(getApiErrorMessage(mutationError));
+    },
+  });
+
+  const passwordValid =
+    !newPassword ||
+    (newPassword.length >= 8 &&
+      newPassword.length <= 72 &&
+      /[a-z]/.test(newPassword) &&
+      /[A-Z]/.test(newPassword) &&
+      /\d/.test(newPassword));
+  const originalRoleIds = employee.roles.map((role) => role.id);
+  const rolesChanged =
+    roleIds.length !== originalRoleIds.length ||
+    originalRoleIds.some((roleId) => !roleIds.includes(roleId));
+  const modifiedCount =
+    Number(name.trim() !== employee.name) +
+    Number(employeeCode.trim().toUpperCase() !== (employee.employeeCode ?? "").toUpperCase()) +
+    Number(email.trim().toLowerCase() !== employee.email) +
+    Number(status !== employee.status) +
+    Number(rolesChanged) +
+    Number(Boolean(newPassword)) +
+    Number(mustChangePassword !== employee.mustChangePassword);
+
+  const canSave =
+    !mutation.isPending &&
+    name.trim().length >= 2 &&
+    z.string().email().safeParse(email.trim()).success &&
+    roleIds.length > 0 &&
+    passwordValid &&
+    (status !== "disabled" || employee.status !== "active" || disabledReason.trim().length >= 3);
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[90vh] w-[92vw] max-w-3xl overflow-hidden p-0">
+        <div className="flex max-h-[90vh] flex-col">
+          <DialogHeader className="shrink-0 px-6 py-4 pr-14">
+            <DialogTitle>Edit employee account</DialogTitle>
+            <DialogDescription>
+              Update account identity, status, roles, and optional password reset.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+            {error && (
+              <Alert variant="destructive" className="mb-4">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+
+            <div className="grid gap-4 sm:grid-cols-12">
+              <div className="space-y-2 sm:col-span-8">
+                <Label htmlFor="edit-employee-name">Full name</Label>
+                <Input
+                  id="edit-employee-name"
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  autoFocus
+                />
+              </div>
+              <div className="space-y-2 sm:col-span-4">
+                <Label htmlFor="edit-employee-code" className="text-muted-foreground">
+                  Employee code
+                </Label>
+                <Input
+                  id="edit-employee-code"
+                  value={employeeCode}
+                  onChange={(event) => setEmployeeCode(event.target.value.toUpperCase())}
+                  className="font-mono"
+                />
+              </div>
+              <div className="space-y-2 sm:col-span-8">
+                <Label htmlFor="edit-employee-email">Work email</Label>
+                <Input
+                  id="edit-employee-email"
+                  type="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                />
+              </div>
+              <div className="space-y-2 sm:col-span-4">
+                <Label>Account status</Label>
+                <Select
+                  value={status}
+                  onValueChange={(value) =>
+                    setStatus(value as "active" | "disabled")
+                  }
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="active">Active</SelectItem>
+                    <SelectItem value="disabled">Disabled</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            {status === "disabled" && (
+              <div className="mt-4 space-y-2">
+                <Label htmlFor="edit-disabled-reason">Disabled reason</Label>
+                <Textarea
+                  id="edit-disabled-reason"
+                  value={disabledReason}
+                  onChange={(event) => setDisabledReason(event.target.value)}
+                  maxLength={500}
+                  rows={2}
+                  placeholder="Reason for disabling this account"
+                />
+              </div>
+            )}
+
+            <div className="mt-5 space-y-3">
+              <Label>Roles</Label>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {roles.map((role) => (
+                  <label
+                    key={role.id}
+                    className="flex cursor-pointer items-start gap-3 rounded-lg border p-3"
+                  >
+                    <Checkbox
+                      checked={roleIds.includes(role.id)}
+                      onCheckedChange={(checked) =>
+                        setRoleIds((current) =>
+                          checked === true
+                            ? [...new Set([...current, role.id])]
+                            : current.filter((roleId) => roleId !== role.id),
+                        )
+                      }
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-sm font-medium">{role.name}</span>
+                      <span className="mt-0.5 block text-xs text-muted-foreground">
+                        {role.description || role.code}
+                      </span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-5 space-y-3 rounded-lg border p-4">
+              <Label htmlFor="edit-new-password">Reset password (optional)</Label>
+              <PasswordInput
+                id="edit-new-password"
+                value={newPassword}
+                onChange={(event) => setNewPassword(event.target.value)}
+                placeholder="Leave blank to keep current password"
+              />
+              {!passwordValid && (
+                <p className="text-xs text-destructive">
+                  Use 8–72 characters with uppercase, lowercase, and a digit.
+                </p>
+              )}
+              <Label className="flex items-center gap-3 font-normal">
+                <Checkbox
+                  checked={mustChangePassword}
+                  onCheckedChange={(checked) =>
+                    setMustChangePassword(checked === true)
+                  }
+                />
+                Force password change on next login
+              </Label>
+            </div>
+          </div>
+
+          <DialogFooter className="shrink-0 px-6 py-3">
+            <span className="mr-auto text-xs text-muted-foreground">
+              {modifiedCount} field{modifiedCount === 1 ? "" : "s"} modified
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={mutation.isPending}
+              onClick={() => onOpenChange(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={!canSave || modifiedCount === 0}
+              onClick={() => mutation.mutate()}
+            >
+              {mutation.isPending && (
+                <LoaderCircle className="mr-1.5 size-4 animate-spin" />
+              )}
+              Save employee changes
+            </Button>
+          </DialogFooter>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }

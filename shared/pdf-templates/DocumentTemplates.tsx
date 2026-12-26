@@ -173,6 +173,9 @@ export const SHARED_PRINT_CSS = `
 .fs-doc .scope thead tr.repeat-thead-row th { border: none; padding: 0 0 4px 0; text-align: left; font-weight: normal; background: transparent; }
 .fs-doc .scope th.col-head { text-align: center; vertical-align: middle; line-height: 1.15; font-size: 6.4pt; font-weight: 700; border-bottom: 1.5px solid #334155; }
 .fs-doc .scope tr { break-inside: avoid; page-break-inside: avoid; }
+.fs-doc .scope tr[data-allow-split="true"] { break-inside: auto; page-break-inside: auto; }
+.fs-doc .scope tr[data-allow-split="true"] td { overflow-wrap: anywhere; word-break: break-word; }
+.fs-doc .rate-only-pill { font-size: 6pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.02em; color: #92400e; }
 .fs-doc .section-heading { font-weight: bold; text-align: center; break-after: avoid; }
 .fs-doc .section-heading td { padding: 4px 6px; font-size: 8pt; font-weight: 700; }
 .fs-doc .description { text-align: left; vertical-align: top; }
@@ -274,12 +277,17 @@ function ItemRowNodes({
         .filter(Boolean)
         .join('\n');
   const serial = serialLabel ?? String(line.lineNumber);
-  const fragments = splitTextChunks(text);
+  const fragments = splitTextChunks(text, 750);
+  const allowSplitRow = text.length > 220;
 
   return (
     <>
       {fragments.map((fragment, index) => (
-        <tr key={`${serial}-${index}`} className="item-row">
+        <tr
+          key={`${serial}-${index}`}
+          className="item-row"
+          data-allow-split={allowSplitRow ? 'true' : undefined}
+        >
           <td className="serial">
             {serial}
             {index > 0 ? (
@@ -316,7 +324,11 @@ function ItemRowNodes({
             )
           ) : null}
           <td className="unit">{index === 0 ? line.unitSymbol : null}</td>
-          <td className="number">{index === 0 ? formatQuantityDisplay(line.quantity) : null}</td>
+          <td className="number">
+            {index === 0 ? (
+              line.isRateOnly ? <span className="rate-only-pill">Rate Only</span> : formatQuantityDisplay(line.quantity)
+            ) : null}
+          </td>
           {priced ? (
             <>
               {layout.columns.showSupplyRate ? (
@@ -345,7 +357,9 @@ function ItemRowNodes({
               ) : null}
               {layout.columns.showAmount ? (
                 <td className="number amount">
-                  {index === 0 ? formatMoneyIndian(line.lineTotal) : null}
+                  {index === 0 ? (
+                    line.isRateOnly ? <span className="rate-only-pill">Rate Only</span> : formatMoneyIndian(line.lineTotal)
+                  ) : null}
                 </td>
               ) : null}
             </>

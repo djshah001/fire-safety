@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiErrorMessage } from '@/api/client';
+import { ProjectLocationPicker } from '@/components/site-layout/ProjectLocationPicker';
 import {
   createPunchItemFromQualityFailure,
   createTestReport,
@@ -86,6 +87,8 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
     new Date().toISOString().slice(0, 10),
   );
   const [testLocation, setTestLocation] = useState('');
+  const [projectStructureId, setProjectStructureId] = useState<string | null>(null);
+  const [projectFloorId, setProjectFloorId] = useState<string | null>(null);
   const [witnessedBy, setWitnessedBy] = useState('');
   const [certificateFileId, setCertificateFileId] = useState<string | null>(null);
   const [linkedTaskId, setLinkedTaskId] = useState<string>('none');
@@ -128,11 +131,15 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
       certificateUrl?: string | null;
       remarks?: string | null;
       status: TestReportStatus;
+      projectStructureId?: string | null;
+      projectFloorId?: string | null;
     }) => createTestReport(projectId, payload),
     onSuccess: () => {
       toast.success('Protocol test report logged successfully');
       setIsLogOpen(false);
       setTestLocation('');
+      setProjectStructureId(null);
+      setProjectFloorId(null);
       setWitnessedBy('');
       setCertificateFileId(null);
       setLinkedTaskId('none');
@@ -423,6 +430,16 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
               />
             </div>
 
+            <ProjectLocationPicker
+              projectId={projectId}
+              structureId={projectStructureId}
+              floorId={projectFloorId}
+              onChange={(next) => {
+                setProjectStructureId(next.projectStructureId);
+                setProjectFloorId(next.projectFloorId);
+              }}
+            />
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">System Pack Scope (Optional)</Label>
@@ -640,6 +657,8 @@ export function TestReportsTab({ projectId }: { projectId: string }) {
                   certificateFileId: certificateFileId || null,
                   remarks: remarks.trim() || null,
                   status: testResult === 'fail' ? 'rejected' : 'verified',
+                  projectStructureId,
+                  projectFloorId,
                 });
               }}
             >

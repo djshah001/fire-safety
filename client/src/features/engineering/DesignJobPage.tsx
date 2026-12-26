@@ -33,6 +33,7 @@ import {
 
 import type { CurrentUser } from "@/api/auth";
 import { getApiErrorMessage } from "@/api/client";
+import { SiteLayoutBuilder } from "@/components/site-layout/SiteLayoutBuilder";
 import {
   assignDesignEngineer,
   createDesignRevision,
@@ -972,8 +973,23 @@ export function DesignJobPage() {
                 <Paperclip className="size-3.5 mr-1.5" />
                 Client Documents
               </TabsTrigger>
+              {job.siteId && (
+                <TabsTrigger
+                  value="site-layout"
+                  className="rounded-none border-b-2 border-transparent px-3 pb-2.5 pt-2 text-xs font-medium data-[state=active]:border-primary data-[state=active]:bg-transparent"
+                >
+                  <Layers className="size-3.5 mr-1.5" />
+                  Site Building Layout
+                </TabsTrigger>
+              )}
             </TabsList>
           </div>
+
+          {job.siteId && (
+            <TabsContent value="site-layout" className="mt-5">
+              <SiteLayoutBuilder mode="live" siteId={job.siteId} />
+            </TabsContent>
+          )}
 
           {/* TAB 1: DESIGN PACKAGE REVISIONS */}
           <TabsContent value="revisions" className="mt-5 space-y-4">

@@ -143,6 +143,7 @@ function publicTechnicalLine(
     allowFractional: boolean;
     itemType?: string;
     defaultBoqVisibility?: string;
+    catalogScope?: string;
   },
 ) {
   return {
@@ -173,6 +174,7 @@ function publicTechnicalLine(
     allowFractional: meta?.allowFractional ?? true,
     itemType: meta?.itemType ?? 'standard',
     defaultBoqVisibility: meta?.defaultBoqVisibility ?? 'customer',
+    catalogScope: (meta?.catalogScope as 'master' | 'draft_custom' | undefined) ?? 'master',
     brand: line.brand,
     model: line.model,
     unitId: line.unitId,
@@ -180,6 +182,12 @@ function publicTechnicalLine(
     quantity: line.quantity,
     drawingReference: line.drawingReference,
     notes: line.notes,
+    sourceRowIndex: line.sourceRowIndex ?? null,
+    tenderSectionPath: line.tenderSectionPath ?? null,
+    tenderItemCode: line.tenderItemCode ?? null,
+    tenderDescription: line.tenderDescription ?? null,
+    isRateOnly: line.isRateOnly ?? false,
+    matchedVia: line.matchedVia ?? null,
     rowVersion: line.rowVersion,
     createdAt: line.createdAt,
     updatedAt: line.updatedAt,
@@ -350,6 +358,9 @@ export class BoqService {
       unitRate: '0',
       discountAmount: '0',
       lineTotal: '0',
+      isRateOnly: entry.isRateOnly ?? false,
+      tenderSectionPath: entry.tenderSectionPath ?? null,
+      tenderItemCode: entry.tenderItemCode ?? null,
     });
     const lines = boq.technicalLines
       .filter((entry) => entry.lineVisibility !== 'internal_bundled')
@@ -1170,7 +1181,7 @@ export class BoqService {
   async createRevision(
     principal: AuthenticatedPrincipal,
     jobId: string,
-    input: { designRevisionId: string; sourceBoqRevisionId?: string; title: string; changeSummary: string },
+    input: { designRevisionId: string; sourceBoqRevisionId?: string; templateId?: string; startBlank?: boolean; title: string; changeSummary: string },
     requestId: string,
   ) {
     await this.designer(principal, jobId);
@@ -1180,13 +1191,43 @@ export class BoqService {
     if (!designRevision || designRevision.status !== 'customer_approved') {
       throw validationError('Choose a customer-approved design revision.');
     }
-    const templateResult = await repository.findActiveTemplateForJob(principal.companyId, jobId);
-    if (!templateResult) {
-      throw new ConflictError('No active BOQ template is configured for this lead market sector. Ask an engineering admin to configure one.');
-    }
-    const templateItems = await repository.listTemplateItems(principal.companyId, templateResult.template.id);
-    if (templateItems.length === 0 || templateItems.some((item) => item.itemStatus !== 'active' || item.unitStatus !== 'active')) {
-      throw new ConflictError('The sector BOQ template has no usable active items. Ask an engineering admin to update it.');
+    let templateResult:
+      | { template: { id: string; name: string; sectionOrderJsonb: string[] | null }; sectorName: string }
+      | null = null;
+    let templateItems: Awaited<ReturnType<typeof repository.listTemplateItems>> = [];
+    if (!input.startBlank) {
+      if (input.templateId) {
+        const detail = await repository.findTemplateDetail(principal.companyId, input.templateId);
+        templateResult = detail && detail.status === 'active'
+          ? {
+              template: {
+                id: detail.id,
+                name: detail.name,
+                sectionOrderJsonb: detail.sectionOrder,
+              },
+              sectorName: detail.sectorName,
+            }
+          : null;
+      } else {
+        const active = await repository.findActiveTemplateForJob(principal.companyId, jobId);
+        templateResult = active
+          ? {
+              template: {
+                id: active.template.id,
+                name: active.template.name,
+                sectionOrderJsonb: active.template.sectionOrderJsonb,
+              },
+              sectorName: active.sectorName,
+            }
+          : null;
+      }
+      if (!templateResult) {
+        throw new ConflictError('No active BOQ template is configured for this lead market sector. Ask an engineering admin to configure one.');
+      }
+      templateItems = await repository.listTemplateItems(principal.companyId, templateResult.template.id);
+      if (templateItems.length === 0 || templateItems.some((item) => item.itemStatus !== 'active' || item.unitStatus !== 'active')) {
+        throw new ConflictError('The sector BOQ template has no usable active items. Ask an engineering admin to update it.');
+      }
     }
     const existing = await repository.listRevisions(principal.companyId, jobId);
     if (existing.some((revision) => revision.status === 'draft')) {
@@ -1211,9 +1252,9 @@ export class BoqService {
         companyId: principal.companyId,
         designJobId: jobId,
         designRevisionId: input.designRevisionId,
-        templateId: templateResult.template.id,
-        templateNameSnapshot: templateResult.template.name,
-        sectionOrderJsonb: source?.sectionOrderJsonb ?? templateResult.template.sectionOrderJsonb ?? null,
+        templateId: templateResult?.template.id ?? null,
+        templateNameSnapshot: templateResult?.template.name ?? null,
+        sectionOrderJsonb: source?.sectionOrderJsonb ?? templateResult?.template.sectionOrderJsonb ?? null,
         costingUserId: null,
         purchaseHeadUserId: null,
         adminApproverUserId: null,
@@ -1283,7 +1324,7 @@ export class BoqService {
         metadata: {
           designJobId: jobId,
           designRevisionId: input.designRevisionId,
-          templateId: templateResult.template.id,
+          templateId: templateResult?.template.id ?? null,
           itemCount: templateItems.length,
           copiedQuantitiesFrom: source?.id,
         },
@@ -1924,8 +1965,8 @@ export class BoqService {
     if (revision.status !== 'draft' && revision.status !== 'returned') throw new ConflictError('This BOQ is no longer accepting quantities.');
     const lines = await createBoqRepository(this.database).listLines(principal.companyId, boqId);
     if (lines.length === 0) throw validationError('The sector template did not provide any BOQ items.');
-    if (lines.some((line) => new Decimal(line.quantity).lte(0))) {
-      throw validationError('Enter a quantity greater than zero for every BOQ item before submitting for Design Head review.');
+    if (lines.some((line) => !line.isRateOnly && new Decimal(line.quantity).lte(0))) {
+      throw validationError('Enter a quantity greater than zero for every non-rate-only BOQ item before submitting for Design Head review.');
     }
     return this.database.transaction(async (transaction) => {
       const tx = createBoqRepository(transaction);

@@ -1,8 +1,19 @@
 import { Router } from 'express';
+import { AppError } from '../../core/errors/appError.js';
 import { getRequestId } from '../../core/http/requestContext.js';
 import { sendData } from '../../core/http/response.js';
+import { createPrivateUpload } from '../../infrastructure/storage/localFileStorage.js';
 import { requireAuthentication, requireCsrf, requirePermission } from '../auth/auth.middleware.js';
 import { getPrincipal } from '../auth/auth.types.js';
+import {
+  boqImportCommitSchema,
+  boqImportParamsSchema,
+  boqImportRemapSchema,
+  boqImportResolveLineParamsSchema,
+  boqImportSessionParamsSchema,
+  resolveDraftItemSchema,
+} from './boqImport.schemas.js';
+import { boqImportService } from './boq-import/boqImport.service.js';
 import {
   boqAddLinesSchema,
   boqApplyTemplateSchema,
@@ -34,6 +45,7 @@ import { parseOptionalPdfTemplateParam } from './quotation.schemas.js';
 
 export function createBoqRouter() {
   const router = Router();
+  const boqExcelUpload = createPrivateUpload({ policy: 'boqExcelImport' });
   router.use(requireAuthentication);
 
   router.get('/design-jobs/:jobId/boqs/:boqId/export.pdf', async (request, response) => {
@@ -273,6 +285,84 @@ export function createBoqRouter() {
     const revision = await boqService.reviewBoq(getPrincipal(request), jobId, boqId, boqReviewSchema.parse(request.body), getRequestId(request));
     sendData(request, response, { revision });
   });
+
+  router.post(
+    '/design-jobs/:jobId/boqs/:boqId/import-excel/preview',
+    requireCsrf,
+    requirePermission('engineering.boq.import'),
+    boqExcelUpload.single('file'),
+    async (request, response) => {
+      const { jobId, boqId } = boqImportParamsSchema.parse(request.params);
+      if (!request.file) {
+        throw new AppError('VALIDATION_ERROR', 'Upload an .xlsx workbook file.', 422);
+      }
+      const data = await boqImportService.previewUpload(
+        getPrincipal(request),
+        jobId,
+        boqId,
+        request.file,
+        getRequestId(request),
+      );
+      sendData(request, response, data, 201);
+    },
+  );
+
+  router.post(
+    '/design-jobs/:jobId/boqs/:boqId/import-excel/:importId/remap',
+    requireCsrf,
+    requirePermission('engineering.boq.import'),
+    async (request, response) => {
+      const { jobId, boqId, importId } = boqImportSessionParamsSchema.parse(request.params);
+      const input = boqImportRemapSchema.parse(request.body);
+      const data = await boqImportService.remapImport(
+        getPrincipal(request),
+        jobId,
+        boqId,
+        importId,
+        input,
+        getRequestId(request),
+      );
+      sendData(request, response, data);
+    },
+  );
+
+  router.post(
+    '/design-jobs/:jobId/boqs/:boqId/import-excel/:importId/commit',
+    requireCsrf,
+    requirePermission('engineering.boq.import'),
+    async (request, response) => {
+      const { jobId, boqId, importId } = boqImportSessionParamsSchema.parse(request.params);
+      const input = boqImportCommitSchema.parse(request.body);
+      const data = await boqImportService.commitImport(
+        getPrincipal(request),
+        jobId,
+        boqId,
+        importId,
+        input,
+        getRequestId(request),
+      );
+      sendData(request, response, data);
+    },
+  );
+
+  router.post(
+    '/design-jobs/:jobId/boqs/:boqId/lines/:lineId/resolve-draft-item',
+    requireCsrf,
+    requirePermission('engineering.boq.import'),
+    async (request, response) => {
+      const { jobId, boqId, lineId } = boqImportResolveLineParamsSchema.parse(request.params);
+      const input = resolveDraftItemSchema.parse(request.body);
+      const data = await boqImportService.resolveDraftItem(
+        getPrincipal(request),
+        jobId,
+        boqId,
+        lineId,
+        input,
+        getRequestId(request),
+      );
+      sendData(request, response, data);
+    },
+  );
 
   return router;
 }

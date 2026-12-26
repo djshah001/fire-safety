@@ -20,6 +20,11 @@ export const requisitionListQuerySchema = z.object({
 
 export const projectParamsSchema = z.object({ projectId: uuid });
 export const requisitionParamsSchema = z.object({ requisitionId: uuid });
+export const rfqParamsSchema = z.object({ rfqId: uuid });
+export const addRfqVendorsSchema = z.object({
+  vendorIds: z.array(uuid).min(1).max(20),
+  expectedVersion: version.optional(),
+});
 export const requisitionOptionsQuerySchema = z.object({
   projectId: uuid.optional(),
   warehouseId: uuid.optional(),
@@ -29,7 +34,9 @@ export const createRequisitionSchema = z.object({
   projectId: uuid,
   requestCategory: z.enum(['boq_scope', 'site_consumable']).optional().default('boq_scope'),
   quotationRevisionId: uuid.optional().nullable(),
-  warehouseId: uuid.optional(),
+  warehouseId: uuid.optional().nullable(),
+  deliveryDestinationType: z.enum(['central_warehouse', 'direct_to_site']).optional(),
+  deliveryWarehouseId: uuid.optional().nullable(),
   title: z.string().trim().min(2).max(200),
   purchaseManagerUserId: uuid,
   requiredBy: date,
@@ -45,8 +52,20 @@ export const createRequisitionSchema = z.object({
     quantity,
     projectAllocationQty: nonNegativeQuantity.optional(),
     storeReplenishmentQty: nonNegativeQuantity.optional(),
+    deliveryDestinationType: z.enum(['central_warehouse', 'direct_to_site']).optional().nullable(),
+    destinationType: z.enum(['warehouse', 'direct_to_site']).optional().nullable(),
   })).min(1).max(200),
 }).superRefine((value, context) => {
+  if (value.deliveryDestinationType === 'central_warehouse') {
+    const resolvedWh = value.deliveryWarehouseId ?? value.warehouseId;
+    if (!resolvedWh) {
+      context.addIssue({
+        code: 'custom',
+        path: ['deliveryWarehouseId'],
+        message: 'Choose an active Central Warehouse when delivery destination is Central Warehouse.',
+      });
+    }
+  }
   if (value.requestCategory === 'boq_scope') {
     if (!value.quotationRevisionId) {
       context.addIssue({ code: 'custom', path: ['quotationRevisionId'], message: 'Accepted quotation revision is required for BOQ scope requisitions.' });

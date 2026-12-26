@@ -17,16 +17,23 @@ export type ProcurementRequisition = {
   projectId: string; projectNumber: string; projectTitle: string;
   quotationRevisionId?: string | null; quotationNumber?: string | null; quotationRevisionNumber?: number | null;
   buyerUserId: string; purchaseManagerUserId: string; requiredBy: string;
-  deliveryLocation: string; rowVersion: number; updatedAt: string;
+  deliveryLocation: string;
+  deliveryDestinationType?: 'central_warehouse' | 'direct_to_site';
+  deliveryWarehouseId?: string | null;
+  deliveryWarehouseName?: string | null;
+  rowVersion: number; updatedAt: string;
   rfqId: string | null; rfqNumber: string | null; rfqStatus: 'open' | 'selected' | 'cancelled' | null;
   offerCount: number;
 };
 
 export type DemandLine = {
   id: string; lineNumber: number; itemId: string;
+  categoryId?: string | null; categoryName?: string | null;
   brandOfferingId?: string | null; quotationLineId?: string | null;
   brandNameSnapshot?: string | null; modelSkuSnapshot?: string | null;
   projectAllocationQty?: string; storeReplenishmentQty?: string;
+  destinationType?: 'warehouse' | 'direct_to_site';
+  deliveryDestinationType?: 'central_warehouse' | 'direct_to_site' | null;
   itemCodeSnapshot: string; itemNameSnapshot: string;
   specificationSnapshot: string; unitId: string; unitSymbolSnapshot: string; quantity: string;
 };
@@ -87,7 +94,13 @@ export type ProcurementWorkspace = {
     purchaseManagerName: string;
   };
   lines: DemandLine[];
-  activeVendors: Array<{ id: string; code: string; name: string }>;
+  activeVendors: Array<{
+    id: string;
+    code: string;
+    name: string;
+    categories?: Array<{ id: string; code: string; name: string }>;
+    brands?: Array<{ id: string; code: string; name: string }>;
+  }>;
   priceInquiries?: Array<{ id: string; inquiryCode: string; title: string; status: string; createdAt: string }>;
   generatedPurchaseOrders?: Array<{ id: string; poNumber: string; vendorId: string; status: string }>;
   rfq: null | { id: string; rfqNumber: string; status: 'open' | 'selected' | 'cancelled'; responseDueDate: string; commercialTerms: string; rowVersion: number; createdAt: string };
@@ -114,12 +127,15 @@ export type RequisitionOptionQuotation = {
 export type RequisitionOptionLine = {
   quotationLineId: string;
   lineNumber: number;
+  sectionName?: string | null;
   itemId: string;
   itemCode: string;
   itemName: string;
+  itemType?: 'standard' | 'consumable' | 'service';
   specification: string;
   unitId: string;
   unitSymbol: string;
+  allowFractional?: boolean;
   brandOfferingId: string | null;
   brandName: string | null;
   modelSku: string | null;
@@ -130,6 +146,12 @@ export type RequisitionOptionLine = {
   storeOnHandQty: string;
   storeReservedQty: string;
   storeFreeAvailableQty: string;
+  centralStoreStock?: {
+    onHand: string;
+    reserved: string;
+    freeQty: string;
+  };
+  siteStockOnHandQty?: string;
   incomingOpenPoQty: string;
   minStock: string;
   maxStock: string;
@@ -154,6 +176,8 @@ export type ProcurementCreateOptions = {
     id: string;
     projectNumber: string;
     title: string;
+    siteName?: string | null;
+    siteAddress?: string | null;
     defaultDeliveryLocation: string;
     acceptedQuotation: RequisitionOptionQuotation | null;
     managers: Array<{ id: string; name: string; email: string }>;
@@ -205,6 +229,8 @@ export async function createProcurementRequisition(input: {
   requestCategory?: RequisitionCategory;
   quotationRevisionId?: string | null;
   warehouseId?: string;
+  deliveryDestinationType?: 'central_warehouse' | 'direct_to_site';
+  deliveryWarehouseId?: string | null;
   title: string;
   purchaseManagerUserId: string;
   requiredBy: string;
@@ -220,6 +246,8 @@ export async function createProcurementRequisition(input: {
     quantity: string;
     projectAllocationQty?: string;
     storeReplenishmentQty?: string;
+    deliveryDestinationType?: 'central_warehouse' | 'direct_to_site' | null;
+    destinationType?: 'warehouse' | 'direct_to_site' | null;
   }>;
 }) {
   return (await apiClient.post<ApiEnvelope<{ requisition: { id: string } }>>('/procurement/requisitions', input)).data.data.requisition;
@@ -236,6 +264,20 @@ export async function approveProcurementRequisition(requisitionId: string, reaso
 
 export async function createProcurementRfq(requisitionId: string, input: { vendorIds: string[]; responseDueDate: string; commercialTerms: string; expectedVersion: number }) {
   return (await apiClient.post<ApiEnvelope<{ rfq: { id: string } }>>(`/procurement/requisitions/${requisitionId}/rfq`, input)).data.data.rfq;
+}
+
+export async function addRfqVendors(rfqId: string, input: { vendorIds: string[]; expectedVersion?: number }) {
+  return (
+    await apiClient.post<
+      ApiEnvelope<{
+        rfqId: string;
+        added: string[];
+        skippedAlreadyInvited: string[];
+        rowVersion: number;
+        invitations: Array<{ vendorId: string; token: string }>;
+      }>
+    >(`/procurement/rfqs/${rfqId}/vendors`, input)
+  ).data.data;
 }
 
 export async function recordVendorOffer(requisitionId: string, input: { vendorId: string; vendorReference: string; currency: string; taxBasis: string; freightAmount: string; leadTimeDays?: number; paymentTerms: string; warranty: string; validUntil?: string; lines: Array<{ rfqLineId: string; unitRate: string; brandOffered: string; specificationOffered: string; equivalence: Equivalence; deviationNotes?: string }> }) {

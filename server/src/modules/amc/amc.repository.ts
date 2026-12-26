@@ -17,6 +17,7 @@ import { Decimal } from 'decimal.js';
 import { db, type DatabaseExecutor } from '../../infrastructure/database/db.js';
 import { isModuleEnabled } from '../../core/http/moduleGate.js';
 import { recordAuditEvent } from '../platform/auditWriter.js';
+import { isMasterCatalogItemCondition } from '../masters/catalogScope.js';
 import { getBusinessDayString } from '../platform/platform.businessDays.js';
 import {
   amcBillingSchedules,
@@ -257,7 +258,7 @@ export class AmcRepository {
         .innerJoin(units, eq(units.id, items.unitId))
         .leftJoin(itemFamilies, eq(itemFamilies.id, items.familyId))
         .leftJoin(itemCategories, eq(itemCategories.id, itemFamilies.categoryId))
-        .where(and(eq(items.companyId, companyId), eq(items.status, 'active')))
+        .where(and(eq(items.companyId, companyId), isMasterCatalogItemCondition(), eq(items.status, 'active')))
         .orderBy(asc(items.code)),
       executor
         .select({

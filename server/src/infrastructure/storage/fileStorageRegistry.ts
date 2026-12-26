@@ -31,6 +31,7 @@ export const FILE_REFERENCES: readonly FileReference[] = [
   { table: 'design_revision_files', column: 'storage_name' },
   { table: 'survey_revision_files', column: 'storage_name' },
   { table: 'quotation_issue_documents', column: 'storage_name' },
+  { table: 'boq_excel_imports', column: 'storage_key', where: "status in ('staged', 'committed')" },
   { table: 'vendor_documents', column: 'storage_name' },
   { table: 'purchase_order_revisions', column: 'issued_pdf_storage_id' },
   { table: 'supplier_returns', column: 'pdf_storage_name' },

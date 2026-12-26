@@ -152,6 +152,9 @@ export const startProjectSchema = z.object({
   selectedPackIds: z.array(uuid).max(20).optional(),
   paceFactor: z.coerce.number().min(0.5).max(3.0).optional().default(1.0),
   paymentScheduleRows: z.array(paymentScheduleStartRowSchema).max(30).optional(),
+  scopedSiteStructureIds: z.array(uuid).max(50).optional(),
+  scopedSiteFloorIds: z.array(uuid).max(500).optional(),
+  markSingleArea: z.boolean().optional(),
   idempotencyKey: z.string().trim().min(1).max(100),
 }).superRefine((value, context) => {
   if (value.targetCompletionDate < value.startDate) {

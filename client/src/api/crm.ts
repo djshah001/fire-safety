@@ -1,5 +1,6 @@
 import { queryOptions } from '@tanstack/react-query';
 import { apiClient, type ApiEnvelope } from '@/api/client';
+import type { GenerateSiteLayoutInput, SiteLayoutSummary, SiteType } from '@/api/siteLayout';
 
 export type MasterStatus = 'active' | 'inactive';
 export type LeadStage = 'new' | 'contacted' | 'qualified' | 'design_authorized' | 'commercial_negotiation' | 'won' | 'lost' | 'on_hold';
@@ -22,6 +23,10 @@ export type CustomerContact = {
 export type CustomerSite = {
   id: string; name: string; addressLine1: string; addressLine2: string | null; city: string;
   state: string | null; postalCode: string | null; country: string | null;
+  siteType?: SiteType;
+  layoutStatus?: string;
+  layoutVerifiedAt?: string | null;
+  layoutSummary?: SiteLayoutSummary;
   status: MasterStatus; rowVersion: number;
 };
 export type CustomerDetail = CustomerSummary & {
@@ -52,7 +57,9 @@ export type Lead = {
   serviceCategoryIds?: string[]; serviceCategories?: LeadServiceCategoryItem[];
   purposeId: string; purposeName: string; sectorId: string; sectorName: string;
   customerId?: string | null; primaryContactId?: string | null; siteId?: string | null;
-  lostReason?: string | null; qualificationNotes?: string | null; createdAt?: string;
+  lostReason?: string | null; qualificationNotes?: string | null;
+  estimatedTowers?: number | null; estimatedFloors?: number | null;
+  createdAt?: string;
 };
 export type Opportunity = {
   id: string; leadId: string; leadNumber?: string; leadStage?: string; title: string; customerId: string;
@@ -309,7 +316,17 @@ export type CreateCustomerInput = {
   pan?: string;
   contacts: Array<{ name: string; jobTitle?: string; phone?: string; email?: string; isPrimary: boolean }>;
   addresses: Array<{ label: string; addressLine1: string; addressLine2?: string; city: string; state?: string; postalCode?: string; country?: string }>;
-  sites: Array<{ name: string; addressLine1: string; city: string; state?: string; postalCode?: string; country?: string }>;
+  sites: Array<{
+    name: string;
+    addressLine1: string;
+    city: string;
+    state?: string;
+    postalCode?: string;
+    country?: string;
+    siteType?: SiteType;
+    layoutStatus?: 'pending' | 'not_applicable';
+    initialLayout?: GenerateSiteLayoutInput;
+  }>;
 };
 
 export async function createCustomer(input: CreateCustomerInput) {
@@ -325,7 +342,15 @@ export async function addCustomerContact(customerId: string, input: {
 }
 
 export async function addCustomerSite(customerId: string, input: {
-  name: string; addressLine1: string; city: string; state?: string; postalCode?: string; country?: string;
+  name: string;
+  addressLine1: string;
+  city: string;
+  state?: string;
+  postalCode?: string;
+  country?: string;
+  siteType?: SiteType;
+  layoutStatus?: 'pending' | 'not_applicable';
+  initialLayout?: GenerateSiteLayoutInput;
 }) {
   const response = await apiClient.post<ApiEnvelope<{ site: CustomerSite }>>(`/crm/customers/${customerId}/sites`, input);
   return response.data.data.site;
@@ -335,6 +360,7 @@ export async function createLead(input: {
   inquiryName: string; companyName?: string; contactName: string; phone?: string; email?: string;
   address?: string; source: string; serviceCategoryId?: string; serviceCategoryIds?: string[];
   purposeId: string; sectorId: string; ownerUserId?: string;
+  estimatedTowers?: number | null; estimatedFloors?: number | null;
 }) {
   const response = await apiClient.post<ApiEnvelope<{ lead: Lead; duplicateHints: DuplicateHint[] }>>('/crm/leads', input);
   return response.data.data;
@@ -355,6 +381,8 @@ export async function updateLead(
     purposeId?: string;
     sectorId?: string;
     ownerUserId?: string;
+    estimatedTowers?: number | null;
+    estimatedFloors?: number | null;
   },
 ) {
   const response = await apiClient.patch<ApiEnvelope<{ lead: Lead }>>(`/crm/leads/${leadId}`, input);
@@ -452,7 +480,18 @@ export async function qualifyLead(input: {
     gstin?: string;
     pan?: string;
     contact: { name: string; jobTitle?: string; phone?: string; email?: string; isPrimary: boolean };
-    site?: { name: string; addressLine1: string; addressLine2?: string; city: string; state?: string; postalCode?: string; country?: string };
+    site?: {
+      name: string;
+      addressLine1: string;
+      addressLine2?: string;
+      city: string;
+      state?: string;
+      postalCode?: string;
+      country?: string;
+      siteType?: SiteType;
+      layoutStatus?: 'pending' | 'not_applicable';
+      initialLayout?: GenerateSiteLayoutInput;
+    };
   };
   title: string;
   qualificationNotes: string;

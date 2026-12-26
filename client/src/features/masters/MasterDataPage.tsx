@@ -232,6 +232,11 @@ export function MasterDataPage() {
       ? params.get("status")
       : undefined
   ) as MasterStatus | undefined;
+  const createdVia = (
+    ["manual", "inline_variant", "boq_import"].includes(params.get("source") ?? "")
+      ? params.get("source")
+      : undefined
+  ) as "manual" | "inline_variant" | "boq_import" | undefined;
   const page = Math.max(1, Number(params.get("page")) || 1);
   const isItemsResource = config.resource === "items";
   const defaultPageSize = isItemsResource ? 100 : 20;
@@ -248,10 +253,15 @@ export function MasterDataPage() {
         : "name"
   ) as MasterSort;
   const direction = params.get("direction") === "desc" ? "desc" : "asc";
+  const categoryId = config.resource === "vendors" ? (params.get("categoryId") || undefined) : undefined;
+  const brandId = config.resource === "vendors" ? (params.get("brandId") || undefined) : undefined;
   const records = useQuery(
     masterListQuery<MasterRow>(config.resource, {
       search: search || undefined,
       status,
+      createdVia,
+      categoryId,
+      brandId,
       page,
       pageSize,
       sort,
@@ -266,13 +276,15 @@ export function MasterDataPage() {
   const categoryLookups = useQuery({
     ...masterLookupsQuery("item-categories"),
     enabled:
-      ["items", "item-families"].includes(config.resource) && Boolean(editing),
+      config.resource === "vendors" ||
+      (["items", "item-families"].includes(config.resource) && Boolean(editing)),
   });
   const brandLookups = useQuery({
     ...masterLookupsQuery("brands"),
     enabled:
-      config.resource === "items" &&
-      (Boolean(editing) || Boolean(offeringItem)),
+      config.resource === "vendors" ||
+      (config.resource === "items" &&
+        (Boolean(editing) || Boolean(offeringItem))),
   });
   const familyLookups = useQuery({
     ...masterLookupsQuery("item-families"),
@@ -448,12 +460,38 @@ export function MasterDataPage() {
                   >
                     {v.vendorType?.replace(/_/g, " ") || "Vendor"}
                   </Badge>
-                  {v.supplierCategories && v.supplierCategories.length > 0 && (
-                    <span>
-                      • {v.supplierCategories.slice(0, 2).join(", ")}
-                      {v.supplierCategories.length > 2
-                        ? ` +${v.supplierCategories.length - 2}`
-                        : ""}
+                  {(v.categories ?? []).slice(0, 3).map((cat) => (
+                    <Badge
+                      key={cat.id}
+                      variant="secondary"
+                      className="text-[10px] py-0 px-1.5 font-normal"
+                    >
+                      {cat.name}
+                    </Badge>
+                  ))}
+                  {(v.categories ?? []).length > 3 && (
+                    <span
+                      title={(v.categories ?? []).slice(3).map((c) => c.name).join(", ")}
+                      className="text-[10px] text-muted-foreground cursor-help"
+                    >
+                      +{(v.categories ?? []).length - 3} more
+                    </span>
+                  )}
+                  {(v.brands ?? []).slice(0, 3).map((brand) => (
+                    <Badge
+                      key={brand.id}
+                      variant="outline"
+                      className="border-primary/30 bg-primary/5 text-[10px] py-0 px-1.5 font-normal text-primary"
+                    >
+                      {brand.name}
+                    </Badge>
+                  ))}
+                  {(v.brands ?? []).length > 3 && (
+                    <span
+                      title={(v.brands ?? []).slice(3).map((b) => b.name).join(", ")}
+                      className="text-[10px] text-muted-foreground cursor-help"
+                    >
+                      +{(v.brands ?? []).length - 3} more
                     </span>
                   )}
                 </div>
@@ -830,25 +868,108 @@ export function MasterDataPage() {
         <ListToolbar
           search={search}
           onSearch={(value) => updateUrl({ search: value, page: 1 })}
-          activeFilters={status ? 1 : 0}
-          onClear={() => updateUrl({ status: undefined, page: 1 })}
+          activeFilters={(status ? 1 : 0) + (createdVia ? 1 : 0) + (categoryId ? 1 : 0) + (brandId ? 1 : 0)}
+          onClear={() => updateUrl({ status: undefined, source: undefined, categoryId: undefined, brandId: undefined, page: 1 })}
+          quickFilters={
+            isItemsResource ? (
+              <div className="flex flex-wrap gap-1.5">
+                {([
+                  ["all", "All"],
+                  ["manual", "Core Catalog (Manual)"],
+                  ["boq_import", "Tender Import (BOQ)"],
+                  ["inline_variant", "Inline Variant"],
+                ] as const).map(([value, label]) => (
+                  <Button
+                    key={value}
+                    type="button"
+                    size="sm"
+                    variant={(!createdVia && value === "all") || createdVia === value ? "default" : "outline"}
+                    className="h-7 px-2.5 text-xs"
+                    onClick={() => updateUrl({ source: value === "all" ? undefined : value, page: 1 })}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
+            ) : isVendorResource ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Select
+                  value={categoryId ?? "all"}
+                  onValueChange={(value) =>
+                    updateUrl({ categoryId: value === "all" ? undefined : value, page: 1 })
+                  }
+                >
+                  <SelectTrigger className="h-8 w-[180px] text-xs">
+                    <SelectValue placeholder="All Categories" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Categories</SelectItem>
+                    {((categoryLookups.data?.items as ItemCategory[] | undefined) ?? []).map((cat) => (
+                      <SelectItem key={cat.id} value={cat.id}>
+                        {cat.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Select
+                  value={brandId ?? "all"}
+                  onValueChange={(value) =>
+                    updateUrl({ brandId: value === "all" ? undefined : value, page: 1 })
+                  }
+                >
+                  <SelectTrigger className="h-8 w-[180px] text-xs">
+                    <SelectValue placeholder="All Brands" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Brands</SelectItem>
+                    {((brandLookups.data?.items as Brand[] | undefined) ?? []).map((brand) => (
+                      <SelectItem key={brand.id} value={brand.id}>
+                        {brand.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : undefined
+          }
         >
-          <div className="space-y-2">
-            <Label>Status</Label>
-            <Select
-              value={status ?? "all"}
-              onValueChange={(value) => updateUrl({ status: value, page: 1 })}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All statuses</SelectItem>
-                <SelectItem value="active">Active</SelectItem>
-                <SelectItem value="inactive">Inactive</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+          <>
+            <div className="space-y-2">
+              <Label>Status</Label>
+              <Select
+                value={status ?? "all"}
+                onValueChange={(value) => updateUrl({ status: value, page: 1 })}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All statuses</SelectItem>
+                  <SelectItem value="active">Active</SelectItem>
+                  <SelectItem value="inactive">Inactive</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {isItemsResource && (
+              <div className="space-y-2">
+                <Label>Source</Label>
+                <Select
+                  value={createdVia ?? "all"}
+                  onValueChange={(value) => updateUrl({ source: value === "all" ? undefined : value, page: 1 })}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All sources</SelectItem>
+                    <SelectItem value="manual">Core Catalog (Manual)</SelectItem>
+                    <SelectItem value="boq_import">Tender Import (BOQ)</SelectItem>
+                    <SelectItem value="inline_variant">Inline Variant</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </>
         </ListToolbar>
       </div>
       <Card className="mt-4 overflow-hidden">
@@ -900,15 +1021,16 @@ export function MasterDataPage() {
         open={Boolean(editing)}
         onOpenChange={(open) => !open && setEditing(undefined)}
       >
-        <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[90vh] w-[92vw] max-w-3xl overflow-hidden p-0 sm:max-w-3xl">
           {editing && (
             <form
+              className="flex max-h-[90vh] flex-col"
               onSubmit={(event) => {
                 event.preventDefault();
                 save.mutate(new FormData(event.currentTarget));
               }}
             >
-              <DialogHeader>
+              <DialogHeader className="shrink-0 px-6 py-4 pr-14">
                 <DialogTitle>
                   {editing === "new" ? "Add" : "Edit"} {config.singular}
                 </DialogTitle>
@@ -917,21 +1039,23 @@ export function MasterDataPage() {
                   history.
                 </DialogDescription>
               </DialogHeader>
-              <MasterForm
-                resource={config.resource}
-                row={editing === "new" ? undefined : editing}
-                units={unitLookups.data?.items ?? []}
-                categories={categoryLookups.data?.items ?? []}
-                families={familyLookups.data?.items ?? []}
-              />
-              {save.isError && (
-                <Alert className="mt-4" variant="destructive">
-                  <AlertDescription>
-                    {getApiErrorMessage(save.error)}
-                  </AlertDescription>
-                </Alert>
-              )}
-              <DialogFooter className="mt-6">
+              <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4 scrollbar-thin scrollbar-thumb-slate-400/60 scrollbar-track-transparent">
+                <MasterForm
+                  resource={config.resource}
+                  row={editing === "new" ? undefined : editing}
+                  units={unitLookups.data?.items ?? []}
+                  categories={categoryLookups.data?.items ?? []}
+                  families={familyLookups.data?.items ?? []}
+                />
+                {save.isError && (
+                  <Alert className="mt-4" variant="destructive">
+                    <AlertDescription>
+                      {getApiErrorMessage(save.error)}
+                    </AlertDescription>
+                  </Alert>
+                )}
+              </div>
+              <DialogFooter className="shrink-0 px-6 py-3">
                 <Button
                   onClick={() => setEditing(undefined)}
                   type="button"
@@ -1425,22 +1549,23 @@ function MasterForm({
   families: Array<Unit | ItemCategory | Brand | ItemFamily>;
 }) {
   const vendor = row && "displayName" in row ? row : undefined;
-  const item = row && "brands" in row ? row : undefined;
+  const item = row && "itemType" in row ? row : undefined;
   const family = row && "scopeDescription" in row ? row : undefined;
   return (
     <div className="mt-5 grid gap-4 sm:grid-cols-2">
-      <Field
-        defaultValue={row?.code}
-        label="Code"
-        maxLength={50}
-        name="code"
-        required
-      />
       <Field
         defaultValue={row ? rowName(row) : ""}
         label={resource === "vendors" ? "Display name" : "Name"}
         maxLength={160}
         name="name"
+        required
+        autoFocus
+      />
+      <Field
+        defaultValue={row?.code}
+        label="Code"
+        maxLength={50}
+        name="code"
         required
       />
       {resource === "units" && (
@@ -1592,6 +1717,12 @@ function FamilyFields({
   const [groupVariantsInDocuments, setGroupVariantsInDocuments] = useState(
     family?.groupVariantsInDocuments ?? family?.groupVariantsInPdf ?? true,
   );
+  const [showSharedOverride, setShowSharedOverride] = useState(
+    Boolean(family?.sharedBoqDescription),
+  );
+  const [allowInlineVariantConfig, setAllowInlineVariantConfig] = useState(
+    family?.allowInlineVariantConfig ?? false,
+  );
   const [rows, setRows] = useState<SpecificationRow[]>(() =>
     (family?.specifications ?? []).map((specification, index) => ({
       ...specification,
@@ -1659,6 +1790,45 @@ function FamilyFields({
       </div>
       <div className="space-y-3 rounded-lg border p-3.5 sm:col-span-2">
         <Label className="flex items-start gap-3 font-normal cursor-pointer">
+          <input type="hidden" name="allowInlineVariantConfig" value={allowInlineVariantConfig ? "on" : "off"} />
+          <Checkbox
+            checked={allowInlineVariantConfig}
+            onCheckedChange={(checked) => setAllowInlineVariantConfig(checked === true)}
+          />
+          <div>
+            <span className="text-sm font-medium block">
+              Allow Inline Variant Config (Configure Specs in BOQ)
+            </span>
+            <span className="text-xs text-muted-foreground">
+              Engineers can resolve and create variants directly while editing a BOQ.
+            </span>
+          </div>
+        </Label>
+        {allowInlineVariantConfig && (
+          <div className="grid gap-3 pt-1 sm:grid-cols-3">
+            <Field
+              label="Variant Code Prefix"
+              name="variantCodePrefix"
+              defaultValue={family?.variantCodePrefix ?? ""}
+              placeholder="PMP-ELCX"
+            />
+            <Field
+              label="Variant Name Template"
+              name="variantNameTemplate"
+              defaultValue={family?.variantNameTemplate ?? ""}
+              placeholder="ELECTRIC DRIVEN MAIN PUMP {flow} {head}M HEAD {power} HP"
+            />
+            <Field
+              label="Variant Label Template"
+              name="variantLabelTemplate"
+              defaultValue={family?.variantLabelTemplate ?? ""}
+              placeholder="{flow} · {head}m · {power} HP"
+            />
+          </div>
+        )}
+      </div>
+      <div className="space-y-3 rounded-lg border p-3.5 sm:col-span-2">
+        <Label className="flex items-start gap-3 font-normal cursor-pointer">
           <input
             type="hidden"
             name="groupVariantsInDocuments"
@@ -1679,15 +1849,28 @@ function FamilyFields({
         </Label>
         {groupVariantsInDocuments && (
           <div className="space-y-2 pt-1">
-            <Label htmlFor="family-shared-boq-desc">Shared BOQ Specification (optional override)</Label>
-            <Textarea
-              defaultValue={family?.sharedBoqDescription ?? ""}
-              id="family-shared-boq-desc"
-              maxLength={4000}
-              name="sharedBoqDescription"
-              placeholder="Defaults to the family's Reusable scope description if left blank."
-              rows={3}
-            />
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-0 text-xs"
+              onClick={() => setShowSharedOverride((open) => !open)}
+            >
+              {showSharedOverride ? "−" : "+"} Override BOQ export specification
+            </Button>
+            {showSharedOverride && (
+              <div className="space-y-2">
+                <Label htmlFor="family-shared-boq-desc">Shared BOQ Specification (optional override)</Label>
+                <Textarea
+                  defaultValue={family?.sharedBoqDescription ?? ""}
+                  id="family-shared-boq-desc"
+                  maxLength={4000}
+                  name="sharedBoqDescription"
+                  placeholder="Defaults to the family's Reusable scope description if left blank."
+                  rows={3}
+                />
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1726,13 +1909,6 @@ function FamilyFields({
               value={specification.formId}
             />
             <Field
-              label="Field key"
-              name={`specKey:${specification.formId}`}
-              defaultValue={specification.key}
-              pattern="[a-z][a-z0-9_]*"
-              required
-            />
-            <Field
               label="User-facing label"
               name={`specLabel:${specification.formId}`}
               defaultValue={specification.label}
@@ -1758,6 +1934,28 @@ function FamilyFields({
               label="Unit label (optional)"
               name={`specUnit:${specification.formId}`}
               defaultValue={specification.unitLabel}
+            />
+            <div className="space-y-2 sm:col-span-2">
+              <Label htmlFor={`spec-unit-options-${specification.formId}`}>
+                Unit Options (optional)
+              </Label>
+              <Textarea
+                id={`spec-unit-options-${specification.formId}`}
+                name={`specUnitOptions:${specification.formId}`}
+                rows={2}
+                placeholder={'LPM (1)\nm3/hr (16.6667)'}
+                defaultValue={(specification.unitOptionsJsonb ?? [])
+                  .map((option) => `${option.unit} (${option.toBaseFactor})`)
+                  .join('\n')}
+              />
+            </div>
+            <Field
+              label="Field key (secondary)"
+              name={`specKey:${specification.formId}`}
+              defaultValue={specification.key}
+              pattern="[a-z][a-z0-9_]*"
+              required
+              className="font-mono text-xs"
             />
             <Label className="flex items-center gap-3 rounded-md border p-3 font-normal">
               <Checkbox
@@ -2005,16 +2203,38 @@ function masterInput(
       groupVariantsInDocuments: groupVariants,
       groupVariantsInPdf: groupVariants,
       sharedBoqDescription: groupVariants ? (optional(form, "sharedBoqDescription") ?? null) : null,
+      allowInlineVariantConfig: form.get("allowInlineVariantConfig") === "on",
+      variantCodePrefix: optional(form, "variantCodePrefix"),
+      variantNameTemplate: optional(form, "variantNameTemplate"),
+      variantLabelTemplate: optional(form, "variantLabelTemplate"),
       specifications: form
         .getAll("specRowId")
         .map(String)
-        .map((id) => ({
-          key: String(form.get(`specKey:${id}`)),
-          label: String(form.get(`specLabel:${id}`)),
-          valueType: String(form.get(`specType:${id}`)),
-          unitLabel: optional(form, `specUnit:${id}`),
-          isRequired: form.get(`specRequired:${id}`) === "on",
-        })),
+        .map((id) => {
+          const rawUnitOptions = String(form.get(`specUnitOptions:${id}`) ?? "").trim();
+          const unitOptions = rawUnitOptions
+            ? rawUnitOptions
+                .split(/\n/)
+                .map((line) => line.trim())
+                .map((line) => {
+                  const match = line.match(/^(.+?)\s*\(([^)]+)\)\s*$/);
+                  return match
+                    ? { unit: match[1]!.trim(), toBaseFactor: Number(match[2]) }
+                    : null;
+                })
+                .filter((option): option is { unit: string; toBaseFactor: number } =>
+                  Boolean(option && Number.isFinite(option.toBaseFactor) && option.toBaseFactor > 0),
+                )
+            : null;
+          return {
+            key: String(form.get(`specKey:${id}`)),
+            label: String(form.get(`specLabel:${id}`)),
+            valueType: String(form.get(`specType:${id}`)),
+            unitLabel: optional(form, `specUnit:${id}`),
+            unitOptions,
+            isRequired: form.get(`specRequired:${id}`) === "on",
+          };
+        }),
     };
   }
   if (resource === "items") {
